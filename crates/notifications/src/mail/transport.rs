@@ -205,13 +205,15 @@ impl Transport for FailoverTransport {
             match mailer.send(email).await {
                 Ok(sent) => return Ok(sent),
                 Err(error) => {
-                    tracing::warn!(
-                        target: MAIL_TARGET,
-                        failover = %self.name,
-                        mailer = %mailer.name,
-                        error = %error,
-                        "Mailer failed, trying the next one",
-                    );
+                    crate::foundation::telemetry::logging(&error, || {
+                        tracing::warn!(
+                            target: MAIL_TARGET,
+                            failover = %self.name,
+                            mailer = %mailer.name,
+                            error = %error,
+                            "Mailer failed, trying the next one",
+                        )
+                    });
                     failure = Some(error);
                 }
             }

@@ -162,7 +162,10 @@ impl Context {
         let value = match serde_json::to_value(value) {
             Ok(value) => value,
             Err(error) => {
-                tracing::error!(key, %error, "the context value can't be serialized as JSON, so it wasn't added");
+                crate::foundation::telemetry::logging(
+                    &error,
+                    || tracing::error!(key, %error, "the context value can't be serialized as JSON, so it wasn't added"),
+                );
                 return;
             }
         };

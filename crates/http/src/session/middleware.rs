@@ -180,14 +180,20 @@ impl Backend {
                 if let Some(user_id) = &saved.destroy_others
                     && let Err(error) = store.destroy_others(user_id, &saved.id).await
                 {
-                    tracing::warn!(%error, "destroying the user's other sessions failed");
+                    crate::foundation::telemetry::logging(
+                        &error,
+                        || tracing::warn!(%error, "destroying the user's other sessions failed"),
+                    );
                 }
 
                 // Prune after the route runs so deleting expired sessions doesn't affect its read routing...
                 if config.session.lottery.draw()
                     && let Err(error) = store.collect_garbage(lifetime).await
                 {
-                    tracing::warn!(%error, "cleaning up expired sessions failed");
+                    crate::foundation::telemetry::logging(
+                        &error,
+                        || tracing::warn!(%error, "cleaning up expired sessions failed"),
+                    );
                 }
 
                 Ok(saved.id)

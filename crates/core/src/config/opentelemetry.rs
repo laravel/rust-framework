@@ -48,15 +48,17 @@
 //! # Span events
 //!
 //! A log line inside a span becomes an event of the span. The application's own lines are
-//! exported as written. Laravel's lines export only these fields: `action`, `asset`,
-//! `attachments`, `attempt`, `batch`, `callback`, `channel`, `channels`, `dialect`,
-//! `duration_ms`, `error`, `event`, `exit_code`, `id`, `job`, `key`, `location`, `mailable`,
-//! `mailer`, `method`, `path`, `program`, `queue`, `reason`, `route`, `sender`, `socket`,
-//! `socket_id`, `spans`, `sql`, `stack`, `status`, `step`, and `store`. A line about a failure
-//! exports the failure's summary as its `error` and in place of the failure's text in its
-//! message, so an error report's event for a failed query reads `database error 22P02`. The log
-//! transports' previews of a message's addresses, subject, and body stay in the local log, and
-//! so do SQLx's statement lines, which quote the SQL with its literals.
+//! exported as written. Other libraries' lines, such as SQLx's statement lines, which quote the
+//! SQL with its literals, stay in the local log.
+//!
+//! Laravel's lines export only these fields: `action`, `asset`, `attachments`, `attempt`,
+//! `batch`, `callback`, `channel`, `channels`, `dialect`, `duration_ms`, `error`, `event`,
+//! `exit_code`, `id`, `job`, `key`, `location`, `mailable`, `mailer`, `method`, `path`, `program`,
+//! `queue`, `reason`, `route`, `sender`, `socket`, `socket_id`, `spans`, `sql`, `stack`,
+//! `status`, `step`, and `store`. Every line that carries an error exports the error's summary
+//! as its `error` and in place of the error's text in its message, so an error report's event
+//! for a failed query reads `database error 22P02`. The log transports' previews of a message's
+//! addresses, subject, and body stay in the local log.
 //!
 //! # Other fields
 //!

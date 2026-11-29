@@ -122,7 +122,10 @@ impl DatabaseStore {
 
         let _ = crate::task::background(async move {
             if let Err(error) = store.prune_once_per_interval(interval).await {
-                tracing::warn!(%error, table = %store.table, "The cache couldn't prune expired entries");
+                crate::foundation::telemetry::logging(
+                    &error,
+                    || tracing::warn!(%error, table = %store.table, "The cache couldn't prune expired entries"),
+                );
             }
 
             Ok(())

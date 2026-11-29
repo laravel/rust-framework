@@ -637,15 +637,17 @@ where
                     Some(RetryAfter { at, .. }) => Timestamp::try_from(at.time()).unwrap_or(Timestamp::MAX),
                     None => later(now(), backoff_after(&backoff, tries)),
                 };
-                tracing::warn!(
-                    target: crate::foundation::telemetry::WORKFLOW_TARGET,
-                    run = %run.id,
-                    workflow = run.workflow,
-                    step = %name,
-                    attempt = tries,
-                    error = %message,
-                    "A workflow step failed, and will be tried again",
-                );
+                crate::foundation::telemetry::logging(&error, || {
+                    tracing::warn!(
+                        target: crate::foundation::telemetry::WORKFLOW_TARGET,
+                        run = %run.id,
+                        workflow = run.workflow,
+                        step = %name,
+                        attempt = tries,
+                        error = %message,
+                        "A workflow step failed, and will be tried again",
+                    )
+                });
                 entry.status = EntryStatus::Pending;
                 entry.wake_at = Some(wake_at);
                 run.record(entry).await?;

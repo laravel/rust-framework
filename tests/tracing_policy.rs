@@ -1,7 +1,8 @@
 //! The tracing export policy: every traced path runs with planted values, and the exported spans
 //! must hold none of them (the leak check) and must match one row per span type (the conformance
 //! check). Installing the logger sets the process's subscriber, so this file is its own test
-//! binary, with one test.
+//! binary, with one test that exports spans. A second test reads the framework's source to check
+//! that each log line about an error exports its summary.
 //!
 //! PostgreSQL and Redis paths run when `LARAVEL_TEST_POSTGRES_URL` and `LARAVEL_TEST_REDIS_URL`
 //! are set.
@@ -199,6 +200,8 @@ async fn plant() -> laravel::Result<&'static str> {
 
     laravel::cache::put("planted", CACHED, Duration::from_secs(60)).await?;
     let _ = laravel::cache::get::<i64>("planted").await;
+    let _ = laravel::cache::many::<i64>(["planted", "absent"]).await;
+    tracing::info!(order = 7, "the app logs its own line");
 
     let _ = client::get("https://failing.test/charges").ensure_successful().await;
     client::get(format!("https://search.test/?q={QUERY_VALUE}&page=2")).await?;
@@ -229,6 +232,7 @@ struct Row {
     /// The span's name, and an attribute that tells it from other spans of the same name.
     name: &'static str,
     with: Option<(&'static str, Value)>,
+    without: Option<&'static str>,
     kind: SpanKind,
     attributes: Vec<(&'static str, Value)>,
     status: Status,
@@ -239,6 +243,7 @@ impl Row {
         Self {
             name,
             with: None,
+            without: None,
             kind,
             attributes: Vec::new(),
             status: Status::Unset,
@@ -247,6 +252,11 @@ impl Row {
 
     fn with(mut self, key: &'static str, value: impl Into<Value>) -> Self {
         self.with = Some((key, value.into()));
+        self
+    }
+
+    fn without(mut self, key: &'static str) -> Self {
+        self.without = Some(key);
         self
     }
 
@@ -369,7 +379,11 @@ async fn exported_spans_hold_no_planted_values_and_match_their_conventions() {
             .has("db.response.status_code", "1")
             .fails("1", "database error 1"),
         Row::new("cache.get", SpanKind::Client)
-            .has("cache.key", "planted")
+            .with("cache.key", "planted")
+            .fails("decode", "cache decode failed"),
+        Row::new("cache.get", SpanKind::Client)
+            .without("cache.key")
+            .has("cache.store", "memory")
             .fails("decode", "cache decode failed"),
         Row::new("GET", SpanKind::Client)
             .with("server.address", "failing.test")
@@ -432,6 +446,7 @@ async fn exported_spans_hold_no_planted_values_and_match_their_conventions() {
                 row.with
                     .as_ref()
                     .is_none_or(|(key, value)| attribute(span, key) == Some(value))
+                    && row.without.is_none_or(|key| attribute(span, key).is_none())
             })
             .collect();
         let [span] = matching[..] else {
@@ -479,6 +494,34 @@ async fn exported_spans_hold_no_planted_values_and_match_their_conventions() {
             .filter(|span| span.span_kind == SpanKind::Server)
             .all(|span| attribute(span, "db.response.status_code").is_none()),
         "only a query's own span records the database's code"
+    );
+
+    // Only the application's and the framework's own log lines become span events.
+    let targets: std::collections::BTreeSet<String> = spans
+        .iter()
+        .flat_map(|span| span.events.iter())
+        .flat_map(|event| event.attributes.iter())
+        .filter(|attribute| attribute.key.as_str() == "target")
+        .map(|attribute| attribute.value.to_string())
+        .collect();
+    let third_party: Vec<_> = targets
+        .iter()
+        .filter(|target| !target.starts_with("laravel") && !target.starts_with("tracing_policy"))
+        .collect();
+    assert!(
+        third_party.is_empty(),
+        "other libraries' lines are exported: {third_party:?}"
+    );
+    assert!(
+        spans
+            .iter()
+            .flat_map(|span| span.events.iter())
+            .any(|event| event.name == "the app logs its own line"
+                && event
+                    .attributes
+                    .iter()
+                    .any(|attribute| attribute.key.as_str() == "order")),
+        "the application's own line is exported as written"
     );
 
     // Framework log lines export only the shared fields, and an error as its summary.
@@ -578,4 +621,99 @@ fn serialize(span: &SpanData) -> String {
         span.status,
         events.join(" ")
     )
+}
+
+/// Every framework log line that carries an error, as a field such as `%error` or in its message
+/// such as `"{error}"`, runs inside `telemetry::logging`, so its span event exports the error's
+/// summary rather than dropping it or quoting it.
+#[test]
+fn framework_log_lines_about_errors_export_summaries() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = vec![root.join("src")];
+    for entry in std::fs::read_dir(root.join("crates")).unwrap() {
+        files.push(entry.unwrap().path().join("src"));
+    }
+    let mut unsummarized = Vec::new();
+    while let Some(path) = files.pop() {
+        if path.is_dir() {
+            files.extend(std::fs::read_dir(&path).unwrap().map(|entry| entry.unwrap().path()));
+            continue;
+        }
+        if path.extension().is_none_or(|extension| extension != "rs") {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).unwrap();
+        for (start, _) in source.match_indices("tracing::") {
+            let line_start = source[..start].rfind('\n').map_or(0, |index| index + 1);
+            let line = source[line_start..start].trim_start();
+            if line.starts_with("//") || line.contains("#[cfg(test)]") {
+                continue;
+            }
+            let rest = &source[start + "tracing::".len()..];
+            let Some(level) = ["trace!(", "debug!(", "info!(", "warn!(", "error!("]
+                .into_iter()
+                .find(|level| rest.starts_with(level))
+            else {
+                continue;
+            };
+            let call = balanced(&rest[level.len() - 1..]);
+            if !mentions_error(call) {
+                continue;
+            }
+            // Inside a `telemetry::logging(..)` or `telemetry::logging_text(..)` call...
+            let wrapped = source[..start].rfind("telemetry::logging").is_some_and(|call| {
+                let open = call + source[call..].find('(').unwrap();
+                open + balanced(&source[open..]).len() > start
+            });
+            if !wrapped {
+                let number = source[..start].matches('\n').count() + 1;
+                let relative = path.strip_prefix(root).unwrap().display();
+                unsummarized.push(format!("{relative}:{number}"));
+            }
+        }
+    }
+    unsummarized.sort();
+    assert!(
+        unsummarized.is_empty(),
+        "these framework log lines carry an error outside `telemetry::logging(&error, || ..)`, so their span \
+         events can't export its summary:\n{}",
+        unsummarized.join("\n")
+    );
+}
+
+/// The parenthesized text at the start of `text`, through its closing parenthesis.
+fn balanced(text: &str) -> &str {
+    let mut depth = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (index, character) in text.char_indices() {
+        match character {
+            _ if escaped => escaped = false,
+            '\\' if in_string => escaped = true,
+            '"' => in_string = !in_string,
+            '(' if !in_string => depth += 1,
+            ')' if !in_string => {
+                depth -= 1;
+                if depth == 0 {
+                    return &text[..=index];
+                }
+            }
+            _ => {}
+        }
+    }
+    text
+}
+
+/// Whether a log macro's arguments carry an error: an `error` field, or `{error}` in its message.
+fn mentions_error(call: &str) -> bool {
+    let words: Vec<&str> = call
+        .split(|character: char| !(character.is_alphanumeric() || character == '_' || character == '{'))
+        .collect();
+    let field = call.split([',', '(']).any(|argument| {
+        let argument = argument.trim();
+        let name = argument.trim_start_matches(['%', '?']);
+        name == "error" || name.starts_with("error =") || name.starts_with("error)")
+    });
+
+    field || words.iter().any(|word| word.starts_with("{error"))
 }

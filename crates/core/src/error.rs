@@ -160,14 +160,26 @@ impl Error {
         let name = match name.try_into() {
             Ok(name) => name,
             Err(error) => {
-                tracing::warn!(%location, ?error, "Skipped an error's header with an invalid name");
+                let text = format!("{error:?}");
+                crate::foundation::telemetry::logging_text(
+                    text.clone(),
+                    text,
+                    Summary::new("_OTHER", "invalid header name"),
+                    || tracing::warn!(%location, ?error, "Skipped an error's header with an invalid name"),
+                );
                 return self;
             }
         };
         let value = match value.try_into() {
             Ok(value) => value,
             Err(error) => {
-                tracing::warn!(header = %name, %location, ?error, "Skipped an error's header with an invalid value");
+                let text = format!("{error:?}");
+                crate::foundation::telemetry::logging_text(
+                    text.clone(),
+                    text,
+                    Summary::new("_OTHER", "invalid header value"),
+                    || tracing::warn!(header = %name, %location, ?error, "Skipped an error's header with an invalid value"),
+                );
                 return self;
             }
         };

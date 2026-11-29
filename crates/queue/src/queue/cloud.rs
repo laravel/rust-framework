@@ -469,7 +469,12 @@ impl Events {
             match tokio::time::timeout(Self::TIMEOUT, self.connect()).await {
                 Ok(Ok(connected)) => *socket = Some(connected),
                 Ok(Err(error)) => return self.dropped(&event, &error),
-                Err(_) => return self.dropped(&event, &"connecting timed out"),
+                Err(_) => {
+                    return self.dropped(
+                        &event,
+                        &std::io::Error::new(std::io::ErrorKind::TimedOut, "connecting timed out"),
+                    );
+                }
             }
         }
         let Some(stream) = socket.as_mut() else {
@@ -483,7 +488,10 @@ impl Events {
             }
             Err(_) => {
                 *socket = None;
-                self.dropped(&event, &"writing timed out");
+                self.dropped(
+                    &event,
+                    &std::io::Error::new(std::io::ErrorKind::TimedOut, "writing timed out"),
+                );
             }
         }
     }
@@ -502,14 +510,16 @@ impl Events {
 
     /// Log a dropped event. A failed job's event is an error, since Laravel Cloud's dashboard
     /// then never shows the failure.
-    fn dropped(&self, event: &Value, error: &dyn std::fmt::Display) {
+    fn dropped(&self, event: &Value, error: &std::io::Error) {
         if event["_cloud_event"] != "failed_job" {
-            tracing::debug!(
-                target: "laravel::queue",
-                socket = %self.address,
-                %error,
-                "A Laravel Cloud queue event couldn't be sent"
-            );
+            crate::foundation::telemetry::logging(error, || {
+                tracing::debug!(
+                    target: "laravel::queue",
+                    socket = %self.address,
+                    %error,
+                    "A Laravel Cloud queue event couldn't be sent"
+                )
+            });
             return;
         }
 
@@ -517,14 +527,16 @@ impl Events {
             .get("job_name")
             .or_else(|| event.get("id"))
             .and_then(Value::as_str);
-        tracing::error!(
-            target: "laravel::queue",
-            socket = %self.address,
-            %error,
-            job,
-            queue = event["queue"].as_str(),
-            "A Laravel Cloud queue event couldn't be sent"
-        );
+        crate::foundation::telemetry::logging(error, || {
+            tracing::error!(
+                target: "laravel::queue",
+                socket = %self.address,
+                %error,
+                job,
+                queue = event["queue"].as_str(),
+                "A Laravel Cloud queue event couldn't be sent"
+            )
+        });
     }
 }
 

@@ -108,13 +108,23 @@ pub(super) fn layer(provider: &SdkTracerProvider, config: &Config) -> BoxedLayer
         .boxed()
 }
 
-/// Whether a log line inside a span goes to OpenTelemetry's layer as it is: the application's own
-/// lines and other libraries' lines do, as their authors wrote them, but SQLx's statement lines
-/// quote the SQL with its literals, and [`FrameworkEvents`] exports Laravel's own lines.
+/// Whether a log line inside a span goes to OpenTelemetry's layer as it is: only the
+/// application's own lines do, as it wrote them. [`FrameworkEvents`] exports Laravel's lines, and
+/// other libraries' lines stay in the local log, since Laravel can't vouch for what they quote,
+/// such as SQLx's statement lines, which quote the SQL with its literals.
 fn exports_as_written(metadata: &tracing::Metadata<'_>) -> bool {
-    let target = metadata.target();
+    !is_framework(metadata.target()) && !is_library(metadata)
+}
 
-    !is_framework(target) && target != "sqlx" && !target.starts_with("sqlx::")
+/// Whether a line comes from a dependency: Cargo builds registry and git dependencies from its
+/// own source directories, which `file!()` names by absolute path, and the `log` bridge's lines
+/// all come from libraries that log with `log`.
+fn is_library(metadata: &tracing::Metadata<'_>) -> bool {
+    metadata.target() == "log"
+        || metadata.file().is_some_and(|file| {
+            let file = file.replace('\\', "/");
+            file.contains("/registry/src/") || file.contains("/git/checkouts/") || file.starts_with("/rustc/")
+        })
 }
 
 fn is_framework(target: &str) -> bool {
@@ -271,6 +281,9 @@ impl tracing::field::Visit for EventFields<'_> {
 
 pub(super) fn shut_down(provider: &SdkTracerProvider) {
     if let Err(error) = provider.shutdown() {
-        tracing::warn!(target: "laravel::opentelemetry", %error, "Spans couldn't be exported before exiting");
+        crate::foundation::telemetry::logging(
+            &error,
+            || tracing::warn!(target: "laravel::opentelemetry", %error, "Spans couldn't be exported before exiting"),
+        );
     }
 }

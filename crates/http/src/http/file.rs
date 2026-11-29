@@ -178,11 +178,13 @@ impl http_body::Body for DeleteAfterSend {
                             if let Err(error) = tokio::fs::remove_file(&path).await
                                 && error.kind() != std::io::ErrorKind::NotFound
                             {
-                                tracing::warn!(
-                                    path = %path.display(),
-                                    %error,
-                                    "a file sent with `delete_after_send` couldn't be deleted"
-                                );
+                                crate::foundation::telemetry::logging(&error, || {
+                                    tracing::warn!(
+                                        path = %path.display(),
+                                        %error,
+                                        "a file sent with `delete_after_send` couldn't be deleted"
+                                    )
+                                });
                             }
                         }));
                     }
@@ -222,7 +224,10 @@ impl Drop for DeleteAfterSend {
             if let Err(error) = std::fs::remove_file(&path)
                 && error.kind() != std::io::ErrorKind::NotFound
             {
-                tracing::warn!(path = %path.display(), %error, "a file sent with `delete_after_send` couldn't be deleted");
+                crate::foundation::telemetry::logging(
+                    &error,
+                    || tracing::warn!(path = %path.display(), %error, "a file sent with `delete_after_send` couldn't be deleted"),
+                );
             }
         };
 

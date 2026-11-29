@@ -503,7 +503,10 @@ fn error_view(status: StatusCode, message: &str) -> Option<crate::view::Html> {
     match crate::view::view(name.as_str(), data).render() {
         Ok(page) => Some(page),
         Err(error) => {
-            tracing::error!(%error, view = name, "the error page couldn't be rendered");
+            crate::foundation::telemetry::logging(
+                &error,
+                || tracing::error!(%error, view = name, "the error page couldn't be rendered"),
+            );
             None
         }
     }

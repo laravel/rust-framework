@@ -209,7 +209,10 @@ impl<U: Authenticatable> Passwords<U> {
 
         if let Err(error) = send(user, token).await {
             if let Err(forget) = self.cache.forget(&key).await {
-                tracing::warn!(error = %forget, "deleting the unsent password reset token failed");
+                crate::foundation::telemetry::logging(
+                    &forget,
+                    || tracing::warn!(error = %forget, "deleting the unsent password reset token failed"),
+                );
             }
             return Err(error);
         }

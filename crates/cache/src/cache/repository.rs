@@ -120,15 +120,7 @@ impl Repository {
             return Ok(None);
         };
 
-        let decoded = self.decode(key, &value);
-        if decoded.is_err() {
-            crate::foundation::telemetry::fail(
-                &span,
-                &crate::foundation::telemetry::Summary::new("decode", "cache decode failed"),
-            );
-        }
-
-        Ok(Some(decoded?))
+        Ok(Some(self.decode_read(&span, key, &value)?))
     }
 
     /// Whether a key has a value that hasn't expired.
@@ -167,11 +159,12 @@ impl Repository {
     ) -> Result<Vec<Option<T>>> {
         let keys: Vec<String> = keys.into_iter().map(|key| key.as_ref().to_owned()).collect();
 
-        self.read_many(&keys, |_| true)
-            .await?
+        let (values, span) = self.read_many(&keys, |_| true).await?;
+
+        values
             .into_iter()
             .zip(&keys)
-            .map(|(value, key)| value.map(|value| self.decode(key, &value)).transpose())
+            .map(|(value, key)| value.map(|value| self.decode_read(&span, key, &value)).transpose())
             .collect()
     }
 
@@ -586,7 +579,7 @@ impl Repository {
     {
         let (fresh, stale) = (exact_duration(fresh), exact_duration(stale));
         let keys = [key.to_owned(), flexible_created_key(key)];
-        let mut found = self.read_many(&keys, |read| read == key).await?.into_iter();
+        let mut found = self.read_many(&keys, |read| read == key).await?.0.into_iter();
         let (value, created) = (found.next().flatten(), found.next().flatten());
 
         if let (Some(value), Some(created)) = (value, created)
@@ -700,6 +693,19 @@ impl Repository {
         })
     }
 
+    /// Decode a value read in `span`, failing the span when the value can't be decoded.
+    fn decode_read<T: DeserializeOwned>(&self, span: &tracing::Span, key: &str, value: &str) -> Result<T> {
+        let decoded = self.decode(key, value);
+        if decoded.is_err() {
+            crate::foundation::telemetry::fail(
+                span,
+                &crate::foundation::telemetry::Summary::new("decode", "cache decode failed"),
+            );
+        }
+
+        decoded
+    }
+
     fn decode<T: DeserializeOwned>(&self, key: &str, value: &str) -> Result<T> {
         serde_json::from_str(value).map_err(|error| {
             Error::from(error).context(format!(
@@ -735,7 +741,12 @@ impl Repository {
         Ok((value, span))
     }
 
-    async fn read_many(&self, keys: &[String], logged: impl Fn(&str) -> bool) -> Result<Vec<Option<String>>> {
+    /// The keys' values, and the span of the read, which has none when every value is memoized.
+    async fn read_many(
+        &self,
+        keys: &[String],
+        logged: impl Fn(&str) -> bool,
+    ) -> Result<(Vec<Option<String>>, tracing::Span)> {
         let prefixed: Vec<String> = keys.iter().map(|key| self.key(key)).collect();
         let memos = self.memos(context());
         let mut values: Vec<Option<Option<String>>> = prefixed
@@ -748,6 +759,7 @@ impl Repository {
             .collect();
 
         let missing: Vec<usize> = (0..keys.len()).filter(|&index| values[index].is_none()).collect();
+        let mut read_span = tracing::Span::none();
         if !missing.is_empty() {
             let unread: Vec<String> = missing.iter().map(|&index| prefixed[index].clone()).collect();
             let started = Instant::now();
@@ -766,9 +778,10 @@ impl Repository {
                 }
                 values[index] = Some(value);
             }
+            read_span = span;
         }
 
-        Ok(values.into_iter().map(Option::flatten).collect())
+        Ok((values.into_iter().map(Option::flatten).collect(), read_span))
     }
 
     fn memos(&self, context: Context) -> Option<Context> {
