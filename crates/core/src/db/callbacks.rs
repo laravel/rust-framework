@@ -41,12 +41,15 @@ impl Commits {
     }
 
     fn start(self: &Arc<Self>) -> Running {
-        let mut commits = Some(self);
-        while let Some(tracked) = commits {
+        for tracked in self.enclosing() {
             tracked.running.send_modify(|running| *running += 1);
-            commits = tracked.parent.as_ref();
         }
         Running(Arc::clone(self))
+    }
+
+    /// This tracking and every tracking it's nested in, innermost first.
+    fn enclosing(&self) -> impl Iterator<Item = &Self> {
+        std::iter::successors(Some(self), |commits| commits.parent.as_deref())
     }
 }
 
@@ -56,10 +59,8 @@ pub struct Running(Arc<Commits>);
 
 impl Drop for Running {
     fn drop(&mut self) {
-        let mut commits = Some(&self.0);
-        while let Some(tracked) = commits {
+        for tracked in self.0.enclosing() {
             tracked.running.send_modify(|running| *running -= 1);
-            commits = tracked.parent.as_ref();
         }
     }
 }
