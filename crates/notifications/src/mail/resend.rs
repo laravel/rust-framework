@@ -96,7 +96,9 @@ impl ResendTransport {
 impl Transport for ResendTransport {
     async fn send(&self, email: &Email) -> Result<SentMessage> {
         if self.settings.key.is_empty() {
-            return Err(crate::error::fail("the Resend mailer has no API key; set `RESEND_KEY`"));
+            return Err(crate::error::fail(
+                "the Resend mailer has no API key; set `RESEND_API_KEY`",
+            ));
         }
         let body = payload(email).await?;
 

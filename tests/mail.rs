@@ -714,7 +714,7 @@ async fn a_missing_resend_key_fails_the_send_not_the_startup() {
             .await
             .unwrap_err();
 
-        assert!(error.to_string().contains("set `RESEND_KEY`"));
+        assert!(error.to_string().contains("set `RESEND_API_KEY`"));
         http.assert_sent_count(0);
     })
     .await;

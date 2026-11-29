@@ -22,7 +22,7 @@ use crate::time::ExactDuration;
 /// | `logo` | `MAIL_LOGO_URL` | None, so the header shows the application's name |
 /// | `mailers` | | `resend`, `ses`, `log`, and a `failover` mailer that tries `resend`, then `ses` |
 ///
-/// The `resend` mailer reads `RESEND_KEY`. The `ses` mailer reads the AWS variables that
+/// The `resend` mailer reads `RESEND_API_KEY`. The `ses` mailer reads the AWS variables that
 /// [`Ses::from_env`] lists. Reading the configuration doesn't contact any provider. The default
 /// mailer, and every mailer that a failover mailer names, must exist when the application starts.
 /// A missing Resend key fails when you send an email, not at startup.
@@ -219,10 +219,10 @@ impl Resend {
         }
     }
 
-    /// Returns a mailer that uses the key in `RESEND_KEY`, or an empty key when the variable isn't
-    /// set. Sending with an empty key fails.
+    /// Returns a mailer that uses the key in `RESEND_API_KEY`, or an empty key when the variable
+    /// isn't set. Sending with an empty key fails.
     pub fn from_env(env: &Env) -> Self {
-        Self::new(env.get::<String>("RESEND_KEY").unwrap_or_default())
+        Self::new(env.get::<String>("RESEND_API_KEY").unwrap_or_default())
     }
 
     /// Sends requests to another origin, such as a proxy.
@@ -413,7 +413,7 @@ mod tests {
             ("MAIL_MAILER", "resend"),
             ("MAIL_FROM_ADDRESS", "orders@example.com"),
             ("APP_NAME", "Acme"),
-            ("RESEND_KEY", "re_123"),
+            ("RESEND_API_KEY", "re_123"),
             ("MAIL_QUEUE", "mail"),
         ]);
         let mail = Mail::from_env(&env);
