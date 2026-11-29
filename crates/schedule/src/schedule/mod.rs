@@ -242,7 +242,7 @@ impl Schedule {
     /// ```
     ///
     /// The application doesn't start if the command line is empty, has an unmatched quote or
-    /// escape, names an unregistered command, or names a `schedule:*` command.
+    /// escape, names an unregistered command, or names one of the scheduler's own `schedule:*` commands.
     pub fn command(&mut self, command: impl Into<String>) -> &mut Task {
         let command = command.into().trim().to_owned();
         let words = shlex::split(&command);
