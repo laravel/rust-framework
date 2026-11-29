@@ -166,6 +166,17 @@ async fn app_on(connection: ConnectionConfig, search: SearchConfig) -> Applicati
                     let terms = request.query("q").unwrap_or_default();
                     Ok::<_, laravel::Error>(Json(Article::search(terms).paginate(1000).await?))
                 });
+                route.get("/articles/one", |request: HttpRequest| async move {
+                    let terms = request.query("q").unwrap_or_default();
+                    let search = Article::search(terms)
+                        .when(request.query("order").is_some(), |search| {
+                            search.order_by(Article::id.asc())
+                        })
+                        .when(request.query("published").is_some(), |search| {
+                            search.filter(Article::published.eq(true))
+                        });
+                    Ok::<_, laravel::Error>(Json(search.paginate(1).await?))
+                });
                 route.get("/memos", |request: HttpRequest| async move {
                     let terms = request.query("q").unwrap_or_default();
                     Ok::<_, laravel::Error>(Json(Memo::search(terms).semantic().paginate(1).await?))
@@ -2322,6 +2333,51 @@ mod live {
             update!(second { rank: 30 }).await?;
             let tied = || Article::search("rust").order_by(Article::rank.asc());
             eventually(vec![2, 1], async || keys(tied()).await).await?;
+            Ok(())
+        })
+        .await;
+    }
+
+    /// Meilisearch counts and pages at most 1,000 matches by default. Once the index's
+    /// `maxTotalHits` is raised, a page past them holds the matches after them.
+    #[tokio::test]
+    #[ignore = "requires LARAVEL_TEST_MEILISEARCH_URL and LARAVEL_TEST_MEILISEARCH_KEY pointing to a Meilisearch server"]
+    async fn meilisearch_pages_past_1000_results_once_the_index_allows() {
+        let directory = crate::support::TempDir::new("search-live-meilisearch-pages");
+        let prefix = prefix();
+        let app = live_app(&directory, meilisearch_engine(None), &prefix).await;
+        cleaning(&app, &["Article"], async {
+            let rows: Vec<_> = (0..1001)
+                .map(|number| db::values! { title: "Archive", body: "", published: true, rank: number })
+                .collect();
+            db::table("articles").insert(rows).await?;
+            app.command("search:index Article").await.assert_successful();
+            app.command("search:import Article").await.assert_successful();
+            let page = async |url: &str| {
+                let page = app.get(url).await.assert_ok().json();
+                (page["total"].clone(), page["data"].as_array().map(Vec::len))
+            };
+            // The seeded posts and the 1,001 archived ones are 1,004, and two of the seeded ones
+            // are published, so the last of the 1,003 published posts is past the first 1,000.
+            let thousandth = "/api/articles/one?published=1&order=1&page=1000";
+            eventually(Some(1), async || Ok(page(thousandth).await.1)).await?;
+            let last = "/api/articles/one?published=1&order=1&page=1003";
+            assert_eq!(page(last).await.1, Some(0));
+
+            client::patch(format!(
+                "{}/indexes/{prefix}articles/settings/pagination",
+                var("LARAVEL_TEST_MEILISEARCH_URL")
+            ))
+            .token(var("LARAVEL_TEST_MEILISEARCH_KEY"))
+            .json(json!({ "maxTotalHits": 2000 }))
+            .send()
+            .await?
+            .ensure_successful()?;
+            eventually((json!(1003), Some(1)), async || Ok(page(last).await)).await?;
+            assert_eq!(
+                page("/api/articles/one?q=archive&page=1001").await,
+                (json!(1001), Some(1))
+            );
             Ok(())
         })
         .await;
