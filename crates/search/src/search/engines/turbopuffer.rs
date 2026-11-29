@@ -87,32 +87,30 @@ impl Engine for Turbopuffer {
         if documents.is_empty() {
             return Ok(());
         }
-        let embedding = index.dimensions.map(|_| EMBEDDING_COLUMN);
         let mut rows = Vec::new();
-        let mut unembedded = Vec::new();
         for document in documents {
-            // Every row of a namespace with a vector attribute has a vector, so a row without an
-            // embedding leaves the namespace...
-            if let Some(embedding) = embedding
-                && document.fields.get(embedding).is_none_or(Json::is_null)
-            {
-                unembedded.push(document.key.clone());
-                continue;
-            }
             let mut row = document.fields.clone();
             row.insert("id".to_owned(), document.key.clone());
+            // Every row of a namespace with a vector attribute needs a vector, so a row without
+            // an embedding gets a zero vector, which ranks last by meaning and keeps the row in
+            // text searches.
+            if let Some(dimensions) = index.dimensions
+                && row.get(EMBEDDING_COLUMN).is_none_or(Json::is_null)
+            {
+                row.insert(EMBEDDING_COLUMN.to_owned(), json!(vec![0.0; dimensions as usize]));
+            }
+            // Turbopuffer refuses to embed an empty string, so a row without text embeds a space.
             if self.native(index).is_some() {
-                row.insert(NATIVE_INPUT.to_owned(), json!(joined(index, document)));
+                let text = joined(index, document);
+                row.insert(
+                    NATIVE_INPUT.to_owned(),
+                    json!(if text.is_empty() { " ".to_owned() } else { text }),
+                );
             }
             rows.push(Json::Object(row));
         }
         let mut body = Map::new();
-        if !rows.is_empty() {
-            body.insert("upsert_rows".into(), json!(rows));
-        }
-        if !unembedded.is_empty() {
-            body.insert("deletes".into(), json!(unembedded));
-        }
+        body.insert("upsert_rows".into(), json!(rows));
         self.write(index, body).await
     }
 

@@ -445,7 +445,8 @@ async fn index_rows<M: Searchable>(target: Option<&Arc<dyn ErasedEngine>>, index
 /// Embed each row's [`embedding_input`](Searchable::embedding_input), for a model the application
 /// embeds: into the table's embedding column with a query, which dispatches no model events, when
 /// `in_table`, as on the `database` engine, and otherwise into the row's document. A row with blank
-/// text isn't embedded, and keeps what it had. The `discard` engine embeds nothing.
+/// text isn't embedded: its column is cleared, and its document holds no embedding. The `discard`
+/// engine embeds nothing.
 async fn embed_rows<M: Searchable>(
     in_table: bool,
     index: &Index,
@@ -462,6 +463,8 @@ async fn embed_rows<M: Searchable>(
         if !text.trim().is_empty() {
             texts.push(text);
             embedded.push(position);
+        } else if in_table {
+            store(model, None).await?;
         }
     }
     if texts.is_empty() {
@@ -471,7 +474,7 @@ async fn embed_rows<M: Searchable>(
     let vectors = semantic::embed(index, M::META.name, "sync", texts).await?;
     for (position, vector) in embedded.into_iter().zip(vectors) {
         if in_table {
-            store(&models[position], vector).await?;
+            store(&models[position], Some(vector)).await?;
         } else {
             documents[position]
                 .fields
@@ -496,9 +499,9 @@ fn text_of(index: &Index, document: &Document) -> String {
         .join("\n\n")
 }
 
-/// Write `vector` to `model`'s embedding column with a query on the model's connection, which
-/// dispatches no model events and leaves `updated_at` alone.
-async fn store<M: Searchable>(model: &M, vector: Vector) -> Result<()> {
+/// Write `vector`, or NULL, to `model`'s embedding column with a query on the model's connection,
+/// which dispatches no model events and leaves `updated_at` alone.
+async fn store<M: Searchable>(model: &M, vector: Option<Vector>) -> Result<()> {
     let key = M::META.key.get(model);
     let mut table = crate::db::table(M::META.table);
     if let Some(connection) = M::META.connection {

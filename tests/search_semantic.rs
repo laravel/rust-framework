@@ -306,10 +306,11 @@ async fn semantic_and_hybrid_searches_rank_by_meaning(app: Application, batches:
         assert_eq!(taken(&batches), [["Chocolate carbonara\n\nGuanciale and eggs."]]);
         assert_eq!(stored(carbonara.id).await?, Some(vec![1.0, 1.0, 0.0, 1.0].into()));
 
-        // Blank text asks the embedder for nothing, and keeps the stored embedding.
+        // Blank text asks the embedder for nothing, and clears the stored embedding, so a
+        // semantic search no longer finds the memo.
         update!(carbonara { title: " ", body: "" }).await?;
         assert!(taken(&batches).is_empty());
-        assert_eq!(stored(carbonara.id).await?, Some(vec![1.0, 1.0, 0.0, 1.0].into()));
+        assert_eq!(stored(carbonara.id).await?, None);
 
         // A muted write keeps the stored embedding; `search::sync` embeds the rows it's given.
         let mut cake = notes[1].clone();
@@ -337,8 +338,8 @@ async fn semantic_and_hybrid_searches_rank_by_meaning(app: Application, batches:
     app.scope(async || {
         assert_eq!(
             Memo::search("spaghetti").semantic().keys().await?.len(),
-            152,
-            "the imported rows, the spaghetti, and the carbonara's kept embedding match pasta"
+            151,
+            "the imported rows and the spaghetti match pasta, and the blank carbonara has no embedding"
         );
         Ok::<_, laravel::Error>(())
     })

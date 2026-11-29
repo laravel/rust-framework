@@ -1499,8 +1499,8 @@ mod meaning {
 
         app.scope(async || {
             seed_memos().await?;
-            // Every row of a namespace with a vector attribute has a vector, so the memo without text
-            // is deleted instead.
+            // Every row of a namespace with a vector attribute needs a vector, so the memo without
+            // text gets a zero vector, which ranks last by meaning.
             let schema = json!({
                 "id": "uint",
                 "title": { "type": "string", "full_text_search": true, "filterable": false },
@@ -1525,7 +1525,17 @@ mod meaning {
             );
             assert_eq!(
                 writes[4].json::<Value>()?,
-                json!({ "deletes": [5], "schema": schema, "distance_metric": "cosine_distance" })
+                json!({
+                    "upsert_rows": [{
+                        "id": 5,
+                        "title": " ",
+                        "body": "",
+                        "category": "dinner",
+                        "embedding": [0.0, 0.0, 0.0, 0.0],
+                    }],
+                    "schema": schema,
+                    "distance_metric": "cosine_distance",
+                })
             );
 
             // Laravel keeps Turbopuffer's order.
@@ -1600,6 +1610,16 @@ mod meaning {
                 json!({ "type": "string", "embed": "openai/text-embedding-3-small", "filterable": false })
             );
             assert_eq!(write["distance_metric"], "cosine_distance");
+            // Turbopuffer refuses an empty `embedding_input`, so a post without text sends a space.
+            create!(Article {
+                title: "",
+                body: " ",
+                published: false,
+                rank: 8
+            })
+            .await?;
+            let write = sent_to(&http, "POST /v2/namespaces/articles")[1].json::<Value>()?;
+            assert_eq!(write["upsert_rows"][0]["embedding_input"], " ");
             let found = Article::search("rust").semantic().limit(10).get().await?;
             assert_eq!(titles(&found), ["Go concurrency", "Rust for web developers"]);
             assert_eq!(
@@ -2416,6 +2436,19 @@ mod live {
                 },
             )
             .await?;
+
+            // A memo without text has no embedding, and a search without terms still lists it.
+            let blank = create!(Memo {
+                title: " ",
+                body: "",
+                category: "dinner",
+                views: 0
+            })
+            .await?;
+            eventually(true, async || Ok(Memo::search("").keys().await?.contains(&blank.id))).await?;
+            // Meilisearch and Turbopuffer rank it last by meaning, and Typesense leaves it out.
+            let found = Memo::search("pasta").semantic().keys().await?;
+            assert!(!found[..found.len() - 1].contains(&blank.id), "{found:?}");
 
             Ok(())
         })

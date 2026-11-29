@@ -675,7 +675,7 @@ impl Searchable for Post {
 }
 ```
 
-When the text to embed is blank, Laravel skips calling your embedder and doesn't store an embedding for that post.
+When the text to embed is blank, Laravel skips calling your embedder and clears the post's embedding, so a semantic search on the `database` engine doesn't find it. Meilisearch and Turbopuffer rank the post last in semantic searches, Typesense leaves it out of them, and Turbopuffer, which needs a vector on every row, stores a zero vector for it.
 
 <a name="searching-by-meaning"></a>
 ### Searching by meaning
