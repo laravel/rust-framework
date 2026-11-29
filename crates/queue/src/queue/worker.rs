@@ -473,35 +473,22 @@ impl Errors {
     }
 
     async fn started(&self) -> bool {
-        let added = async {
-            crate::cache::manager()
-                .default_store()?
-                .add(&self.running, true, ERRORS_TTL)
-                .await
-        };
-
-        added.await.unwrap_or_else(|error| {
-            cache_failed(&error);
-            true
-        })
+        crate::cache::add(&self.running, true, ERRORS_TTL)
+            .await
+            .unwrap_or_else(|error| {
+                cache_failed(&error);
+                true
+            })
     }
 
     async fn finished(&self) {
-        let forgotten = async { crate::cache::manager().default_store()?.forget(&self.running).await };
-        if let Err(error) = forgotten.await {
+        if let Err(error) = crate::cache::forget(&self.running).await {
             cache_failed(&error);
         }
     }
 
     async fn exceeded(&self) -> bool {
-        let counted = async {
-            crate::cache::manager()
-                .default_store()?
-                .increment_or_add(&self.count, 1, ERRORS_TTL)
-                .await
-        };
-
-        match counted.await {
+        match crate::cache::increment_or_add(&self.count, 1, ERRORS_TTL).await {
             Ok(count) => count >= i64::from(self.max),
             Err(error) => {
                 cache_failed(&error);
@@ -512,8 +499,7 @@ impl Errors {
 
     async fn forget(&self) {
         for key in [&self.count, &self.running] {
-            let forgotten = async { crate::cache::manager().default_store()?.forget(key).await };
-            if let Err(error) = forgotten.await {
+            if let Err(error) = crate::cache::forget(key).await {
                 cache_failed(&error);
             }
         }

@@ -34,9 +34,8 @@ pub(super) struct Claim {
 impl Claim {
     pub(super) async fn release(self) {
         let released = async {
-            let store = store()?;
-            if store.get::<JobId>(&self.latest).await? == Some(self.id) {
-                store.forget(&self.latest).await?;
+            if crate::cache::get::<JobId>(&self.latest).await? == Some(self.id) {
+                crate::cache::forget(&self.latest).await?;
             }
             Ok::<_, Error>(())
         };
@@ -55,7 +54,7 @@ pub(super) async fn claim(payload: &mut Payload, delay: Option<Duration>) -> cra
         return Ok((delay.unwrap_or_default(), None));
     };
     let ttl = debounce_for.saturating_mul(10).max(MIN_TTL);
-    let store = store()?;
+    let store = crate::cache::manager().default_store()?;
 
     store.put(&keys.latest, payload.id, ttl).await?;
     let waited = match options.max_wait {
@@ -96,9 +95,7 @@ pub(super) async fn superseded(payload: &Payload) -> bool {
     let Some(keys) = Keys::of(payload) else {
         return false;
     };
-    let latest = async { store()?.get::<JobId>(&keys.latest).await };
-
-    match latest.await {
+    match crate::cache::get::<JobId>(&keys.latest).await {
         Ok(latest) => latest.is_some_and(|latest| latest != payload.id),
         Err(error) => {
             cache_failed(&error);
@@ -108,14 +105,9 @@ pub(super) async fn superseded(payload: &Payload) -> bool {
 }
 
 pub(super) async fn running(job: &str, id: &str) {
-    let forgotten = async { store()?.forget(&Keys::new(job, id).waiting_since).await };
-    if let Err(error) = forgotten.await {
+    if let Err(error) = crate::cache::forget(&Keys::new(job, id).waiting_since).await {
         cache_failed(&error);
     }
-}
-
-fn store() -> crate::Result<Repository> {
-    crate::cache::manager().default_store()
 }
 
 fn cache_failed(error: &Error) {
