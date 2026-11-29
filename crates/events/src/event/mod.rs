@@ -364,13 +364,23 @@ impl Dispatcher {
     }
 
     async fn run(&self, kind: Kind, event: Payload, options: crate::broadcast::Options) -> Result<()> {
-        match self.fakes.intercept(kind, event) {
-            Ok(()) => Ok(()),
-            Err(event) => {
-                crate::broadcast::dispatch(kind.id, kind.name, event.as_ref(), options).await?;
-                self.run_listeners(kind.id, event, |_| true).await
-            }
-        }
+        let Err(event) = self.fakes.intercept(kind, event) else {
+            return Ok(());
+        };
+
+        self.deliver(kind, event, options, |_| true).await
+    }
+
+    /// Broadcast the event, then run the selected listeners.
+    async fn deliver(
+        &self,
+        kind: Kind,
+        event: Payload,
+        options: crate::broadcast::Options,
+        selected: fn(&Registered) -> bool,
+    ) -> Result<()> {
+        crate::broadcast::dispatch(kind.id, kind.name, event.as_ref(), options).await?;
+        self.run_listeners(kind.id, event, selected).await
     }
 
     async fn run_listeners(&self, id: TypeId, event: Payload, selected: fn(&Registered) -> bool) -> Result<()> {
@@ -500,9 +510,8 @@ async fn hold(
         .run_listeners(kind.id, Arc::clone(&event), |listener| listener.at_dispatch)
         .await?;
     crate::db::after_commit(move || async move {
-        crate::broadcast::dispatch(kind.id, kind.name, event.as_ref(), options).await?;
         dispatcher
-            .run_listeners(kind.id, event, |listener| !listener.at_dispatch)
+            .deliver(kind, event, options, |listener| !listener.at_dispatch)
             .await
     })
     .await
@@ -565,14 +574,14 @@ fn spawn<E: Send + Sync + 'static>(
 ) -> Result<()> {
     let (runtime, work) = crate::task::admit(&context, admission, "background event dispatch")?;
     let kind = Kind::of::<E>();
-    let event: Payload = match dispatcher.fakes.intercept(kind, Arc::new(event)) {
-        Ok(()) => return Ok(()),
-        Err(event) => event,
+    let Err(event) = dispatcher.fakes.intercept(kind, Arc::new(event)) else {
+        return Ok(());
     };
 
     crate::task::run_background(context, &runtime, work, async move {
-        crate::broadcast::dispatch(kind.id, kind.name, event.as_ref(), crate::broadcast::Options::default()).await?;
-        dispatcher.run_listeners(kind.id, event, |_| true).await
+        dispatcher
+            .deliver(kind, event, crate::broadcast::Options::default(), |_| true)
+            .await
     });
 
     Ok(())
