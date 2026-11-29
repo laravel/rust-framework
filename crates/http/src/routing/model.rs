@@ -158,10 +158,8 @@ fn located(parts: &Parts, name: &str, model: &str) -> Result<(__Parameter, Vec<_
                  call `request.model(\"...\")`"
         )));
     };
-    params.truncate(index + 1);
-    let param = params
-        .pop()
-        .unwrap_or_else(|| unreachable!("the parameter is at `index`"));
+    let param = params.remove(index);
+    params.truncate(index);
     if !route.scopes_binding(&param) {
         params.clear();
     } else if let Some(unscoped) = params.iter().rposition(|parent| !route.scopes_binding(parent)) {

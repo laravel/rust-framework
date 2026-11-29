@@ -63,8 +63,8 @@ use crate::http::{IntoMiddleware, MiddlewareGroup};
 /// route that doesn't handle `OPTIONS` gets a `200` with that `Allow` header.
 #[derive(Debug, Default)]
 pub struct Router {
-    routes: Vec<Route>,
-    fallbacks: Vec<Route>,
+    pub(super) routes: Vec<Route>,
+    pub(super) fallbacks: Vec<Route>,
     attributes: Attributes,
 }
 
@@ -302,10 +302,7 @@ impl Router {
     {
         // Use explicit methods because route layers can't wrap Axum's method fallback...
         let fallback = self.route(ANY, "{fallback}", handler, Target::Fallback(HandlerId::of_type::<H>()));
-
-        let index = self.fallbacks.len();
-        self.fallbacks.push(fallback);
-        &mut self.fallbacks[index]
+        self.fallbacks.push_mut(fallback)
     }
 
     /// Start a group of routes whose URIs share a prefix.
@@ -400,10 +397,6 @@ impl Router {
             handler,
             location: Location::caller(),
         }
-    }
-
-    pub(crate) fn into_parts(self) -> (Vec<Route>, Vec<Route>) {
-        (self.routes, self.fallbacks)
     }
 }
 
@@ -527,9 +520,8 @@ impl<'a> RouteGroup<'a> {
     /// Register the group's routes.
     pub fn group(self, routes: impl FnOnce(&mut Router)) {
         let mut group = Router {
-            routes: Vec::new(),
-            fallbacks: Vec::new(),
             attributes: self.attributes,
+            ..Router::default()
         };
 
         routes(&mut group);
