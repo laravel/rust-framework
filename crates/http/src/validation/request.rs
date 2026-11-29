@@ -29,7 +29,7 @@ impl Request {
     /// returns a `500` error.
     pub fn json<T: DeserializeOwned>(&self) -> Result<T> {
         let value = InputValue::from(self.json_body()?);
-        typed::deserialize(&value, &[]).map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
+        typed::deserialize(&value).map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
     }
 
     /// Decodes and validates the request's input with the rules declared on `T`.

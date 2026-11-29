@@ -152,14 +152,14 @@ pub(super) fn filled(submitted: Option<&InputValue>) -> bool {
 
 fn condition_matches(actual: &InputValue, expected: &Value) -> bool {
     match expected {
-        Value::Bool(expected) => super::typed::deserialize::<bool>(actual, &[]).ok() == Some(*expected),
+        Value::Bool(expected) => super::typed::deserialize::<bool>(actual).ok() == Some(*expected),
         Value::Number(expected) if expected.is_i64() => {
-            super::typed::deserialize::<i64>(actual, &[]).ok() == expected.as_i64()
+            super::typed::deserialize::<i64>(actual).ok() == expected.as_i64()
         }
         Value::Number(expected) if expected.is_u64() => {
-            super::typed::deserialize::<u64>(actual, &[]).ok() == expected.as_u64()
+            super::typed::deserialize::<u64>(actual).ok() == expected.as_u64()
         }
-        Value::Number(expected) => super::typed::deserialize::<f64>(actual, &[]).ok() == expected.as_f64(),
+        Value::Number(expected) => super::typed::deserialize::<f64>(actual).ok() == expected.as_f64(),
         Value::Null => actual.is_null(),
         Value::String(expected) => actual.as_str() == Some(expected.as_str()),
         _ => actual == &InputValue::from(expected.clone()),

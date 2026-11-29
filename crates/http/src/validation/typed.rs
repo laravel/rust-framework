@@ -37,18 +37,18 @@ const PLACEHOLDER_TEXT: [&str; 11] = [
 ];
 
 pub fn deserialize_input<T: DeserializeOwned>(input: &InputObject) -> Result<T, InvalidInput> {
-    read(Slot::Object(input), &[], &default_message)
+    read(Slot::Object(input), &default_message)
 }
 
-pub fn deserialize<T: DeserializeOwned>(value: &InputValue, path: &[String]) -> Result<T, InvalidInput> {
-    read(Slot::Value(value), path, &default_message)
+pub fn deserialize<T: DeserializeOwned>(value: &InputValue) -> Result<T, InvalidInput> {
+    read(Slot::Value(value), &default_message)
 }
 
 pub fn deserialize_input_with<T: DeserializeOwned>(
     input: &InputObject,
     format: &dyn Fn(&[String], &Message) -> String,
 ) -> Result<T, InvalidInput> {
-    read(Slot::Object(input), &[], format)
+    read(Slot::Object(input), format)
 }
 
 fn default_message(path: &[String], message: &Message) -> String {
@@ -57,11 +57,10 @@ fn default_message(path: &[String], message: &Message) -> String {
 
 fn read<T: DeserializeOwned>(
     slot: Slot<'_>,
-    path: &[String],
     format: &dyn Fn(&[String], &Message) -> String,
 ) -> Result<T, InvalidInput> {
     let mut value = None;
-    read_with(slot, path, format, &mut |input| {
+    read_with(slot, format, &mut |input| {
         value = Some(T::deserialize(input)?);
         Ok(())
     })?;
@@ -73,7 +72,6 @@ fn read<T: DeserializeOwned>(
 /// It names no type to read, so it compiles once for every type.
 fn read_with<'a>(
     slot: Slot<'a>,
-    path: &[String],
     format: &dyn Fn(&[String], &Message) -> String,
     deserialize: &mut dyn for<'s> FnMut(Input<'a, 's>) -> Result<(), Failure>,
 ) -> Result<(), InvalidInput> {
@@ -90,7 +88,7 @@ fn read_with<'a>(
         };
         let input = Input {
             slot,
-            path: path.to_vec(),
+            path: Vec::new(),
             state: &state,
         };
 
@@ -1031,7 +1029,7 @@ mod tests {
         let lines = (0..10_000).map(|_| json!({ "sku": "A", "quantity": 1 }));
         let lines: Vec<InputValue> = lines.chain((0..10).map(|_| json!({}))).map(InputValue::from).collect();
 
-        let invalid = deserialize::<Vec<Line>>(&InputValue::Array(lines), &[]).unwrap_err();
+        let invalid = deserialize::<Vec<Line>>(&InputValue::Array(lines)).unwrap_err();
 
         let errors = errors(&invalid);
         assert_eq!(errors[0], ("10000.sku", "The 10000.sku field is required."));
