@@ -12,7 +12,7 @@ use crate::context::{Context, Internals};
 use crate::queue::__queueable::ModelRows;
 use crate::queue::{QueueManager, QueueManagerInternals as _};
 use crate::workflow::store::{Created, Delivery, EntryStatus, Kind, NewRun};
-use crate::workflow::{Manager, RunId, RunInfo, Status, Token, Workflow};
+use crate::workflow::{Manager, RunId, RunInfo, Status, StepInfo, Token, Workflow};
 
 /// Runs a workflow in the test's process, without a queue or a worker.
 ///
@@ -305,6 +305,15 @@ impl TestRun {
         self.read(RunInfo::status)
     }
 
+    fn step(&self, name: &str) -> Option<StepInfo> {
+        self.read(|info| {
+            info.steps()
+                .iter()
+                .find(|step| step.kind() == Kind::Step && step.name() == name)
+                .cloned()
+        })
+    }
+
     /// Assert that the run completed.
     ///
     /// # Panics
@@ -399,12 +408,10 @@ impl TestRun {
     /// Panics when the step isn't waiting to retry. The message shows the run.
     #[track_caller]
     pub fn assert_retrying(&self, name: &str) -> &Self {
-        let retrying = self.read(|info| {
-            info.status() == Status::Waiting
-                && info.steps().iter().any(|step| {
-                    step.kind() == Kind::Step && step.name() == name && step.status() == EntryStatus::Pending
-                })
-        });
+        let retrying = self.status() == Status::Waiting
+            && self
+                .step(name)
+                .is_some_and(|step| step.status() == EntryStatus::Pending);
         assert!(retrying, "the step `{name}` isn't waiting to try again\n{self:?}");
         self
     }
@@ -416,11 +423,9 @@ impl TestRun {
     /// Panics when the step didn't complete. The message shows the run.
     #[track_caller]
     pub fn assert_step_ran(&self, name: &str) -> &Self {
-        let ran = self.read(|info| {
-            info.steps()
-                .iter()
-                .any(|step| step.kind() == Kind::Step && step.name() == name && step.status() == EntryStatus::Completed)
-        });
+        let ran = self
+            .step(name)
+            .is_some_and(|step| step.status() == EntryStatus::Completed);
         assert!(ran, "the step `{name}` didn't complete\n{self:?}");
         self
     }
@@ -432,12 +437,7 @@ impl TestRun {
     /// Panics when the step was tried. The message shows the run.
     #[track_caller]
     pub fn assert_step_not_ran(&self, name: &str) -> &Self {
-        let tried = self.read(|info| {
-            info.steps()
-                .iter()
-                .any(|step| step.kind() == Kind::Step && step.name() == name)
-        });
-        assert!(!tried, "the step `{name}` was tried\n{self:?}");
+        assert!(self.step(name).is_none(), "the step `{name}` was tried\n{self:?}");
         self
     }
 
@@ -448,12 +448,7 @@ impl TestRun {
     /// Panics when the step was tried another number of times. The message shows the run.
     #[track_caller]
     pub fn assert_step_tries(&self, name: &str, count: u32) -> &Self {
-        let tries = self.read(|info| {
-            info.steps()
-                .iter()
-                .find(|step| step.kind() == Kind::Step && step.name() == name)
-                .map_or(0, crate::workflow::StepInfo::tries)
-        });
+        let tries = self.step(name).map_or(0, |step| step.tries());
         assert_eq!(
             tries, count,
             "the step `{name}` was tried {tries} times, not {count}: {self:?}"
