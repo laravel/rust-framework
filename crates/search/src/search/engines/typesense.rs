@@ -421,11 +421,13 @@ fn text_parameters(index: &Index, search: &Search) -> Result<Map<String, Json>> 
         let weights: Vec<String> = weights.iter().map(ToString::to_string).collect();
         parameters.insert("query_by_weights".into(), json!(weights.join(",")));
     }
-    if let Some(filter) = &search.filter {
-        parameters.insert(
-            "filter_by".into(),
-            json!(self::filter(index, &filter.clone().without_not())?),
-        );
+    if !search.filters.is_empty() {
+        let filters = search
+            .filters
+            .iter()
+            .map(|filter| self::filter(index, filter))
+            .collect::<Result<Vec<_>>>()?;
+        parameters.insert("filter_by".into(), json!(filters.join(" && ")));
     }
     if !search.sort.is_empty() {
         if search.sort.iter().any(|sort| sort.field == index.key) {
@@ -477,122 +479,47 @@ fn document(document: &Document) -> Json {
     Json::Object(object)
 }
 
-/// The filter as a Typesense `filter_by`, such as `published:=true && rank:>2`. A `Not` is only
-/// on `In` here, because the caller pushed the others down.
+/// The filter as a condition of a Typesense `filter_by`, such as `rank:>2`.
 fn filter(index: &Index, filter: &Filter) -> Result<String> {
-    let name = |field: &str| {
-        if field == index.key {
-            "id".to_owned()
-        } else {
-            field.to_owned()
-        }
-    };
+    let field = filter.field.as_str();
+    let name = if field == index.key { "id" } else { field };
     // The key is each document's text `id`, which Typesense compares only for equality.
-    let value = |field: &str, value: &Json| {
+    let value = |value: &Json| {
         if field == index.key {
             quote(&key_text(value))
         } else {
-            self::value(field, value)
+            self::value(value)
         }
     };
-    let list = |field: &str, values: &[Json]| {
-        Ok::<_, crate::Error>(
-            values
-                .iter()
-                .map(|item| value(field, item))
-                .collect::<Result<Vec<_>>>()?
-                .join(","),
-        )
-    };
-    let key_compared = || {
-        crate::error::fail(format!(
-            "Typesense keeps the key of collection `{}` as each document's `id`, which it compares only as text; \
-             filter the key with `eq`, `ne`, `is_in`, or `is_not_in`",
-            index.name
-        ))
-    };
-    Ok(match filter {
-        Filter::All(filters) => join(index, filters, " && ")?,
-        Filter::Any(filters) => join(index, filters, " || ")?,
-        Filter::Compare(field, operator, compared) => {
-            let symbol = match operator {
-                Operator::Eq => ":=",
-                Operator::Ne => ":!=",
-                _ if field == index.key => return Err(key_compared()),
-                _ if is_text(index, field) => return Err(text_range(field)),
-                Operator::Lt => ":<",
-                Operator::Le => ":<=",
-                Operator::Gt => ":>",
-                Operator::Ge => ":>=",
-            };
-            let expression = format!("{}{symbol}{}", name(field), value(field, compared)?);
-            if *operator == Operator::Ne {
-                guarded(index, field, expression)?
-            } else {
-                expression
-            }
-        }
-        Filter::In(field, values) => format!("{}:=[{}]", name(field), list(field, values)?),
-        Filter::Not(inner) => match inner.as_ref() {
-            Filter::In(field, values) => {
-                guarded(index, field, format!("{}:!=[{}]", name(field), list(field, values)?))?
-            }
-            Filter::Null(field) => return Err(no_null(field)),
-            _ => unreachable!("`without_not` leaves `Not` only on `In` and `Null`"),
-        },
-        Filter::Null(field) => return Err(no_null(field)),
-        Filter::Between(field, _, _) if field == index.key => return Err(key_compared()),
-        Filter::Between(field, _, _) if is_text(index, field) => return Err(text_range(field)),
-        Filter::Between(field, low, high) => {
-            format!("{}:[{}..{}]", name(field), value(field, low)?, value(field, high)?)
-        }
-    })
-}
-
-/// `expression`, a `!=` of `field`, which Typesense also matches when the field has no value,
-/// with a range that only a value meets, as SQL compares. Typesense has no range of text, so a
-/// `!=` of optional text fails.
-fn guarded(index: &Index, field: &str, expression: String) -> Result<String> {
-    let Some(kind) = index
-        .field(field)
-        .filter(|field| field.optional)
-        .map(|field| field.kind)
-    else {
-        return Ok(expression);
-    };
-    let range = match kind {
-        Kind::Integer | Kind::Timestamp | Kind::Date => format!("{field}:>={}", i64::MIN),
-        // The least `float`, which Typesense stores in 32 bits...
-        Kind::Float => format!("{field}:>=-3.4028234e38"),
-        Kind::Bool => format!("{field}:=[true,false]"),
-        Kind::Text | Kind::Id => {
+    let symbol = match filter.operator {
+        Operator::Eq | Operator::In => ":=",
+        Operator::Ne | Operator::NotIn => ":!=",
+        _ if field == index.key => {
             return Err(crate::error::fail(format!(
-                "Typesense matches `!=` and `is_not_in` of `{field}` on documents without a value, and can't tell \
-                 them apart for text, but a search follows SQL and leaves them out; filter `{field}` with `eq` or \
-                 `is_in`, or make `{field}` a required field"
+                "Typesense keeps the key of collection `{}` as each document's `id`, which it compares only as \
+                 text; filter the key with `eq`, `ne`, `is_in`, or `is_not_in`",
+                index.name
             )));
         }
+        _ if is_text(index, field) => return Err(text_range(field)),
+        Operator::Lt => ":<",
+        Operator::Le => ":<=",
+        Operator::Gt => ":>",
+        Operator::Ge => ":>=",
+    };
+    let value = match &filter.value {
+        Json::Array(values) => format!("[{}]", values.iter().map(value).collect::<Result<Vec<_>>>()?.join(",")),
+        other => value(other)?,
     };
 
-    Ok(format!("({expression} && {range})"))
-}
-
-fn join(index: &Index, filters: &[Filter], separator: &str) -> Result<String> {
-    let filters = filters
-        .iter()
-        .map(|inner| Ok(format!("({})", filter(index, inner)?)))
-        .collect::<Result<Vec<_>>>()?;
-
-    Ok(filters.join(separator))
+    Ok(format!("{name}{symbol}{value}"))
 }
 
 /// A value in `filter_by`. Text is wrapped in backticks, so commas and operators in it stay text.
-fn value(field: &str, value: &Json) -> Result<String> {
+fn value(value: &Json) -> Result<String> {
     match value {
         Json::String(text) => quote(text),
-        Json::Number(number) => Ok(number.to_string()),
-        Json::Bool(value) => Ok(value.to_string()),
-        _ => Err(no_null(field)),
+        other => Ok(other.to_string()),
     }
 }
 
@@ -616,14 +543,7 @@ fn is_text(index: &Index, field: &str) -> bool {
 /// The error of a range of text, which Typesense answers with no documents rather than an error.
 fn text_range(field: &str) -> crate::Error {
     crate::error::fail(format!(
-        "Typesense can't compare the text of `{field}` with `lt`, `le`, `gt`, `ge`, or `between`; filter `{field}` \
-         with `eq` or `is_in`, or search with another engine"
-    ))
-}
-
-fn no_null(field: &str) -> crate::Error {
-    crate::error::fail(format!(
-        "Typesense can't filter on whether `{field}` has a value; filter on a field that holds `true` or `false` \
-         instead"
+        "Typesense can't compare the text of `{field}` with `lt`, `le`, `gt`, or `ge`; filter `{field}` with \
+         `eq` or `is_in`, or search with another engine"
     ))
 }

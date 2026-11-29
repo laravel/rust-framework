@@ -467,19 +467,30 @@ pub async fn index(request: Request) -> laravel::Result<Json<Vec<Post>>> {
 
 `when` does the same for a `bool`, such as `.when(only_published, |search| search.filter(Post::published.eq(true)))`. Both work on [semantic and hybrid searches](#semantic-search) too.
 
-A filter must compare either a field marked `filter` or the model's key against a value. Supported comparisons are `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `between`, `is_in`, `is_not_in`, `is_null`, and `is_not_null`, combined with `&`, `|`, and `!`. An order must name a field marked `sort` or the model's key. Any other filter or order fails when the search runs with an error naming the mark to add, even on the `database` engine, so searches that work locally keep working on a dedicated search service. For example, filtering on an unmarked `views` field fails with:
+Each `filter` compares one field with a value, using `eq`, `ne`, `lt`, `le`, `gt`, or `ge`, or with a list of values, using `is_in` or `is_not_in`. Every match must pass each filter you add. To match any of several values of one field, such as posts in either of two categories, use `is_in`:
+
+```rust
+let posts = Post::search(terms)
+    .filter(Post::published.eq(true))
+    .filter(Post::category.is_in(["go", "rust"]))
+    .get()
+    .await?;
+```
+
+To match either of two conditions on different fields, such as posts that are published or that the reader wrote, pass your engine's own filter through [`options`](#engine-options).
+
+A filter must compare either a field marked `filter` or the model's key. An order must name a field marked `sort` or the model's key. Any other filter or order fails when the search runs with an error naming the mark to add, even on the `database` engine, so searches that work locally keep working on a dedicated search service. For example, filtering on an unmarked `views` field fails with:
 
 ```text
 a search of `Post` can't filter on `views`, which isn't marked `#[search(filter)]`; add `filter` to the `#[search(..)]` of `Post`'s `views` field
 ```
 
-Conditions that only SQL can evaluate, such as `like`, a relationship's `has`, and `db::raw!`, also fail with an error listing the supported comparisons. To narrow searchable rows with a SQL condition, put it in [`indexed`](#choosing-which-rows-are-searchable) instead.
+Conditions combined with `&`, `|`, or `!`, and conditions that only SQL can evaluate, such as `like`, a relationship's `has`, and `db::raw!`, also fail with an error listing the supported comparisons. To narrow searchable rows with a SQL condition, put it in [`indexed`](#choosing-which-rows-are-searchable) instead.
 
 Typesense has its own limits on filtering and ordering:
 
 - Typesense stores each row's key as the document's text `id`. A search on Typesense may filter the key only with `eq`, `ne`, `is_in`, and `is_not_in`, and can't order by the key. Mark another field `sort`, such as `created_at`, and order by that field instead.
-- Typesense can't filter on whether a field has a value, so `is_null` and `is_not_null` fail there. It also can't leave rows without a value out of `ne` and `is_not_in` on an optional text field, as SQL does, so those fail too. Filter an optional text field with `eq` or `is_in`, or make the field required.
-- Typesense compares only numbers, timestamps, and dates with `lt`, `le`, `gt`, `ge`, and `between`. A range of a text field, such as `Post::category.lt("m")`, fails there, while the `database` engine and Meilisearch compare the text.
+- Typesense compares only numbers, timestamps, and dates with `lt`, `le`, `gt`, and `ge`. A range of a text field, such as `Post::category.lt("m")`, fails there, while the `database` engine and Meilisearch compare the text.
 
 <a name="loading-relationships"></a>
 ### Loading relationships
@@ -549,14 +560,16 @@ Typesense's hits hold only each post's `id` unless you name more fields with `in
 
 An option with the same name as a parameter Laravel sets replaces Laravel's value, so an engine's filter option, such as Meilisearch's `filter`, replaces the search's own filters, and a paging option, such as `limit`, replaces the page that Laravel asks for.
 
-The `database` engine sends no HTTP request, so it ignores `options` and fails if you call `raw`. A filter passed in `options` doesn't narrow a search there either. To combine conditions in a way that works on every engine, pass them to `filter` and group them with `|` and `&`. For example, this search finds published posts in either of two categories:
+A filter option is also how you combine conditions with OR. In this example on Meilisearch, a reader sees published posts and their own drafts. The option replaces the filter Laravel builds, so it holds every condition the search needs:
 
 ```rust
 let posts = Post::search(terms)
-    .filter(Post::published.eq(true) & (Post::category.eq("rust") | Post::category.eq("go")))
+    .options(json!({ "filter": format!("published = true OR user_id = {}", user.id) }))
     .get()
     .await?;
 ```
+
+The `database` engine sends no HTTP request, so it ignores `options` and fails if you call `raw`. A filter passed in `options` doesn't narrow a search there either, so a test on the `database` engine finds the posts the option would leave out.
 
 <a name="semantic-search"></a>
 ## Semantic search

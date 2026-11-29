@@ -83,8 +83,8 @@ pub struct Search {
     pub terms: String,
     /// Whether the search matches the terms as text, by meaning, or both.
     pub ranking: Ranking,
-    /// Every filter the search must meet, or `None` without filters.
-    pub filter: Option<Filter>,
+    /// The filters, each of which a document must pass.
+    pub filters: Vec<Filter>,
     /// The orders, first to last. Without them, the engine ranks by relevance. A semantic or
     /// hybrid search has none, because similarity is its order.
     pub sort: Vec<Sort>,
@@ -451,7 +451,6 @@ pub(crate) mod database {
     use crate::db::{self, Builder, BuilderInternals as _, Condition, Driver, ExprInternals as _, Order, col};
 
     use super::super::Searchable;
-    use super::super::filter::Filter;
     use super::super::index::{EMBEDDING_COLUMN, Index, Text};
     use super::Search;
 
@@ -469,10 +468,7 @@ pub(crate) mod database {
         search: &Search,
     ) -> Result<Builder<M>> {
         let is_column = |name: &str| name == index.key || M::META.columns.iter().any(|column| column.name == name);
-        let mut fields = Vec::new();
-        if let Some(filter) = &search.filter {
-            filter.fields(&mut fields);
-        }
+        let mut fields: Vec<&str> = search.filters.iter().map(|filter| filter.field.as_str()).collect();
         fields.extend(search.sort.iter().map(|sort| sort.field.as_str()));
         if let Some(field) = fields.into_iter().find(|field| !is_column(field)) {
             return Err(crate::error::fail(format!(
@@ -596,18 +592,5 @@ pub(crate) mod database {
              index",
             M::META.name
         )))
-    }
-
-    impl Filter {
-        /// The names of the fields the filter reads.
-        fn fields<'a>(&'a self, fields: &mut Vec<&'a str>) {
-            match self {
-                Self::All(filters) | Self::Any(filters) => filters.iter().for_each(|filter| filter.fields(fields)),
-                Self::Not(filter) => filter.fields(fields),
-                Self::Compare(field, ..) | Self::In(field, _) | Self::Null(field) | Self::Between(field, ..) => {
-                    fields.push(field);
-                }
-            }
-        }
     }
 }

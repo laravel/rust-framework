@@ -225,8 +225,11 @@ impl<M: Searchable> Query<M> {
         self
     }
 
-    /// Keep the results that meet `condition`. Each call adds to the earlier conditions with
-    /// `and`. A `None` adds no condition.
+    /// Keep the results that meet `condition`, a comparison of one field marked
+    /// `#[search(filter)]`, or the key, with `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `is_in`, or
+    /// `is_not_in`. Each call adds to the earlier conditions with `and`. A `None` adds no
+    /// condition. A condition combined with `&`, `|`, or `!`, or one that only SQL can run, fails
+    /// when the search runs.
     pub fn filter(mut self, condition: impl IntoCondition) -> Self {
         self.filters.extend(condition.into_condition());
         self
@@ -498,7 +501,7 @@ impl<M: Searchable> Query<M> {
         }
         let index = Index::of::<M>();
         let rules = Rules::<M>::new(&index);
-        let mut filters = self
+        let filters = self
             .filters
             .iter()
             .map(|filter| rules.filter(filter))
@@ -546,11 +549,7 @@ impl<M: Searchable> Query<M> {
         let request = Search {
             terms: self.terms.clone(),
             ranking,
-            filter: match filters.len() {
-                0 => None,
-                1 => filters.pop(),
-                _ => Some(Filter::All(filters)),
-            },
+            filters,
             sort,
             offset: 0,
             limit: self.limit,

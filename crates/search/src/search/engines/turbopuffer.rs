@@ -152,10 +152,7 @@ impl Engine for Turbopuffer {
         if fields.is_empty() {
             return Err(super::no_text_fields("Turbopuffer", index));
         }
-        let filters = search
-            .filter
-            .as_ref()
-            .map(|filter| self::filter(index, &filter.clone().without_not()));
+        let filters = self::filters(index, &search.filters);
         let semantic = meaning(search).is_some();
         let (offset, limit) = window(search);
 
@@ -487,57 +484,33 @@ fn check_name(name: &str) -> Result<()> {
     )))
 }
 
-/// The filter as Turbopuffer filters, such as `["published", "Eq", true]`. The key is `id`.
-/// Turbopuffer matches a row without a value with `NotEq` and `NotIn`, and orders a missing value
-/// below every other, so `Lt` and `Lte` match it too. The caller pushes each `Not` down, and an
-/// optional field's `NotEq`, `NotIn`, `Lt`, and `Lte` also require a value, as SQL does.
-fn filter(index: &Index, filter: &Filter) -> Json {
-    let name = |field: &str| if field == index.key { "id" } else { field }.to_owned();
-    let guarded = |field: &str, filter: Json| {
-        if index.optional(field) {
-            json!(["And", [filter, [field, "NotEq", null]]])
-        } else {
-            filter
-        }
-    };
-    match filter {
-        Filter::All(filters) => json!([
-            "And",
-            filters
-                .iter()
-                .map(|inner| self::filter(index, inner))
-                .collect::<Vec<_>>()
-        ]),
-        Filter::Any(filters) => json!([
-            "Or",
-            filters
-                .iter()
-                .map(|inner| self::filter(index, inner))
-                .collect::<Vec<_>>()
-        ]),
-        Filter::Not(inner) => match inner.as_ref() {
-            Filter::In(field, values) => guarded(field, json!([name(field), "NotIn", values])),
-            Filter::Null(field) => json!([name(field), "NotEq", null]),
-            _ => unreachable!("`without_not` leaves `Not` only on `In` and `Null`"),
-        },
-        Filter::Compare(field, operator, value) => {
-            let operator = match operator {
+/// The filters as a Turbopuffer filter, such as `["published", "Eq", true]`, or `None` without
+/// filters. The key is `id`.
+fn filters(index: &Index, filters: &[Filter]) -> Option<Json> {
+    let mut all: Vec<Json> = filters
+        .iter()
+        .map(|filter| {
+            let name = if filter.field == index.key {
+                "id"
+            } else {
+                filter.field.as_str()
+            };
+            let operator = match filter.operator {
                 Operator::Eq => "Eq",
                 Operator::Ne => "NotEq",
                 Operator::Lt => "Lt",
                 Operator::Le => "Lte",
                 Operator::Gt => "Gt",
                 Operator::Ge => "Gte",
+                Operator::In => "In",
+                Operator::NotIn => "NotIn",
             };
-            let compared = json!([name(field), operator, value]);
-            if matches!(operator, "NotEq" | "Lt" | "Lte") {
-                guarded(field, compared)
-            } else {
-                compared
-            }
-        }
-        Filter::In(field, values) => json!([name(field), "In", values]),
-        Filter::Null(field) => json!([name(field), "Eq", null]),
-        Filter::Between(field, low, high) => json!(["And", [[name(field), "Gte", low], [name(field), "Lte", high]]]),
+            json!([name, operator, filter.value])
+        })
+        .collect();
+    match all.len() {
+        0 => None,
+        1 => all.pop(),
+        _ => Some(json!(["And", all])),
     }
 }

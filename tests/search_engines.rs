@@ -69,21 +69,6 @@ impl Searchable for Note {
     }
 }
 
-/// A model with optional filter fields, whose rows without a value every engine leaves out of a
-/// comparison, even a negated one, as SQL does.
-#[model(searchable)]
-pub struct Review {
-    pub id: i64,
-    #[search]
-    pub title: String,
-    #[search(filter)]
-    pub stars: Option<i64>,
-    #[search(filter)]
-    pub verified: Option<bool>,
-}
-
-impl Searchable for Review {}
-
 /// A model with a UUID key, which an index keeps and a filter compares as a `Uuid`.
 #[model(searchable)]
 pub struct Ticket {
@@ -93,33 +78,6 @@ pub struct Ticket {
 }
 
 impl Searchable for Ticket {}
-
-/// The filters on `Review`'s optional fields, and the keys SQL finds for each. Typesense can't
-/// filter on whether a field has a value, so `nulls` is false there.
-async fn reviews_follow_sql_on_nulls(nulls: bool) -> laravel::Result<()> {
-    let found = async |condition: db::Condition| -> laravel::Result<Vec<i64>> {
-        let mut keys = Review::search("pasta").filter(condition).keys().await?;
-        keys.sort_unstable();
-        Ok(keys)
-    };
-    assert_eq!(found(Review::stars.ne(4)).await?, [3, 4]);
-    assert_eq!(found(Review::stars.lt(4)).await?, [3]);
-    assert_eq!(found(Review::stars.le(4)).await?, [1, 3]);
-    assert_eq!(found(!Review::stars.ge(4)).await?, [3]);
-    assert_eq!(found(Review::stars.is_not_in([4])).await?, [3, 4]);
-    assert_eq!(found(!Review::stars.is_in([4, 5])).await?, [3]);
-    assert_eq!(found(!Review::stars.between(3, 5)).await?, [3]);
-    assert_eq!(found(!(Review::stars.eq(4) | Review::stars.eq(5))).await?, [3]);
-    assert_eq!(found(Review::verified.ne(true)).await?, [3]);
-    assert_eq!(found(!Review::verified.eq(false)).await?, [1, 4]);
-    if nulls {
-        assert_eq!(found(Review::stars.is_null()).await?, [2]);
-        assert_eq!(found(Review::stars.is_not_null()).await?, [1, 3, 4]);
-        assert_eq!(found(!Review::stars.is_null() & Review::stars.ne(5)).await?, [1, 3]);
-    }
-
-    Ok(())
-}
 
 /// A filter on a UUID key takes a `Uuid`, which every engine compares with the key its index keeps.
 async fn tickets_filter_on_their_keys() -> laravel::Result<()> {
@@ -237,15 +195,6 @@ async fn app_on(connection: ConnectionConfig, search: SearchConfig) -> Applicati
             .await?;
         connection
             .schema()
-            .create("reviews", |table| {
-                table.id();
-                table.string("title");
-                table.big_integer("stars").nullable();
-                table.boolean("verified").nullable();
-            })
-            .await?;
-        connection
-            .schema()
             .create("tickets", |table| {
                 table.uuid("id").primary();
                 table.string("title");
@@ -285,19 +234,6 @@ async fn app_on(connection: ConnectionConfig, search: SearchConfig) -> Applicati
                     body,
                     published,
                     rank
-                })
-                .await?;
-            }
-            for (stars, verified) in [
-                (Some(4), Some(true)),
-                (None, None),
-                (Some(2), Some(false)),
-                (Some(5), Some(true)),
-            ] {
-                create!(Review {
-                    title: "Pasta night",
-                    stars,
-                    verified
                 })
                 .await?;
             }
@@ -410,7 +346,8 @@ async fn meilisearch_writes_searches_and_derives_settings_from_the_marks() {
         })
         .await?;
         let found = Article::search("rust")
-            .filter(Article::published.eq(true) & !Article::rank.is_in([1, 2]))
+            .filter(Article::published.eq(true))
+            .filter(Article::rank.is_not_in([1, 2]))
             .order_by(Article::rank.desc())
             .options(json!({ "matchingStrategy": "all" }))
             .get()
@@ -638,7 +575,8 @@ async fn meilisearch_quotes_text_and_returns_the_raw_response() {
         let http = client::fake().with("*", response.clone()).prevent_stray_requests();
 
         let raw = Article::search("rust")
-            .filter(Article::rank.between(1, 9) | Article::id.eq(3))
+            .filter(Article::rank.ge(1))
+            .filter(Article::id.is_in([3, 4]))
             .limit(5)
             .raw()
             .await?;
@@ -647,7 +585,7 @@ async fn meilisearch_quotes_text_and_returns_the_raw_response() {
             http.sent()[0].json::<Value>()?,
             json!({
                 "q": "rust",
-                "filter": "rank 1 TO 9 OR id = 3",
+                "filter": "rank >= 1 AND id IN [3, 4]",
                 "hitsPerPage": 5,
                 "page": 1,
                 "attributesToRetrieve": ["id"],
@@ -734,7 +672,9 @@ async fn typesense_creates_the_collection_on_the_first_write_and_reads_text_keys
         })
         .await?;
         let found = Article::search("rust")
-            .filter(Article::published.eq(true) & Article::rank.ge(10) & !Article::id.is_in([3]))
+            .filter(Article::published.eq(true))
+            .filter(Article::rank.ge(10))
+            .filter(Article::id.is_not_in([3]))
             .latest(Article::rank)
             .get()
             .await?;
@@ -776,7 +716,7 @@ async fn typesense_creates_the_collection_on_the_first_write_and_reads_text_keys
                 ("q".into(), "rust".into()),
                 ("query_by".into(), "title,body".into()),
                 ("query_by_weights".into(), "3,1".into()),
-                ("filter_by".into(), "(published:=true) && (rank:>=10) && (id:!=[`3`])".into()),
+                ("filter_by".into(), "published:=true && rank:>=10 && id:!=[`3`]".into()),
                 ("sort_by".into(), "rank:desc".into()),
                 ("include_fields".into(), "id".into()),
                 ("page".into(), "1".into()),
@@ -787,8 +727,8 @@ async fn typesense_creates_the_collection_on_the_first_write_and_reads_text_keys
         let error = Note::search("release").filter(col("author").ge("m")).get().await.unwrap_err();
         assert_eq!(
             error.to_string(),
-            "Typesense can't compare the text of `author` with `lt`, `le`, `gt`, `ge`, or `between`; filter \
-             `author` with `eq` or `is_in`, or search with another engine"
+            "Typesense can't compare the text of `author` with `lt`, `le`, `gt`, or `ge`; filter `author` with \
+             `eq` or `is_in`, or search with another engine"
         );
         let error = Article::search("rust").order_by(Article::id.desc()).get().await.unwrap_err();
         assert_eq!(
@@ -835,7 +775,8 @@ async fn turbopuffer_ranks_by_weighted_bm25_and_orders_only_a_search_without_ter
         })
         .await?;
         let page = Article::search("rust")
-            .filter(Article::published.eq(true) & !Article::rank.lt(3))
+            .filter(Article::published.eq(true))
+            .filter(Article::rank.ge(3))
             .paginate(2)
             .await?;
         assert_eq!(titles(page.items()), ["Rust for web developers", "Go concurrency"]);
@@ -1054,17 +995,6 @@ async fn search_index_changes_an_index_in_place_or_says_how_to_rebuild_it() {
             );
             Ok::<_, laravel::Error>(())
         })
-        .await
-        .unwrap();
-}
-
-/// The `database` engine leaves rows without a value out of every comparison, as the live engines
-/// do.
-#[tokio::test]
-async fn filters_follow_sql_on_nulls() {
-    let directory = crate::support::TempDir::new("search-nulls");
-    let app = app(&directory, EngineConfig::Database).await;
-    app.scope(async || reviews_follow_sql_on_nulls(true).await)
         .await
         .unwrap();
 }
@@ -2236,11 +2166,12 @@ mod live {
             [1, 2]
         );
         assert_eq!(
-            sorted(Article::search("rust").filter(Article::rank.between(1, 40) & !Article::rank.is_in([10]))).await?,
-            [1, 3]
-        );
-        assert_eq!(
-            sorted(Article::search("rust").filter(Article::rank.lt(6) | Article::rank.gt(29))).await?,
+            sorted(
+                Article::search("rust")
+                    .filter(Article::rank.le(40))
+                    .filter(Article::rank.is_not_in([10]))
+            )
+            .await?,
             [1, 3]
         );
         if orders {
@@ -2282,18 +2213,8 @@ mod live {
         Ok(())
     }
 
-    /// Index the reviews, then check their filters on optional fields against SQL's answers.
-    async fn reviews(app: &Application, nulls: bool) -> laravel::Result<()> {
-        app.command("search:index Review").await.assert_successful();
-        app.command("search:import Review").await.assert_successful();
-        eventually(vec![1, 2, 3, 4], async || {
-            let mut keys = Review::search("pasta").keys().await?;
-            keys.sort_unstable();
-            Ok(keys)
-        })
-        .await?;
-
-        reviews_follow_sql_on_nulls(nulls).await?;
+    /// Index the tickets, then check that a filter on their UUID keys finds each one.
+    async fn tickets(app: &Application) -> laravel::Result<()> {
         app.command("search:index Ticket").await.assert_successful();
         app.command("search:import Ticket").await.assert_successful();
         for title in ["broken", "slow"] {
@@ -2337,9 +2258,9 @@ mod live {
         let directory = crate::support::TempDir::new("search-live-meilisearch");
         let engine = meilisearch_engine(None);
         let app = live_app(&directory, engine, &prefix()).await;
-        cleaning(&app, &["Article", "Review", "Ticket"], async {
+        cleaning(&app, &["Article", "Ticket"], async {
             exercise(&app, true).await?;
-            reviews(&app, true).await?;
+            tickets(&app).await?;
             // `options` reaches the request, and `raw` returns Meilisearch's whole response.
             app.command("search:import Article").await.assert_successful();
             eventually(vec![1, 2], async || sorted(Article::search("rust")).await).await?;
@@ -2371,9 +2292,9 @@ mod live {
         let directory = crate::support::TempDir::new("search-live-typesense");
         let engine = typesense_engine(None);
         let app = live_app(&directory, engine, &prefix()).await;
-        cleaning(&app, &["Article", "Review", "Ticket"], async {
+        cleaning(&app, &["Article", "Ticket"], async {
             exercise(&app, true).await?;
-            reviews(&app, false).await?;
+            tickets(&app).await?;
             // Running it again on a collection that exists changes nothing.
             app.command("search:index Article").await.assert_successful();
             Ok(())
@@ -2388,12 +2309,11 @@ mod live {
         let engine = turbopuffer_engine(None);
         let prefix = prefix();
         let _logged = Deleted::created(format!("{prefix}articles"));
-        let _reviews = Deleted::created(format!("{prefix}reviews"));
         let _tickets = Deleted::created(format!("{prefix}tickets"));
         let app = live_app(&directory, engine, &prefix).await;
-        cleaning(&app, &["Article", "Review", "Ticket"], async {
+        cleaning(&app, &["Article", "Ticket"], async {
             exercise(&app, false).await?;
-            reviews(&app, true).await
+            tickets(&app).await
         })
         .await;
     }

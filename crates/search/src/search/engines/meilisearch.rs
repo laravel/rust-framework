@@ -77,8 +77,8 @@ impl Engine for Meilisearch {
         let (offset, limit) = window(search);
         let mut body = Map::new();
         body.insert("q".into(), json!(search.terms));
-        if let Some(filter) = &search.filter {
-            body.insert("filter".into(), json!(expression(index, filter)?));
+        if !search.filters.is_empty() {
+            body.insert("filter".into(), json!(expression(&search.filters)));
         }
         if !search.sort.is_empty() {
             let mut sort: Vec<String> = search
@@ -345,86 +345,35 @@ fn same(name: &str, wanted: &Json, current: &Json) -> bool {
     }
 }
 
-/// The filter as a Meilisearch filter expression, such as `published = true AND rank > 2`.
-///
-/// Meilisearch matches a document without a value with `!=` and `NOT`, so each `Not` is pushed
-/// down, and an optional field's `!=` and `NOT IN` also require `IS NOT NULL`, as SQL does.
-fn expression(index: &Index, filter: &Filter) -> Result<String> {
-    self::filter(index, &filter.clone().without_not())
-}
-
-fn filter(index: &Index, filter: &Filter) -> Result<String> {
-    let guarded = |field: &str, expression: String| {
-        if index.optional(field) {
-            format!("({expression} AND {field} IS NOT NULL)")
-        } else {
-            expression
-        }
-    };
-    let list = |field: &str, values: &[Json]| {
-        Ok::<_, crate::Error>(
-            values
-                .iter()
-                .map(|value| self::value(field, value))
-                .collect::<Result<Vec<_>>>()?
-                .join(", "),
-        )
-    };
-    Ok(match filter {
-        Filter::All(filters) => join(index, filters, " AND ")?,
-        Filter::Any(filters) => join(index, filters, " OR ")?,
-        Filter::Not(inner) => match inner.as_ref() {
-            Filter::In(field, values) => guarded(field, format!("{field} NOT IN [{}]", list(field, values)?)),
-            Filter::Null(field) => format!("{field} IS NOT NULL"),
-            _ => unreachable!("`without_not` leaves `Not` only on `In` and `Null`"),
-        },
-        Filter::Compare(field, operator, value) => {
-            let symbol = match operator {
+/// The filters as a Meilisearch filter expression, such as `published = true AND rank > 2`.
+fn expression(filters: &[Filter]) -> String {
+    filters
+        .iter()
+        .map(|filter| {
+            let symbol = match filter.operator {
                 Operator::Eq => "=",
                 Operator::Ne => "!=",
                 Operator::Lt => "<",
                 Operator::Le => "<=",
                 Operator::Gt => ">",
                 Operator::Ge => ">=",
+                Operator::In => "IN",
+                Operator::NotIn => "NOT IN",
             };
-            let expression = format!("{field} {symbol} {}", self::value(field, value)?);
-            if *operator == Operator::Ne {
-                guarded(field, expression)
-            } else {
-                expression
-            }
-        }
-        Filter::In(field, values) => format!("{field} IN [{}]", list(field, values)?),
-        Filter::Null(field) => format!("{field} IS NULL"),
-        Filter::Between(field, low, high) => {
-            format!("{field} {} TO {}", value(field, low)?, value(field, high)?)
-        }
-    })
-}
-
-fn join(index: &Index, filters: &[Filter], separator: &str) -> Result<String> {
-    let filters = filters
-        .iter()
-        .map(|inner| {
-            let expression = filter(index, inner)?;
-            Ok(match inner {
-                Filter::All(_) | Filter::Any(_) => format!("({expression})"),
-                _ => expression,
-            })
+            let value = match &filter.value {
+                Json::Array(values) => format!("[{}]", values.iter().map(value).collect::<Vec<_>>().join(", ")),
+                other => value(other),
+            };
+            format!("{} {symbol} {value}", filter.field)
         })
-        .collect::<Result<Vec<_>>>()?;
-
-    Ok(filters.join(separator))
+        .collect::<Vec<_>>()
+        .join(" AND ")
 }
 
 /// A value in a filter expression. Text is quoted, with `"` and `\` escaped.
-fn value(field: &str, value: &Json) -> Result<String> {
+fn value(value: &Json) -> String {
     match value {
-        Json::String(text) => Ok(format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))),
-        Json::Number(number) => Ok(number.to_string()),
-        Json::Bool(value) => Ok(value.to_string()),
-        _ => Err(crate::error::fail(format!(
-            "Meilisearch can't compare `{field}` with {value}; filter on whether it has a value with `is_null` instead"
-        ))),
+        Json::String(text) => format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"")),
+        other => other.to_string(),
     }
 }

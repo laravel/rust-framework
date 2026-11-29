@@ -346,13 +346,14 @@ async fn a_search_applies_the_model_querys_filters_and_orders(app: Application) 
             ["Rust for web developers", "Shipping on Fridays", "Go concurrency"]
         );
 
-        let either = Post::search("rust")
-            .filter(Post::published.eq(false) | Post::rank.between(15, 25))
-            .filter(!Post::id.is_in([6]) | Post::rank.lt(10))
+        // Each `filter` adds to the others.
+        let narrowed = Post::search("rust")
+            .filter(Post::rank.ge(20))
+            .filter(Post::id.is_not_in([1]))
             .oldest(Post::rank)
             .keys()
             .await?;
-        assert_eq!(either, [6, 3]);
+        assert_eq!(narrowed, [3]);
 
         let first = Post::search("rust")
             .with(Post::author)
@@ -426,17 +427,26 @@ async fn a_search_rejects_what_only_sql_can_run(app: Application) -> laravel::Re
             "a search of `Post` can't order by `title`, which isn't marked `#[search(sort)]`; add `sort` to the \
              `#[search(..)]` of `Post`'s `title` field"
         );
-        let like = error(Post::search("rust").filter(Post::published.eq(true) & Post::slug.like("rust%"))).await;
-        assert!(
-            like.starts_with("a search can't run `like`, `starts_with`, `ends_with`, or `contains`, which only a database can; filter on fields marked `#[search(filter)]`"),
-            "{like}"
+        // A condition on more than one field, or one that only SQL can run, names the forms a
+        // search takes.
+        let combined = "a search of `Post` filters on one field per `filter`, with `eq`, `ne`, `lt`, `le`, `gt`, \
+                        `ge`, `is_in`, or `is_not_in` and a value; call `filter` once for each condition, put a \
+                        condition that only SQL can run, such as `like`, a relationship's `has`, or `db::raw!`, in \
+                        `indexed`, or pass the engine's own filter to `options`";
+        for condition in [
+            Post::published.eq(true) | Post::rank.lt(10),
+            !Post::rank.lt(10),
+            Post::rank.between(10, 20),
+            Post::slug.like("rust%"),
+            db::Condition::from(db::raw!("views > 1")),
+            db::exists(Author::query()),
+        ] {
+            assert_eq!(error(Post::search("rust").filter(condition)).await, combined);
+        }
+        assert_eq!(
+            error(Post::search("rust").order_by(db::raw!("rank * 2").desc())).await,
+            "a search of `Post` can't order by an expression; order by a field marked `#[search(sort)]`"
         );
-        let raw = error(Post::search("rust").filter(db::raw!("views > 1"))).await;
-        assert!(raw.starts_with("a search can't run `db::raw!`"), "{raw}");
-        let has = error(Post::search("rust").filter(db::exists(Author::query()))).await;
-        assert!(has.starts_with("a search can't run a relation's `has`, or `db::exists`"), "{has}");
-        let raw_order = error(Post::search("rust").order_by(db::raw!("rank * 2").desc())).await;
-        assert!(raw_order.starts_with("a search of `Post` can't order by `db::raw!`"), "{raw_order}");
 
         Ok(())
     })
