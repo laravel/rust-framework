@@ -137,16 +137,8 @@ pub async fn migrate({parameter}: &mut AnyTransaction<'_>) -> laravel::Result<()
 #[derive(clap::Parser)]
 #[command(name = "migrate")]
 struct Migrate {
-    /// The database connection to use.
-    #[arg(long, value_name = "CONNECTION")]
-    database: Option<String>,
-    /// Run without asking for confirmation in production.
-    #[arg(long)]
-    force: bool,
     #[command(flatten)]
-    schema: SchemaOptions,
-    #[command(flatten)]
-    seed: SeedAfter,
+    options: MigrateOptions,
 }
 
 #[crate::console::command]
@@ -159,23 +151,9 @@ impl Migrate {
         seeders: Inject<Seeders>,
         console: &mut Console,
     ) -> Result<u8> {
-        let seeder = self.seed.seeder(&seeders)?;
-        if !confirmed(self.force, console).await? {
-            return Ok(1);
-        }
-
-        let migrator = migrator(&manager, self.database.as_deref(), &migrations)?;
-        on_database(&manager, self.database, async {
-            if !create_missing_database(&manager, &migrator, self.force, console).await? {
-                return Ok(1);
-            }
-            migrate(&migrator, &self.schema, &dumps, console).await?;
-            if let Some(seeder) = seeder {
-                seed::seed(seeder, console).await?;
-            }
-            Ok(0)
-        })
-        .await
+        self.options
+            .run(false, &manager, &migrations, &dumps, &seeders, console)
+            .await
     }
 }
 
@@ -183,16 +161,8 @@ impl Migrate {
 #[derive(clap::Parser)]
 #[command(name = "migrate:fresh")]
 struct Fresh {
-    /// The database connection to use.
-    #[arg(long, value_name = "CONNECTION")]
-    database: Option<String>,
-    /// Run without asking for confirmation in production.
-    #[arg(long)]
-    force: bool,
     #[command(flatten)]
-    schema: SchemaOptions,
-    #[command(flatten)]
-    seed: SeedAfter,
+    options: MigrateOptions,
 }
 
 #[crate::console::command]
@@ -205,19 +175,53 @@ impl Fresh {
         seeders: Inject<Seeders>,
         console: &mut Console,
     ) -> Result<u8> {
-        let seeder = self.seed.seeder(&seeders)?;
+        self.options
+            .run(true, &manager, &migrations, &dumps, &seeders, console)
+            .await
+    }
+}
+
+/// The options `migrate` and `migrate:fresh` share.
+#[derive(clap::Args)]
+struct MigrateOptions {
+    /// The database connection to use.
+    #[arg(long, value_name = "CONNECTION")]
+    database: Option<String>,
+    /// Run without asking for confirmation in production.
+    #[arg(long)]
+    force: bool,
+    #[command(flatten)]
+    schema: SchemaOptions,
+    #[command(flatten)]
+    seed: SeedAfter,
+}
+
+impl MigrateOptions {
+    /// Migrate the connection, first dropping all its tables when `fresh`, then seed it if asked.
+    async fn run(
+        self,
+        fresh: bool,
+        manager: &DatabaseManager,
+        migrations: &Migrations,
+        dumps: &SchemaDumps,
+        seeders: &Seeders,
+        console: &mut Console,
+    ) -> Result<u8> {
+        let seeder = self.seed.seeder(seeders)?;
         if !confirmed(self.force, console).await? {
             return Ok(1);
         }
 
-        let migrator = migrator(&manager, self.database.as_deref(), &migrations)?;
-        on_database(&manager, self.database, async {
-            if !create_missing_database(&manager, &migrator, self.force, console).await? {
+        let migrator = migrator(manager, self.database.as_deref(), migrations)?;
+        on_database(manager, self.database, async {
+            if !create_missing_database(manager, &migrator, self.force, console).await? {
                 return Ok(1);
             }
-            console.step("Dropping all tables...");
-            drop_all(&migrator.connection).await?;
-            migrate(&migrator, &self.schema, &dumps, console).await?;
+            if fresh {
+                console.step("Dropping all tables...");
+                drop_all(&migrator.connection).await?;
+            }
+            migrate(&migrator, &self.schema, dumps, console).await?;
             if let Some(seeder) = seeder {
                 seed::seed(seeder, console).await?;
             }
@@ -373,10 +377,7 @@ struct Dump {
 #[crate::console::command]
 impl Dump {
     async fn handle(self, manager: Inject<DatabaseManager>, console: &mut Console) -> Result<()> {
-        let connection = match self.database.as_deref() {
-            Some(name) => manager.connection(name)?,
-            None => manager.default_connection()?,
-        };
+        let connection = connection(&manager, self.database.as_deref())?;
         let base_path = &crate::config().app.base_path;
         let shown = match &self.path {
             Some(path) => path.clone(),
@@ -496,11 +497,16 @@ async fn migrate(
 }
 
 fn migrator<'m>(manager: &DatabaseManager, database: Option<&str>, migrations: &'m Migrations) -> Result<Migrator<'m>> {
-    let connection = match database {
-        Some(name) => manager.connection(name)?,
-        None => manager.default_connection()?,
-    };
+    let connection = connection(manager, database)?;
     Ok(Migrator { connection, migrations })
+}
+
+/// The `--database` connection, or the default one.
+fn connection(manager: &DatabaseManager, database: Option<&str>) -> Result<crate::db::AnyConnection> {
+    match database {
+        Some(name) => manager.connection(name),
+        None => manager.default_connection(),
+    }
 }
 
 /// Make `--database` the default connection while migrations or seeders run, so a connection-free
