@@ -1,6 +1,7 @@
 //! `laravel::config`, which the `laravel-rust` package documents.
 
-use std::any::TypeId;
+use std::any::{Any, TypeId};
+use std::sync::Arc;
 
 use indexmap::IndexMap;
 
@@ -167,104 +168,144 @@ pub fn config() -> std::sync::Arc<Config> {
     std::sync::Arc::clone(crate::context::Context::expect("laravel::config()").config())
 }
 
-/// The application's configuration.
-///
-/// `Config` has a field for each of the framework's sections, and stores the application's own
-/// sections by type.
-#[derive(Debug, Clone, Default)]
-pub struct Config {
+// Declares `Config`'s field for each framework section, with `Config::from_env`, the `__Builtin`...
+// impls, and the lookups that find a framework section by type, so the sections are listed once...
+macro_rules! sections {
+    ($($(#[doc = $doc:literal])* $(#[cfg($cfg:meta)])? $field:ident: $section:ty $(= $read:expr)?,)*) => {
+        /// The application's configuration.
+        ///
+        /// `Config` has a field for each of the framework's sections, and stores the application's
+        /// own sections by type.
+        #[derive(Debug, Clone, Default)]
+        pub struct Config {
+            $($(#[doc = $doc])* $(#[cfg($cfg)])? pub $field: $section,)*
+            /// The application's own sections, by type.
+            sections: Sections,
+            /// The environment problems of each derived section, until the section is replaced.
+            section_problems: IndexMap<TypeId, Problems>,
+        }
+
+        $(
+            $(#[cfg($cfg)])?
+            impl __Builtin for $section {
+                fn __assign(self, config: &mut Config) {
+                    config.$field = self;
+                }
+            }
+        )*
+
+        impl Config {
+            /// Reads every framework section from the environment, starting from each section's
+            /// defaults.
+            ///
+            /// A field whose variable has an invalid value keeps its default, and `env` records
+            /// the problem for [`Env::validate`]. `from_env` doesn't read the application's own
+            /// sections. [`Config::discover`] reads those.
+            pub fn from_env(env: &Env) -> Self {
+                Self {
+                    $($(#[cfg($cfg)])? $field: sections!(@read env, $section $(, $read)?),)*
+                    sections: Sections::default(),
+                    section_problems: IndexMap::new(),
+                }
+            }
+
+            /// The framework section of type `T`, or `None` when `T` is an application's own.
+            fn builtin<T: 'static>(&self) -> Option<&T> {
+                $(
+                    $(#[cfg($cfg)])?
+                    if let Some(section) = (&self.$field as &dyn Any).downcast_ref() {
+                        return Some(section);
+                    }
+                )*
+
+                None
+            }
+
+            fn builtin_mut<T: 'static>(&mut self) -> Option<&mut T> {
+                $(
+                    $(#[cfg($cfg)])?
+                    if let Some(section) = (&mut self.$field as &mut dyn Any).downcast_mut() {
+                        return Some(section);
+                    }
+                )*
+
+                None
+            }
+
+            /// A copy of the framework section of type `T`, for a `Section` argument.
+            fn shared_builtin<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+                $(
+                    $(#[cfg($cfg)])?
+                    if TypeId::of::<T>() == TypeId::of::<$section>() {
+                        let section: Arc<dyn Any + Send + Sync> = Arc::new(self.$field.clone());
+
+                        return section.downcast().ok();
+                    }
+                )*
+
+                None
+            }
+        }
+    };
+    (@read $env:ident, $section:ty) => {
+        <$section>::from_env($env)
+    };
+    (@read $env:ident, $section:ty, $read:expr) => {
+        $read
+    };
+}
+
+sections! {
     /// The application's name, environment, URL, and encryption key.
-    pub app: app::App,
+    app: app::App,
     /// The named broadcast connections, and the queue that delivers broadcast events.
-    pub broadcasting: broadcasting::Broadcasting,
+    broadcasting: broadcasting::Broadcasting,
     /// Where sessions are stored, how long they last, and the session cookie's attributes.
-    pub session: session::Session,
+    session: session::Session,
     /// The named cache stores.
-    pub cache: cache::Cache,
+    cache: cache::Cache,
     /// Where the application sends Laravel Cloud its log lines and errors.
-    pub cloud: cloud::Cloud,
+    cloud: cloud::Cloud,
     /// The named local, S3, and read-through disks.
-    pub filesystems: filesystems::Filesystems,
+    filesystems: filesystems::Filesystems,
     /// The named database connections.
     #[cfg(feature = "database")]
-    pub database: database::Database,
+    database: database::Database,
     /// Cross-origin resource sharing (CORS) for the paths that allow it.
-    pub cors: cors::Cors,
+    cors: cors::Cors = cors::Cors::default(),
     /// Where feature flag values are stored.
-    pub features: features::Features,
+    features: features::Features,
     /// The cost of password hashing.
-    pub hashing: hashing::Hashing,
+    hashing: hashing::Hashing,
     /// Inertia server-side rendering.
     #[cfg(feature = "inertia")]
-    pub inertia: inertia::Inertia,
+    inertia: inertia::Inertia,
     /// The default log level and format, and the channels that receive each line.
-    pub logging: logging::Logging,
+    logging: logging::Logging,
     /// The named mailers and the default sender.
-    pub mail: mail::Mail,
+    mail: mail::Mail,
     /// Where and how the application exports traces to OpenTelemetry.
     #[cfg(feature = "opentelemetry")]
-    pub opentelemetry: opentelemetry::OpenTelemetry,
+    opentelemetry: opentelemetry::OpenTelemetry,
     /// The named queue connections.
-    pub queue: queue::Queue,
+    queue: queue::Queue,
     /// The named Redis connections.
-    pub redis: redis::Redis,
+    redis: redis::Redis,
     /// The address the `reverb:start` server listens on, and the applications it serves.
-    pub reverb: reverb::Reverb,
+    reverb: reverb::Reverb,
     /// The address the server listens on, its request limits, and how it shuts down.
-    pub server: server::Server,
+    server: server::Server,
     /// The Slack bot token and signing secret.
-    pub slack: slack::Slack,
+    slack: slack::Slack,
     /// The named SMS senders and the default `from` number.
-    pub sms: sms::Sms,
+    sms: sms::Sms,
     /// The OAuth clients for social login.
-    pub social: social::Social,
+    social: social::Social,
     /// The stores that keep workflow runs.
-    pub workflow: workflow::Workflow,
-    /// The application's own sections, by type.
-    sections: Sections,
-    /// The environment problems of each derived section, until the section is replaced.
-    section_problems: IndexMap<TypeId, Problems>,
+    workflow: workflow::Workflow,
 }
 
 impl Config {
-    /// Reads every framework section from the environment, starting from each section's
-    /// defaults.
-    ///
-    /// A field whose variable has an invalid value keeps its default, and `env` records the
-    /// problem for [`Env::validate`]. `from_env` doesn't read the application's own sections.
-    /// [`Config::discover`] reads those.
-    pub fn from_env(env: &Env) -> Self {
-        Self {
-            app: app::App::from_env(env),
-            broadcasting: broadcasting::Broadcasting::from_env(env),
-            session: session::Session::from_env(env),
-            cache: cache::Cache::from_env(env),
-            cloud: cloud::Cloud::from_env(env),
-            filesystems: filesystems::Filesystems::from_env(env),
-            #[cfg(feature = "database")]
-            database: database::Database::from_env(env),
-            cors: cors::Cors::default(),
-            features: features::Features::from_env(env),
-            hashing: hashing::Hashing::from_env(env),
-            #[cfg(feature = "inertia")]
-            inertia: inertia::Inertia::from_env(env),
-            logging: logging::Logging::from_env(env),
-            mail: mail::Mail::from_env(env),
-            #[cfg(feature = "opentelemetry")]
-            opentelemetry: opentelemetry::OpenTelemetry::from_env(env),
-            queue: queue::Queue::from_env(env),
-            redis: redis::Redis::from_env(env),
-            reverb: reverb::Reverb::from_env(env),
-            server: server::Server::from_env(env),
-            slack: slack::Slack::from_env(env),
-            sms: sms::Sms::from_env(env),
-            social: social::Social::from_env(env),
-            workflow: workflow::Workflow::from_env(env),
-            sections: Sections::default(),
-            section_problems: IndexMap::new(),
-        }
-    }
-
     /// Sets a section, replacing any section of the same type, and returns `self` so you can
     /// chain more calls.
     ///
@@ -298,7 +339,7 @@ impl Config {
     /// that were recorded while reading that section, so they no longer stop the application
     /// from starting.
     pub fn set<T: Send + Sync + 'static>(&mut self, section: T) -> &mut Self {
-        if let Some(builtin) = section::builtin_mut(self) {
+        if let Some(builtin) = self.builtin_mut() {
             *builtin = section;
         } else {
             self.sections.insert(section);
@@ -350,7 +391,7 @@ impl Config {
     /// framework section, `get` returns the same value as the matching field.
     #[must_use]
     pub fn get<T: Send + Sync + 'static>(&self) -> Option<&T> {
-        section::builtin(self).or_else(|| self.sections.get())
+        self.builtin().or_else(|| self.sections.get())
     }
 
     /// Returns the section of type `T`, which may be one of the application's own sections or
@@ -384,8 +425,8 @@ impl Config {
     /// `T` may be one of the application's own sections or one of the framework's. For a
     /// framework section, `get_mut` returns the matching field.
     pub fn get_mut<T: Clone + Send + Sync + 'static>(&mut self) -> Option<&mut T> {
-        if section::builtin::<T>(self).is_some() {
-            return section::builtin_mut(self);
+        if self.builtin::<T>().is_some() {
+            return self.builtin_mut();
         }
 
         self.sections.make_mut()
