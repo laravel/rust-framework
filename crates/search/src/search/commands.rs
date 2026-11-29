@@ -159,8 +159,8 @@ impl DeleteIndex {
                 }
             }
         };
-        // Any name passes here, so a deploy script that deletes an index after a rename runs
-        // in every environment, and a typo fails on the engines where it would delete something...
+        // Any name succeeds on every engine, so a deploy script that deletes an index after a
+        // rename runs in every environment, and runs again.
         if let Some(engine) = indexless().await? {
             console.info(format!(
                 "The `{engine}` engine keeps no indexes, so there's no index `{name}` to delete."
@@ -170,23 +170,10 @@ impl DeleteIndex {
         let Some(engine) = engine::current().await? else {
             return Ok(());
         };
-        match (engine.delete_index(&name).await?, registration) {
-            (true, _) => console.success(format!("Index `{name}` deleted.")),
-            (false, Some(_)) => console.info(format!("Index `{name}` doesn't exist, so there's nothing to delete.")),
-            // A typo, such as `Posts`, names no model and no index...
-            (false, None) if name == self.model => {
-                return Err(crate::error::fail(format!(
-                    "no searchable model or index is called `{name}`; the searchable models are {}",
-                    searchable_models()
-                )));
-            }
-            (false, None) => {
-                return Err(crate::error::fail(format!(
-                    "no searchable model is called `{}`, and index `{name}` doesn't exist; the searchable models are {}",
-                    self.model,
-                    searchable_models()
-                )));
-            }
+        if engine.delete_index(&name).await? {
+            console.success(format!("Index `{name}` deleted."));
+        } else {
+            console.info(format!("Index `{name}` doesn't exist, so there's nothing to delete."));
         }
 
         Ok(())

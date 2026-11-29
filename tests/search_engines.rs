@@ -2054,7 +2054,8 @@ async fn the_database_engine_rejects_a_document_field_that_isnt_a_column() {
 }
 
 /// `search:delete-index` deletes an index that no model uses by exactly its name, with the
-/// prefix added unless the name starts with it, on each remote engine.
+/// prefix added unless the name starts with it, on each remote engine, and succeeds for a
+/// missing index of any name.
 #[tokio::test]
 async fn deleting_an_index_no_model_uses() {
     for (engine, route) in [
@@ -2087,18 +2088,16 @@ async fn deleting_an_index_no_model_uses() {
         let deleted = format!("DELETE {route}");
         assert!(http.sent().iter().map(path).any(|sent| sent == deleted));
 
-        // A missing model's index is nothing to delete, and a name of neither is a typo.
+        // A missing index is nothing to delete, whether a model uses its name or not, so the
+        // command runs again.
         app.command("search:delete-index Article")
             .await
             .assert_successful()
             .assert_error_output_contains("Index `demo_articles` doesn't exist, so there's nothing to delete.");
         app.command("search:delete-index Articles")
             .await
-            .assert_failed()
-            .assert_error_output_contains(
-                "no searchable model is called `Articles`, and index `demo_Articles` doesn't exist; the searchable \
-                 models are `Article`,",
-            );
+            .assert_successful()
+            .assert_error_output_contains("Index `demo_Articles` doesn't exist, so there's nothing to delete.");
     }
 }
 
