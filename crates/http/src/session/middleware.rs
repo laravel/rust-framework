@@ -66,7 +66,7 @@ impl Middleware for StartSession {
         let session = backend
             .start(request.cookie(&config.cookie), config, encrypter.as_ref())
             .await?;
-        if let Some(SessionSeed(values)) = request.extension::<SessionSeed>().cloned() {
+        if let Some(SessionSeed(values)) = request.extensions_mut().remove::<SessionSeed>() {
             for (key, value) in values {
                 session.put(&key, value);
             }

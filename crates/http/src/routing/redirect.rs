@@ -1,5 +1,5 @@
 use super::pattern::Placeholder;
-use super::url::encode_segment;
+use super::url::{encode_path, encode_segment};
 
 pub(super) fn destination(destination: &str, params: &[(String, String)]) -> String {
     if !destination.contains(['{', '}']) {
@@ -148,9 +148,7 @@ impl<'a> Template<'a> {
                     Part::Text(text) => segment.push_str(text),
                     Part::Placeholder(placeholder) => match value(placeholder.name) {
                         Some(_) if omitted => return None,
-                        Some(value) if placeholder.wildcard => {
-                            segment.push_str(&value.split('/').map(encode_segment).collect::<Vec<_>>().join("/"));
-                        }
+                        Some(value) if placeholder.wildcard => segment.push_str(&encode_path(value)),
                         Some(value) => segment.push_str(&encode_segment(value)),
                         None if placeholder.optional => {}
                         None => return None,

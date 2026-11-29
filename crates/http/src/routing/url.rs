@@ -317,6 +317,11 @@ fn named<'a, K: AsRef<str>, V: RouteParam + 'a>(pairs: impl IntoIterator<Item = 
     }
 }
 
+/// Percent-encode each segment of a wildcard parameter's value, keeping its slashes.
+pub(super) fn encode_path(path: &str) -> String {
+    path.split('/').map(encode_segment).collect::<Vec<_>>().join("/")
+}
+
 pub fn encode_segment(segment: &str) -> String {
     // Clients resolve `.` and `..` segments away, so they'd leave the route...
     match segment {

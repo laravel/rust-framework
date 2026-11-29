@@ -6,6 +6,7 @@ use subtle::ConstantTimeEq;
 use super::{Session, session_cookie};
 use crate::cookie::{decrypt_value, to_header};
 use crate::error::{Result, abort_with};
+use crate::http::input::InputValue;
 use crate::http::request::BodyKind;
 use crate::http::{Middleware, Next};
 use crate::http::{Request, Response};
@@ -111,10 +112,7 @@ impl PreventRequestForgery {
             if may_read_body && request.body_kind() != BodyKind::Other {
                 request.load_input().await?;
             }
-            request
-                .input("_token")
-                .and_then(crate::http::input::InputValue::as_str)
-                .map(str::to_owned)
+            input_token(request)
         };
 
         if let Some(token) = field.filter(|token| !token.is_empty()) {
@@ -129,10 +127,7 @@ impl PreventRequestForgery {
 
         if is_unread_multipart && may_read_body {
             request.load_input().await?;
-            return Ok(request
-                .input("_token")
-                .and_then(crate::http::input::InputValue::as_str)
-                .map(str::to_owned));
+            return Ok(input_token(request));
         }
 
         Ok(None)
@@ -173,6 +168,10 @@ impl Middleware for PreventRequestForgery {
 
         Ok(response)
     }
+}
+
+fn input_token(request: &Request) -> Option<String> {
+    request.input("_token").and_then(InputValue::as_str).map(str::to_owned)
 }
 
 fn xsrf_token(request: &Request) -> Result<Option<String>> {
