@@ -190,7 +190,7 @@ fn searchable_models() -> String {
 }
 
 /// The name of the configured engine when it keeps no indexes: `database`, which searches each
-/// model's table, or `discard`, which keeps nothing. A search fake keeps indexes.
+/// model's table, or `discard`, which keeps nothing.
 async fn indexless() -> Result<Option<&'static str>> {
     Ok(if engine::current().await?.is_none() {
         Some("database")

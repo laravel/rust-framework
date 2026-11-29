@@ -222,20 +222,6 @@ pub(crate) fn vector_json(vector: &[f32]) -> Json {
     )
 }
 
-/// The embedding that a document holds, or `None` when it holds `null`.
-pub(crate) fn json_vector(json: &Json) -> Option<Vector> {
-    let Json::Array(numbers) = json else {
-        return None;
-    };
-    #[expect(clippy::cast_possible_truncation, reason = "the index stores each `f32` as an `f64`")]
-    let vector: Vec<f32> = numbers
-        .iter()
-        .map(|number| number.as_f64().unwrap_or_default() as f32)
-        .collect();
-
-    Some(vector.into())
-}
-
 /// A type that `#[search]`, `#[search(prefix)]`, and `#[search(full_text)]` match as text.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(

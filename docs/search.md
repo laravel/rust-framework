@@ -927,7 +927,7 @@ impl Searchable for Post {
 
 If the search engine fails during a sync, such as when the search service is unreachable, the database write still succeeds because the row is already saved. Instead of failing the write, Laravel [reports](errors.md#reporting-errors) the sync error with the model name and key, and `create!`, `update!`, `delete`, or the surrounding transaction returns as usual. Once the service recovers, pass the affected rows to `search::sync` or run `search:import` to resync the table. Because you call `search::sync` directly, it returns sync errors to the caller.
 
-The `database` engine queries the table directly and has no separate index to sync, except for embedding models with an [embedding field](#embedding-your-models). Sync rules still apply when using the [search fake](#testing), which maintains an in-memory index.
+The `database` engine queries the table directly and has no separate index to sync, except for embedding models with an [embedding field](#embedding-your-models).
 
 <a name="queueing-syncs"></a>
 ### Queueing syncs
@@ -1195,26 +1195,5 @@ cargo test -- --ignored
 cargo test --test search_engines -- --ignored
 ```
 
-If you'd like to check which posts a test syncs without a search service, call `search::fake()`. While the returned index is in scope, syncs write to it in memory, and searches read from it:
-
-```rust
-use laravel::search;
-
-#[laravel::test]
-async fn publishing_a_post_makes_it_searchable(app: Application) -> laravel::Result<()> {
-    let index = search::fake();
-    let post = create!(Post { title: "Rust tips", published: false }).await?;
-    index.assert_not_indexed(&post);
-
-    app.post(format!("/posts/{}/publish", post.id)).await.assert_redirect();
-
-    index.assert_indexed(&post);
-
-    Ok(())
-}
-```
-
-You may also call `index.assert_nothing_indexed::<Post>()` to check that the index is empty, or `index.documents::<Post>()` to read the JSON document stored for each row.
-
 > [!NOTE]
-> On MySQL and MariaDB, a full-text search can't see rows written inside an uncommitted transaction. Because tests using [`refresh_database`](testing.md#refreshing-the-database) roll back without committing, a test on MySQL or MariaDB only finds `full_text` matches with `search::fake()` or on PostgreSQL.
+> On MySQL and MariaDB, a full-text search can't see rows written inside an uncommitted transaction. Because tests using [`refresh_database`](testing.md#refreshing-the-database) roll back without committing, a test on MySQL or MariaDB doesn't find `full_text` matches. Test them on PostgreSQL.

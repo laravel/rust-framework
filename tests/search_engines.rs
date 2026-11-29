@@ -1156,24 +1156,19 @@ async fn search_index_changes_an_index_in_place_or_says_how_to_rebuild_it() {
         .unwrap();
 }
 
-/// The `database` engine and the fake leave rows without a value out of every comparison, as the
-/// live engines do.
+/// The `database` engine leaves rows without a value out of every comparison, as the live engines
+/// do.
 #[tokio::test]
 async fn filters_follow_sql_on_nulls() {
     let directory = crate::support::TempDir::new("search-nulls");
     let app = app(&directory, EngineConfig::Database).await;
-    app.scope(async || {
-        reviews_follow_sql_on_nulls(true).await?;
-        let _index = search::fake();
-        search::sync(Review::query()).await?;
-        reviews_follow_sql_on_nulls(true).await
-    })
-    .await
-    .unwrap();
+    app.scope(async || reviews_follow_sql_on_nulls(true).await)
+        .await
+        .unwrap();
 }
 
 /// A search for a UUID is a text search like any other, so it finds the ticket whose title holds
-/// the UUID, not the ticket the UUID is the key of, on the `database` engine and on the fake.
+/// the UUID, not the ticket the UUID is the key of.
 #[tokio::test]
 async fn a_search_for_a_uuid_matches_text_not_keys() {
     let directory = crate::support::TempDir::new("search-uuid");
@@ -1189,11 +1184,6 @@ async fn a_search_for_a_uuid_matches_text_not_keys() {
         })
         .await?;
         let found = async || Ticket::search(login.id.to_string()).keys().await;
-        assert_eq!(found().await?, [duplicate.id]);
-        tickets_filter_on_their_keys().await?;
-
-        let _index = search::fake();
-        search::sync(Ticket::query()).await?;
         assert_eq!(found().await?, [duplicate.id]);
         tickets_filter_on_their_keys().await
     })

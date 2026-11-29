@@ -212,12 +212,9 @@ impl<E: Engine> ErasedEngine for E {
     }
 }
 
-/// The engine that holds the current application's indexes: the active fake, or the configured
-/// engine. `None` means the `database` engine, which has no index.
+/// The engine that holds the current application's indexes. `None` means the `database` engine,
+/// which has no index.
 pub(crate) async fn current() -> Result<Option<Arc<dyn ErasedEngine>>> {
-    if let Some(recording) = super::fake::active() {
-        return Ok(Some(recording));
-    }
     let Some(context) = Context::current() else {
         return Ok(None);
     };
@@ -226,9 +223,8 @@ pub(crate) async fn current() -> Result<Option<Arc<dyn ErasedEngine>>> {
 }
 
 /// Whether searches and syncs go to the `discard` engine, which keeps nothing, so nothing embeds.
-/// A [`fake`](super::fake) index still embeds, because it answers semantic searches.
 pub(crate) fn discards() -> bool {
-    super::fake::active().is_none() && matches!(Settings::current().engine, EngineConfig::Discard)
+    matches!(Settings::current().engine, EngineConfig::Discard)
 }
 
 type Factory =

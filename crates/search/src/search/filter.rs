@@ -187,7 +187,7 @@ impl<'a, M: Searchable> Rules<'a, M> {
                 describe(&expr)
             )));
         };
-        // The database engine, the fake, and Meilisearch order by the key without a mark; Typesense
+        // The database engine and Meilisearch order by the key without a mark; Typesense
         // refuses it, and Turbopuffer refuses every order...
         let name = self.own(column.qualifiers, column.name)?;
         if name != self.index.key && !self.index.field(name).is_some_and(|field| field.sort) {

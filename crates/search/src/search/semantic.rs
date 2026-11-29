@@ -114,26 +114,6 @@ pub(crate) fn no_embedding_field(what: &str, model: &str) -> crate::Error {
     ))
 }
 
-/// The cosine similarity of `a` and `b`: their dot product over the product of their lengths, or
-/// -1 when they have different dimensions or either is all zeros.
-pub(crate) fn cosine(a: &[f32], b: &[f32]) -> f64 {
-    if a.len() != b.len() {
-        return -1.0;
-    }
-    let (mut dot, mut a_norm, mut b_norm) = (0.0, 0.0, 0.0);
-    for (a, b) in a.iter().zip(b) {
-        let (a, b) = (f64::from(*a), f64::from(*b));
-        dot += a * b;
-        a_norm += a * a;
-        b_norm += b * b;
-    }
-    if a_norm == 0.0 || b_norm == 0.0 {
-        return -1.0;
-    }
-
-    dot / (a_norm.sqrt() * b_norm.sqrt())
-}
-
 /// The window of `limit` keys after `offset` among `rankings`, each a list of keys best first with
 /// how much it counts, fused by weighted reciprocal rank, and how many fused keys there are.
 ///

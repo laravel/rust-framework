@@ -386,138 +386,14 @@ macro_rules! on_vector_databases {
     };
 }
 
-/// A queued `search:import` dispatches each chunk with `keep_embeddings`, so the job embeds only
-/// the rows without an embedding and sends the others' stored embeddings.
-async fn queued_imports_keep_stored_embeddings(connection: ConnectionConfig) -> laravel::Result<()> {
-    let batches = Batches::default();
-    let recorded = Arc::clone(&batches);
-    let app = Application::configure()
-        .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_config(move |config, _| {
-            config.database.default = "app".into();
-            config.database.add_connection("app", connection);
-            config.queue.default = "database".into();
-            config.set(laravel::config::search::Search {
-                queue: true,
-                ..laravel::config::search::Search::default()
-            });
-        })
-        .with_services(move |app| {
-            app.search().embed_with(move |texts: Vec<String>| {
-                let recorded = Arc::clone(&recorded);
-                async move {
-                    let vectors = texts.iter().map(|text| keywords(text)).collect();
-                    recorded.lock().unwrap_or_else(PoisonError::into_inner).push(texts);
-                    Ok(vectors)
-                }
-            });
-        })
-        .create();
-    let index = app
-        .scope(async || {
-            let connection = db::default_connection()?;
-            connection
-                .query(crate::queue::database::create_table(connection.driver()))
-                .statement()
-                .await?;
-            create_tables().await?;
-            search::without_syncing(seed_memos).await?;
-            db::table("memos")
-                .filter(col("title").ne("Chocolate cake"))
-                .update(values! { embedding: Vector::from(vec![9.0, 0.0, 0.0, 1.0]) })
-                .await?;
-            Ok::<_, laravel::Error>(search::fake())
-        })
-        .await?;
-
-    app.command("search:import Memo")
-        .await
-        .assert_successful()
-        .assert_error_output_contains("4 `Memo` rows queued for index `memos`.");
-    assert!(taken(&batches).is_empty(), "the import only queues");
-    tokio::time::timeout(
-        std::time::Duration::from_secs(30),
-        app.command("queue:work --stop-when-empty"),
-    )
-    .await
-    .expect("the worker should stop once no job is available")
-    .assert_successful();
-
-    assert_eq!(taken(&batches), [["Chocolate cake\n\nA sweet dessert."]]);
-    let embeddings: Vec<serde_json::Value> = index
-        .documents::<Memo>()
-        .iter()
-        .map(|document| document["embedding"].clone())
-        .collect();
-    assert_eq!(
-        embeddings,
-        [
-            json!([9.0, 0.0, 0.0, 1.0]),
-            json!([0.0, 4.0, 0.0, 1.0]),
-            json!([9.0, 0.0, 0.0, 1.0]),
-            json!([9.0, 0.0, 0.0, 1.0]),
-        ]
-    );
-
-    Ok(())
-}
-
-#[cfg(feature = "database-postgres")]
-#[tokio::test]
-#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database with the pgvector extension available"]
-async fn queued_imports_keep_stored_embeddings_on_postgres() -> laravel::Result<()> {
-    let url = std::env::var("LARAVEL_TEST_POSTGRES_URL")?;
-    queued_imports_keep_stored_embeddings(crate::support::fresh_database(&url, "laravel_search_semantic_queued").await?)
-        .await
-}
-
-#[cfg(feature = "database-mysql")]
-#[tokio::test]
-#[ignore = "requires LARAVEL_TEST_MARIADB_URL pointing to a disposable MariaDB 11.7 or later database"]
-async fn queued_imports_keep_stored_embeddings_on_mariadb() -> laravel::Result<()> {
-    let url = std::env::var("LARAVEL_TEST_MARIADB_URL")?;
-    queued_imports_keep_stored_embeddings(crate::support::fresh_database(&url, "laravel_search_semantic_queued").await?)
-        .await
-}
-
 fn sqlite() -> ConnectionConfig {
     let mut connection = ConnectionConfig::new("sqlite::memory:");
     connection.max_connections = 1;
     connection
 }
 
-/// A sync stores each embedding in the table on every engine, so the fake runs on a database with
-/// vector columns too.
-async fn the_fake_ranks_by_cosine_similarity(app: Application, _batches: Batches) -> laravel::Result<()> {
-    app.scope(async || {
-        create_tables().await?;
-        let index = search::fake();
-        let notes = seed_memos().await?;
-        assert_eq!(index.documents::<Memo>()[2]["embedding"], json!([2.0, 2.0, 0.0, 1.0]));
-
-        let pasta = Memo::search("pasta").semantic().get().await?;
-        assert_eq!(titles(&pasta), ["How I make carbonara", "Spaghetti for dessert"]);
-        let close = Memo::search("pasta").semantic().min_similarity(0.2).keys().await?;
-        assert_eq!(close, [notes[0].id, notes[2].id, notes[3].id]);
-        let hybrid = Memo::search("dessert").hybrid().get().await?;
-        assert_eq!(titles(&hybrid), ["Spaghetti for dessert", "Chocolate cake"]);
-        let weighed = Memo::search("dessert").hybrid().weights(1.0, 2.0).get().await?;
-        assert_eq!(titles(&weighed), ["Chocolate cake", "Spaghetti for dessert"]);
-        let dessert = Memo::search("pasta")
-            .semantic()
-            .filter(Memo::category.eq("dessert"))
-            .get()
-            .await?;
-        assert_eq!(titles(&dessert), ["Spaghetti for dessert"]);
-
-        Ok(())
-    })
-    .await
-}
-
 on_vector_databases! {
     semantic_and_hybrid_searches_rank_by_meaning => "laravel_search_semantic",
-    the_fake_ranks_by_cosine_similarity => "laravel_search_semantic_fake",
 }
 
 #[tokio::test]
@@ -600,7 +476,7 @@ async fn the_discard_engine_never_calls_the_embedder() -> laravel::Result<()> {
 }
 
 /// `search:import --fresh` embeds every row again, such as after a change of embedding model,
-/// on the `database` engine and on an engine with an index, which the fake stands in for.
+/// on the `database` engine.
 #[cfg(feature = "database-postgres")]
 #[tokio::test]
 #[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database with the pgvector extension available"]
@@ -622,14 +498,6 @@ async fn a_fresh_import_embeds_every_row_again() -> laravel::Result<()> {
         .assert_error_output_contains("4 `Memo` rows embedded again.");
     assert_eq!(sizes(&batches), [4]);
 
-    let index = app.scope(async || search::fake()).await;
-    app.command("search:import Memo --fresh")
-        .await
-        .assert_successful()
-        .assert_error_output_contains("4 `Memo` rows imported into index `memos`.");
-    assert_eq!(sizes(&batches), [4]);
-    assert_eq!(index.documents::<Memo>().len(), 4);
-
     Ok(())
 }
 
@@ -638,7 +506,6 @@ async fn embedding_needs_an_embedder() -> laravel::Result<()> {
     let (app, _batches) = app(sqlite(), false);
     app.scope(async || {
         create_tables().await?;
-        let index = search::fake();
         let note = search::without_syncing(async || {
             create!(Memo {
                 title: "Pasta",
@@ -656,12 +523,6 @@ async fn embedding_needs_an_embedder() -> laravel::Result<()> {
             "a sync of `Memo` needs embeddings, and the application has no embedder; register one with \
              `app.search().embed_with(..)` that calls your embedding provider"
         );
-        assert_eq!(
-            Memo::search("pasta").semantic().get().await.unwrap_err().to_string(),
-            "a semantic search of `Memo` needs embeddings, and the application has no embedder; register one with \
-             `app.search().embed_with(..)` that calls your embedding provider"
-        );
-        index.assert_nothing_indexed::<Memo>();
 
         Ok(())
     })
@@ -694,7 +555,6 @@ async fn an_embedder_returns_one_embedding_of_the_marked_dimensions_for_each_tex
             .create();
         app.scope(async || {
             create_tables().await?;
-            let _index = search::fake();
             let note = search::without_syncing(async || {
                 create!(Memo {
                     title: "Pasta",

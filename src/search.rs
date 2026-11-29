@@ -45,8 +45,7 @@
 //! Laravel syncs a searchable model's index after each `create!`, `update!`, `delete`, and
 //! `destroy` commits, inline or from a queued job with `SEARCH_QUEUE=true`. [`sync`] syncs the rows
 //! of writes through a query, and [`without_syncing`] skips syncing. The `search:import` and
-//! `search:flush` commands fill and empty a model's index, and [`fake()`] keeps the index in
-//! memory in tests.
+//! `search:flush` commands fill and empty a model's index.
 //!
 //! The [search guide](https://github.com/laravel/rust-framework/blob/0.x/docs/search.md) covers
 //! each part.
@@ -194,8 +193,8 @@ pub use laravel_search::search::{
 #[doc(inline)]
 pub use laravel_search::search::{
     Document, Drivers, Engine, EngineDefinition, Field, Filter, Hits, HybridSearch, Index, IntoSync, Kind, Operator,
-    Query, Ranking, Search, SearchFake, SearchMode, Searchable, SemanticSearch, Sort, SyncedIndex, Text, TextSearch,
-    fake, sync, without_syncing,
+    Query, Ranking, Search, SearchMode, Searchable, SemanticSearch, Sort, SyncedIndex, Text, TextSearch, sync,
+    without_syncing,
 };
 
 pub(crate) struct SearchServiceProvider;
@@ -208,7 +207,6 @@ impl ServiceProvider for SearchServiceProvider {
     fn register(&self, app: &mut Registrar) {
         laravel_search::search::register_commands(app.commands());
         laravel_search::search::listen(app.events());
-        app.part(laravel_search::search::Fakes::default());
     }
 
     async fn boot(&self, _app: &Container) -> crate::Result<()> {

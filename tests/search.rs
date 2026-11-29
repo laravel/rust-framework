@@ -1,10 +1,16 @@
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
 use crate::support::on_each_database;
 use laravel::config::database::ConnectionConfig;
+use laravel::config::search::{EngineConfig, Search as SearchConfig};
 use laravel::db::{self, Builder, Driver};
+use laravel::foundation::ApplicationBuilder;
 use laravel::http::{Json, Request};
 use laravel::model::{self, BelongsTo, Fill, create, model, update};
-use laravel::search::{self, Searchable};
+use laravel::search::{self, Document, Engine, Hits, Index, Search, Searchable, SyncedIndex};
 use laravel::testing::prelude::*;
+use serde_json::Value;
 
 #[model]
 pub struct Author {
@@ -63,6 +69,91 @@ fn app(connection: ConnectionConfig) -> Application {
             });
         })
         .create()
+}
+
+/// An engine that keeps each index's documents in memory, by key, so a test reads what each sync
+/// sent. Its searches find nothing.
+#[derive(Clone, Default)]
+pub struct Memory(Arc<Mutex<BTreeMap<String, BTreeMap<i64, Value>>>>);
+
+impl Memory {
+    fn indexes(&self) -> MutexGuard<'_, BTreeMap<String, BTreeMap<i64, Value>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The documents of index `name`, by key.
+    pub fn documents(&self, name: &str) -> Vec<Value> {
+        self.indexes()
+            .get(name)
+            .map(|index| index.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// The keys of index `name`'s documents, in order.
+    pub fn keys(&self, name: &str) -> Vec<i64> {
+        self.indexes()
+            .get(name)
+            .map(|index| index.keys().copied().collect())
+            .unwrap_or_default()
+    }
+}
+
+impl Engine for Memory {
+    async fn upsert(&self, index: &Index, documents: &[Document]) -> laravel::Result<()> {
+        let mut indexes = self.indexes();
+        let stored = indexes.entry(index.name.clone()).or_default();
+        for document in documents {
+            let mut fields = document.fields.clone();
+            fields.insert(index.key.to_owned(), document.key.clone());
+            stored.insert(document.key.as_i64().expect("an integer key"), Value::Object(fields));
+        }
+        Ok(())
+    }
+
+    async fn delete(&self, index: &Index, keys: &[Value]) -> laravel::Result<()> {
+        if let Some(stored) = self.indexes().get_mut(&index.name) {
+            for key in keys {
+                stored.remove(&key.as_i64().expect("an integer key"));
+            }
+        }
+        Ok(())
+    }
+
+    async fn search(&self, _index: &Index, _search: &Search) -> laravel::Result<Hits> {
+        Ok(Hits::new(Vec::new(), 0))
+    }
+
+    async fn flush(&self, index: &Index) -> laravel::Result<bool> {
+        Ok(self.indexes().remove(&index.name).is_some())
+    }
+
+    async fn sync_index(&self, _index: &Index) -> laravel::Result<SyncedIndex> {
+        Ok(SyncedIndex::UpToDate)
+    }
+
+    async fn delete_index(&self, name: &str) -> laravel::Result<bool> {
+        Ok(self.indexes().remove(name).is_some())
+    }
+}
+
+/// `builder` with `search` on the `memory` engine, whose documents `app.resolve::<Memory>()`
+/// returns.
+pub fn with_memory(builder: ApplicationBuilder, search: SearchConfig) -> ApplicationBuilder {
+    let memory = Memory::default();
+    builder
+        .with_config(move |config, _| {
+            config.set(SearchConfig {
+                engine: EngineConfig::custom("memory").into(),
+                ..search
+            });
+        })
+        .with_services(move |app| {
+            app.instance(memory.clone());
+            app.search().extend("memory", move |_app, _definition| {
+                let engine = memory.clone();
+                async move { Ok(engine) }
+            });
+        })
 }
 
 async fn create_tables() -> laravel::Result<()> {
@@ -426,148 +517,155 @@ async fn search_pages_keep_the_query_string(app: Application) -> laravel::Result
     Ok(())
 }
 
-async fn writes_sync_the_fake_index_through_indexed(app: Application) -> laravel::Result<()> {
-    app.scope(async || {
-        create_tables().await?;
-        create!(Author { name: "Taylor" }).await?;
-        let index = search::fake();
-
-        let mut tips = create!(Post {
-            ..new_post("Rust tips")
-        })
-        .await?;
-        index.assert_indexed(&tips);
-        assert_eq!(
-            index.documents::<Post>(),
-            [json!({
-                "id": tips.id,
-                "title": "Rust tips",
-                "body": "Notes",
-                "slug": "notes",
-                "published": true,
-                "rank": 1,
-            })]
-        );
-
-        let mut quiet = search::without_syncing(async || create!(Post { ..new_post("Quiet") }).await).await?;
-        index.assert_not_indexed(&quiet);
-        // `views` isn't marked, and `indexed` doesn't filter on it.
-        update!(quiet { views: 7 }).await?;
-        index.assert_not_indexed(&quiet);
-        update!(quiet { title: "Quiet rust" }).await?;
-        index.assert_indexed(&quiet);
-
-        // `indexed` filters on `archived`, so archiving takes the post out of the index.
-        update!(tips { archived: true }).await?;
-        index.assert_not_indexed(&tips);
-        model::without_events(async { update!(tips { archived: false }).await }).await?;
-        index.assert_not_indexed(&tips);
-        search::sync(Post::query()).await?;
-        index.assert_indexed(&tips);
-
-        assert_eq!(sorted(Post::search("RUST").keys().await?), [tips.id, quiet.id]);
-        assert_eq!(Post::search("rust").oldest(Post::id).keys().await?, [tips.id, quiet.id]);
-        assert_eq!(
-            Post::search("rust").filter(Post::id.ne(tips.id)).keys().await?,
-            [quiet.id]
-        );
-
-        let rolled_back: laravel::Result<()> = db::transaction(async |_| {
-            create!(Post {
-                ..new_post("Rolled back")
-            })
-            .await?;
-            Err(laravel::abort_with(409, "Roll back"))
-        })
-        .await;
-        assert!(rolled_back.is_err());
-        assert_eq!(index.documents::<Post>().len(), 2);
-
-        let deleted = quiet.clone();
-        quiet.delete().await?;
-        index.assert_not_indexed(&deleted);
-        search::sync(vec![tips.clone(), deleted]).await?;
-        assert_eq!(index.documents::<Post>().len(), 1);
-
-        // A bulk delete skips model events, and a query finds only the rows left, so the posts
-        // loaded before the delete tell `sync` which documents to remove.
-        let doomed = Post::query().filter(Post::id.eq(tips.id));
-        let gone = doomed.get().await?;
-        doomed.delete().await?;
-        index.assert_indexed(&tips);
-        search::sync(&gone).await?;
-        index.assert_not_indexed(&tips);
-        assert!(index.documents::<Post>().is_empty());
-
-        // A write in a transaction syncs after the commit, which `without_syncing` still mutes,
-        // whether it wraps the transaction or the transaction wraps it, as in a seeder.
-        let around = search::without_syncing(async || {
-            db::transaction(async |_| create!(Post { ..new_post("Seeded") }).await).await
-        })
-        .await?;
-        let inside = db::transaction(async |_| {
-            search::without_syncing(async || create!(Post { ..new_post("Seeded") }).await).await
-        })
-        .await?;
-        index.assert_not_indexed(&around);
-        index.assert_not_indexed(&inside);
-        let committed = db::transaction(async |_| {
-            create!(Post {
-                ..new_post("Committed")
-            })
-            .await
-        })
-        .await?;
-        index.assert_indexed(&committed);
-
-        Ok(())
-    })
-    .await
-}
-
-async fn import_and_flush_fill_and_empty_the_index(app: Application) -> laravel::Result<()> {
-    app.scope(seed).await?;
-    let index = app.scope(async || search::fake()).await;
-
-    app.command("search:import Post")
-        .await
-        .assert_successful()
-        .assert_error_output_contains("5 `Post` rows imported into index `posts`.");
-    let keys: Vec<i64> = index
-        .documents::<Post>()
-        .iter()
-        .map(|document| document["id"].as_i64().unwrap())
-        .collect();
-    assert_eq!(keys, [1, 2, 3, 4, 6]);
-
-    app.command("search:flush posts")
-        .await
-        .assert_successful()
-        .assert_error_output_contains("Index `posts` flushed.");
-    index.assert_nothing_indexed::<Post>();
-    app.command("search:flush posts")
-        .await
-        .assert_successful()
-        .assert_error_output_contains("Index `posts` doesn't exist, so there's nothing to flush.");
-
-    for command in ["search:import Comment", "search:index Comment", "search:flush Comment"] {
-        app.command(command)
-            .await
-            .assert_failed()
-            .assert_error_output_contains("no searchable model is called `Comment`; the searchable models are `");
-    }
-
-    Ok(())
-}
-
 on_each_database! {
     a_search_matches_text_prefixes_and_full_text => "laravel_search_text",
     a_search_matches_every_word_in_any_order => "laravel_search_words",
     a_search_applies_the_model_querys_filters_and_orders => "laravel_search_filters",
     a_search_rejects_what_only_sql_can_run => "laravel_search_rules",
     search_pages_keep_the_query_string => "laravel_search_pages",
-    writes_sync_the_fake_index_through_indexed => "laravel_search_sync",
-    import_and_flush_fill_and_empty_the_index => "laravel_search_import",
+}
+
+/// The scenarios that read what each sync sends, on the `memory` engine.
+mod synced {
+    use super::*;
+
+    fn app(connection: ConnectionConfig) -> Application {
+        let builder = Application::configure()
+            .for_testing(env!("CARGO_MANIFEST_DIR"))
+            .with_config(move |config, _| {
+                config.database.default = "app".into();
+                config.database.add_connection("app", connection);
+            });
+        with_memory(builder, SearchConfig::default()).create()
+    }
+
+    async fn writes_sync_the_index_through_indexed(app: Application) -> laravel::Result<()> {
+        app.scope(async || {
+            create_tables().await?;
+            create!(Author { name: "Taylor" }).await?;
+            let index = laravel::resolve::<Memory>().await?;
+            let indexed = |post: &Post| index.keys("posts").contains(&post.id);
+
+            let mut tips = create!(Post {
+                ..new_post("Rust tips")
+            })
+            .await?;
+            assert!(indexed(&tips));
+            assert_eq!(
+                index.documents("posts"),
+                [json!({
+                    "id": tips.id,
+                    "title": "Rust tips",
+                    "body": "Notes",
+                    "slug": "notes",
+                    "published": true,
+                    "rank": 1,
+                })]
+            );
+
+            let mut quiet = search::without_syncing(async || create!(Post { ..new_post("Quiet") }).await).await?;
+            assert!(!indexed(&quiet));
+            // `views` isn't marked, and `indexed` doesn't filter on it.
+            update!(quiet { views: 7 }).await?;
+            assert!(!indexed(&quiet));
+            update!(quiet { title: "Quiet rust" }).await?;
+            assert!(indexed(&quiet));
+
+            // `indexed` filters on `archived`, so archiving takes the post out of the index.
+            update!(tips { archived: true }).await?;
+            assert!(!indexed(&tips));
+            model::without_events(async { update!(tips { archived: false }).await }).await?;
+            assert!(!indexed(&tips));
+            search::sync(Post::query()).await?;
+            assert!(indexed(&tips));
+
+            let rolled_back: laravel::Result<()> = db::transaction(async |_| {
+                create!(Post {
+                    ..new_post("Rolled back")
+                })
+                .await?;
+                Err(laravel::abort_with(409, "Roll back"))
+            })
+            .await;
+            assert!(rolled_back.is_err());
+            assert_eq!(index.documents("posts").len(), 2);
+
+            let deleted = quiet.clone();
+            quiet.delete().await?;
+            assert!(!indexed(&deleted));
+            search::sync(vec![tips.clone(), deleted]).await?;
+            assert_eq!(index.documents("posts").len(), 1);
+
+            // A bulk delete skips model events, and a query finds only the rows left, so the posts
+            // loaded before the delete tell `sync` which documents to remove.
+            let doomed = Post::query().filter(Post::id.eq(tips.id));
+            let gone = doomed.get().await?;
+            doomed.delete().await?;
+            assert!(indexed(&tips));
+            search::sync(&gone).await?;
+            assert!(!indexed(&tips));
+            assert!(index.documents("posts").is_empty());
+
+            // A write in a transaction syncs after the commit, which `without_syncing` still mutes,
+            // whether it wraps the transaction or the transaction wraps it, as in a seeder.
+            let around = search::without_syncing(async || {
+                db::transaction(async |_| create!(Post { ..new_post("Seeded") }).await).await
+            })
+            .await?;
+            let inside = db::transaction(async |_| {
+                search::without_syncing(async || create!(Post { ..new_post("Seeded") }).await).await
+            })
+            .await?;
+            assert!(!indexed(&around));
+            assert!(!indexed(&inside));
+            let committed = db::transaction(async |_| {
+                create!(Post {
+                    ..new_post("Committed")
+                })
+                .await
+            })
+            .await?;
+            assert!(indexed(&committed));
+
+            Ok(())
+        })
+        .await
+    }
+
+    async fn import_and_flush_fill_and_empty_the_index(app: Application) -> laravel::Result<()> {
+        app.scope(seed).await?;
+        let index = app.resolve::<Memory>().await;
+
+        app.command("search:import Post")
+            .await
+            .assert_successful()
+            .assert_error_output_contains("5 `Post` rows imported into index `posts`.");
+        assert_eq!(index.keys("posts"), [1, 2, 3, 4, 6]);
+
+        app.command("search:flush posts")
+            .await
+            .assert_successful()
+            .assert_error_output_contains("Index `posts` flushed.");
+        assert!(index.keys("posts").is_empty());
+        app.command("search:flush posts")
+            .await
+            .assert_successful()
+            .assert_error_output_contains("Index `posts` doesn't exist, so there's nothing to flush.");
+
+        for command in ["search:import Comment", "search:index Comment", "search:flush Comment"] {
+            app.command(command)
+                .await
+                .assert_failed()
+                .assert_error_output_contains("no searchable model is called `Comment`; the searchable models are `");
+        }
+
+        Ok(())
+    }
+
+    on_each_database! {
+        writes_sync_the_index_through_indexed => "laravel_search_sync",
+        import_and_flush_fill_and_empty_the_index => "laravel_search_import",
+    }
 }
 
 #[tokio::test]
@@ -640,15 +738,21 @@ mod queued {
 
     async fn application_with(directory: &crate::support::TempDir, search: Search) -> Application {
         let url = format!("sqlite://{}?mode=rwc", directory.join("search.sqlite").display());
-        let app = Application::configure()
+        let builder = Application::configure()
             .replace_env(Env::default())
             .with_config(move |config, _| {
                 config.queue.default = "database".into();
                 config.database.default = "primary".into();
                 config.database.add_connection("primary", ConnectionConfig::new(url));
-                config.set(Search { queue: true, ..search });
-            })
-            .create();
+            });
+        let search = Search { queue: true, ..search };
+        let app = match search.engine {
+            EngineConfig::Database => with_memory(builder, search),
+            _ => builder.with_config(move |config, _| {
+                config.set(search);
+            }),
+        }
+        .create();
         app.scope(async || {
             let connection = db::default_connection()?;
             connection.query(create_table(connection.driver())).statement().await?;
@@ -680,7 +784,7 @@ mod queued {
     async fn queued_syncs_wait_for_more_writes_of_the_row_then_sync_once() {
         let directory = crate::support::TempDir::new("search-queued-sync");
         let app = application(&directory, "").await;
-        let index = app.scope(async || search::fake()).await;
+        let index = app.resolve::<Memory>().await;
 
         let post = app
             .scope(async || {
@@ -693,12 +797,12 @@ mod queued {
             })
             .await
             .unwrap();
-        index.assert_not_indexed(&post);
+        assert!(!index.keys("posts").contains(&post.id));
         assert_eq!(queued_jobs(&app).await, 2);
 
         // Within `debounce_for`, the worker finds no job that's ready.
         work(&app).await.assert_successful();
-        index.assert_not_indexed(&post);
+        assert!(!index.keys("posts").contains(&post.id));
 
         app.travel(6.seconds());
         let result = work(&app).await;
@@ -709,7 +813,7 @@ mod queued {
             "{}",
             result.error_output()
         );
-        assert_eq!(index.documents::<Post>()[0]["title"], "Rust tricks");
+        assert_eq!(index.documents("posts")[0]["title"], "Rust tricks");
         assert_eq!(queued_jobs(&app).await, 0);
 
         // A bulk sync dispatches a chunk that runs without waiting.
@@ -720,7 +824,7 @@ mod queued {
         .await
         .unwrap();
         work(&app).await.assert_successful();
-        index.assert_nothing_indexed::<Post>();
+        assert!(index.keys("posts").is_empty());
     }
 
     /// A queued sync that fails for good names its row in the failed job, as an inline sync's
@@ -795,7 +899,7 @@ mod queued {
     async fn a_queued_sync_waits_as_long_as_another_sync_of_the_row_holds_its_lock() {
         let directory = crate::support::TempDir::new("search-queued-lock");
         let app = application(&directory, "staging_").await;
-        let index = app.scope(async || search::fake()).await;
+        let index = app.resolve::<Memory>().await;
         let (post, lock) = app
             .scope(async || {
                 let post = create!(Post {
@@ -814,7 +918,7 @@ mod queued {
             work(&app).await.assert_successful();
             app.travel(3.seconds());
         }
-        index.assert_not_indexed(&post);
+        assert!(index.keys("staging_posts").is_empty());
         assert_eq!(
             queued_jobs(&app).await,
             1,
@@ -823,7 +927,7 @@ mod queued {
 
         app.scope(async || lock.release().await).await.unwrap();
         work(&app).await.assert_successful();
-        index.assert_indexed(&post);
+        assert_eq!(index.keys("staging_posts"), [post.id]);
         assert_eq!(queued_jobs(&app).await, 0);
     }
 }
