@@ -7,8 +7,7 @@
 use serde_json::{Map, Value as Json, json};
 
 use super::{
-    FUSED, KEY_FIELD, found, fuse, key_text, meaning, merge, missing, needs_embeddings, searched_key, segment,
-    successful, text_fields, window,
+    FUSED, found, fuse, key_text, meaning, merge, missing, needs_embeddings, segment, successful, text_fields, window,
 };
 use crate::Result;
 use crate::http::client::{self, PendingRequest};
@@ -17,9 +16,6 @@ use crate::search::engine::{Engine, Hits, Ranking, Search, SyncedIndex};
 use crate::search::filter::{Filter, Operator};
 use crate::search::index::{Document, Field, Index, Kind};
 use crate::search::semantic::by_similarity;
-
-/// The parameters that give one value for each field of `query_by`.
-const PER_FIELD: [&str; 3] = ["query_by_weights", "prefix", "num_typos"];
 
 /// The most results Typesense returns from one request.
 const MAX_PER_PAGE: u64 = 250;
@@ -264,10 +260,6 @@ impl Typesense {
                 schema
             })
             .collect();
-        if searched_key(index).is_some() {
-            fields
-                .push(json!({ "name": KEY_FIELD, "type": "string", "facet": false, "optional": false, "sort": false }));
-        }
         if let (None, Some(model)) = (index.embedding(), &self.settings.embedding_model) {
             let from: Vec<&str> = queried(index).iter().map(|field| field.name).collect();
             fields.push(json!({
@@ -300,9 +292,7 @@ impl Typesense {
             }
             (None, Some(_)) => {
                 parameters.insert("query_by".into(), json!(NATIVE_FIELD));
-                for name in PER_FIELD {
-                    parameters.remove(name);
-                }
+                parameters.remove("query_by_weights");
                 parameters.insert("prefix".into(), json!("false"));
                 (NATIVE_FIELD, String::new())
             }
@@ -425,7 +415,7 @@ impl Typesense {
             }
         }
 
-        Ok(fuse(index, search, &text, &by_similarity(similar)).raw(json!({ "results": results })))
+        Ok(fuse(search, &text, &by_similarity(similar)).raw(json!({ "results": results })))
     }
 
     /// One page of the search with `parameters`, or `None` when the collection is missing. A
@@ -508,34 +498,16 @@ fn ids(result: &Json) -> Vec<Json> {
 }
 
 /// The parameters of a text search: the terms, the text fields with their weights, the filters,
-/// and the orders. A key marked `#[search]` matches through its text copy, whole and without
-/// typos, so `4` doesn't find `42`, and only when the whole terms are the key, as on the
-/// `database` engine, so `3 compiler` doesn't find row 3 by its key.
+/// and the orders.
 fn text_parameters(index: &Index, search: &Search) -> Result<Map<String, Json>> {
     let fields = queried(index);
-    if fields.is_empty() && searched_key(index).is_none() {
+    if fields.is_empty() {
         return Err(super::no_text_fields("Typesense", index));
     }
-    // A text key matches as text does. An index whose only text is the key still queries the key,
-    // as `query_by` can't be empty...
-    let key = searched_key(index).filter(|key| {
-        key.kind == Kind::Text || fields.is_empty() || super::searched_key_value(index, search.terms.trim()).is_some()
-    });
     let mut parameters = Map::new();
     parameters.insert("q".into(), json!(search.terms));
-    let mut names: Vec<&str> = fields.iter().map(|field| field.name).collect();
-    let mut weights: Vec<u32> = fields.iter().map(|field| field.weight).collect();
-    if let Some(key) = key {
-        names.push(KEY_FIELD);
-        weights.push(key.weight);
-        let each = |text: &str, key: &str| {
-            let mut values = vec![text; fields.len()];
-            values.push(key);
-            values.join(",")
-        };
-        parameters.insert("prefix".into(), json!(each("true", "false")));
-        parameters.insert("num_typos".into(), json!(each("2", "0")));
-    }
+    let names: Vec<&str> = fields.iter().map(|field| field.name).collect();
+    let weights: Vec<u32> = fields.iter().map(|field| field.weight).collect();
     parameters.insert("query_by".into(), json!(names.join(",")));
     if weights.iter().any(|weight| *weight != 1) {
         let weights: Vec<String> = weights.iter().map(ToString::to_string).collect();
@@ -569,15 +541,11 @@ fn text_parameters(index: &Index, search: &Search) -> Result<Map<String, Json>> 
 }
 
 /// Merge the search's options into a request's parameters, joining a `filter_by` option with
-/// Laravel's. A `query_by` option chooses other fields, so Laravel's parameters for each of its
-/// own fields go, unless the options set them too.
+/// Laravel's. A `query_by` option chooses other fields, so Laravel's `query_by_weights`, one for
+/// each of its own fields, goes, unless the options set it too.
 fn options(parameters: &mut Map<String, Json>, search: &Search) {
-    if search.options.contains_key("query_by") {
-        for name in PER_FIELD {
-            if !search.options.contains_key(name) {
-                parameters.remove(name);
-            }
-        }
+    if search.options.contains_key("query_by") && !search.options.contains_key("query_by_weights") {
+        parameters.remove("query_by_weights");
     }
     let text = |value: Json| match value {
         Json::String(text) => text,
@@ -588,12 +556,11 @@ fn options(parameters: &mut Map<String, Json>, search: &Search) {
     });
 }
 
-/// The text fields that a search queries: the text fields other than the key and `id`, highest
-/// weight first.
+/// The text fields that a search queries: the text fields other than `id`, highest weight first.
 fn queried(index: &Index) -> Vec<&Field> {
     text_fields(index)
         .into_iter()
-        .filter(|field| field.name != "id" && field.name != index.key)
+        .filter(|field| field.name != "id")
         .collect()
 }
 
@@ -618,9 +585,6 @@ fn document(index: &Index, document: &Document) -> Json {
     }
     object.remove("id");
     object.insert("id".to_owned(), Json::String(key_text(&document.key)));
-    if searched_key(index).is_some() {
-        object.insert(KEY_FIELD.to_owned(), Json::String(key_text(&document.key)));
-    }
     Json::Object(object)
 }
 

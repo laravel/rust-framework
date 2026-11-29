@@ -457,7 +457,7 @@ pub(crate) mod database {
 
     use super::super::Searchable;
     use super::super::filter::Filter;
-    use super::super::index::{Field, Index, Kind, Text};
+    use super::super::index::{Index, Text};
     use super::Search;
 
     /// The query that answers `search`: `base` with the text conditions, the filters, and the
@@ -499,19 +499,10 @@ pub(crate) mod database {
             .collect();
         let full_text: Vec<_> = fields
             .iter()
-            .filter(|field| field.text == Some(Text::FullText) && field.name != index.key && driver != Driver::Sqlite)
+            .filter(|field| field.text == Some(Text::FullText) && driver != Driver::Sqlite)
             .map(|field| column(field.name))
             .collect();
-        // A typed key matches only when the whole terms are the key, as in Laravel Scout, so
-        // `3 compiler` doesn't find row 3 by its key.
-        let (keys, fields): (Vec<&Field>, Vec<&Field>) = fields
-            .into_iter()
-            .partition(|field| field.name == index.key && field.kind != Kind::Text);
-        let key = keys
-            .first()
-            .and_then(|field| parse_key::<M>(terms, field.kind))
-            .map(|key| column(index.key).eq(key));
-        if fields.is_empty() && keys.is_empty() {
+        if fields.is_empty() {
             return Err(crate::error::fail(format!(
                 "`{}` has no column that a search matches as text; mark one with `#[search]`, \
                  `#[search(prefix)]`, or `#[search(full_text)]`",
@@ -537,15 +528,9 @@ pub(crate) mod database {
             }
             words.push(db::any(matches));
         }
-        // With the key as its only text, a search matches only the key...
-        let text = if fields.is_empty() {
-            db::any(Vec::<Condition>::new())
-        } else {
-            db::all(words)
-        };
         let relevance = (!full_text.is_empty()).then(|| db::search(full_text, terms));
 
-        let mut query = base.filter(db::any([key, Some(text)]));
+        let mut query = base.filter(db::all(words));
         for filter in filters {
             query = query.filter(filter.clone());
         }
@@ -651,20 +636,6 @@ pub(crate) mod database {
         "it", "la", "of", "on", "or", "that", "the", "this", "to", "was", "what", "when", "where", "who", "will",
         "with", "und", "www",
     ];
-
-    /// The key that `terms` names, when they're the digits of an integer key or the text of a
-    /// UUID or ULID key.
-    fn parse_key<M: Searchable>(terms: &str, kind: Kind) -> Option<M::Key> {
-        let value = match kind {
-            Kind::Integer if !terms.is_empty() && terms.bytes().all(|byte| byte.is_ascii_digit()) => {
-                serde_json::Value::Number(terms.parse::<u64>().ok()?.into())
-            }
-            Kind::Id => serde_json::Value::String(terms.to_owned()),
-            _ => return None,
-        };
-
-        serde_json::from_value(value).ok()
-    }
 
     impl Filter {
         /// The names of the fields the filter reads.

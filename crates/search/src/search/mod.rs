@@ -17,8 +17,7 @@ pub use self::fake::{Fakes, SearchFake, fake};
 pub use self::filter::{Filter, Operator, Sort};
 #[doc(hidden)]
 pub use self::index::{
-    __Declared, __Document, __Embedding, __FieldType, __Text, __Values, __document_key, __document_text, __text,
-    __with_embedding,
+    __Declared, __Document, __Embedding, __FieldType, __Text, __Values, __document_key, __text, __with_embedding,
 };
 pub use self::index::{Document, Field, Index, Kind, Text};
 pub use self::query::{HybridSearch, Query, SearchMode, SemanticSearch, TextSearch};
@@ -96,8 +95,8 @@ pub trait Searchable: Model + __Declared {
     /// The text that a sync embeds for this row, for a model with a field marked
     /// `#[search(embedding, dimensions = N)]`.
     ///
-    /// The default, `None`, embeds the fields that a search matches as text other than the key,
-    /// joined with blank lines and skipping blank ones. Return `Some` to embed other text:
+    /// The default, `None`, embeds the fields that a search matches as text, joined with blank
+    /// lines and skipping blank ones. Return `Some` to embed other text:
     ///
     /// ```no_run
     /// # use laravel::model::model;

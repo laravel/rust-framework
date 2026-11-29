@@ -521,13 +521,12 @@ async fn embed_rows<M: Searchable>(
     Ok(count)
 }
 
-/// The document's text fields that hold text, joined with blank lines, skipping blank ones and
-/// the key, which means nothing to an embedding model.
+/// The document's text fields that hold text, joined with blank lines, skipping blank ones.
 fn text_of(index: &Index, document: &Document) -> String {
     index
         .fields
         .iter()
-        .filter(|field| field.text.is_some() && field.name != index.key)
+        .filter(|field| field.text.is_some())
         .filter_map(|field| match document.get(index.key, field.name) {
             Some(Json::String(text)) if !text.trim().is_empty() => Some(text.as_str()),
             _ => None,

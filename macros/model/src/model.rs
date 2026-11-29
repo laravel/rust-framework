@@ -1687,6 +1687,17 @@ mod tests {
                 "struct User { id: i64, github_token: Option<crypt::Encrypted<String>> }",
                 "`github_token` is encrypted, so its value stays on the server: mark the field `#[serde(skip)]`",
             ),
+            (
+                "searchable",
+                "struct Post { #[search] id: i64, #[search] title: String }",
+                "`id` is `Post`'s key, which a search doesn't match as text: remove its `#[search]`, `prefix`, or \
+                 `full_text` mark, and look a row up by its key in your handler when a query is an ID",
+            ),
+            (
+                "searchable",
+                "struct Post { #[key] #[search(prefix, filter)] slug: String, #[search] title: String }",
+                "`slug` is `Post`'s key, which a search doesn't match as text",
+            ),
             ("table = 1", "struct User { id: i64 }", "`table` is a string"),
             (
                 "tables = \"users\"",

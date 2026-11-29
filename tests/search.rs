@@ -14,7 +14,6 @@ pub struct Author {
 
 #[model(searchable)]
 pub struct Post {
-    #[search]
     pub id: i64,
     pub author_id: i64,
     #[search(weight = 3)]
@@ -198,16 +197,12 @@ fn titles(posts: &[Post]) -> Vec<&str> {
     posts.iter().map(|post| post.title.as_str()).collect()
 }
 
-async fn a_search_matches_text_prefixes_full_text_and_keys(app: Application) -> laravel::Result<()> {
+async fn a_search_matches_text_prefixes_and_full_text(app: Application) -> laravel::Result<()> {
     app.scope(async || {
         seed().await?;
 
         assert_eq!(sorted(Post::search("rust").keys().await?), [1, 2, 3, 6]);
         assert_eq!(sorted(Post::search("  RUST ").keys().await?), [1, 2, 3, 6]);
-        assert_eq!(Post::search("3").keys().await?, [3]);
-        // The key matches only the whole terms, as in Laravel Scout, so post 3, which matches
-        // `rust`, doesn't match `3 rust` by its key.
-        assert_eq!(Post::search("3 rust").keys().await?, Vec::<i64>::new());
         assert_eq!(Post::search("100%").keys().await?, Vec::<i64>::new());
 
         let ranked = Post::search("rust").order_by(Post::rank.asc()).get().await?;
@@ -566,7 +561,7 @@ async fn import_and_flush_fill_and_empty_the_index(app: Application) -> laravel:
 }
 
 on_each_database! {
-    a_search_matches_text_prefixes_full_text_and_keys => "laravel_search_text",
+    a_search_matches_text_prefixes_and_full_text => "laravel_search_text",
     a_search_matches_every_word_in_any_order => "laravel_search_words",
     a_search_applies_the_model_querys_filters_and_orders => "laravel_search_filters",
     a_search_rejects_what_only_sql_can_run => "laravel_search_rules",

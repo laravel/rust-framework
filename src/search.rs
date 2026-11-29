@@ -66,6 +66,51 @@
 //! # impl Searchable for Post {}
 //! ```
 //!
+//! A search doesn't match the model's key, so a text mark on the key is a compile error too:
+//!
+//! ```compile_fail
+//! # use laravel::model::model;
+//! # use laravel::search::Searchable;
+//! #[model(searchable)]
+//! pub struct Post {
+//!     #[search]
+//!     pub id: i64,
+//!     #[search]
+//!     pub title: String,
+//! }
+//! # impl Searchable for Post {}
+//! ```
+//!
+//! So is a text mark on a search document's field named after the key:
+//!
+//! ```compile_fail,E0080
+//! # use laravel::model::model;
+//! # use laravel::search::{self, Searchable};
+//! #[model(searchable(document = PostDocument))]
+//! pub struct Post {
+//!     pub id: i64,
+//!     pub title: String,
+//! }
+//!
+//! #[derive(search::Document)]
+//! pub struct PostDocument {
+//!     #[search]
+//!     id: String,
+//!     #[search]
+//!     title: String,
+//! }
+//!
+//! impl From<&Post> for PostDocument {
+//!     fn from(post: &Post) -> Self {
+//!         Self {
+//!             id: post.id.to_string(),
+//!             title: post.title.clone(),
+//!         }
+//!     }
+//! }
+//! # impl Searchable for Post {}
+//! ```
+//!
 //! So is a mark on a model that isn't `searchable`, or a mark the macro doesn't know:
 //!
 //! ```compile_fail
@@ -143,8 +188,8 @@ use crate::foundation::ServiceProvider;
 pub use laravel_rust_model_macros::Document;
 #[doc(hidden)]
 pub use laravel_search::search::{
-    __Declared, __Document, __Embedding, __FieldType, __Registration, __Text, __Values, __document_key,
-    __document_text, __text, __with_embedding,
+    __Declared, __Document, __Embedding, __FieldType, __Registration, __Text, __Values, __document_key, __text,
+    __with_embedding,
 };
 #[doc(inline)]
 pub use laravel_search::search::{

@@ -13,7 +13,7 @@ pub(crate) use self::meilisearch::Meilisearch;
 pub(crate) use self::turbopuffer::Turbopuffer;
 pub(crate) use self::typesense::Typesense;
 use super::engine::{Engine, Hits, Ranking, Search, SyncedIndex};
-use super::index::{Document, Field, Index, Kind};
+use super::index::{Document, Field, Index};
 use crate::Result;
 use crate::db::Vector;
 use crate::http::client::{Error as HttpError, Response};
@@ -67,8 +67,7 @@ const fn meaning(search: &Search) -> Option<(Option<&Vector>, f64)> {
 }
 
 /// Fuse a hybrid search's `text` and `semantic` keys, best first, and return its window of them.
-/// The row whose key the terms are comes first when the text matches hold it.
-fn fuse(index: &Index, search: &Search, text: &[Json], semantic: &[Json]) -> Hits {
+fn fuse(search: &Search, text: &[Json], semantic: &[Json]) -> Hits {
     let (text_weight, semantic_weight) = match &search.ranking {
         Ranking::Hybrid {
             text_weight,
@@ -80,7 +79,6 @@ fn fuse(index: &Index, search: &Search, text: &[Json], semantic: &[Json]) -> Hit
 
     super::semantic::fuse(
         &[(text, text_weight), (semantic, semantic_weight)],
-        searched_key_value(index, search.terms.trim()).as_ref(),
         search.offset,
         search.limit,
     )
@@ -112,45 +110,11 @@ fn needs_embeddings(engine: &str, index: &Index, native: &str) -> crate::Error {
     ))
 }
 
-/// The index's text fields other than the key, highest weight first. A key marked `#[search]`
-/// matches through [`KEY_FIELD`] instead.
+/// The index's text fields, highest weight first.
 fn text_fields(index: &Index) -> Vec<&Field> {
-    let mut fields: Vec<&Field> = index
-        .fields
-        .iter()
-        .filter(|field| field.text.is_some() && field.kind == Kind::Text && field.name != index.key)
-        .collect();
+    let mut fields: Vec<&Field> = index.fields.iter().filter(|field| field.text.is_some()).collect();
     fields.sort_by_key(|field| std::cmp::Reverse(field.weight));
     fields
-}
-
-/// The field that holds the key's text, as one whole token, in an engine that can't match the key
-/// itself as text: Typesense refuses `id` in `query_by`, and Turbopuffer keeps an integer `id`
-/// as a number. A search for `42` or a UUID then finds that row and no other.
-const KEY_FIELD: &str = "_laravel_key";
-
-/// The key's field when the key is marked `#[search]`, so a search matches it as text.
-fn searched_key(index: &Index) -> Option<&Field> {
-    index.field(index.key).filter(|field| field.text.is_some())
-}
-
-/// The key that `word` names as the index stores it, when the key is marked `#[search]` and the
-/// word is the digits of an integer key or the text of a UUID or ULID key, in any case. A search
-/// matches that key whole, as the `database` engine does, so part of a key or a close key never
-/// matches it.
-pub(super) fn searched_key_value(index: &Index, word: &str) -> Option<Json> {
-    let field = searched_key(index)?;
-    match field.kind {
-        Kind::Integer if !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit()) => {
-            Some(Json::Number(word.parse::<u64>().ok()?.into()))
-        }
-        Kind::Id => uuid::Uuid::parse_str(word)
-            .map(|id| id.to_string())
-            .or_else(|_| ulid::Ulid::from_string(word).map(|id| id.to_string()))
-            .ok()
-            .map(Json::String),
-        _ => None,
-    }
 }
 
 fn no_text_fields(engine: &str, index: &Index) -> crate::Error {

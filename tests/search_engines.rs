@@ -20,7 +20,7 @@ use laravel::testing::prelude::*;
 use serde_json::{Value, json};
 
 use crate::search::Author;
-use crate::search_semantic::{Memo, Recipe};
+use crate::search_semantic::Memo;
 
 #[model(searchable)]
 pub struct Article {
@@ -73,7 +73,6 @@ impl Searchable for Note {
 /// comparison, even a negated one, as SQL does.
 #[model(searchable)]
 pub struct Review {
-    #[search]
     pub id: i64,
     #[search]
     pub title: String,
@@ -85,73 +84,15 @@ pub struct Review {
 
 impl Searchable for Review {}
 
-/// A model with a UUID key that a search matches as text.
+/// A model with a UUID key, which an index keeps and a filter compares as a `Uuid`.
 #[model(searchable)]
 pub struct Ticket {
-    #[search]
     pub id: Uuid,
     #[search]
     pub title: String,
 }
 
 impl Searchable for Ticket {}
-
-/// The tickets again, through a search document that marks the UUID key.
-#[model(table = "tickets", searchable(index = "ticket_documents", document = TicketDocument))]
-pub struct Issue {
-    pub id: Uuid,
-    pub title: String,
-}
-
-#[derive(search::Document)]
-pub struct TicketDocument {
-    #[search]
-    id: Uuid,
-    #[search]
-    title: String,
-}
-
-impl From<&Issue> for TicketDocument {
-    fn from(issue: &Issue) -> Self {
-        Self {
-            id: issue.id,
-            title: issue.title.clone(),
-        }
-    }
-}
-
-impl Searchable for Issue {}
-
-/// A search for a key marked `#[search]` finds its row, the integer `Review` key and the UUID
-/// `Ticket` keys alike, which share their first characters because each is a UUIDv7 made a
-/// moment after the last. The key matches only whole, as on the `database` engine, so part of a
-/// UUID finds nothing.
-async fn keys_match_as_text() -> laravel::Result<()> {
-    assert_eq!(Review::search("3").keys().await?, [3]);
-    assert!(Review::search("33").keys().await?.is_empty());
-    for ticket in Ticket::query().get().await? {
-        assert_eq!(Ticket::search(ticket.id.to_string()).keys().await?, [ticket.id]);
-        assert!(Ticket::search(&ticket.id.to_string()[..8]).keys().await?.is_empty());
-        assert_eq!(
-            Ticket::search(ticket.id.to_string().to_uppercase()).keys().await?,
-            [ticket.id]
-        );
-    }
-
-    Ok(())
-}
-
-/// A search document that marks a UUID key matches each key whole, and a filter on the key
-/// still takes a `Uuid`.
-async fn issues_match_their_keys() -> laravel::Result<()> {
-    for issue in Issue::query().get().await? {
-        assert_eq!(Issue::search(issue.id.to_string()).keys().await?, [issue.id]);
-        let others = Issue::search("login").filter(Issue::id.ne(issue.id)).keys().await?;
-        assert!(!others.contains(&issue.id));
-    }
-
-    Ok(())
-}
 
 /// The filters on `Review`'s optional fields, and the keys SQL finds for each. Typesense can't
 /// filter on whether a field has a value, so `nulls` is false there.
@@ -176,6 +117,21 @@ async fn reviews_follow_sql_on_nulls(nulls: bool) -> laravel::Result<()> {
         assert_eq!(found(Review::stars.is_not_null()).await?, [1, 3, 4]);
         assert_eq!(found(!Review::stars.is_null() & Review::stars.ne(5)).await?, [1, 3]);
     }
+
+    Ok(())
+}
+
+/// A filter on a UUID key takes a `Uuid`, which every engine compares with the key its index keeps.
+async fn tickets_filter_on_their_keys() -> laravel::Result<()> {
+    let login = Ticket::query()
+        .filter(Ticket::title.eq("Broken login"))
+        .first()
+        .await?
+        .expect("the login ticket");
+    let found = async |condition: db::Condition| Ticket::search("broken").filter(condition).keys().await;
+    assert_eq!(found(Ticket::id.eq(login.id)).await?, [login.id]);
+    assert_eq!(found(Ticket::id.is_in([login.id])).await?, [login.id]);
+    assert!(found(Ticket::id.ne(login.id)).await?.is_empty());
 
     Ok(())
 }
@@ -715,115 +671,6 @@ async fn meilisearch_quotes_text_and_returns_the_raw_response() {
     .unwrap();
 }
 
-/// Meilisearch splits a UUID into words, so a search for one key matches that row by key equality
-/// in a federated multi-search with the text search, and the key isn't a searchable attribute.
-#[tokio::test]
-async fn meilisearch_matches_a_searched_key_whole() {
-    let directory = crate::support::TempDir::new("search-meilisearch-key");
-    let app = app(&directory, meilisearch()).await;
-    app.scope(async || {
-        let ticket = Ticket::query().first().await?.expect("a ticket");
-        let http = client::fake()
-            .with(
-                "*/multi-search",
-                json!({ "hits": [{ "id": ticket.id }], "totalHits": 1 }),
-            )
-            .with("*", json!({ "hits": [], "totalHits": 0 }))
-            .prevent_stray_requests();
-
-        let found = Ticket::search(ticket.id.to_string().to_uppercase())
-            .order_by(Ticket::id.desc())
-            .keys()
-            .await?;
-        assert_eq!(found, [ticket.id]);
-        Ticket::search("broken").keys().await?;
-        let id = ticket.id.to_string();
-        let sent = http.sent();
-        assert_eq!(
-            sent[0].json::<Value>()?,
-            json!({
-                "federation": { "hitsPerPage": 1000, "page": 1 },
-                "queries": [
-                    {
-                        "indexUid": "tickets",
-                        "q": id.to_uppercase(),
-                        "sort": ["id:desc"],
-                        "attributesToRetrieve": ["id"],
-                    },
-                    {
-                        "indexUid": "tickets",
-                        "q": "",
-                        "filter": format!("id = \"{id}\""),
-                        "sort": ["id:desc"],
-                        "attributesToRetrieve": ["id"],
-                        "federationOptions": { "weight": 2 },
-                    },
-                ],
-            })
-        );
-        assert_eq!(
-            path(&sent[1]),
-            "POST /indexes/tickets/search",
-            "other terms search as text"
-        );
-        Ok::<_, laravel::Error>(())
-    })
-    .await
-    .unwrap();
-}
-
-/// A hybrid search whose terms are a key finds the key's row, which the index doesn't search, with
-/// a third query, and puts it first, then the semantic matches. Other terms search as text alone,
-/// even when one of their words is a key.
-#[tokio::test]
-async fn meilisearch_puts_a_searched_keys_row_first_in_a_hybrid_search() {
-    let directory = crate::support::TempDir::new("search-meilisearch-hybrid-key");
-    let engine = EngineConfig::Meilisearch(MeilisearchEngine {
-        host: "http://meili.test".into(),
-        key: Some("secret".into()),
-        embedder: Some(MeilisearchEmbedder::Named("reviews-embedder".into())),
-    });
-    let app = app(&directory, engine).await;
-    app.scope(async || {
-        // Review 3 ties review 4 at 1/61, and the newer key would win the tie...
-        let http = client::fake()
-            .with(
-                "*/multi-search",
-                json!({ "results": [
-                    { "hits": [] },
-                    { "hits": [{ "id": 4, "_rankingScore": 0.9 }] },
-                    { "hits": [{ "id": 3 }] },
-                ] }),
-            )
-            .with("*/search", json!({ "hits": [], "totalHits": 0 }))
-            .prevent_stray_requests();
-
-        assert_eq!(Review::search("3").hybrid().keys().await?, [3, 4]);
-        let sent = http.sent();
-        let queries = sent[0].json::<Value>()?["queries"].clone();
-        assert_eq!(
-            queries[2],
-            json!({
-                "indexUid": "reviews",
-                "q": "",
-                "filter": "id = 3",
-                "limit": 1,
-                "attributesToRetrieve": ["id"],
-            })
-        );
-
-        Review::search("3 pasta").keys().await?;
-        assert_eq!(
-            path(&http.sent()[1]),
-            "POST /indexes/reviews/search",
-            "a key among other words searches as text"
-        );
-        Ok::<_, laravel::Error>(())
-    })
-    .await
-    .unwrap();
-}
-
 /// Meilisearch accepts the deletion of a missing index's documents as a task that fails later,
 /// so `search:flush` asks for the index first, and says when there's nothing to flush.
 #[tokio::test]
@@ -1232,13 +1079,10 @@ async fn search_index_changes_an_index_in_place_or_says_how_to_rebuild_it() {
             } });
             let mut stale = current.clone();
             stale["schema"]["rank"] = json!({ "type": "string", "filterable": true });
-            // `Article`'s key was once marked `#[search]`.
-            let mut unmarked = current.clone();
-            unmarked["schema"]["_laravel_key"] = json!({ "type": "[]string", "filterable": false });
             let http = client::fake()
                 .with(
                     "gcp-us-central1.turbopuffer.com/v1/namespaces/articles/metadata",
-                    client::sequence().push(current).push(stale).push(unmarked),
+                    client::sequence().push(current).push(stale),
                 )
                 .with(
                     "gcp-us-central1.turbopuffer.com/v2/namespaces/articles",
@@ -1262,17 +1106,6 @@ async fn search_index_changes_an_index_in_place_or_says_how_to_rebuild_it() {
                     "Turbopuffer can't change index `articles` in place: invalid schema update for attribute 'rank': \
                      cannot change attribute type from string to int; run `search:delete-index articles`",
                 );
-            let writes = http.sent().len();
-            turbopuffer
-                .command("search:index Article")
-                .await
-                .assert_failed()
-                .assert_error_output_contains(
-                    "Turbopuffer can't change index `articles` in place: `id` isn't marked `#[search]` any more, and a \
-                     namespace can't drop the `_laravel_key` attribute that matched it; run `search:delete-index \
-                     articles`",
-                );
-            assert_eq!(http.sent().len(), writes + 1, "the refused change sent only the metadata read");
             Ok::<_, laravel::Error>(())
         })
         .await
@@ -1323,112 +1156,41 @@ async fn filters_follow_sql_on_nulls() {
     let app = app(&directory, EngineConfig::Database).await;
     app.scope(async || {
         reviews_follow_sql_on_nulls(true).await?;
-        keys_match_as_text().await?;
-        issues_match_their_keys().await?;
         let _index = search::fake();
         search::sync(Review::query()).await?;
-        search::sync(Ticket::query()).await?;
-        search::sync(Issue::query()).await?;
-        reviews_follow_sql_on_nulls(true).await?;
-        keys_match_as_text().await?;
-        issues_match_their_keys().await
+        reviews_follow_sql_on_nulls(true).await
     })
     .await
     .unwrap();
 }
 
-/// Typesense and Turbopuffer match a key marked `#[search]` through a text copy of it, because\
-/// neither matches `id` as text, and Meilisearch's embedder leaves the key out of its template.
+/// A search for a UUID is a text search like any other, so it finds the ticket whose title holds
+/// the UUID, not the ticket the UUID is the key of, on the `database` engine and on the fake.
 #[tokio::test]
-async fn a_key_marked_search_matches_through_its_text_copy() {
-    let directory = crate::support::TempDir::new("search-key-typesense");
-    let typesense = app(&directory, typesense()).await;
-    typesense
-        .scope(async || {
-            let http = client::fake()
-                .with(
-                    "typesense.test:8108/collections/reviews/documents/import*",
-                    client::response().body("{\"success\":true}\n"),
-                )
-                .with("*", json!({ "hits": [{ "document": { "id": "3" } }], "found": 1 }))
-                .prevent_stray_requests();
-            search::sync(Review::query().filter(Review::id.eq(3))).await?;
-            assert_eq!(Review::search("3").keys().await?, [3]);
-            let sent = http.sent();
-            let line: Value = serde_json::from_slice(sent[0].body().strip_suffix(b"\n").unwrap())?;
-            assert_eq!(
-                line,
-                json!({ "id": "3", "_laravel_key": "3", "title": "Pasta night", "stars": 2, "verified": false })
-            );
-            let query = query(&sent[1]);
-            assert_eq!(
-                (
-                    query["query_by"].as_str(),
-                    query["prefix"].as_str(),
-                    query["num_typos"].as_str()
-                ),
-                ("title,_laravel_key", "true,false", "2,0")
-            );
-            Ok::<_, laravel::Error>(())
+async fn a_search_for_a_uuid_matches_text_not_keys() {
+    let directory = crate::support::TempDir::new("search-uuid");
+    let app = app(&directory, EngineConfig::Database).await;
+    app.scope(async || {
+        let login = Ticket::query()
+            .filter(Ticket::title.eq("Broken login"))
+            .first()
+            .await?
+            .expect("the login ticket");
+        let duplicate = create!(Ticket {
+            title: format!("Duplicate of {}", login.id)
         })
-        .await
-        .unwrap();
+        .await?;
+        let found = async || Ticket::search(login.id.to_string()).keys().await;
+        assert_eq!(found().await?, [duplicate.id]);
+        tickets_filter_on_their_keys().await?;
 
-    let directory = crate::support::TempDir::new("search-key-turbopuffer");
-    let turbopuffer = app(&directory, turbopuffer()).await;
-    turbopuffer
-        .scope(async || {
-            let http = client::fake().with("*", json!({ "rows": [{ "id": 3 }] })).prevent_stray_requests();
-            search::sync(Review::query().filter(Review::id.eq(3))).await?;
-            assert_eq!(Review::search("3").keys().await?, [3]);
-            let sent = http.sent();
-            let write = sent[0].json::<Value>()?;
-            assert_eq!(write["upsert_rows"][0]["_laravel_key"], json!(["3"]));
-            assert_eq!(
-                write["schema"]["_laravel_key"],
-                json!({ "type": "[]string", "full_text_search": { "tokenizer": "pre_tokenized_array" }, "filterable": false })
-            );
-            assert_eq!(write["schema"]["id"], "uint");
-            assert_eq!(
-                sent[1].json::<Value>()?["rank_by"],
-                json!(["Sum", [
-                    ["Sum", [["title", "BM25", "3"], ["title", "BM25", "3", { "last_as_prefix": true }]]],
-                    ["_laravel_key", "BM25", ["3"]],
-                ]])
-            );
-            Ok::<_, laravel::Error>(())
-        })
-        .await
-        .unwrap();
-
-    let directory = crate::support::TempDir::new("search-key-meilisearch");
-    let engine = EngineConfig::Meilisearch(MeilisearchEngine {
-        host: "http://meili.test".into(),
-        key: None,
-        embedder: Some(MeilisearchEmbedder::HuggingFace {
-            model: "BAAI/bge-small-en-v1.5".into(),
-        }),
-    });
-    let meilisearch = app(&directory, engine).await;
-    meilisearch
-        .scope(async || {
-            let http = client::fake()
-                .with("meili.test/indexes/reviews", json!({ "uid": "reviews" }))
-                .with(
-                    "meili.test/indexes/reviews/settings",
-                    client::sequence().push(json!({})).push(json!({ "taskUid": 1 })),
-                )
-                .with("meili.test/tasks/1", json!({ "uid": 1, "status": "succeeded" }))
-                .prevent_stray_requests();
-            meilisearch.command("search:index Review").await.assert_successful();
-            assert_eq!(
-                http.sent()[2].json::<Value>()?["embedders"]["laravel"]["documentTemplate"],
-                "{{doc.title}}"
-            );
-            Ok::<_, laravel::Error>(())
-        })
-        .await
-        .unwrap();
+        let _index = search::fake();
+        search::sync(Ticket::query()).await?;
+        assert_eq!(found().await?, [duplicate.id]);
+        tickets_filter_on_their_keys().await
+    })
+    .await
+    .unwrap();
 }
 
 /// A search of an index that doesn't exist, such as one just flushed, finds nothing, and its `raw`
@@ -2781,7 +2543,7 @@ mod live {
             eventually(1, async || Ok(Ticket::search(title).keys().await?.len())).await?;
         }
 
-        keys_match_as_text().await
+        tickets_filter_on_their_keys().await
     }
 
     fn meilisearch_engine(embedder: Option<MeilisearchEmbedder>) -> EngineConfig {
@@ -2894,7 +2656,7 @@ mod live {
             ..SearchConfig::default()
         };
         let app = app_on(connection, search).await;
-        cleaning(&app, &["Memo", "Recipe"], async {
+        cleaning(&app, &["Memo"], async {
             app.command("search:index Memo").await.assert_successful();
             crate::search_semantic::seed_memos().await?;
 
@@ -2943,17 +2705,6 @@ mod live {
             )
             .await?;
 
-            // A hybrid search for a recipe's key puts the recipe first, then the semantic
-            // matches: the key embeds as `[0, 0, 0, 1]`, so the notes are 1 similar, the pasta
-            // 0.71, and the trip itself 0.45, below the cutoff.
-            app.command("search:index Recipe").await.assert_successful();
-            let trip = create!(Recipe { title: "Trip to Japan" }).await?;
-            let notes = create!(Recipe { title: "Notes" }).await?;
-            let pasta = create!(Recipe { title: "Pasta" }).await?;
-            eventually(vec![trip.id, notes.id, pasta.id], async || {
-                Recipe::search(trip.id.to_string()).hybrid().keys().await
-            })
-            .await?;
             Ok(())
         })
         .await;
@@ -3070,7 +2821,6 @@ mod live {
     async fn turbopuffer_searches_by_meaning() {
         let prefix = prefix();
         let _logged = Deleted::created(format!("{prefix}memos"));
-        let _recipes = Deleted::created(format!("{prefix}recipes"));
         search_memos_by_meaning(turbopuffer_engine(None), "search_live_turbopuffer_meaning", &prefix).await;
     }
 

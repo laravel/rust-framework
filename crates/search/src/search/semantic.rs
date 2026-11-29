@@ -142,10 +142,7 @@ pub(crate) fn cosine(a: &[f32], b: &[f32]) -> f64 {
 /// [`FUSED`] keys, and a key that repeats within one ranking counts once. The fused list holds at
 /// most [`FUSED`] keys, so a window past them is empty and still reports the total. Every engine
 /// that fuses a hybrid search's rankings itself calls this.
-///
-/// `first` is the key that the terms are, when the key is marked `#[search]`. Its row comes first
-/// when the first ranking, the text matches, holds it, as a text search puts it first.
-pub(crate) fn fuse(rankings: &[(&[Json], f64)], first: Option<&Json>, offset: u64, limit: Option<u64>) -> Hits {
+pub(crate) fn fuse(rankings: &[(&[Json], f64)], offset: u64, limit: Option<u64>) -> Hits {
     let mut scores: HashMap<String, f64> = HashMap::new();
     let mut keys: Vec<(String, Json)> = Vec::new();
     for (ranking, weight) in rankings {
@@ -169,19 +166,6 @@ pub(crate) fn fuse(rankings: &[(&[Json], f64)], first: Option<&Json>, offset: u6
             .unwrap_or(Ordering::Equal)
             .then_with(|| compare_keys(b, a))
     });
-    // Engines return a key as a number or as its text, so the key compares as text...
-    let text = |key: &Json| match key {
-        Json::String(key) => key.clone(),
-        other => other.to_string(),
-    };
-    if let Some(first) = first.map(text)
-        && let Some((ranking, _)) = rankings.first()
-        && ranking.iter().take(FUSED).any(|key| text(key) == first)
-        && let Some(at) = keys.iter().position(|(_, key)| text(key) == first)
-    {
-        let key = keys.remove(at);
-        keys.insert(0, key);
-    }
     keys.truncate(FUSED);
     let total = keys.len() as u64;
     let offset = usize::try_from(offset).unwrap_or(usize::MAX);

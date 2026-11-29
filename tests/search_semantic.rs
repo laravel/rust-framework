@@ -33,19 +33,6 @@ pub struct Plain {
 
 impl Searchable for Plain {}
 
-/// A model whose key a search matches as text, which its embeddings leave out.
-#[model(searchable)]
-pub struct Recipe {
-    #[search]
-    pub id: laravel::str::Uuid,
-    #[search]
-    pub title: String,
-    #[search(embedding, dimensions = 4)]
-    pub embedding: Option<Vector>,
-}
-
-impl Searchable for Recipe {}
-
 /// The texts of each call to the embedder, in order.
 type Batches = Arc<Mutex<Vec<Vec<String>>>>;
 
@@ -149,18 +136,6 @@ pub(crate) async fn create_tables() -> laravel::Result<()> {
         .create("plains", |table| {
             table.id();
             table.string("title");
-        })
-        .await?;
-    connection
-        .schema()
-        .create("recipes", |table| {
-            table.uuid("id").primary();
-            table.string("title");
-            if vectors {
-                table.vector("embedding", 4).nullable();
-            } else {
-                table.text("embedding").nullable();
-            }
         })
         .await
 }
@@ -540,33 +515,9 @@ async fn the_fake_ranks_by_cosine_similarity(app: Application, _batches: Batches
     .await
 }
 
-/// A hybrid search whose terms are a key puts the key's row first, as a text search does, and
-/// then the semantic matches, on the `database` engine and on the fake. The key's row matches
-/// only as text, and it ties the newer, most similar row, which would otherwise come first.
-async fn a_hybrid_search_for_a_key_puts_its_row_first(app: Application, _batches: Batches) -> laravel::Result<()> {
-    app.scope(async || {
-        create_tables().await?;
-        let trip = create!(Recipe { title: "Trip to Japan" }).await?;
-        let notes = create!(Recipe { title: "Notes" }).await?;
-        let pasta = create!(Recipe { title: "Pasta" }).await?;
-        let expected = [trip.id, notes.id, pasta.id];
-        assert_eq!(Recipe::search(trip.id.to_string()).hybrid().keys().await?, expected);
-
-        let _index = search::fake();
-        for recipe in [&trip, &notes, &pasta] {
-            search::sync(recipe).await?;
-        }
-        assert_eq!(Recipe::search(trip.id.to_string()).hybrid().keys().await?, expected);
-
-        Ok(())
-    })
-    .await
-}
-
 on_vector_databases! {
     semantic_and_hybrid_searches_rank_by_meaning => "laravel_search_semantic",
     the_fake_ranks_by_cosine_similarity => "laravel_search_semantic_fake",
-    a_hybrid_search_for_a_key_puts_its_row_first => "laravel_search_semantic_key",
 }
 
 #[tokio::test]
@@ -678,22 +629,6 @@ async fn a_fresh_import_embeds_every_row_again() -> laravel::Result<()> {
         .assert_error_output_contains("4 `Memo` rows imported into index `memos`.");
     assert_eq!(sizes(&batches), [4]);
     assert_eq!(index.documents::<Memo>().len(), 4);
-
-    Ok(())
-}
-
-/// A UUID key marked `#[search]` matches as text, but means nothing to an embedding model, so the
-/// default embedding input leaves it out.
-#[tokio::test]
-async fn the_default_embedding_input_leaves_out_the_key() -> laravel::Result<()> {
-    let (app, batches) = app(sqlite(), true);
-    app.scope(async || {
-        create_tables().await?;
-        create!(Recipe { title: "Pasta" }).await?;
-        Ok::<_, laravel::Error>(())
-    })
-    .await?;
-    assert_eq!(taken(&batches), [vec!["Pasta".to_owned()]]);
 
     Ok(())
 }

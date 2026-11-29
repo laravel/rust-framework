@@ -6,10 +6,7 @@
 
 use serde_json::{Map, Value as Json, json};
 
-use super::{
-    FUSED, KEY_FIELD, found, fuse, key_text, meaning, merge, missing, needs_embeddings, searched_key,
-    searched_key_value, segment, successful, text_fields, window,
-};
+use super::{FUSED, found, fuse, meaning, merge, missing, needs_embeddings, segment, successful, text_fields, window};
 use crate::Result;
 use crate::http::client::{self, Error as HttpError, PendingRequest, Response};
 use crate::search::config::TurbopufferEngine as Settings;
@@ -105,9 +102,6 @@ impl Engine for Turbopuffer {
             }
             let mut row = document.fields.clone();
             row.insert("id".to_owned(), document.key.clone());
-            if searched_key(index).is_some() {
-                row.insert(KEY_FIELD.to_owned(), json!([key_text(&document.key)]));
-            }
             if self.native(index).is_some() {
                 row.insert(NATIVE_INPUT.to_owned(), json!(joined(index, document)));
             }
@@ -142,7 +136,7 @@ impl Engine for Turbopuffer {
             )));
         }
         let fields = text_fields(index);
-        if fields.is_empty() && searched_key(index).is_none() {
+        if fields.is_empty() {
             return Err(super::no_text_fields("Turbopuffer", index));
         }
         let filters = search
@@ -160,7 +154,7 @@ impl Engine for Turbopuffer {
         let mut keys: Vec<Json> = Vec::new();
         if offset < MAX_WINDOW {
             let mut body = Map::new();
-            body.insert("rank_by".into(), rank_by(index, &fields, &search.terms));
+            body.insert("rank_by".into(), rank_by(&fields, &search.terms));
             if let Some(filters) = &filters {
                 body.insert("filters".into(), filters.clone());
             }
@@ -186,9 +180,6 @@ impl Engine for Turbopuffer {
             .iter()
             .map(|field| json!([field.name, "ContainsAnyToken", search.terms, { "last_as_prefix": true }]))
             .collect();
-        if searched_key(index).is_some() {
-            matches.push(json!([KEY_FIELD, "ContainsAnyToken", key_token(index, &search.terms)]));
-        }
         let mut count = vec![if matches.len() == 1 {
             matches.remove(0)
         } else {
@@ -224,18 +215,6 @@ impl Engine for Turbopuffer {
             Some(metadata) => {
                 let current: Json = metadata.json()?;
                 let wanted = self.schema(index);
-                // A namespace can't drop an attribute, so the key's text copy outlives its mark...
-                if wanted.get(KEY_FIELD).is_none() && current["schema"].get(KEY_FIELD).is_some() {
-                    return Err(super::rebuild(
-                        "Turbopuffer",
-                        index,
-                        &format!(
-                            "`{}` isn't marked `#[search]` any more, and a namespace can't drop the `{KEY_FIELD}` \
-                             attribute that matched it",
-                            index.key
-                        ),
-                    ));
-                }
                 let same = wanted
                     .as_object()
                     .into_iter()
@@ -312,10 +291,7 @@ impl Turbopuffer {
             let mut body = Map::new();
             body.insert(
                 "queries".into(),
-                json!([
-                    query(rank_by(index, fields, &search.terms), FUSED)?,
-                    query(nearest, FUSED)?
-                ]),
+                json!([query(rank_by(fields, &search.terms), FUSED)?, query(nearest, FUSED)?]),
             );
             body
         } else {
@@ -349,7 +325,7 @@ impl Turbopuffer {
                 )));
             }
             let semantic = by_similarity(similar(semantic));
-            return Ok(fuse(index, search, &ids(text), &semantic).raw(raw));
+            return Ok(fuse(search, &ids(text), &semantic).raw(raw));
         }
 
         Ok(super::nearest(search, similar(&raw["rows"])).raw(raw))
@@ -368,13 +344,12 @@ impl Turbopuffer {
     }
 }
 
-/// The BM25 ranking of `terms` in the text fields, each multiplied by its weight, and in the
-/// key's text copy, whose one token the whole terms must equal, when the key is marked `#[search]`.
+/// The BM25 ranking of `terms` in the text fields, each multiplied by its weight.
 ///
 /// Turbopuffer scores every prefix match 1.0, even a whole word, so each field adds a prefix
 /// match of the last word to the BM25 score of the whole terms rather than matching the terms
 /// with `last_as_prefix`: "carb" finds "carbonara", and whole words keep their BM25 order.
-fn rank_by(index: &Index, fields: &[&Field], terms: &str) -> Json {
+fn rank_by(fields: &[&Field], terms: &str) -> Json {
     let last = terms.split_whitespace().last().unwrap_or(terms);
     let weighted = |weight: u32, bm25: Json| {
         if weight == 1 {
@@ -383,7 +358,7 @@ fn rank_by(index: &Index, fields: &[&Field], terms: &str) -> Json {
             json!(["Product", weight, bm25])
         }
     };
-    let mut ranks: Vec<Json> = fields
+    let ranks: Vec<Json> = fields
         .iter()
         .map(|field| {
             let bm25 = json!([
@@ -396,29 +371,11 @@ fn rank_by(index: &Index, fields: &[&Field], terms: &str) -> Json {
             weighted(field.weight, bm25)
         })
         .collect();
-    if let Some(key) = searched_key(index) {
-        ranks.push(weighted(
-            key.weight,
-            json!([KEY_FIELD, "BM25", key_token(index, terms)]),
-        ));
-    }
     if let [rank] = ranks.as_slice() {
         rank.clone()
     } else {
         json!(["Sum", ranks])
     }
-}
-
-/// The tokens of `terms` that the key's pre-tokenized attribute matches. An integer, UUID, or ULID
-/// key matches only when the whole terms are the key, as on the `database` engine, so the terms
-/// are one token, the key as the index stores it, such as a UUID in lower case; terms of several
-/// words are one token no key equals. A text key matches each word, as text does.
-fn key_token(index: &Index, terms: &str) -> Vec<String> {
-    let terms = terms.trim();
-    if searched_key(index).is_some_and(|key| key.kind == Kind::Text) {
-        return terms.split_whitespace().map(str::to_owned).collect();
-    }
-    vec![searched_key_value(index, terms).map_or_else(|| terms.to_owned(), |key| key_text(&key))]
 }
 
 /// The `id`s of a query's rows.
@@ -479,16 +436,6 @@ fn schema(index: &Index) -> Json {
             json!(kind)
         };
         schema.insert(field.name.to_owned(), value);
-    }
-    if searched_key(index).is_some() {
-        schema.insert(
-            KEY_FIELD.into(),
-            json!({
-                "type": "[]string",
-                "full_text_search": { "tokenizer": "pre_tokenized_array" },
-                "filterable": false,
-            }),
-        );
     }
 
     Json::Object(schema)

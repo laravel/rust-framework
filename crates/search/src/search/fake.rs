@@ -11,7 +11,7 @@ use super::Searchable;
 use super::config::Search as Settings;
 use super::engine::{Engine, Hits, Ranking, Search, SyncedIndex};
 use super::filter::{Filter, Operator};
-use super::index::{Document, Index, Kind, Text, json_vector, key_json};
+use super::index::{Document, Index, Text, json_vector, key_json};
 use super::semantic::{cosine, fuse, no_embedding_field};
 use crate::Result;
 use crate::context::{Context, Internals as _};
@@ -225,7 +225,6 @@ impl Engine for Recording {
                 let meaning = similar(index, &documents, vector, *min_similarity);
                 return Ok(fuse(
                     &[(&text, *text_weight), (&meaning, *semantic_weight)],
-                    super::engines::searched_key_value(index, search.terms.trim()).as_ref(),
                     search.offset,
                     search.limit,
                 ));
@@ -305,7 +304,7 @@ fn similar(index: &Index, documents: &[&Document], vector: &[f32], min_similarit
 }
 
 /// Whether one of the document's text fields contains the terms, ignoring case. A `prefix` field
-/// must start with them, and a key that isn't text must equal them.
+/// must start with them.
 fn matches_terms(index: &Index, document: &Document, terms: &str) -> bool {
     index.fields.iter().any(|field| {
         let Some(text) = field.text else {
@@ -314,13 +313,6 @@ fn matches_terms(index: &Index, document: &Document, terms: &str) -> bool {
         let Some(value) = document.get(index.key, field.name) else {
             return false;
         };
-        if field.name == index.key && field.kind != Kind::Text {
-            return match value {
-                Json::String(key) => key.eq_ignore_ascii_case(terms),
-                Json::Number(key) => terms.parse::<serde_json::Number>().is_ok_and(|terms| &terms == key),
-                _ => false,
-            };
-        }
         let Json::String(value) = value else {
             return false;
         };

@@ -212,7 +212,7 @@ pub(crate) struct Marked<'a> {
 
 /// The `Field` declarations of the marked fields, checks that the text fields hold text, and the
 /// body of `__fields`, which reads each marked field's value.
-fn declare(marked: &[Marked<'_>], key: Option<&Ident>) -> (Vec<TokenStream>, Vec<TokenStream>, TokenStream) {
+fn declare(marked: &[Marked<'_>]) -> (Vec<TokenStream>, Vec<TokenStream>, TokenStream) {
     let fields = marked
         .iter()
         .map(|Marked { ty, name, mark, .. }| {
@@ -250,10 +250,9 @@ fn declare(marked: &[Marked<'_>], key: Option<&Ident>) -> (Vec<TokenStream>, Vec
             }
         })
         .collect();
-    // A search matches the key by equality, so only other text fields must hold text...
     let texts = marked
         .iter()
-        .filter(|marked| marked.mark.text.is_some() && Some(marked.ident) != key)
+        .filter(|marked| marked.mark.text.is_some())
         .map(|Marked { ty, .. }| quote_spanned!(ty.span()=> ::laravel::search::__text::<#ty>();))
         .collect();
     let values = marked.iter().map(|Marked { ident, ty, name, mark }| {
@@ -273,6 +272,17 @@ fn declare(marked: &[Marked<'_>], key: Option<&Ident>) -> (Vec<TokenStream>, Vec
     };
 
     (fields, texts, body)
+}
+
+/// The error for a text mark on the model's key, which a search doesn't match.
+fn key_marked_text(span: Span, model: &Ident, key: &Ident) -> syn::Error {
+    syn::Error::new(
+        span,
+        format!(
+            "`{key}` is `{model}`'s key, which a search doesn't match as text: remove its `#[search]`, `prefix`, or \
+             `full_text` mark, and look a row up by its key in your handler when a query is an ID"
+        ),
+    )
 }
 
 fn needs_text(span: &impl quote::ToTokens, what: &str) -> syn::Error {
@@ -296,6 +306,12 @@ pub(crate) fn expand(
 ) -> syn::Result<TokenStream> {
     let index = searchable.index.clone().unwrap_or_else(|| table.clone());
     let (key_ty, key_name) = (&key.ty, &key.name);
+    if let Some(marked) = marked
+        .iter()
+        .find(|marked| marked.ident == &key.ident && marked.mark.text.is_some())
+    {
+        return Err(key_marked_text(marked.mark.span, name, &key.ident));
+    }
     let mut embeddings = marked.iter().filter(|marked| marked.mark.embedding.is_some());
     if let (Some(first), Some(second)) = (embeddings.next(), embeddings.next()) {
         return Err(syn::Error::new(
@@ -322,7 +338,7 @@ pub(crate) fn expand(
         let (fields, body) = if marked.is_empty() {
             (document_fields, document_values)
         } else {
-            let (embedding, _, values) = declare(marked, None);
+            let (embedding, _, values) = declare(marked);
             (
                 quote! {{
                     const DOCUMENT: &[::laravel::search::Field] = #document_fields;
@@ -354,7 +370,7 @@ pub(crate) fn expand(
                 }
             }
 
-            // A document's field that matches a key type as text must be the model's key...
+            // A document's text field can't be the model's key...
             const _: () = ::laravel::search::__document_key(
                 <#document as ::laravel::search::__Document>::__FIELDS,
                 #key_name,
@@ -364,7 +380,7 @@ pub(crate) fn expand(
         if !marked.iter().any(|marked| marked.mark.text.is_some()) {
             return Err(needs_text(name, "`#[model(searchable)]`"));
         }
-        let (fields, texts, body) = declare(marked, Some(&key.ident));
+        let (fields, texts, body) = declare(marked);
         quote! {
             impl ::laravel::search::__Declared for #name {
                 const __INDEX: &'static str = #index;
@@ -457,12 +473,7 @@ pub(crate) fn derive_document(item: syn::DeriveInput) -> syn::Result<TokenStream
     if !marked.iter().any(|marked| marked.mark.text.is_some()) {
         return Err(needs_text(&item.ident, "a search document"));
     }
-    let (fields, _, body) = declare(&marked, None);
-    let texts: Vec<TokenStream> = marked
-        .iter()
-        .filter(|marked| marked.mark.text.is_some())
-        .map(|Marked { ty, .. }| quote_spanned!(ty.span()=> ::laravel::search::__document_text::<#ty>();))
-        .collect();
+    let (fields, texts, body) = declare(&marked);
     let name = &item.ident;
 
     Ok(quote! {
