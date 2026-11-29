@@ -159,13 +159,17 @@ impl Engine for Typesense {
     }
 
     async fn flush(&self, index: &Index) -> Result<()> {
-        // Scout flushes a collection by deleting it, and the next write creates it again.
-        self.delete_index(&index.name).await
+        // Truncating deletes the documents and keeps the collection and its fields.
+        let request = client::delete(self.collection(&index.name, "/documents")).query([("truncate", "true")]);
+        found(self.request(request).send().await)?;
+
+        Ok(())
     }
 
     /// Create the collection when it's missing. When it exists, add the fields of the marks'
-    /// schema that the collection doesn't have, and leave the others as they are, so a field whose
-    /// type changed fails Typesense's next write of it.
+    /// schema that the collection doesn't have, as optional fields, because the documents it
+    /// already holds lack them, and leave the others as they are, so a field whose type changed
+    /// fails Typesense's next write of it.
     async fn sync_index(&self, index: &Index) -> Result<()> {
         let request = client::get(self.collection(&index.name, ""));
         let Some(response) = found(self.request(request).send().await)? else {
@@ -179,6 +183,12 @@ impl Engine for Typesense {
             .flatten()
             .filter(|field| !existing.iter().any(|current| current["name"] == field["name"]))
             .cloned()
+            .map(|mut field| {
+                if field.get("optional").is_some() {
+                    field["optional"] = json!(true);
+                }
+                field
+            })
             .collect();
         if missing.is_empty() {
             return Ok(());

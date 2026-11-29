@@ -757,6 +757,22 @@ async fn typesense_creates_the_collection_on_the_first_write_and_reads_text_keys
     })
     .await
     .unwrap();
+
+    // Flushing deletes the documents and keeps the collection and its fields.
+    let http = app
+        .scope(async || {
+            client::fake()
+                .with("*", json!({ "num_deleted": 4 }))
+                .prevent_stray_requests()
+        })
+        .await;
+    app.command("search:flush Article").await.assert_successful();
+    let sent = http.sent();
+    assert_eq!(
+        sent.iter().map(path).collect::<Vec<_>>(),
+        ["DELETE /collections/articles/documents"]
+    );
+    assert_eq!(query(&sent[0]), BTreeMap::from([("truncate".into(), "true".into())]));
 }
 
 #[tokio::test]
@@ -879,7 +895,8 @@ async fn search_index_creates_missing_indexes_and_sends_the_settings() {
     typesense
         .scope(async || {
             // `rank` lost its `sort`, `published` is missing, and `legacy` is a field no mark
-            // names any more.
+            // names any more. The documents already in the collection lack `published`, so it's
+            // added as optional.
             let fields = json!([
                 { "name": "title", "type": "string", "facet": false, "optional": false, "sort": false },
                 { "name": "body", "type": "string", "facet": false, "optional": false, "sort": false },
@@ -902,7 +919,7 @@ async fn search_index_creates_missing_indexes_and_sends_the_settings() {
             assert_eq!(
                 http.sent()[1].json::<Value>()?,
                 json!({ "fields": [
-                    { "name": "published", "type": "bool", "facet": true, "optional": false, "sort": false },
+                    { "name": "published", "type": "bool", "facet": true, "optional": true, "sort": false },
                 ] })
             );
             Ok::<_, laravel::Error>(())
