@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::drivers::string;
+use super::drivers::{email, string};
 use super::{CLIENT, Driver, Email, Error, Profile, Tokens};
 use crate::config::Config;
 use crate::http::client::PendingRequest;
@@ -39,10 +39,7 @@ impl Driver for Google {
             id: required(tokens, &claims, "sub")?,
             name: string(&claims, "name"),
             nickname: None,
-            email: string(&claims, "email").map(|address| Email {
-                address,
-                verified: claims.get("email_verified").and_then(Value::as_bool) == Some(true),
-            }),
+            email: email(&claims),
             avatar: string(&claims, "picture"),
             raw: claims,
         })

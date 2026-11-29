@@ -321,10 +321,7 @@ impl Tokens<'_> {
             },
             name: string(&claims, "name"),
             nickname: string(&claims, "preferred_username"),
-            email: string(&claims, "email").map(|address| Email {
-                address,
-                verified: claims.get("email_verified").and_then(Value::as_bool) == Some(true),
-            }),
+            email: email(&claims),
             avatar: string(&claims, "picture"),
             raw: claims,
         })
@@ -360,4 +357,12 @@ pub struct Profile {
 
 pub(super) fn string(value: &Value, name: &str) -> Option<String> {
     value.get(name)?.as_str().map(str::to_owned)
+}
+
+/// The OpenID Connect `email` claim, verified when `email_verified` is `true`.
+pub(super) fn email(claims: &Value) -> Option<Email> {
+    Some(Email {
+        address: string(claims, "email")?,
+        verified: claims.get("email_verified").and_then(Value::as_bool) == Some(true),
+    })
 }

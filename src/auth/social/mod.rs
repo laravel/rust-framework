@@ -79,7 +79,8 @@ const RESERVED: [&str; 7] = [
 /// [`Drivers::extend`]. As a route parameter, a provider parses from any name, and
 /// [`redirect`] and [`user`] respond with a `404` for a name that no provider is registered
 /// under. In a model, a provider is stored as its name.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct Provider(Cow<'static, str>);
 
 impl Provider {
@@ -135,18 +136,6 @@ impl PartialEq<&str> for Provider {
 impl fmt::Display for Provider {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
-    }
-}
-
-impl Serialize for Provider {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for Provider {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        String::deserialize(deserializer).map(Self::from)
     }
 }
 
@@ -389,32 +378,44 @@ impl PendingRedirect {
     #[track_caller]
     pub fn redirect(self) -> crate::Result<Redirect> {
         let context = Context::expect("laravel::auth::social::redirect()");
-        let provider = self.provider;
-        let driver = registration(&context, &provider)?;
+        let driver = registration(&context, &self.provider)?;
         if let Some(fake) = Fakes::of(&context).active() {
-            let url = format!("https://social.fake/{provider}/authorize");
-            fake.record_redirect(provider);
+            let url = format!("https://social.fake/{}/authorize", self.provider);
+            fake.record_redirect(self.provider);
             return Ok(leave_for(&context, url));
         }
 
         let social = &context.config().social;
-        let credentials = credentials(social, &provider, &driver.label)?;
+        let credentials = credentials(social, &self.provider, &driver.label)?;
         let session = Session::of(&context).ok_or_else(|| {
             crate::error::fail("social login needs a session: use it in routes of the `web` group, which start one")
         })?;
         let login = PendingLogin {
             state: crate::str::random(40),
             verifier: crate::str::random(64),
-            callback_url: callback_url(&provider, credentials),
+            callback_url: callback_url(&self.provider, credentials),
         };
+        let url = self.authorize_url(driver, credentials, &login)?;
 
-        let mut scopes: Vec<String> = driver.scopes().iter().map(|&scope| scope.to_owned()).collect();
-        for scope in self.scopes {
-            if !scopes.contains(&scope) {
+        session.put(&session_key(&self.provider), &login);
+        Ok(leave_for(&context, url))
+    }
+
+    /// The provider's authorization URL for the login, with the driver's scopes and then these.
+    fn authorize_url(
+        &self,
+        driver: &Registration,
+        credentials: &Credentials,
+        login: &PendingLogin,
+    ) -> Result<String, Error> {
+        let mut scopes: Vec<&str> = driver.scopes().to_vec();
+        for scope in &self.scopes {
+            if !scopes.contains(&scope.as_str()) {
                 scopes.push(scope);
             }
         }
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(login.verifier.as_bytes()));
+
         let mut url = Url::parse(&driver.authorize_url())
             .map_err(|error| Error::Provider(format!("{}'s authorization URL is invalid: {error}", driver.label)))?;
         url.query_pairs_mut()
@@ -427,8 +428,7 @@ impl PendingRedirect {
             .append_pair("code_challenge_method", "S256")
             .extend_pairs(&self.parameters);
 
-        session.put(&session_key(&provider), &login);
-        Ok(leave_for(&context, String::from(url)))
+        Ok(url.into())
     }
 }
 
