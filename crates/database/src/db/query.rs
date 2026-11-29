@@ -736,10 +736,9 @@ where
         info.elapsed = started.elapsed().into();
         drop(session);
 
-        let result = match result {
+        let result = match (result, pooled) {
             // Fresh connections let the next query reach the new primary after a failover, even without a replay...
-            Err(error) if pooled.is_some() && super::is_lost_connection(&error) => {
-                let connection = pooled.expect("only pooled queries enter this branch");
+            (Err(error), Some(connection)) if super::is_lost_connection(&error) => {
                 connection.disconnect();
                 let Some(retry_arguments) = retry_arguments else {
                     return Err(error);
@@ -754,7 +753,7 @@ where
                 info.elapsed += started.elapsed();
                 result
             }
-            result => result,
+            (result, _) => result,
         };
 
         let value = result?;
