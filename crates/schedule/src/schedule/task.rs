@@ -648,31 +648,7 @@ impl Task {
                 (job.dispatch)(self.connection.as_deref(), self.queue.as_deref()).await?;
                 return Ok(Some(0));
             }
-            Action::Command(name) if captured => {
-                let file = match &self.output {
-                    Some((path, mode)) => Some(output_file(&base_path.join(path), *mode).await?),
-                    None => None,
-                };
-                let mut captured = Console::captured();
-                let arguments = [OsString::from("--no-interaction"), OsString::from(name)]
-                    .into_iter()
-                    .chain(self.arguments.iter().cloned())
-                    .collect();
-                let code = (invoke.0)(arguments, &mut captured).await;
-                let (stdout, stderr) = captured.into_output();
-                if let Some(mut file) = file {
-                    use tokio::io::AsyncWriteExt;
-
-                    file.write_all(stdout.as_bytes()).await?;
-                    file.write_all(stderr.as_bytes()).await?;
-                    file.flush().await?;
-                } else if crate::config().app.laravel_cloud {
-                    // Laravel Cloud's Logs page shows what a task writes, as it does for Laravel Classic...
-                    let socket = crate::foundation::cloud::Socket::new(&crate::config().cloud.socket);
-                    let _ = socket.send(format!("{stdout}{stderr}").as_bytes());
-                }
-                return Ok(Some(i32::from(code)));
-            }
+            Action::Command(name) if captured => return self.run_command_in_process(name, invoke).await,
             Action::Command(name) => {
                 let mut command = Command::new(std::env::current_exe()?);
                 command.arg("--no-interaction").arg(name).args(&self.arguments);
@@ -709,6 +685,34 @@ impl Task {
             crate::Error::from(error).context(format!("failed to start `{}`", self.command_line().unwrap_or_default()))
         })?;
         Ok(status.code())
+    }
+
+    /// Run an application command in this process, as tests do, with its output captured.
+    async fn run_command_in_process(&self, name: &str, invoke: &Invoke) -> Result<Option<i32>> {
+        let file = match &self.output {
+            Some((path, mode)) => Some(output_file(&crate::config().app.base_path.join(path), *mode).await?),
+            None => None,
+        };
+        let mut console = Console::captured();
+        let arguments = [OsString::from("--no-interaction"), OsString::from(name)]
+            .into_iter()
+            .chain(self.arguments.iter().cloned())
+            .collect();
+        let code = (invoke.0)(arguments, &mut console).await;
+        let (stdout, stderr) = console.into_output();
+        if let Some(mut file) = file {
+            use tokio::io::AsyncWriteExt;
+
+            file.write_all(stdout.as_bytes()).await?;
+            file.write_all(stderr.as_bytes()).await?;
+            file.flush().await?;
+        } else if crate::config().app.laravel_cloud {
+            // Laravel Cloud's Logs page shows what a task writes...
+            let socket = crate::foundation::cloud::Socket::new(&crate::config().cloud.socket);
+            let _ = socket.send(format!("{stdout}{stderr}").as_bytes());
+        }
+
+        Ok(Some(i32::from(code)))
     }
 }
 
