@@ -132,7 +132,7 @@ pub trait Relation<M: Model>: Copy + Send + Sync + 'static {
     /// Panics when `self`, or one of `relations`, isn't a relation method that `#[model]` generated.
     #[track_caller]
     fn with(self, relations: impl IntoEager<Self::Related>) -> Eager<M, Self::Related> {
-        Eager::new(self.__relation(), __query::<Self::Related>()).with(relations)
+        Eager::of::<Self>().with(relations)
     }
 
     /// Loads this relation with clauses for the related query, such as filters, an ordering, and
@@ -147,7 +147,7 @@ pub trait Relation<M: Model>: Copy + Send + Sync + 'static {
     /// Panics when `self` isn't a relation method that `#[model]` generated.
     #[track_caller]
     fn query(self, clauses: impl FnOnce(Builder<Self::Related>) -> Builder<Self::Related>) -> Eager<M, Self::Related> {
-        Eager::new(self.__relation(), __query::<Self::Related>()).query(clauses)
+        Eager::of::<Self>().query(clauses)
     }
 
     /// Returns the condition that a model has at least one related row, as a correlated `exists`
@@ -244,7 +244,7 @@ impl<M: Model, Q: RelationQuery> __RelationMethod<M> for Q {
 
     #[track_caller]
     fn __with<F: 'static>(query: Builder<M>) -> Builder<M> {
-        Eager::new(relation_of::<M, Q::Related, F>(), __query::<Q::Related>()).__with(query)
+        Eager::<M, Q::Related>::of::<F>().__with(query)
     }
 
     #[track_caller]
@@ -382,11 +382,13 @@ pub struct Eager<M: Model, N: Model> {
 }
 
 impl<M: Model, N: Model> Eager<M, N> {
-    const fn new(relation: &'static dyn AnyRelation<M, N>, query: Builder<N>) -> Self {
+    /// Returns the eager load of the relation whose method has the type `F`.
+    #[track_caller]
+    fn of<F: 'static>() -> Self {
         Self {
-            relation,
+            relation: relation_of::<M, N, F>(),
             related: RelatedQuery {
-                query,
+                query: __query::<N>(),
                 has_clauses: false,
             },
         }
@@ -503,7 +505,7 @@ impl<M: Model, Q: __Counts, F: Fn(&M) -> Q + Copy + Send + Sync + 'static> IntoA
 
     #[track_caller]
     fn __eager(self) -> Eager<M, Q::Related> {
-        Eager::new(relation_of::<M, Q::Related, F>(), __query::<Q::Related>())
+        Eager::of::<F>()
     }
 }
 
