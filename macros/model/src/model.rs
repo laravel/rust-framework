@@ -1654,7 +1654,7 @@ mod tests {
                  `full_text` mark, and look a row up by its key in your handler when a query is an ID",
             ),
             (
-                "struct Post { #[key] #[search(prefix, filter)] slug: String, #[search] title: String }",
+                "struct Post { #[key] #[search(prefix, filterable)] slug: String, #[search] title: String }",
                 "`slug` is `Post`'s key, which a search doesn't match as text",
             ),
         ] {

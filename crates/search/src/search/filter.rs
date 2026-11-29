@@ -52,7 +52,7 @@ pub enum Operator {
     NotIn,
 }
 
-/// A search's order by a field marked `#[search(sort)]`.
+/// A search's order by a field marked `#[search(sortable)]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sort {
     /// The field's column name.
@@ -94,7 +94,7 @@ impl<'a, M: Searchable> Rules<'a, M> {
         };
         let name = self.own(qualifiers, column)?;
         if name != self.index.key && !self.index.field(name).is_some_and(|field| field.filter) {
-            return Err(self.unmarked(name, "filter on", "filter"));
+            return Err(self.unmarked(name, "filter on", "filterable"));
         }
         let (operator, value) = match test {
             Test::Compare(operator, value) => (operator.into(), json(value)),
@@ -117,7 +117,7 @@ impl<'a, M: Searchable> Rules<'a, M> {
         let (column, direction) = order.column();
         let Some((qualifiers, column)) = column else {
             return Err(crate::error::fail(format!(
-                "a search of `{}` can't order by an expression; order by a field marked `#[search(sort)]`",
+                "a search of `{}` can't order by an expression; order by a field marked `#[search(sortable)]`",
                 M::META.name
             )));
         };
@@ -125,7 +125,7 @@ impl<'a, M: Searchable> Rules<'a, M> {
         // refuses it, and Turbopuffer refuses every order...
         let name = self.own(qualifiers, column)?;
         if name != self.index.key && !self.index.field(name).is_some_and(|field| field.sort) {
-            return Err(self.unmarked(name, "order by", "sort"));
+            return Err(self.unmarked(name, "order by", "sortable"));
         }
 
         Ok(Sort {

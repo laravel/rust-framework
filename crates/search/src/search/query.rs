@@ -36,9 +36,9 @@ use crate::pagination::{Paginate, Paginator, SimplePaginator, paginate_with, sim
 /// #     pub id: i64,
 /// #     #[search]
 /// #     pub title: String,
-/// #     #[search(filter)]
+/// #     #[search(filterable)]
 /// #     pub published: bool,
-/// #     #[search(filter, sort)]
+/// #     #[search(filterable, sortable)]
 /// #     pub created_at: Timestamp,
 /// # }
 /// # impl Searchable for Post {}
@@ -53,10 +53,10 @@ use crate::pagination::{Paginate, Paginator, SimplePaginator, paginate_with, sim
 /// ```
 ///
 /// A search takes the conditions and orders of a model query, but an engine other than a database
-/// can't run SQL. So a filter compares a field marked `#[search(filter)]`, or the key, with a value
+/// can't run SQL. So a filter compares a field marked `#[search(filterable)]`, or the key, with a value
 /// through `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `is_in`, `is_not_in`, `between`, `is_null`, and
 /// `is_not_null`, joined with `&`, `|`, and `!`. An order names a field marked
-/// `#[search(sort)]`. Any other filter or order fails when the search runs, on every engine, with
+/// `#[search(sortable)]`. Any other filter or order fails when the search runs, on every engine, with
 /// an error that names the mark or the condition to change.
 ///
 /// Blank terms match every indexed row that passes the filters, in the order the search asks for.
@@ -147,7 +147,7 @@ impl<M: Searchable> Query<M> {
         }
     }
 
-    /// Order the results by a field marked `#[search(sort)]`, such as
+    /// Order the results by a field marked `#[search(sortable)]`, such as
     /// `Post::created_at.desc()`. Each call adds to the earlier orders.
     ///
     /// Without an order, the most relevant results come first.
@@ -227,7 +227,7 @@ impl<M: Searchable> Query<M> {
     }
 
     /// Keep the results that meet `condition`, a comparison of one field marked
-    /// `#[search(filter)]`, or the key, with `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `is_in`, or
+    /// `#[search(filterable)]`, or the key, with `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `is_in`, or
     /// `is_not_in`. Each call adds to the earlier conditions with `and`. A `None` adds no
     /// condition. A condition combined with `&`, `|`, or `!`, or one that only SQL can run, fails
     /// when the search runs.
@@ -242,7 +242,7 @@ impl<M: Searchable> Query<M> {
     /// # use laravel::model::model;
     /// # use laravel::search::Searchable;
     /// # #[model(searchable)]
-    /// # pub struct Post { pub id: i64, #[search] pub title: String, #[search(filter)] pub published: bool }
+    /// # pub struct Post { pub id: i64, #[search] pub title: String, #[search(filterable)] pub published: bool }
     /// # impl Searchable for Post {}
     /// # async fn example() -> laravel::Result<()> {
     /// let published_only = true;
@@ -262,7 +262,7 @@ impl<M: Searchable> Query<M> {
     /// # use laravel::model::model;
     /// # use laravel::search::Searchable;
     /// # #[model(searchable)]
-    /// # pub struct Post { pub id: i64, #[search] pub title: String, #[search(filter)] pub category_id: i64 }
+    /// # pub struct Post { pub id: i64, #[search] pub title: String, #[search(filterable)] pub category_id: i64 }
     /// # impl Searchable for Post {}
     /// # async fn example() -> laravel::Result<()> {
     /// let category: Option<i64> = Some(3);

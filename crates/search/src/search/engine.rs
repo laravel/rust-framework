@@ -31,8 +31,9 @@ use crate::db::Vector;
 /// an engine builds its settings and its requests from the marks.
 ///
 /// The framework checks each search's filters and orders before the engine sees them, so a
-/// [`Filter`] names only the key and fields marked `#[search(filter)]`, and a [`Sort`] only fields
-/// marked `#[search(sort)]`. An engine that can't run one fails with an error that says why.
+/// [`Filter`] names only the key and fields marked `#[search(filterable)]`, and a [`Sort`] only
+/// fields marked `#[search(sortable)]`. An engine that can't run one fails with an error that says
+/// why.
 pub trait Engine: Send + Sync + 'static {
     /// Add `documents` to the index, replacing the documents with the same keys. An engine that
     /// creates its indexes on demand creates the index first.

@@ -29,9 +29,9 @@ pub struct Article {
     pub title: String,
     #[search]
     pub body: String,
-    #[search(filter)]
+    #[search(filterable)]
     pub published: bool,
-    #[search(filter, sort)]
+    #[search(filterable, sortable)]
     pub rank: i64,
 }
 
@@ -50,7 +50,7 @@ pub struct Note {
 pub struct NoteDocument {
     #[search(weight = 2)]
     title: String,
-    #[search(filter)]
+    #[search(filterable)]
     author: String,
 }
 
@@ -109,7 +109,7 @@ pub struct Dish {
 pub struct DishDocument {
     #[search]
     title: String,
-    #[search(text, filter)]
+    #[search(text, filterable)]
     author: String,
 }
 
@@ -621,8 +621,8 @@ async fn meilisearch_quotes_text_and_returns_the_raw_response() {
             .unwrap_err();
         assert_eq!(
             error.to_string(),
-            "a search of `Article` can't filter on `title`, which isn't marked `#[search(filter)]`; add `filter` to \
-             the `#[search(..)]` of `Article`'s `title` field"
+            "a search of `Article` can't filter on `title`, which isn't marked `#[search(filterable)]`; add \
+             `filterable` to the `#[search(..)]` of `Article`'s `title` field"
         );
 
         // Meilisearch keeps the key sortable, so ordering by it needs no mark.
@@ -756,7 +756,7 @@ async fn typesense_creates_the_collection_on_the_first_write_and_reads_text_keys
         assert_eq!(
             error.to_string(),
             "Typesense can't order a search of `Article` by its key, because it keeps the key as each document's \
-             text `id`, which it can't sort by; mark another field `#[search(sort)]`, such as a timestamp, and \
+             text `id`, which it can't sort by; mark another field `#[search(sortable)]`, such as a timestamp, and \
              order by it"
         );
         assert_eq!(http.sent().len(), 4, "the refused search sent nothing");
@@ -1770,8 +1770,8 @@ async fn documents_index_the_fields_their_struct_marks() {
             .unwrap_err();
         assert_eq!(
             error.to_string(),
-            "a search of `Note` can't filter on `title`, which isn't marked `#[search(filter)]`; add `filter` to the \
-             `#[search(..)]` of `NoteDocument`'s `title` field, adding the field when it's missing"
+            "a search of `Note` can't filter on `title`, which isn't marked `#[search(filterable)]`; add `filterable` \
+             to the `#[search(..)]` of `NoteDocument`'s `title` field, adding the field when it's missing"
         );
         Ok::<_, laravel::Error>(())
     })

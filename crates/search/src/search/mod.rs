@@ -39,7 +39,7 @@ use crate::model::{Changes, Model};
 ///     pub id: i64,
 ///     #[search]
 ///     pub title: String,
-///     #[search(filter)]
+///     #[search(filterable)]
 ///     pub published: bool,
 /// }
 ///

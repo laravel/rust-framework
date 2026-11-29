@@ -17,9 +17,9 @@
 //!     pub title: String,
 //!     #[search(full_text)]
 //!     pub body: String,
-//!     #[search(filter)]
+//!     #[search(filterable)]
 //!     pub published: bool,
-//!     #[search(filter, sort)]
+//!     #[search(filterable, sortable)]
 //!     pub created_at: Timestamp,
 //!     pub updated_at: Timestamp,
 //! }
@@ -37,8 +37,8 @@
 //! | `#[search(prefix)]` | Text that starts with the terms, such as an email |
 //! | `#[search(full_text)]` | Long text with a full-text index, ranked by relevance on PostgreSQL, MySQL, and MariaDB |
 //! | `#[search(weight = 3)]` | Text whose matches rank higher than other text's |
-//! | `#[search(filter)]` | A value that a search may filter on |
-//! | `#[search(sort)]` | A value that a search may order by |
+//! | `#[search(filterable)]` | A value that a search may filter on |
+//! | `#[search(sortable)]` | A value that a search may order by |
 //!
 //! `SEARCH_ENGINE` chooses the engine, and `database`, the default, searches the model's table.
 //! Laravel syncs a searchable model's index after each `create!`, `update!`, `delete`, and
@@ -116,7 +116,7 @@
 //! #[model]
 //! pub struct Post {
 //!     pub id: i64,
-//!     #[search(filter)]
+//!     #[search(filterable)]
 //!     pub published: bool,
 //! }
 //! ```

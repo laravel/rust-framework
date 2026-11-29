@@ -204,7 +204,7 @@ pub(crate) fn vector_json(vector: &[f32]) -> Json {
 #[diagnostic::on_unimplemented(
     message = "`#[search]` matches text, and `{Self}` isn't text",
     label = "a field marked to match as text",
-    note = "match a `String` field as text, or mark a field of another type `#[search(filter)]` or `#[search(sort)]`"
+    note = "match a `String` field as text, or mark a field of another type `#[search(filterable)]` or `#[search(sortable)]`"
 )]
 pub trait __SearchText {}
 

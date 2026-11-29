@@ -424,7 +424,7 @@ fn text_parameters(index: &Index, search: &Search) -> Result<Map<String, Json>> 
         if search.sort.iter().any(|sort| sort.field == index.key) {
             return Err(crate::error::fail(format!(
                 "Typesense can't order a search of `{}` by its key, because it keeps the key as each document's \
-                 text `id`, which it can't sort by; mark another field `#[search(sort)]`, such as a timestamp, and \
+                 text `id`, which it can't sort by; mark another field `#[search(sortable)]`, such as a timestamp, and \
                  order by it",
                 index.model
             )));

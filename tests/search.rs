@@ -28,9 +28,9 @@ pub struct Post {
     pub body: String,
     #[search(prefix)]
     pub slug: String,
-    #[search(filter)]
+    #[search(filterable)]
     pub published: bool,
-    #[search(filter, sort)]
+    #[search(filterable, sortable)]
     pub rank: i64,
     pub views: i64,
     pub archived: bool,
@@ -419,13 +419,13 @@ async fn a_search_rejects_what_only_sql_can_run(app: Application) -> laravel::Re
 
         assert_eq!(
             error(Post::search("rust").filter(Post::views.gt(1))).await,
-            "a search of `Post` can't filter on `views`, which isn't marked `#[search(filter)]`; add `filter` to \
-             the `#[search(..)]` of `Post`'s `views` field"
+            "a search of `Post` can't filter on `views`, which isn't marked `#[search(filterable)]`; add `filterable` \
+             to the `#[search(..)]` of `Post`'s `views` field"
         );
         assert_eq!(
             error(Post::search("rust").order_by(Post::title.asc())).await,
-            "a search of `Post` can't order by `title`, which isn't marked `#[search(sort)]`; add `sort` to the \
-             `#[search(..)]` of `Post`'s `title` field"
+            "a search of `Post` can't order by `title`, which isn't marked `#[search(sortable)]`; add `sortable` to \
+             the `#[search(..)]` of `Post`'s `title` field"
         );
         // A condition on more than one field, or one that only SQL can run, names the forms a
         // search takes.
@@ -445,7 +445,7 @@ async fn a_search_rejects_what_only_sql_can_run(app: Application) -> laravel::Re
         }
         assert_eq!(
             error(Post::search("rust").order_by(db::raw!("rank * 2").desc())).await,
-            "a search of `Post` can't order by an expression; order by a field marked `#[search(sort)]`"
+            "a search of `Post` can't order by an expression; order by a field marked `#[search(sortable)]`"
         );
 
         Ok(())

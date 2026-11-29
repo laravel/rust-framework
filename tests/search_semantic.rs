@@ -15,7 +15,7 @@ pub struct Memo {
     pub title: String,
     #[search]
     pub body: String,
-    #[search(filter, sort)]
+    #[search(filterable, sortable)]
     pub category: String,
     pub views: i64,
 }

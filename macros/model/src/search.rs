@@ -95,7 +95,7 @@ pub(crate) struct Mark {
     sort: bool,
 }
 
-const MARKS: &str = "`text`, `prefix`, `full_text`, `weight = 3`, `filter`, or `sort`";
+const MARKS: &str = "`text`, `prefix`, `full_text`, `weight = 3`, `filterable`, or `sortable`";
 
 impl Mark {
     /// Read and remove the field's `#[search(..)]` attribute.
@@ -159,10 +159,10 @@ impl Mark {
                         mark.weight = Some(weight);
                         matches_text = true;
                     }
-                    "filter" if mark.filter => return Err(repeated()),
-                    "filter" => mark.filter = true,
-                    "sort" if mark.sort => return Err(repeated()),
-                    "sort" => mark.sort = true,
+                    "filterable" if mark.filter => return Err(repeated()),
+                    "filterable" => mark.filter = true,
+                    "sortable" if mark.sort => return Err(repeated()),
+                    "sortable" => mark.sort = true,
                     "embedding" | "dimensions" => {
                         return Err(option.error(
                             "a model declares its embedding in `#[model(..)]`, as in \
@@ -441,7 +441,7 @@ pub(crate) fn derive_document(item: syn::DeriveInput) -> syn::Result<TokenStream
             );
             let text = format!(
                 "`#[search]` matches text, and `{ident}` isn't text: match a `String` field as text, or mark a field \
-                 of another type `#[search(filter)]` or `#[search(sort)]`"
+                 of another type `#[search(filterable)]` or `#[search(sortable)]`"
             );
             quote_spanned! {ident.span()=>
                 if ::laravel::search::__is_key::<__M>(#name) {
