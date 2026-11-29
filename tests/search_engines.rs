@@ -324,22 +324,30 @@ fn meilisearch() -> EngineConfig {
 }
 
 fn typesense() -> EngineConfig {
-    EngineConfig::Typesense(TypesenseEngine {
+    EngineConfig::Typesense(typesense_settings())
+}
+
+fn typesense_settings() -> TypesenseEngine {
+    TypesenseEngine {
         host: "typesense.test".into(),
         port: 8108,
         protocol: "http".into(),
         api_key: Some("xyz".into()),
         embedding_model: None,
-    })
+    }
 }
 
 fn turbopuffer() -> EngineConfig {
-    EngineConfig::Turbopuffer(TurbopufferEngine {
+    EngineConfig::Turbopuffer(turbopuffer_settings())
+}
+
+fn turbopuffer_settings() -> TurbopufferEngine {
+    TurbopufferEngine {
         api_key: Some("tpuf".into()),
         region: "gcp-us-central1".into(),
         base_url: None,
         embedding_model: None,
-    })
+    }
 }
 
 fn query(request: &Request) -> BTreeMap<String, String> {
@@ -458,7 +466,7 @@ async fn meilisearch_writes_searches_and_derives_settings_from_the_marks() {
             json!({
                 "q": "rust",
                 "filter": "published = true AND rank NOT IN [1, 2]",
-                "sort": ["rank:desc"],
+                "sort": ["rank:desc", "id:desc"],
                 "hitsPerPage": 1000,
                 "page": 1,
                 "attributesToRetrieve": ["id"],
@@ -1208,6 +1216,65 @@ async fn a_missing_index_answers_an_empty_response() {
             let _http = client::fake().with("*", 404).prevent_stray_requests();
             assert_eq!(Article::search("rust").raw().await?, raw);
             assert!(Article::search("rust").get().await?.is_empty());
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+    }
+}
+
+/// A hybrid search of a missing index finds nothing too, and its `raw` has the shape of a
+/// present index's answer. Each engine answers a multi-search of a missing index as its server
+/// does: Meilisearch with a `400` whose code is `index_not_found`, Typesense with a `404` in each
+/// result, and Turbopuffer with a `404`.
+#[tokio::test]
+async fn a_hybrid_search_of_a_missing_index_answers_an_empty_response() {
+    let typesense_404 = json!({ "results": vec![json!({ "code": 404, "error": "Collection not found" }); 8] });
+    for (engine, route, answer, raw) in [
+        (
+            EngineConfig::Meilisearch(MeilisearchEngine {
+                host: "http://meili.test".into(),
+                key: None,
+                embedder: Some(MeilisearchEmbedder::HuggingFace {
+                    model: "BAAI/bge-small-en-v1.5".into(),
+                }),
+            }),
+            "*/multi-search",
+            client::response().status(400).json(json!({
+                "message": "Inside `.queries[0]`: Index `articles` not found.",
+                "code": "index_not_found",
+                "type": "invalid_request",
+            })),
+            json!({ "results": [{ "hits": [] }, { "hits": [] }] }),
+        ),
+        (
+            EngineConfig::Typesense(TypesenseEngine {
+                embedding_model: Some("ts/all-MiniLM-L12-v2".into()),
+                ..typesense_settings()
+            }),
+            "*/multi_search",
+            client::response().json(typesense_404),
+            json!({ "results": vec![json!({ "hits": [], "found": 0 }); 8] }),
+        ),
+        (
+            EngineConfig::Turbopuffer(TurbopufferEngine {
+                embedding_model: Some("nvidia/nemotron-3-embed-8b".into()),
+                ..turbopuffer_settings()
+            }),
+            "*",
+            client::response().status(404),
+            json!({ "results": [{ "rows": [] }, { "rows": [] }] }),
+        ),
+    ] {
+        let directory = crate::support::TempDir::new("search-missing-index-hybrid");
+        let app = app(&directory, engine).await;
+        app.scope(async || {
+            let _http = client::fake()
+                .with(route, answer)
+                .with("*", 404)
+                .prevent_stray_requests();
+            assert_eq!(Article::search("rust").hybrid().raw().await?, raw);
+            assert!(Article::search("rust").hybrid().get().await?.is_empty());
             Ok::<_, laravel::Error>(())
         })
         .await
@@ -2595,6 +2662,13 @@ mod live {
                 (json!("rust"), json!(1))
             );
             assert!(raw["hits"][0]["_rankingScore"].is_number(), "{raw}");
+
+            // Posts that tie on the order come newest key first, as on the `database` engine,
+            // though the older one matches `rust` in its title.
+            let mut second = Article::find(2).await?.expect("the second post exists");
+            update!(second { rank: 30 }).await?;
+            let tied = || Article::search("rust").order_by(Article::rank.asc());
+            eventually(vec![2, 1], async || keys(tied()).await).await?;
             Ok(())
         })
         .await;

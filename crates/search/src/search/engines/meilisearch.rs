@@ -5,7 +5,7 @@ use serde_json::{Map, Value as Json, json};
 
 use super::{FUSED, found, fuse, meaning, merge, missing, needs_embeddings, segment as encode, successful, window};
 use crate::Result;
-use crate::http::client::{self, PendingRequest};
+use crate::http::client::{self, Error as HttpError, PendingRequest, Response};
 use crate::search::config::{MeilisearchEmbedder, MeilisearchEngine as Settings};
 use crate::search::engine::{Engine, Hits, Ranking, Search, SyncedIndex};
 use crate::search::filter::{Filter, Operator};
@@ -87,11 +87,16 @@ impl Engine for Meilisearch {
             body.insert("filter".into(), json!(expression(index, filter)?));
         }
         if !search.sort.is_empty() {
-            let sort: Vec<String> = search
+            let mut sort: Vec<String> = search
                 .sort
                 .iter()
                 .map(|sort| format!("{}:{}", sort.field, if sort.descending { "desc" } else { "asc" }))
                 .collect();
+            // Meilisearch lists rows that tie on the order in its own order, so the key breaks the
+            // tie, newest first, as on the `database` engine.
+            if !search.sort.iter().any(|sort| sort.field == index.key) {
+                sort.push(format!("{}:desc", index.key));
+            }
             body.insert("sort".into(), json!(sort));
         }
         // `page` and `hitsPerPage` make Meilisearch count every match, so `totalHits` is exact.
@@ -245,7 +250,7 @@ impl Meilisearch {
         self.semantic(index, search, &mut semantic)?;
 
         let request = client::post(self.url("/multi-search")).json(json!({ "queries": [text, semantic] }));
-        let Some(response) = found(self.request(request).send().await)? else {
+        let Some(response) = multi_found(self.request(request).send().await)? else {
             return Ok(missing(&["hits"]).raw(json!({ "results": [{ "hits": [] }, { "hits": [] }] })));
         };
         let raw: Json = response.json()?;
@@ -533,5 +538,22 @@ fn value(field: &str, value: &Json) -> Result<String> {
         _ => Err(crate::error::fail(format!(
             "Meilisearch can't compare `{field}` with {value}; filter on whether it has a value with `is_null` instead"
         ))),
+    }
+}
+
+/// A multi-search's response, or `None` when its index doesn't exist. Meilisearch answers a
+/// multi-search of a missing index with a `400` whose code is `index_not_found`, rather than the
+/// `404` of a search of one index.
+fn multi_found(response: Result<Response, HttpError>) -> Result<Option<Response>> {
+    match response {
+        Ok(response)
+            if response.status() == 400
+                && response
+                    .json::<Json>()
+                    .is_ok_and(|body| body["code"] == "index_not_found") =>
+        {
+            Ok(None)
+        }
+        response => found(response),
     }
 }
