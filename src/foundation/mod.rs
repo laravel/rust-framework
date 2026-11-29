@@ -30,7 +30,7 @@ use crate::schedule::ScheduleInternals as _;
 use std::future::Future;
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use futures_util::FutureExt;
 
@@ -107,7 +107,8 @@ pub struct Application {
     router: axum::Router,
     shared: Arc<App>,
     providers: Providers,
-    log_layers: Arc<logging::PendingLayers>,
+    /// The layers that [`init_logging`](Self::init_logging) installs, until it takes them.
+    log_layers: Arc<Mutex<Option<LogLayers>>>,
     dotenv: DotEnv,
 }
 
@@ -1271,7 +1272,7 @@ fn assemble(
         router,
         shared,
         providers: application_providers,
-        log_layers: Arc::new(logging::PendingLayers::new(log_layers)),
+        log_layers: Arc::new(Mutex::new(Some(log_layers))),
         dotenv,
     })
 }
