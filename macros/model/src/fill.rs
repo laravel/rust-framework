@@ -4,12 +4,7 @@ use syn::spanned::Spanned;
 use syn::{Attribute, Data, DataStruct, DeriveInput, Field, Fields, Ident, LitStr, Path};
 
 pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
-    if !input.generics.params.is_empty() || input.generics.where_clause.is_some() {
-        return Err(syn::Error::new_spanned(
-            &input.generics,
-            "`Fill` requires a struct without generic parameters",
-        ));
-    }
+    crate::without_generics(&input.generics, "`Fill` requires a struct")?;
     let model = model(&input.attrs, &input.ident)?;
     let Data::Struct(DataStruct {
         fields: Fields::Named(fields),

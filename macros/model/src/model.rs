@@ -128,12 +128,7 @@ pub(crate) struct Column {
 }
 
 pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<TokenStream> {
-    if !item.generics.params.is_empty() || item.generics.where_clause.is_some() {
-        return Err(syn::Error::new_spanned(
-            &item.generics,
-            "`#[model]` requires a struct without generic parameters",
-        ));
-    }
+    crate::without_generics(&item.generics, "`#[model]` requires a struct")?;
     let Fields::Named(fields) = &mut item.fields else {
         return Err(syn::Error::new_spanned(
             &item.ident,
@@ -423,6 +418,49 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
     let result = quote!(::laravel::Result);
     let future = quote!(impl ::core::future::Future);
     let send = quote!(::core::marker::Send);
+    let loading =
+        quote!(::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = #result<()>> + #send + '_>>);
+    let aggregates = [
+        (
+            "load_sum",
+            "Add up `column` over this model's related rows, as `with_sum` does.",
+            "Numeric",
+        ),
+        (
+            "load_max",
+            "Find the largest value of `column` among this model's related rows, as `with_max` does.",
+            "Ordered",
+        ),
+        (
+            "load_min",
+            "Find the smallest value of `column` among this model's related rows, as `with_min` does.",
+            "Ordered",
+        ),
+        (
+            "load_avg",
+            "Average `column` over this model's related rows, as `with_avg` does.",
+            "Numeric",
+        ),
+    ]
+    .map(|(method, doc, bound)| {
+        let (method, bound) = (format_ident!("{method}"), format_ident!("{bound}"));
+        quote! {
+            #[doc = #doc]
+            #[track_caller]
+            #vis fn #method<__LaravelRelation, __LaravelTable, __LaravelValue>(
+                &mut self,
+                relation: __LaravelRelation,
+                column: ::laravel::model::Column<__LaravelTable, __LaravelValue>,
+            ) -> #loading
+            where
+                __LaravelRelation: ::laravel::model::IntoAggregate<Self>,
+                __LaravelTable: ::laravel::model::QueryTable<__LaravelRelation::Related>,
+                __LaravelValue: ::laravel::model::#bound,
+            {
+                ::laravel::model::ModelList::#method(::core::slice::from_mut(self), relation, column)
+            }
+        }
+    });
 
     let mut route_scopes = Vec::new();
     for relation in &relations {
@@ -432,6 +470,22 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             route_scopes.push(registration);
         }
     }
+    let clone_key = quote!(::core::clone::Clone::clone(&self.#key_ident));
+    let into_keys = [
+        (quote!(#name), &clone_key),
+        (quote!(&#name), &clone_key),
+        (quote!(#key_ty), &quote!(self)),
+        (quote!(&#key_ty), &quote!(::core::clone::Clone::clone(self))),
+    ]
+    .map(|(ty, key)| {
+        quote! {
+            impl<__LaravelValues> ::laravel::model::IntoKeys<#name, __LaravelValues> for #ty {
+                fn __push_keys(self, __laravel_keys: &mut ::laravel::model::JoinRows<#name>) {
+                    __laravel_keys.push(#key);
+                }
+            }
+        }
+    });
     let route_field = quote!(::laravel::model::__route_field);
     let field_names: Vec<String> = columns.iter().map(|column| column.ident.unraw().to_string()).collect();
     let field_conditions = columns
@@ -570,29 +624,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
 
         #(#markers)*
 
-        impl<__LaravelValues> ::laravel::model::IntoKeys<#name, __LaravelValues> for #name {
-            fn __push_keys(self, __laravel_keys: &mut ::laravel::model::JoinRows<#name>) {
-                __laravel_keys.push(::core::clone::Clone::clone(&self.#key_ident));
-            }
-        }
-
-        impl<__LaravelValues> ::laravel::model::IntoKeys<#name, __LaravelValues> for &#name {
-            fn __push_keys(self, __laravel_keys: &mut ::laravel::model::JoinRows<#name>) {
-                __laravel_keys.push(::core::clone::Clone::clone(&self.#key_ident));
-            }
-        }
-
-        impl<__LaravelValues> ::laravel::model::IntoKeys<#name, __LaravelValues> for #key_ty {
-            fn __push_keys(self, __laravel_keys: &mut ::laravel::model::JoinRows<#name>) {
-                __laravel_keys.push(self);
-            }
-        }
-
-        impl<__LaravelValues> ::laravel::model::IntoKeys<#name, __LaravelValues> for &#key_ty {
-            fn __push_keys(self, __laravel_keys: &mut ::laravel::model::JoinRows<#name>) {
-                __laravel_keys.push(::core::clone::Clone::clone(self));
-            }
-        }
+        #(#into_keys)*
 
         impl ::laravel::db::FromRow for #name {
             fn from_row(__laravel_row: &::laravel::db::AnyRow) -> #result<Self> {
@@ -871,7 +903,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             #vis fn load(
                 &mut self,
                 relations: impl ::laravel::model::IntoEager<Self>,
-            ) -> ::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = #result<()>> + #send + '_>> {
+            ) -> #loading {
                 ::laravel::model::__load(::core::slice::from_mut(self), relations)
             }
 
@@ -881,7 +913,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             #vis fn load_missing(
                 &mut self,
                 relations: impl ::laravel::model::IntoEager<Self>,
-            ) -> ::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = #result<()>> + #send + '_>> {
+            ) -> #loading {
                 ::laravel::model::ModelList::load_missing(::core::slice::from_mut(self), relations)
             }
 
@@ -890,7 +922,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             #vis fn load_count(
                 &mut self,
                 relations: impl ::laravel::model::IntoCount<Self>,
-            ) -> ::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = #result<()>> + #send + '_>> {
+            ) -> #loading {
                 ::laravel::model::ModelList::load_count(::core::slice::from_mut(self), relations)
             }
 
@@ -899,69 +931,11 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             #vis fn load_exists(
                 &mut self,
                 relations: impl ::laravel::model::IntoCount<Self>,
-            ) -> ::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = #result<()>> + #send + '_>> {
+            ) -> #loading {
                 ::laravel::model::ModelList::load_exists(::core::slice::from_mut(self), relations)
             }
 
-            /// Add up `column` over this model's related rows, as `with_sum` does.
-            #[track_caller]
-            #vis fn load_sum<__LaravelRelation, __LaravelTable, __LaravelValue>(
-                &mut self,
-                relation: __LaravelRelation,
-                column: ::laravel::model::Column<__LaravelTable, __LaravelValue>,
-            ) -> ::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = #result<()>> + #send + '_>>
-            where
-                __LaravelRelation: ::laravel::model::IntoAggregate<Self>,
-                __LaravelTable: ::laravel::model::QueryTable<__LaravelRelation::Related>,
-                __LaravelValue: ::laravel::model::Numeric,
-            {
-                ::laravel::model::ModelList::load_sum(::core::slice::from_mut(self), relation, column)
-            }
-
-            /// Find the largest value of `column` among this model's related rows, as `with_max` does.
-            #[track_caller]
-            #vis fn load_max<__LaravelRelation, __LaravelTable, __LaravelValue>(
-                &mut self,
-                relation: __LaravelRelation,
-                column: ::laravel::model::Column<__LaravelTable, __LaravelValue>,
-            ) -> ::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = #result<()>> + #send + '_>>
-            where
-                __LaravelRelation: ::laravel::model::IntoAggregate<Self>,
-                __LaravelTable: ::laravel::model::QueryTable<__LaravelRelation::Related>,
-                __LaravelValue: ::laravel::model::Ordered,
-            {
-                ::laravel::model::ModelList::load_max(::core::slice::from_mut(self), relation, column)
-            }
-
-            /// Find the smallest value of `column` among this model's related rows, as `with_min` does.
-            #[track_caller]
-            #vis fn load_min<__LaravelRelation, __LaravelTable, __LaravelValue>(
-                &mut self,
-                relation: __LaravelRelation,
-                column: ::laravel::model::Column<__LaravelTable, __LaravelValue>,
-            ) -> ::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = #result<()>> + #send + '_>>
-            where
-                __LaravelRelation: ::laravel::model::IntoAggregate<Self>,
-                __LaravelTable: ::laravel::model::QueryTable<__LaravelRelation::Related>,
-                __LaravelValue: ::laravel::model::Ordered,
-            {
-                ::laravel::model::ModelList::load_min(::core::slice::from_mut(self), relation, column)
-            }
-
-            /// Average `column` over this model's related rows, as `with_avg` does.
-            #[track_caller]
-            #vis fn load_avg<__LaravelRelation, __LaravelTable, __LaravelValue>(
-                &mut self,
-                relation: __LaravelRelation,
-                column: ::laravel::model::Column<__LaravelTable, __LaravelValue>,
-            ) -> ::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = #result<()>> + #send + '_>>
-            where
-                __LaravelRelation: ::laravel::model::IntoAggregate<Self>,
-                __LaravelTable: ::laravel::model::QueryTable<__LaravelRelation::Related>,
-                __LaravelValue: ::laravel::model::Numeric,
-            {
-                ::laravel::model::ModelList::load_avg(::core::slice::from_mut(self), relation, column)
-            }
+            #(#aggregates)*
         }
 
         impl ::laravel::url::RouteParam for #name {
@@ -1144,6 +1118,19 @@ fn builders(
     );
     let model = quote!(::laravel::model);
     let result = quote!(::laravel::Result);
+    let debug = |builder: TokenStream| {
+        quote! {
+            impl ::core::fmt::Debug for #builder {
+                fn fmt(&self, __laravel_formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                    ::core::fmt::Debug::fmt(&self.0, __laravel_formatter)
+                }
+            }
+        }
+    };
+    let debug_create = debug(quote!(#create));
+    let debug_row = debug(quote!(#row));
+    let debug_update = debug(quote!(#update<'_>));
+    let debug_mass_update = debug(quote!(#mass_update));
 
     quote! {
         #[doc = #create_doc]
@@ -1210,11 +1197,7 @@ fn builders(
             }
         }
 
-        impl ::core::fmt::Debug for #create {
-            fn fmt(&self, __laravel_formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                ::core::fmt::Debug::fmt(&self.0, __laravel_formatter)
-            }
-        }
+        #debug_create
 
         impl #model::IntoCreate<#name> for #create {
             fn __into_create(
@@ -1238,11 +1221,7 @@ fn builders(
             }
         }
 
-        impl ::core::fmt::Debug for #row {
-            fn fmt(&self, __laravel_formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                ::core::fmt::Debug::fmt(&self.0, __laravel_formatter)
-            }
-        }
+        #debug_row
 
         impl #model::IntoParent<#name> for #create {
             fn __parent(self) -> #model::Parent<#name> {
@@ -1307,11 +1286,7 @@ fn builders(
             }
         }
 
-        impl ::core::fmt::Debug for #update<'_> {
-            fn fmt(&self, __laravel_formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                ::core::fmt::Debug::fmt(&self.0, __laravel_formatter)
-            }
-        }
+        #debug_update
 
         #[doc = #mass_update_doc]
         #[must_use = "an update does nothing until it's awaited"]
@@ -1358,11 +1333,7 @@ fn builders(
             }
         }
 
-        impl ::core::fmt::Debug for #mass_update {
-            fn fmt(&self, __laravel_formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                ::core::fmt::Debug::fmt(&self.0, __laravel_formatter)
-            }
-        }
+        #debug_mass_update
     }
 }
 
@@ -1645,6 +1616,7 @@ mod tests {
 
     /// A text mark on the key is an error, and the model still expands with its search, as if the
     /// key were unmarked, so code that uses the model reports nothing more.
+    #[cfg(feature = "search")]
     #[test]
     fn a_text_mark_on_the_key_fails_and_keeps_the_model() {
         for (input, message) in [

@@ -391,12 +391,7 @@ pub(crate) fn derive_document(item: syn::DeriveInput) -> syn::Result<TokenStream
             "`#[derive(search::Document)]` goes on a struct with named fields",
         ));
     };
-    if !item.generics.params.is_empty() {
-        return Err(syn::Error::new_spanned(
-            &item.generics,
-            "`#[derive(search::Document)]` requires a struct without generic parameters",
-        ));
-    }
+    crate::without_generics(&item.generics, "`#[derive(search::Document)]` requires a struct")?;
     let mut parsed = Vec::new();
     for field in &named.named {
         let mut marks = field.attrs.iter().filter(|attr| attr.path().is_ident("search"));
