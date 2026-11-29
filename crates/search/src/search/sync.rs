@@ -522,9 +522,11 @@ pub(crate) enum Imported {
     Nothing,
     /// The `discard` engine keeps nothing, so nothing is indexed or embedded.
     Discarded,
-    /// The rows went to the index, or on the `database` engine had their embeddings stored, or
-    /// went to the queue when `queued`.
+    /// The rows went to the index, or to the queue when `queued`.
     Rows { rows: u64, queued: bool },
+    /// On the `database` engine, which keeps no index, the rows had their embeddings stored, or
+    /// went to the queue when `queued`.
+    Embedded { rows: u64, queued: bool },
 }
 
 fn import<M: Searchable>(fresh: bool) -> BoxFuture<'static, Result<Imported>> {
@@ -572,7 +574,11 @@ fn import<M: Searchable>(fresh: bool) -> BoxFuture<'static, Result<Imported>> {
             }
         }
 
-        Ok(Imported::Rows { rows, queued })
+        Ok(if target.is_some() {
+            Imported::Rows { rows, queued }
+        } else {
+            Imported::Embedded { rows, queued }
+        })
     })
 }
 

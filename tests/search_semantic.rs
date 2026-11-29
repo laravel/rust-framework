@@ -354,7 +354,7 @@ async fn semantic_and_hybrid_searches_rank_by_meaning(app: Application, batches:
     app.command("search:import Memo")
         .await
         .assert_successful()
-        .assert_error_output_contains("154 `Memo` rows imported into index `memos`.");
+        .assert_error_output_contains("154 `Memo` rows embedded.");
     assert_eq!(sizes(&batches), [100, 53]);
     app.scope(async || {
         assert_eq!(

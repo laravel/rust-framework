@@ -45,6 +45,11 @@ impl Import {
                 },
                 registration.index_of().name
             )),
+            Imported::Embedded { rows: count, queued } => console.success(format!(
+                "{count} `{model}` {} {}.",
+                rows(count),
+                if queued { "queued for embedding" } else { "embedded" }
+            )),
         }
 
         Ok(())
