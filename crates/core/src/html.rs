@@ -41,71 +41,64 @@ pub fn start_tag(tag: &str) -> (StartTag, &str) {
     let name_end = tag
         .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
         .unwrap_or(tag.len());
-    let name = tag[..name_end].to_ascii_lowercase();
+    let mut start_tag = StartTag {
+        name: tag[..name_end].to_ascii_lowercase(),
+        attributes: Vec::new(),
+        self_closed: false,
+    };
     let mut rest = &tag[name_end..];
-    let mut attributes = Vec::new();
-    let mut self_closed = false;
 
     loop {
         rest = rest.trim_start();
         if let Some(after) = rest.strip_prefix("/>") {
-            self_closed = true;
-            rest = after;
-            break;
+            start_tag.self_closed = true;
+            return (start_tag, after);
         }
         if let Some(after) = rest.strip_prefix('>') {
-            rest = after;
-            break;
+            return (start_tag, after);
+        }
+        if rest.is_empty() {
+            return (start_tag, rest);
         }
         if let Some(after) = rest.strip_prefix('/') {
             rest = after;
             continue;
         }
-        if rest.is_empty() {
-            break;
-        }
 
-        let key_end = rest
-            .find(|c: char| c.is_whitespace() || matches!(c, '=' | '>' | '/'))
-            .unwrap_or(rest.len());
-        let key = rest[..key_end].to_ascii_lowercase();
-        rest = rest[key_end..].trim_start();
-        let mut value = String::new();
-        if let Some(after) = rest.strip_prefix('=') {
-            rest = after.trim_start();
-            let (raw, after) = match rest.chars().next() {
-                Some(quote @ ('"' | '\'')) => {
-                    let inner = &rest[1..];
-                    let end = inner.find(quote).unwrap_or(inner.len());
-                    (&inner[..end], inner.get(end + 1..).unwrap_or(""))
-                }
-                _ => {
-                    let end = rest.find(|c: char| c.is_whitespace() || c == '>').unwrap_or(rest.len());
-                    (&rest[..end], &rest[end..])
-                }
-            };
-            value = decode(raw);
-            rest = after;
+        let (name, value, after) = attribute(rest);
+        if !name.is_empty() {
+            start_tag.attributes.push((name, value));
         }
-        if !key.is_empty() {
-            attributes.push((key, value));
-        }
+        rest = after;
     }
+}
 
-    let tag = StartTag {
-        name,
-        attributes,
-        self_closed,
+/// Read an attribute: its name in lowercase, its decoded value, and what follows it.
+fn attribute(markup: &str) -> (String, String, &str) {
+    let name_end = markup
+        .find(|c: char| c.is_whitespace() || matches!(c, '=' | '>' | '/'))
+        .unwrap_or(markup.len());
+    let name = markup[..name_end].to_ascii_lowercase();
+    let rest = markup[name_end..].trim_start();
+    let Some(rest) = rest.strip_prefix('=') else {
+        return (name, String::new(), rest);
     };
-    (tag, rest)
+
+    let rest = rest.trim_start();
+    let (value, after) = match rest.chars().next() {
+        Some(quote @ ('"' | '\'')) => {
+            let inner = &rest[1..];
+            let end = inner.find(quote).unwrap_or(inner.len());
+            (&inner[..end], inner.get(end + 1..).unwrap_or(""))
+        }
+        _ => rest.split_at(rest.find(|c: char| c.is_whitespace() || c == '>').unwrap_or(rest.len())),
+    };
+
+    (name, decode(value), after)
 }
 
 /// Decode character references: numeric ones, and the named ones email markup uses.
 pub fn decode(text: &str) -> String {
-    if !text.contains('&') {
-        return text.to_owned();
-    }
-
     let mut decoded = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find('&') {
