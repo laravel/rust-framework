@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use super::expr::{
-    Aggregate, Arithmetic, Case, ColumnName, ColumnRef, Comparison, Condition, ConditionKind, Escape, Expr, ExprKind,
-    Function, JsonKey, JsonPath, List, Order, Raw, RawPart, Search, SearchMode, Source, SourceKind, Target, Values,
+    Aggregate, Arithmetic, Case, ColumnName, ColumnRef, Condition, ConditionKind, Escape, Expr, ExprKind, Function,
+    JsonKey, JsonPath, List, Operator, Order, Raw, RawPart, Search, SearchMode, Source, SourceKind, Target, Values,
     union_alias,
 };
 use super::{Direction, JoinKind, Lock, Select, Strength, Wait};
@@ -390,7 +390,7 @@ impl Compiler<'_> {
             ConditionKind::All(conditions) => self.group(conditions, Group::And, group),
             ConditionKind::Any(conditions) => self.group(conditions, Group::Or, group),
             ConditionKind::Not(inner) => self.negation(inner),
-            ConditionKind::Compare(left, comparison, right) => self.compare(left, *comparison, right),
+            ConditionKind::Compare(left, operator, right) => self.compare(left, *operator, right),
             ConditionKind::In(expr, list) => self.is_in(expr, list, false),
             ConditionKind::Null(expr) => self.is_null(expr, false),
             ConditionKind::Distinct(left, right) => self.distinct(left, right, false),
@@ -452,15 +452,15 @@ impl Compiler<'_> {
         }
     }
 
-    fn compare(&mut self, left: &Expr, comparison: Comparison, right: &Expr) -> Result<()> {
+    fn compare(&mut self, left: &Expr, operator: Operator, right: &Expr) -> Result<()> {
         let operand = self.compared(left, &[right])?;
-        self.sql.push_str(match comparison {
-            Comparison::Eq => " = ",
-            Comparison::Ne => " <> ",
-            Comparison::Lt => " < ",
-            Comparison::Le => " <= ",
-            Comparison::Gt => " > ",
-            Comparison::Ge => " >= ",
+        self.sql.push_str(match operator {
+            Operator::Eq => " = ",
+            Operator::Ne => " <> ",
+            Operator::Lt => " < ",
+            Operator::Le => " <= ",
+            Operator::Gt => " > ",
+            Operator::Ge => " >= ",
         });
         self.operand(right, operand)
     }
