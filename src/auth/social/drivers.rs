@@ -145,7 +145,7 @@ impl Drivers {
     /// `GITLAB_CLIENT_ID`.
     ///
     /// The factory receives the final configuration, so it may read the provider's own
-    /// [configuration section](crate::config::Section), such as the address of a self-hosted
+    /// [configuration section](struct@crate::config::Section), such as the address of a self-hosted
     /// server.
     pub fn extend<D, F>(&mut self, name: impl Into<Provider>, factory: F) -> &mut Self
     where
