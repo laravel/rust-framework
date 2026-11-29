@@ -38,27 +38,13 @@ pub struct Definition<U: Authenticatable> {
         not(feature = "database"),
         expect(dead_code, reason = "only the `unique` rule reads it")
     )]
-    id_column: &'static str,
-    verified: Option<fn(&dyn std::any::Any) -> bool>,
+    pub(super) id_column: &'static str,
+    pub(super) verified: Option<fn(&dyn std::any::Any) -> bool>,
 }
 
 impl<U: Authenticatable> std::fmt::Debug for Definition<U> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.debug_struct("Definition").finish_non_exhaustive()
-    }
-}
-
-impl<U: Authenticatable> Definition<U> {
-    pub(crate) fn new(
-        provider: ResolveProvider<U>,
-        id_column: &'static str,
-        verified: Option<fn(&dyn std::any::Any) -> bool>,
-    ) -> Self {
-        Self {
-            provider,
-            id_column,
-            verified,
-        }
     }
 }
 
@@ -349,31 +335,26 @@ impl<U: Authenticatable> Auth<U> {
         let registry = services.resolve::<Registry>().await?;
         let preset = extensions.get::<RequestUser<U>>().map(|user| user.0.clone());
 
-        let session = match (&preset, registry.find::<U>(), extensions.get::<Session>()) {
-            (Some(_), None, _) | (Some(_), _, None) => None,
-            (_, definition, session) => {
-                let definition = definition.map_or_else(|| registry.definition::<U>(), Ok)?;
-                let session = session.cloned().ok_or_else(|| {
-                    crate::error::fail(
-                        "can't authenticate the user: this route has no request guard and no session; add \
-                         `Authenticate::via::<G>()` to the route, or move it to the `web` group",
-                    )
-                })?;
-                let encrypter = crate::crypt::of_request(extensions)?.clone();
-                let provider = (definition.provider)(services).await?;
-                let remembered = extensions
+        // A request guard's user goes without the session guard on routes without both...
+        let session = match (registry.find::<U>(), extensions.get::<Session>()) {
+            (Some(definition), Some(session)) => Some(Stateful {
+                encrypter: crate::crypt::of_request(extensions)?.clone(),
+                provider: (definition.provider)(services).await?,
+                session: session.clone(),
+                cookies: extensions.get::<QueuedCookies>().cloned(),
+                remembered: extensions
                     .get::<EncryptCookies>()
                     .filter(|cookies| cookies.encrypts(COOKIE))
                     .and_then(|_| crate::cookie::parse(headers).find(|cookie| cookie.name() == COOKIE))
-                    .and_then(|cookie| serde_json::from_str(cookie.value()).ok());
-
-                Some(Stateful {
-                    provider,
-                    session,
-                    encrypter,
-                    cookies: extensions.get::<QueuedCookies>().cloned(),
-                    remembered,
-                })
+                    .and_then(|cookie| serde_json::from_str(cookie.value()).ok()),
+            }),
+            _ if preset.is_some() => None,
+            (None, _) => return Err(super::no_session_guard::<U>()),
+            (Some(_), None) => {
+                return Err(crate::error::fail(
+                    "can't authenticate the user: this route has no request guard and no session; add \
+                     `Authenticate::via::<G>()` to the route, or move it to the `web` group",
+                ));
             }
         };
 
@@ -760,10 +741,10 @@ impl<U: Authenticatable> Auth<U> {
     fn stateful(&self, method: &str) -> Result<&Stateful<U>> {
         self.0.session.as_ref().ok_or_else(|| {
             crate::error::fail(format!(
-                    "`Auth::{method}` needs a session guard for `{}` and a session, but this request's user came from a request guard",
-                    std::any::type_name::<U>()
-                ),
-            )
+                "`Auth::{method}` needs a session guard for `{}` and a session, but this request's user came from \
+                 a request guard",
+                std::any::type_name::<U>()
+            ))
         })
     }
 

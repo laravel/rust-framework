@@ -531,11 +531,11 @@ impl AuthConfig {
             );
         }
 
-        self.guard = Some(Arc::new(guard::Definition::<P::User>::new(
-            provider::<P>,
-            P::__id_column(),
-            verification::verified_of::<P::User>(),
-        )));
+        self.guard = Some(Arc::new(guard::Definition::<P::User> {
+            provider: provider::<P>,
+            id_column: P::__id_column(),
+            verified: verification::verified_of::<P::User>(),
+        }));
         self
     }
 
@@ -618,13 +618,7 @@ impl Registry {
     ///
     /// Fails when no session guard is registered for `U`.
     pub fn definition<U: Authenticatable>(&self) -> Result<Arc<guard::Definition<U>>> {
-        self.find().ok_or_else(|| {
-            let user = type_name::<U>();
-            crate::error::fail(format!(
-                "no session guard logs in `{user}`: `with_auth` registers the application's one session guard, as in \
-                     `auth.session::<Users>()`, and a `RequestGuard` authenticates other user types"
-            ))
-        })
+        self.find().ok_or_else(no_session_guard::<U>)
     }
 
     fn guard(&self) -> Result<&Arc<dyn ErasedGuard>> {
@@ -672,6 +666,15 @@ impl Identify for Registry {
             self.guard()?.check_password(request, password).await
         })
     }
+}
+
+/// The error for a user type that the session guard doesn't log in.
+fn no_session_guard<U>() -> crate::error::Error {
+    crate::error::fail(format!(
+        "no session guard logs in `{}`: `with_auth` registers the application's one session guard, as in \
+         `auth.session::<Users>()`, and a `RequestGuard` authenticates other user types",
+        type_name::<U>()
+    ))
 }
 
 /// The session guard, without its user type, for the middleware. [`Auth`] downcasts it to its
