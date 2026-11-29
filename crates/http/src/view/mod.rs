@@ -22,8 +22,8 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 pub use self::attributes::{AttributeValue, Attributes};
-pub use self::config::ViewConfig;
 pub(crate) use self::config::Views;
+pub use self::config::{ViewConfig, ViewConfigInternals};
 #[doc(hidden)]
 pub use self::engine::Format;
 pub use self::engine::{DataLayers, Engine, Template, TemplateError};
@@ -190,17 +190,6 @@ impl View {
             .map_err(|error| error.at(self.location))
     }
 
-    /// Renders the view for an email, without the current request's shared data, session, and
-    /// form errors.
-    #[track_caller]
-    #[doc(hidden)]
-    pub fn render_for_mail(&self, format: Format) -> Result<Html> {
-        let context = Context::expect("laravel::view()");
-
-        self.render_with(&context, format, &Map::new(), None)
-            .map_err(|error| error.at(self.location))
-    }
-
     fn render_with(
         &self,
         context: &Context,
@@ -237,6 +226,29 @@ impl View {
         );
 
         Ok(html)
+    }
+}
+
+/// What Laravel's own crates do with a [`View`].
+///
+/// The `laravel` crate doesn't export this trait, so applications can't call these methods.
+pub trait ViewInternals {
+    /// Renders the view for an email, without the current request's shared data, session, and
+    /// form errors.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`View::render`] does.
+    fn render_for_mail(&self, format: Format) -> Result<Html>;
+}
+
+impl ViewInternals for View {
+    #[track_caller]
+    fn render_for_mail(&self, format: Format) -> Result<Html> {
+        let context = Context::expect("laravel::view()");
+
+        self.render_with(&context, format, &Map::new(), None)
+            .map_err(|error| error.at(self.location))
     }
 }
 

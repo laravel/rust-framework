@@ -11,7 +11,7 @@ use std::sync::{Mutex, PoisonError};
 
 use indexmap::IndexMap;
 
-pub use self::config::HeadConfig;
+pub use self::config::{HeadConfig, HeadConfigInternals};
 use self::element::{Element, Key};
 pub use self::element::{
     Feed, Icon, ImagePreview, ImageType, Link, Media, Meta, OgAudio, OgImage, OgType, OgVideo, Preload, Robots,
@@ -20,7 +20,7 @@ pub use self::element::{
 use self::render::{Document, Page, Urls};
 pub(crate) use self::resolve::RequestHead;
 use self::schema::{Schema, SchemaEntry};
-pub use self::testing::AssertableHead;
+pub use self::testing::{AssertableHead, AssertableHeadInternals};
 use crate::context::{Context, Internals};
 use crate::error::Result;
 use crate::http::html::Html;

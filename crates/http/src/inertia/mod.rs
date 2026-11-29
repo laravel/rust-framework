@@ -24,6 +24,7 @@ use crate::broadcast::{Broadcast, Channel, ChannelKind};
 use crate::context::{Context, Internals};
 use crate::error::{Error, ErrorInternals as _, Result};
 use crate::errors::{ErrorPages, RenderRequest};
+use crate::head::HeadConfigInternals as _;
 use crate::http::{IntoMiddleware, MiddlewareGroup, Next, Request};
 use crate::session::Flash;
 use crate::view::{Html, View, ViewData};

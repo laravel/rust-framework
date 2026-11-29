@@ -25,7 +25,7 @@ use crate::schedule::Schedule;
 use crate::session::Drivers;
 use crate::task::Ticks;
 use crate::type_map::TypeMap;
-use crate::view::ViewConfig;
+use crate::view::{ViewConfig, ViewConfigInternals as _};
 
 /// Registers services and subsystem definitions, such as routes, commands, and drivers.
 ///

@@ -58,7 +58,7 @@ use crate::routing::assets::Assets;
 use crate::routing::{RouteTable, Routing, table};
 use crate::schedule::Schedule;
 use crate::task::Ticks;
-use crate::view::ViewConfig;
+use crate::view::{ViewConfig, ViewConfigInternals as _};
 #[doc(inline)]
 pub use laravel_core::foundation::Host;
 

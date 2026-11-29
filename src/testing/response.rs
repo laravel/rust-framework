@@ -20,6 +20,9 @@ use super::json::{
 use crate::error::Error;
 use crate::errors::Handled;
 use crate::foundation::Application;
+use crate::head::AssertableHeadInternals as _;
+#[cfg(feature = "inertia")]
+use crate::head::HeadConfigInternals as _;
 use crate::html::escape;
 use crate::http::IntoStatusCode;
 use crate::routing::{HandlerId, RouteHandler};
