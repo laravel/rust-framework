@@ -79,17 +79,9 @@ impl Streamed {
         let produced = produce(Sender(sender));
 
         let producer = async move {
-            let error = match panic::catch_unwind(produced).await {
-                Ok(Ok(())) => return,
-                Ok(Err(error)) if error.is::<ClientGone>() => return,
-                Ok(Err(error)) => error,
-                Err(panicked) => panic::into_error(&*panicked),
-            };
-
-            if let Some(context) = Context::current() {
-                context.report(error);
+            if produce_failed(produced).await {
+                let _ = failures.send(Err(StreamFailed)).await;
             }
-            let _ = failures.send(Err(StreamFailed)).await;
         };
 
         let chunks = stream::unfold(receiver, |mut receiver| async move {
@@ -121,11 +113,7 @@ impl Streamed {
 impl IntoResponse for Streamed {
     fn into_response(self) -> Response {
         if let Some(producer) = self.producer {
-            let producer = producer.instrument(tracing::Span::current());
-            match Context::current() {
-                Some(context) => tokio::spawn(context.scope(producer)),
-                None => tokio::spawn(producer),
-            };
+            spawn_producer(producer);
         }
 
         let mut response = Response::new(self.body);
@@ -176,10 +164,38 @@ pub(super) struct StreamFailed;
 
 /// Report an error that a stream produced partway through a response, and end the response.
 pub(super) fn failed(error: impl Into<Error>) -> StreamFailed {
-    if let Some(context) = Context::current() {
-        context.report(error.into());
-    }
+    report(error.into());
     StreamFailed
+}
+
+/// Report an error from a response that has already begun, when the stream runs in a context.
+pub(super) fn report(error: Error) {
+    if let Some(context) = Context::current() {
+        context.report(error);
+    }
+}
+
+/// Run a channel response's producer, and report whether it failed. A disconnected client isn't a
+/// failure, and any other error or panic is reported.
+pub(super) async fn produce_failed(produced: impl Future<Output = Result<()>>) -> bool {
+    let error = match panic::catch_unwind(produced).await {
+        Ok(Ok(())) => return false,
+        Ok(Err(error)) if error.is::<ClientGone>() => return false,
+        Ok(Err(error)) => error,
+        Err(panicked) => panic::into_error(&*panicked),
+    };
+
+    report(error);
+    true
+}
+
+/// Start a channel response's producer as its own task, in the request's context and span.
+pub(super) fn spawn_producer(producer: BoxFuture<'static, ()>) {
+    let producer = producer.instrument(tracing::Span::current());
+    match Context::current() {
+        Some(context) => tokio::spawn(context.scope(producer)),
+        None => tokio::spawn(producer),
+    };
 }
 
 /// A JSON array sent as its items are made, such as the rows of a large query, so the items never
