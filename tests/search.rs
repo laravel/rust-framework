@@ -417,11 +417,6 @@ async fn a_search_rejects_what_only_sql_can_run(app: Application) -> laravel::Re
         let error = async |search: laravel::search::Query<Post>| search.get().await.unwrap_err().to_string();
 
         assert_eq!(
-            error(Post::search(" \t")).await,
-            "`Post::search` needs search terms, and they're empty; handle an empty query before calling `search`, \
-             such as by listing the rows with `Post::query()`: Enter something to search for."
-        );
-        assert_eq!(
             error(Post::search("rust").filter(Post::views.gt(1))).await,
             "a search of `Post` can't filter on `views`, which isn't marked `#[search(filter)]`; add `filter` to \
              the `#[search(..)]` of `Post`'s `views` field"
@@ -469,7 +464,15 @@ async fn search_pages_keep_the_query_string(app: Application) -> laravel::Result
     let past = app.get("/posts?q=rust&page=9").await.assert_ok().json();
     assert_eq!((past["total"].clone(), past["data"].clone()), (json!(4), json!([])));
 
-    app.get("/posts?q=").await.assert_status(422);
+    // Blank terms match every indexed row, so the archived post stays out.
+    let all = app.get("/posts?q=").await.assert_ok().json();
+    assert_eq!(all["total"], 5);
+    assert_eq!(all["data"][0]["title"], "Rust drafts");
+    assert_eq!(all["data"][1]["title"], "Go concurrency");
+    let published = app
+        .scope(async || Post::search(" ").filter(Post::published.eq(true)).keys().await)
+        .await?;
+    assert_eq!(published, [4, 3, 2, 1]);
 
     Ok(())
 }

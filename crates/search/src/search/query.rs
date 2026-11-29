@@ -59,9 +59,7 @@ use crate::pagination::{Paginate, Paginator, SimplePaginator, paginate_with, sim
 /// `#[search(sort)]`. Any other filter or order fails when the search runs, on every engine, with
 /// an error that names the mark or the condition to change.
 ///
-/// A search needs terms. Running a search whose terms are empty or blank fails with a 422 error
-/// whose response reads "Enter something to search for.", so list the rows with a model query
-/// when there's nothing to search for.
+/// Blank terms match every indexed row that passes the filters, in the order the search asks for.
 ///
 /// [`semantic`](Self::semantic) and [`hybrid`](Self::hybrid) rank the results by meaning instead,
 /// so a semantic or hybrid search with an order fails when it runs. So do
@@ -489,15 +487,19 @@ impl<M: Searchable> Query<M> {
     /// Check the search against the rules every engine follows, then choose what answers it.
     async fn prepare(&self) -> Result<Prepared<M>> {
         let model = M::META.name;
-        // The terms usually come from a reader, so the error answers 422 with a sentence for them,
-        // and the advice for the developer stays in its context, which the response leaves out...
-        if self.terms.trim().is_empty() {
-            return Err(
-                crate::abort_with(422, "Enter something to search for.").context(format!(
-                    "`{model}::search` needs search terms, and they're empty; handle an empty query before calling \
-                     `search`, such as by listing the rows with `{model}::query()`"
-                )),
-            );
+        // Blank terms match every indexed row in a text search, as in Scout, but there's no meaning
+        // to compare...
+        if self.mode != Mode::Text && self.terms.trim().is_empty() {
+            return Err(crate::error::fail(format!(
+                "a {} of `{model}` compares the meaning of its terms, and they're empty; handle an empty query \
+                 before calling `{}`, such as by searching with text alone",
+                self.mode.name(),
+                if self.mode == Mode::Semantic {
+                    "semantic"
+                } else {
+                    "hybrid"
+                }
+            )));
         }
         let index = Index::of::<M>();
         let rules = Rules::<M>::new(&index);

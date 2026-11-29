@@ -128,13 +128,27 @@ impl Engine for Turbopuffer {
     }
 
     async fn search(&self, index: &Index, search: &Search) -> Result<Hits> {
-        if !search.sort.is_empty() {
-            return Err(crate::error::fail(format!(
-                "Turbopuffer can't order a search of `{}`: it ranks a search by its text's BM25 score or by one \
-                 attribute, not both, and every search has text; remove `order_by`, or search with another engine",
-                index.name
-            )));
-        }
+        // As in Scout, Turbopuffer ranks a search by its text's BM25 score, or a search without
+        // terms by one attribute, the key by default...
+        let blank = search.terms.trim().is_empty();
+        let order = match (blank, search.sort.as_slice()) {
+            (_, []) => None,
+            (true, [sort]) => Some(sort),
+            (true, _) => {
+                return Err(crate::error::fail(format!(
+                    "Turbopuffer orders a search of `{}` by one attribute, and the search has {}; order by one",
+                    index.model,
+                    search.sort.len()
+                )));
+            }
+            (false, _) => {
+                return Err(crate::error::fail(format!(
+                    "Turbopuffer can't order a search of `{}` with terms: it ranks it by its text's BM25 score or \
+                     by one attribute, not both; remove `order_by`, or search without terms",
+                    index.model
+                )));
+            }
+        };
         let fields = text_fields(index);
         if fields.is_empty() {
             return Err(super::no_text_fields("Turbopuffer", index));
@@ -154,7 +168,19 @@ impl Engine for Turbopuffer {
         let mut keys: Vec<Json> = Vec::new();
         if offset < MAX_WINDOW {
             let mut body = Map::new();
-            body.insert("rank_by".into(), rank_by(&fields, &search.terms));
+            let ranking = match order {
+                _ if !blank => rank_by(&fields, &search.terms),
+                Some(sort) => {
+                    let attribute = if sort.field == index.key {
+                        "id"
+                    } else {
+                        sort.field.as_str()
+                    };
+                    json!([attribute, if sort.descending { "desc" } else { "asc" }])
+                }
+                None => json!(["id", "asc"]),
+            };
+            body.insert("rank_by".into(), ranking);
             if let Some(filters) = &filters {
                 body.insert("filters".into(), filters.clone());
             }
@@ -173,23 +199,27 @@ impl Engine for Turbopuffer {
         }
 
         // BM25 ranks only the rows with one of the terms' tokens or a word that starts with the
-        // last one, so the count matches those rows.
-        let mut matches: Vec<Json> = fields
-            .iter()
-            .map(|field| json!([field.name, "ContainsAnyToken", search.terms, { "last_as_prefix": true }]))
-            .collect();
-        let mut count = vec![if matches.len() == 1 {
-            matches.remove(0)
-        } else {
-            json!(["Or", matches])
-        }];
+        // last one, so the count matches those rows, and blank terms count every row.
+        let mut count: Vec<Json> = Vec::new();
+        if !blank {
+            let mut matches: Vec<Json> = fields
+                .iter()
+                .map(|field| json!([field.name, "ContainsAnyToken", search.terms, { "last_as_prefix": true }]))
+                .collect();
+            count.push(if matches.len() == 1 {
+                matches.remove(0)
+            } else {
+                json!(["Or", matches])
+            });
+        }
         count.extend(filters);
-        let counted = self
-            .query(
-                index,
-                json!({ "aggregate_by": { "count": ["Count"] }, "filters": ["And", count] }),
-            )
-            .await?;
+        let mut body = json!({ "aggregate_by": { "count": ["Count"] } });
+        match count.len() {
+            0 => {}
+            1 => body["filters"] = count.remove(0),
+            _ => body["filters"] = json!(["And", count]),
+        }
+        let counted = self.query(index, body).await?;
         let total = counted
             .and_then(|counted| counted["aggregations"]["count"].as_u64())
             .unwrap_or_default()

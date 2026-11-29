@@ -13,7 +13,6 @@
     - [Filtering and ordering](#filtering-and-ordering)
     - [Loading relationships](#loading-relationships)
     - [Pagination](#pagination)
-    - [Empty searches](#empty-searches)
     - [Engine options](#engine-options)
 - [Semantic search](#semantic-search)
     - [Embedding your models](#embedding-your-models)
@@ -417,6 +416,8 @@ let ids = Post::search("rust").keys().await?;
 
 `first` returns `Option<Post>`, which is `None` when no row matches. On Meilisearch, Typesense, and Turbopuffer, calling `get` without `limit` returns at most the first 1,000 results, while the `database` engine returns every match. To browse more than 1,000 results, [paginate](#pagination) the search.
 
+A search with blank terms, such as an empty search box, finds every searchable post that passes its filters, in the order the search asks for, so a search page may list posts before the reader types anything.
+
 `Post::search` returns a `laravel::search::Query<Post>`. If several handlers add the same filters to their searches, such as a public search page and an admin page that both search only published posts, you may write a function that takes and returns that type:
 
 ```rust
@@ -475,12 +476,11 @@ a search of `Post` can't filter on `views`, which isn't marked `#[search(filter)
 
 Conditions that only SQL can evaluate, such as `like`, a relationship's `has`, and `db::raw!`, also fail with an error listing the supported comparisons. To narrow searchable rows with a SQL condition, put it in [`indexed`](#choosing-which-rows-are-searchable) instead.
 
-Two engines have their own limits on filtering and ordering:
+Typesense has its own limits on filtering and ordering:
 
 - Typesense stores each row's key as the document's text `id`. A search on Typesense may filter the key only with `eq`, `ne`, `is_in`, and `is_not_in`, and can't order by the key. Mark another field `sort`, such as `created_at`, and order by that field instead.
 - Typesense can't filter on whether a field has a value, so `is_null` and `is_not_null` fail there. It also can't leave rows without a value out of `ne` and `is_not_in` on an optional text field, as SQL does, so those fail too. Filter an optional text field with `eq` or `is_in`, or make the field required.
 - Typesense compares only numbers, timestamps, and dates with `lt`, `le`, `gt`, `ge`, and `between`. A range of a text field, such as `Post::category.lt("m")`, fails there, while the `database` engine and Meilisearch compare the text.
-- Turbopuffer ranks a query either by text relevance or by one field, never both, and every search has terms. Calling `order_by`, `latest`, or `oldest` on Turbopuffer fails with an error explaining why. Let Turbopuffer rank results by relevance, or use a model query when you need rows in a fixed order.
 
 <a name="loading-relationships"></a>
 ### Loading relationships
@@ -520,58 +520,6 @@ pub async fn index(request: Request) -> laravel::Result<Json<Paginator<Post>>> {
 ```
 
 `paginate` counts every matching row so it can display the total number of pages. If you only need previous and next links, call `simple_paginate` to skip the count.
-
-<a name="empty-searches"></a>
-### Empty searches
-
-Every search requires terms. Running a search whose terms are empty or contain only whitespace fails with an error. When a handler returns that error, Laravel responds with a `422` status and the message "Enter something to search for.", which is written for the reader rather than for you.
-
-When a search box may be empty, such as on a visitor's first visit to an index page, check the query string before calling `Post::search`. For example, this handler lists the newest posts until the reader enters a query. A search's page links keep the request's whole query string, so the listing calls `with_query_string` to keep its links the same:
-
-```rust
-use laravel::pagination::Paginator;
-use laravel::prelude::*;
-
-use crate::models::Post;
-
-pub async fn index(request: Request) -> laravel::Result<Json<Paginator<Post>>> {
-    let terms = request.query("q").unwrap_or_default();
-
-    let posts = if terms.trim().is_empty() {
-        Post::query()
-            .latest(Post::created_at)
-            .paginate(15)
-            .await?
-            .with_query_string()
-    } else {
-        Post::search(terms).paginate(15).await?
-    };
-
-    Ok(Json(posts))
-}
-```
-
-The `422` response has no field errors, so a form doesn't show it beside the search box. If your search box is a form, such as an Inertia page that submits `q`, validate `q` before searching. Laravel then sends the reader back to the form with the error under the search box, as it does for any [validation](validation.md) failure:
-
-```rust
-use laravel::inertia::{self, Page, props};
-use laravel::validation::Valid;
-
-use crate::models::Post;
-
-#[laravel::input]
-#[validate(anyone)]
-pub struct SearchPosts {
-    #[validate(required, max_length = 100)]
-    q: String,
-}
-
-pub async fn search(Valid(input): Valid<SearchPosts>) -> laravel::Result<Page> {
-    let posts = Post::search(input.q).paginate(15).await?;
-
-    Ok(inertia::render("Posts/Search", props! { posts }))
-}
-```
 
 <a name="engine-options"></a>
 ### Engine options
@@ -798,7 +746,7 @@ let posts = Post::search(terms)
 
 On Meilisearch and Turbopuffer, a semantic search evaluates at most the first 1,000 matches, so pages past them are empty.
 
-Filters, `with`, `limit`, and pagination work as they do in a text search. Because similarity determines the order, a semantic search with `order_by`, `latest`, or `oldest` fails with an error naming the conflict. A semantic search still requires terms, so handle an empty search box before calling `Post::search`, as [empty searches](#empty-searches) describes.
+Filters, `with`, `limit`, and pagination work as they do in a text search. Because similarity determines the order, a semantic search with `order_by`, `latest`, or `oldest` fails with an error naming the conflict. A semantic or hybrid search with blank terms fails, because there's no meaning to compare, so search with text alone when the search box is empty.
 
 <a name="hybrid-search"></a>
 ### Hybrid search

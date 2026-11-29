@@ -401,9 +401,9 @@ async fn semantic_searches_name_what_stops_them() -> laravel::Result<()> {
         let error = async |result: laravel::Result<Vec<Memo>>| result.unwrap_err().to_string();
 
         assert!(
-            error(Memo::search(" ").semantic().get().await)
+            error(Memo::search(" ").hybrid().get().await)
                 .await
-                .starts_with("`Memo::search` needs search terms")
+                .starts_with("a hybrid search of `Memo` compares the meaning of its terms, and they're empty")
         );
         assert_eq!(
             error(

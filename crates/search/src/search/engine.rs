@@ -79,7 +79,7 @@ pub enum SyncedIndex {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Search {
-    /// The terms to match, which are never blank.
+    /// The terms to match. Blank terms, which only a text search has, match every document.
     pub terms: String,
     /// Whether the search matches the terms as text, by meaning, or both.
     pub ranking: Ranking,

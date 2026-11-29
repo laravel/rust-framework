@@ -506,7 +506,13 @@ fn text_parameters(index: &Index, search: &Search) -> Result<Map<String, Json>> 
         return Err(super::no_text_fields("Typesense", index));
     }
     let mut parameters = Map::new();
-    parameters.insert("q".into(), json!(search.terms));
+    // Typesense matches every document with `*`...
+    let terms = if search.terms.trim().is_empty() {
+        "*"
+    } else {
+        &search.terms
+    };
+    parameters.insert("q".into(), json!(terms));
     let names: Vec<&str> = fields.iter().map(|field| field.name).collect();
     let weights: Vec<u32> = fields.iter().map(|field| field.weight).collect();
     parameters.insert("query_by".into(), json!(names.join(",")));

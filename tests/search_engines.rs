@@ -800,6 +800,10 @@ async fn typesense_creates_the_collection_on_the_first_write_and_reads_text_keys
              order by it"
         );
         assert_eq!(http.sent().len(), 4, "the refused search sent nothing");
+
+        // Blank terms match every document, which Typesense asks for with `*`.
+        Article::search(" ").keys().await?;
+        assert_eq!(query(&http.sent()[4])["q"], "*");
         Ok::<_, laravel::Error>(())
     })
     .await
@@ -807,7 +811,7 @@ async fn typesense_creates_the_collection_on_the_first_write_and_reads_text_keys
 }
 
 #[tokio::test]
-async fn turbopuffer_ranks_by_weighted_bm25_counts_matches_and_refuses_orders() {
+async fn turbopuffer_ranks_by_weighted_bm25_and_orders_only_a_search_without_terms() {
     let directory = crate::support::TempDir::new("search-turbopuffer");
     let app = app(&directory, turbopuffer()).await;
     app.scope(async || {
@@ -843,8 +847,22 @@ async fn turbopuffer_ranks_by_weighted_bm25_counts_matches_and_refuses_orders() 
         let error = Article::search("rust").order_by(Article::rank.asc()).get().await.unwrap_err();
         assert_eq!(
             error.to_string(),
-            "Turbopuffer can't order a search of `articles`: it ranks a search by its text's BM25 score or by one \
-             attribute, not both, and every search has text; remove `order_by`, or search with another engine"
+            "Turbopuffer can't order a search of `Article` with terms: it ranks it by its text's BM25 score or by \
+             one attribute, not both; remove `order_by`, or search without terms"
+        );
+        // A search without terms ranks by one attribute, the key by default, and counts every row
+        // that passes the filters.
+        Article::search(" ").order_by(Article::rank.desc()).paginate(2).await?;
+        Article::search("").keys().await?;
+        let error = Article::search("")
+            .order_by(Article::rank.desc())
+            .oldest(Article::id)
+            .get()
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Turbopuffer orders a search of `Article` by one attribute, and the search has 2; order by one"
         );
 
         let sent = http.sent();
@@ -886,7 +904,16 @@ async fn turbopuffer_ranks_by_weighted_bm25_counts_matches_and_refuses_orders() 
             })
         );
         assert_eq!(sent[3].json::<Value>()?["aggregate_by"], Value::Null);
-        assert_eq!(sent.len(), 4, "the refused order sends nothing");
+        assert_eq!(
+            sent[4].json::<Value>()?,
+            json!({ "rank_by": ["rank", "desc"], "offset": 0, "limit": 2 })
+        );
+        assert_eq!(sent[5].json::<Value>()?, json!({ "aggregate_by": { "count": ["Count"] } }));
+        assert_eq!(
+            sent[6].json::<Value>()?,
+            json!({ "rank_by": ["id", "asc"], "offset": 0, "limit": 1000 })
+        );
+        assert_eq!(sent.len(), 7, "the refused orders send nothing");
         Ok::<_, laravel::Error>(())
     })
     .await
@@ -1940,27 +1967,6 @@ async fn deleting_an_index_no_model_uses() {
     }
 }
 
-/// The terms come from the reader, so an empty search answers 422 with the error's message, as
-/// invalid input does, rather than a server error.
-#[tokio::test]
-async fn an_empty_search_answers_422_with_its_message() {
-    let directory = crate::support::TempDir::new("search-empty");
-    let app = app(&directory, EngineConfig::Database).await;
-    let response = app.get("/api/articles?q=%20").await;
-    response.assert_status(422);
-    assert_eq!(response.json()["message"], "Enter something to search for.");
-
-    // The developer's advice stays in the error, for logs and tests.
-    let error = app.scope(async || Article::search(" ").get().await.unwrap_err()).await;
-    assert!(
-        error.to_string().contains(
-            "`Article::search` needs search terms, and they're empty; handle an empty query before calling \
-             `search`, such as by listing the rows with `Article::query()`"
-        ),
-        "{error}"
-    );
-}
-
 #[tokio::test]
 async fn the_discard_engine_keeps_and_finds_nothing() {
     let directory = crate::support::TempDir::new("search-discard");
@@ -2335,6 +2341,10 @@ mod live {
         let page = Article::search("rust").paginate(2).await?;
         assert_eq!((page.items().len(), page.total()), (2, 3));
         assert!(Article::search("kubernetes").get().await?.is_empty());
+        // A search without terms finds every indexed post, and counts them.
+        assert_eq!(sorted(Article::search("")).await?, [1, 2, 3]);
+        let everything = Article::search("").paginate(2).await?;
+        assert_eq!((everything.items().len(), everything.total()), (2, 3));
         // Every engine matches the last word as a prefix, and counts the rows it finds.
         assert_eq!(keys(Article::search("concurr")).await?, [2]);
         assert_eq!(Article::search("concurr").paginate(10).await?.total(), 1);
