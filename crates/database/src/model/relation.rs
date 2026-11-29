@@ -1198,13 +1198,9 @@ pub trait AnyRelation<P: Model, N: Model>: Send + Sync + 'static {
     /// Returns an error when a relation that must have a row received none.
     fn put(&self, parent: &mut P, related: Vec<N>) -> Result<()>;
 
-    /// Returns whether [`Self::set_parent`] sets a parent, which is the case for a
-    /// `#[belongs_to]` relation.
-    fn sets_parent(&self) -> bool;
-
-    /// Returns `create` with `parent` set for a `#[belongs_to]` relation, or `None` for another
-    /// kind of relation.
-    fn set_parent(&self, create: CreateBuilder<P>, parent: Parent<N>) -> Option<CreateBuilder<P>>;
+    /// Returns the function that sets `parent` on a create of `P`, for a `#[belongs_to]`
+    /// relation, or `None` for another kind of relation.
+    fn parent_setter(&self) -> Option<SetParent<P, N>>;
 
     /// Returns whether the relation's field holds one model, as `#[belongs_to]` and `#[has_one]`
     /// do.
@@ -1228,6 +1224,10 @@ pub trait AnyRelation<P: Model, N: Model>: Send + Sync + 'static {
     /// through those relations.
     fn join_parent(&self, query: Builder<N>, parent: &str, through: &'static str) -> Builder<N>;
 }
+
+/// Sets a `#[belongs_to]` relation's parent `N` on a create of `P`, like the create builder's
+/// setter.
+type SetParent<P, N> = fn(CreateBuilder<P>, Parent<N>) -> CreateBuilder<P>;
 
 /// How a related model `N` holds its parent `P`, which [`AnyRelation::inverse`] returns.
 #[doc(hidden)]
@@ -1279,7 +1279,7 @@ enum Kind<P: Model, N: Model, K> {
     },
     /// The parent's column holds the related row's key. The function sets the parent on a
     /// create.
-    BelongsTo(fn(CreateBuilder<P>, Parent<N>) -> CreateBuilder<P>),
+    BelongsTo(SetParent<P, N>),
     /// A join table's rows hold both keys.
     BelongsToMany(JoinTable),
     /// An intermediate table's column holds the parent's key, and the related rows belong to the
@@ -1671,7 +1671,7 @@ impl<P: Model, N: Model, K, S> Definition<P, N, K, S> {
         parent_key: fn(&P) -> Option<&K>,
         owner: Column<N, K>,
         field: fn(&mut P) -> &mut S,
-        set: fn(CreateBuilder<P>, Parent<N>) -> CreateBuilder<P>,
+        set: SetParent<P, N>,
     ) -> Self {
         Self {
             name,
@@ -2126,13 +2126,9 @@ where
         }
     }
 
-    fn sets_parent(&self) -> bool {
-        matches!(self.kind, Kind::BelongsTo(_))
-    }
-
-    fn set_parent(&self, create: CreateBuilder<P>, parent: Parent<N>) -> Option<CreateBuilder<P>> {
+    fn parent_setter(&self) -> Option<SetParent<P, N>> {
         match self.kind {
-            Kind::BelongsTo(set) => Some(set(create, parent)),
+            Kind::BelongsTo(set) => Some(set),
             Kind::Has { .. } | Kind::BelongsToMany(_) | Kind::Through(_) => None,
         }
     }
