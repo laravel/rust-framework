@@ -690,7 +690,7 @@ let posts = Post::search("pasta recipes")
     .await?;
 ```
 
-Closeness is measured by cosine similarity, where 1 represents identical meaning and values fall toward 0 for unrelated text. On the `database` engine, a semantic search keeps posts whose similarity is at least `0.6` by default. Meilisearch, Typesense, and Turbopuffer rank every post by similarity and apply their own cutoff, if any. Pass `min_similarity` to set the cutoff yourself:
+Closeness is measured by cosine similarity, where 1 represents identical meaning and values fall toward 0 for unrelated text. On the `database` engine, a semantic search keeps posts whose similarity is at least `0.6` by default. Meilisearch, Typesense, and Turbopuffer rank every post by similarity, with no cutoff. Pass `min_similarity` to set the cutoff yourself:
 
 ```rust
 let posts = Post::search(terms)
@@ -699,6 +699,8 @@ let posts = Post::search(terms)
     .paginate(15)
     .await?;
 ```
+
+On Meilisearch, `min_similarity` is a threshold on Meilisearch's ranking score rather than on cosine similarity, and a post with an unrelated meaning scores about 0.5 there. Turbopuffer has no similarity cutoff, so `min_similarity` fails there.
 
 Because each embedding model distributes cosine similarity scores differently, and scores also vary with your text, you may need to tune `min_similarity` for your model. Measure your own data: run a few sample queries with a low threshold, inspect where irrelevant posts begin, and pass a cutoff above that point:
 

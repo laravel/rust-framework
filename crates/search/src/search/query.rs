@@ -188,9 +188,9 @@ impl<M: Searchable> Query<M> {
     /// The model needs `#[model(searchable(embedding(dimensions = N)))]`, and the application an
     /// embedder from `app.search().embed_with(..)`, or the engine its own embedding model. On the
     /// `database` engine, the results are the rows whose similarity is at least
-    /// [`min_similarity`](Query::min_similarity), 0.6 by default. Other engines apply their own
-    /// cutoff, if any, without `min_similarity`. Similarity is the order, so a search that already
-    /// has an order fails when it runs.
+    /// [`min_similarity`](Query::min_similarity), 0.6 by default. Meilisearch and Typesense apply
+    /// no cutoff without `min_similarity`, and Turbopuffer has none. Similarity is the order, so a
+    /// search that already has an order fails when it runs.
     pub const fn semantic(mut self) -> Self {
         self.mode = Mode::Semantic;
         self
@@ -210,8 +210,9 @@ impl<M: Searchable> Query<M> {
 
     /// Keep the results of a semantic search, or the semantic matches of a hybrid one, whose
     /// cosine similarity to the terms is at least `similarity`, from 0 to 1. It's 0.6 by default
-    /// on the `database` engine. Meilisearch takes it as a ranking score threshold, Typesense as
-    /// a distance threshold of `1 - similarity`, and Turbopuffer ignores it.
+    /// on the `database` engine. Meilisearch takes it as a ranking score threshold, and Typesense
+    /// as a distance threshold of `1 - similarity`. Turbopuffer has no similarity cutoff, so a
+    /// search there with `min_similarity` fails when it runs.
     pub const fn min_similarity(mut self, similarity: f64) -> Self {
         self.min_similarity = Some(similarity);
         self

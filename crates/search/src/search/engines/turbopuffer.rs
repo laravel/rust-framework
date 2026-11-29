@@ -148,6 +148,13 @@ impl Engine for Turbopuffer {
                 )));
             }
         };
+        if meaning(search).is_some_and(|(_, min_similarity)| min_similarity.is_some()) {
+            return Err(crate::error::fail(format!(
+                "Turbopuffer has no similarity cutoff, so a search of namespace `{}` can't use `min_similarity`; \
+                 remove `min_similarity`, or use another engine",
+                index.name
+            )));
+        }
         let fields = text_fields(index);
         if fields.is_empty() {
             return Err(super::no_text_fields("Turbopuffer", index));
@@ -277,8 +284,7 @@ impl Turbopuffer {
     /// The query of a semantic or hybrid search's first `limit` matches, as Scout sends it. A
     /// semantic search ranks by the nearest neighbors to the terms' embedding, and a hybrid
     /// search sends a BM25 query and that nearest-neighbor query in one multi-query, which
-    /// Turbopuffer fuses by reciprocal rank fusion with the search's weights. Turbopuffer has no
-    /// similarity threshold, so it ignores `min_similarity`.
+    /// Turbopuffer fuses by reciprocal rank fusion with the search's weights.
     fn semantic(
         &self,
         index: &Index,

@@ -1511,7 +1511,7 @@ mod meaning {
                 json!({ "deletes": [5], "schema": schema, "distance_metric": "cosine_distance" })
             );
 
-            // Laravel keeps Turbopuffer's order, and ignores `min_similarity`.
+            // Laravel keeps Turbopuffer's order.
             let found = Memo::search("pasta").semantic().limit(10).get().await?;
             assert_eq!(
                 memo_titles(&found),
@@ -1554,6 +1554,15 @@ mod meaning {
                     }),
                 ]
             );
+
+            // Turbopuffer has no similarity cutoff, so `min_similarity` fails before a request.
+            let message = "Turbopuffer has no similarity cutoff, so a search of namespace `memos` can't use \
+                           `min_similarity`; remove `min_similarity`, or use another engine";
+            let error = Memo::search("pasta").semantic().min_similarity(0.75).get().await.unwrap_err();
+            assert_eq!(error.to_string(), message);
+            let error = Memo::search("pasta").hybrid().min_similarity(0.75).get().await.unwrap_err();
+            assert_eq!(error.to_string(), message);
+            assert_eq!(sent_to(&http, "POST /v2/namespaces/memos/query").len(), queries.len());
 
             // Articles declare no embeddings, so Turbopuffer embeds their text fields, joined, and
             // the terms with `TURBOPUFFER_EMBEDDING_MODEL`.
@@ -2459,7 +2468,6 @@ mod live {
             eventually((4, names(["Carbonara at home", "Weeknight dinners"])), async || {
                 let mut found = Article::search("pasta recipes")
                     .semantic()
-                    .min_similarity(0.0)
                     .get()
                     .await?
                     .into_iter()
