@@ -2151,6 +2151,24 @@ mod live {
             .await?,
             [1, 3]
         );
+        // As in SQL, `is_in` an empty list matches nothing, and `is_not_in` one matches everything.
+        let none = Vec::<i64>::new;
+        assert_eq!(
+            sorted(Article::search("rust").filter(Article::rank.is_in(none()))).await?,
+            none()
+        );
+        assert_eq!(
+            sorted(Article::search("rust").filter(Article::id.is_in(none()))).await?,
+            none()
+        );
+        assert_eq!(
+            sorted(Article::search("rust").filter(Article::rank.is_not_in(none()))).await?,
+            [1, 2, 3]
+        );
+        assert_eq!(
+            sorted(Article::search("rust").filter(Article::id.is_not_in(none()))).await?,
+            [1, 2, 3]
+        );
         if orders {
             assert_eq!(
                 keys(Article::search("rust").order_by(Article::rank.asc())).await?,
