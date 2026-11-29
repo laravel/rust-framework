@@ -76,7 +76,7 @@ OTEL_TRACES_SAMPLER_ARG=0.1
 
 With these settings, Laravel keeps 10% of traces that originate in your service. When a request continues an existing trace from another service, Laravel follows that upstream sampling decision instead so traces are never split in half.
 
-`OTEL_TRACES_SAMPLER` accepts `always_on`, `always_off`, `traceidratio`, `parentbased_always_on` (the default), `parentbased_always_off`, and `parentbased_traceidratio`. An unknown sampler, or a ratio outside `0.0` to `1.0`, stops your application from starting with an error naming the variable.
+`OTEL_TRACES_SAMPLER` accepts `always_on`, `always_off`, `traceidratio`, `parentbased_always_on` (the default), `parentbased_always_off`, and `parentbased_traceidratio`.
 
 <a name="whats-traced"></a>
 ## What's traced
