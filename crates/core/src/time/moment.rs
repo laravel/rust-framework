@@ -2,7 +2,7 @@ use std::time::{Duration, SystemTime};
 
 use jiff::{SignedDuration, Span, Timestamp, ZonedDateTime};
 
-use crate::clock::system_now;
+use crate::clock::{system_now, system_timestamp};
 
 /// A point in time, given as a span from now or as the time itself, such as a queued job's delay
 /// or a temporary URL's expiration.
@@ -36,11 +36,7 @@ impl Moment {
     pub fn remaining(self) -> Duration {
         match self.0 {
             Kind::After(duration) => duration,
-            Kind::At(time) => {
-                let now = Timestamp::try_from(system_now()).unwrap_or(Timestamp::UNIX_EPOCH);
-
-                Duration::try_from(time.duration_since(now)).unwrap_or(Duration::ZERO)
-            }
+            Kind::At(time) => Duration::try_from(time.duration_since(system_timestamp())).unwrap_or(Duration::ZERO),
         }
     }
 
