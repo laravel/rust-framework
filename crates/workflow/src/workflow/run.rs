@@ -12,6 +12,7 @@ use serde::de::DeserializeOwned;
 use tracing::Instrument;
 
 use super::ErasedStore;
+use super::advance::now;
 use super::store::{Entry, EntryStatus, Kind, Lease, Waited};
 use super::{RunId, Token};
 use crate::errors::panic;
@@ -403,12 +404,17 @@ impl Run {
 
     /// Save an entry. Ends the advance when the store fails or the advance lost its lease.
     async fn record(&self, entry: Entry) -> Result<()> {
-        let key = (entry.kind, entry.name.clone());
-        match self.store.record(self.id, &self.lease, entry.clone()).await {
-            Ok(true) => {
-                self.state().journal.insert(key, entry);
-                Ok(())
-            }
+        self.leased(self.store.record(self.id, &self.lease, entry.clone()).await)?;
+        self.state().journal.insert((entry.kind, entry.name.clone()), entry);
+
+        Ok(())
+    }
+
+    /// Check a write under the run's lease. Ends the advance when the store failed or the advance
+    /// lost its lease.
+    fn leased(&self, written: Result<bool>) -> Result<()> {
+        match written {
+            Ok(true) => Ok(()),
             Ok(false) => Err(self.end(Ending::Lost)),
             Err(error) => Err(self.end(Ending::Store(error))),
         }
@@ -485,16 +491,8 @@ impl Drop for Active<'_> {
     }
 }
 
-/// The time on the application's clock, which journal entries use, so a test can move it.
-fn now() -> Timestamp {
-    Timestamp::try_from(crate::clock::system_now()).unwrap_or(Timestamp::UNIX_EPOCH)
-}
-
 fn later(time: Timestamp, after: Duration) -> Timestamp {
-    jiff::SignedDuration::try_from(after)
-        .ok()
-        .and_then(|after| time.checked_add(after).ok())
-        .unwrap_or(Timestamp::MAX)
+    time.checked_add(after).unwrap_or(Timestamp::MAX)
 }
 
 fn entry(kind: Kind, name: &str, status: EntryStatus, started_at: Timestamp) -> Entry {
@@ -1015,11 +1013,7 @@ async fn wait<T>(wait: &Wait<'_, T>, timeout: Option<Duration>) -> Result<Option
             drop(active);
             return run.suspend(wake_at, false).await;
         }
-        match run.store.stop_waiting(run.id, &run.lease, token).await {
-            Ok(true) => {}
-            Ok(false) => return Err(run.end(Ending::Lost)),
-            Err(error) => return Err(run.end(Ending::Store(error))),
-        }
+        run.leased(run.store.stop_waiting(run.id, &run.lease, token).await)?;
     }
 
     let mut entry = entry(kind, name, EntryStatus::Completed, started_at);
