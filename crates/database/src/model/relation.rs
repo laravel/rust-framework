@@ -132,7 +132,7 @@ pub trait Relation<M: Model>: Copy + Send + Sync + 'static {
     /// Panics when `self`, or one of `relations`, isn't a relation method that `#[model]` generated.
     #[track_caller]
     fn with(self, relations: impl IntoEager<Self::Related>) -> Eager<M, Self::Related> {
-        Eager::new(self.__relation(), __query::<Self::Related>()).with(relations)
+        Eager::of::<Self>().with(relations)
     }
 
     /// Loads this relation with clauses for the related query, such as filters, an ordering, and
@@ -147,7 +147,7 @@ pub trait Relation<M: Model>: Copy + Send + Sync + 'static {
     /// Panics when `self` isn't a relation method that `#[model]` generated.
     #[track_caller]
     fn query(self, clauses: impl FnOnce(Builder<Self::Related>) -> Builder<Self::Related>) -> Eager<M, Self::Related> {
-        Eager::new(self.__relation(), __query::<Self::Related>()).query(clauses)
+        Eager::of::<Self>().query(clauses)
     }
 
     /// Returns the condition that a model has at least one related row, as a correlated `exists`
@@ -244,7 +244,7 @@ impl<M: Model, Q: RelationQuery> __RelationMethod<M> for Q {
 
     #[track_caller]
     fn __with<F: 'static>(query: Builder<M>) -> Builder<M> {
-        Eager::new(relation_of::<M, Q::Related, F>(), __query::<Q::Related>()).__with(query)
+        Eager::<M, Q::Related>::of::<F>().__with(query)
     }
 
     #[track_caller]
@@ -382,11 +382,13 @@ pub struct Eager<M: Model, N: Model> {
 }
 
 impl<M: Model, N: Model> Eager<M, N> {
-    const fn new(relation: &'static dyn AnyRelation<M, N>, query: Builder<N>) -> Self {
+    /// Returns the eager load of the relation whose method has the type `F`.
+    #[track_caller]
+    fn of<F: 'static>() -> Self {
         Self {
-            relation,
+            relation: relation_of::<M, N, F>(),
             related: RelatedQuery {
-                query,
+                query: __query::<N>(),
                 has_clauses: false,
             },
         }
@@ -503,7 +505,7 @@ impl<M: Model, Q: __Counts, F: Fn(&M) -> Q + Copy + Send + Sync + 'static> IntoA
 
     #[track_caller]
     fn __eager(self) -> Eager<M, Q::Related> {
-        Eager::new(relation_of::<M, Q::Related, F>(), __query::<Q::Related>())
+        Eager::of::<F>()
     }
 }
 
@@ -1146,8 +1148,6 @@ pub trait AnyRelation<P: Model, N: Model>: Send + Sync + 'static {
     /// Returns the relation's name, such as `User::posts`.
     fn name(&self) -> &'static str;
 
-    fn parent_column(&self) -> Expr;
-
     /// Returns a query of the related rows of one parent.
     fn query(&self, parent: &P) -> Builder<N>;
 
@@ -1198,13 +1198,9 @@ pub trait AnyRelation<P: Model, N: Model>: Send + Sync + 'static {
     /// Returns an error when a relation that must have a row received none.
     fn put(&self, parent: &mut P, related: Vec<N>) -> Result<()>;
 
-    /// Returns whether [`Self::set_parent`] sets a parent, which is the case for a
-    /// `#[belongs_to]` relation.
-    fn sets_parent(&self) -> bool;
-
-    /// Returns `create` with `parent` set for a `#[belongs_to]` relation, or `None` for another
-    /// kind of relation.
-    fn set_parent(&self, create: CreateBuilder<P>, parent: Parent<N>) -> Option<CreateBuilder<P>>;
+    /// Returns the function that sets `parent` on a create of `P`, for a `#[belongs_to]`
+    /// relation, or `None` for another kind of relation.
+    fn parent_setter(&self) -> Option<SetParent<P, N>>;
 
     /// Returns whether the relation's field holds one model, as `#[belongs_to]` and `#[has_one]`
     /// do.
@@ -1228,6 +1224,10 @@ pub trait AnyRelation<P: Model, N: Model>: Send + Sync + 'static {
     /// through those relations.
     fn join_parent(&self, query: Builder<N>, parent: &str, through: &'static str) -> Builder<N>;
 }
+
+/// Sets a `#[belongs_to]` relation's parent `N` on a create of `P`, like the create builder's
+/// setter.
+type SetParent<P, N> = fn(CreateBuilder<P>, Parent<N>) -> CreateBuilder<P>;
 
 /// How a related model `N` holds its parent `P`, which [`AnyRelation::inverse`] returns.
 #[doc(hidden)]
@@ -1279,7 +1279,7 @@ enum Kind<P: Model, N: Model, K> {
     },
     /// The parent's column holds the related row's key. The function sets the parent on a
     /// create.
-    BelongsTo(fn(CreateBuilder<P>, Parent<N>) -> CreateBuilder<P>),
+    BelongsTo(SetParent<P, N>),
     /// A join table's rows hold both keys.
     BelongsToMany(JoinTable),
     /// An intermediate table's column holds the parent's key, and the related rows belong to the
@@ -1671,7 +1671,7 @@ impl<P: Model, N: Model, K, S> Definition<P, N, K, S> {
         parent_key: fn(&P) -> Option<&K>,
         owner: Column<N, K>,
         field: fn(&mut P) -> &mut S,
-        set: fn(CreateBuilder<P>, Parent<N>) -> CreateBuilder<P>,
+        set: SetParent<P, N>,
     ) -> Self {
         Self {
             name,
@@ -1764,6 +1764,11 @@ where
     K: Clone + Eq + Hash + Decode + IntoExpr + Send + Sync + 'static,
     S: Slot<N>,
 {
+    /// Returns the parent's column that holds the shared key.
+    fn parent_column(&self) -> Expr {
+        col(format!("{}.{}", P::META.table, self.parent_column))
+    }
+
     /// Returns the related-side column that holds the parent's key.
     fn through_column(&self) -> Expr {
         self.through_on(self.intermediate())
@@ -1817,7 +1822,7 @@ where
     /// A relation with a `filter` also keeps only the rows that meet it. A through relation keeps
     /// only the intermediate rows that meet its first relation's `filter`.
     fn joined(&self, query: Builder<N>, intermediate: &str) -> Builder<N> {
-        let query = query.filter(self.filter.and_then(|filter| filter()));
+        let query = query.filter(self.condition());
         match &self.kind {
             Kind::Has { morph: Some(morph), .. } => query.filter(morph.condition()),
             Kind::Has { morph: None, .. } | Kind::BelongsTo(_) => query,
@@ -2004,10 +2009,6 @@ where
         self.name
     }
 
-    fn parent_column(&self) -> Expr {
-        col(format!("{}.{}", P::META.table, self.parent_column))
-    }
-
     fn query(&self, parent: &P) -> Builder<N> {
         let mut query = self.related(parent.__connection().relate(__query::<N>()));
         if let Kind::Through(through) = &self.kind {
@@ -2126,13 +2127,9 @@ where
         }
     }
 
-    fn sets_parent(&self) -> bool {
-        matches!(self.kind, Kind::BelongsTo(_))
-    }
-
-    fn set_parent(&self, create: CreateBuilder<P>, parent: Parent<N>) -> Option<CreateBuilder<P>> {
+    fn parent_setter(&self) -> Option<SetParent<P, N>> {
         match self.kind {
-            Kind::BelongsTo(set) => Some(set(create, parent)),
+            Kind::BelongsTo(set) => Some(set),
             Kind::Has { .. } | Kind::BelongsToMany(_) | Kind::Through(_) => None,
         }
     }

@@ -323,9 +323,7 @@ impl<E: Morph, N: Model<Key = E::Key>> __MorphVariant<E> for __Variant<E, N> {
         location: &'static Location<'static>,
     ) -> BoxFuture<'a, Result<Vec<E>>> {
         Box::pin(async move {
-            let query = query
-                .and_then(|query| query.downcast_ref::<RelatedQuery<N>>())
-                .map_or_else(__query::<N>, |query| query.query.clone());
+            let query = query.map_or_else(__query::<N>, |query| related_query::<N>(query).query.clone());
             let query = parents.relate(query);
             let loaders = query.eager.clone();
             let rows = query.model_rows().called_at(location);
@@ -346,9 +344,7 @@ impl<E: Morph, N: Model<Key = E::Key>> __MorphVariant<E> for __Variant<E, N> {
         location: &'static Location<'static>,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            let Some(query) = query.downcast_ref::<RelatedQuery<N>>() else {
-                return Ok(());
-            };
+            let query = related_query::<N>(query);
             let mut models: Vec<&mut N> = related.into_iter().filter_map(self.unwrap).collect();
             for loader in &query.query.eager {
                 loader.load_missing(&mut models, location).await?;
@@ -358,18 +354,19 @@ impl<E: Morph, N: Model<Key = E::Key>> __MorphVariant<E> for __Variant<E, N> {
     }
 
     fn merge(&self, earlier: &(dyn Any + Send + Sync), later: &(dyn Any + Send + Sync)) -> Arc<dyn Any + Send + Sync> {
-        let (Some(earlier), Some(later)) = (
-            earlier.downcast_ref::<RelatedQuery<N>>(),
-            later.downcast_ref::<RelatedQuery<N>>(),
-        ) else {
-            unreachable!("a variant's queries are queries of its model");
-        };
-        Arc::new(earlier.merge(later))
+        Arc::new(related_query::<N>(earlier).merge(related_query(later)))
     }
 
     fn exists(&self, parent_table: &'static str, id_column: crate::db::Expr) -> Condition {
         correlated(__query::<N>(), N::META.key.expr(), parent_table, id_column)
     }
+}
+
+/// Reads `query`, one of a [`MorphEager`]'s variant queries, as the `RelatedQuery` of its model `N`.
+fn related_query<N: Model>(query: &(dyn Any + Send + Sync)) -> &RelatedQuery<N> {
+    query
+        .downcast_ref()
+        .expect("`MorphEager` keys each variant's query by the variant's model")
 }
 
 /// Returns the condition that a row's `#[morph_to]` relation `K` refers to an `N` that `query`

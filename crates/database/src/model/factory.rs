@@ -596,18 +596,15 @@ impl<M: Model + __BelongsTo<N>, N: Model, P: ForParent<N>> ParentQuery<M, P> for
         R: Fn(&M) -> Self + Copy + Send + Sync + 'static,
     {
         let definition = relation.__relation();
-        assert!(
-            definition.sets_parent(),
-            "`{}` isn't a `#[belongs_to]` relation, so `for_` can't set it; create its models with `has`",
-            definition.name()
-        );
+        let Some(set) = definition.parent_setter() else {
+            panic!(
+                "`{}` isn't a `#[belongs_to]` relation, so `for_` can't set it; create its models with `has`",
+                definition.name()
+            );
+        };
         let id = shared_id();
         let parent = Arc::new(parent.__for_parent());
-        factory.step(move |create, _, scope, _| {
-            definition
-                .set_parent(create, parent.get(scope, id))
-                .expect("`for_` checked that the relation sets a parent")
-        })
+        factory.step(move |create, _, scope, _| set(create, parent.get(scope, id)))
     }
 }
 
@@ -1062,7 +1059,7 @@ where
 {
     let definition = relation.__relation();
     assert!(
-        !definition.sets_parent(),
+        definition.parent_setter().is_none(),
         "`{}` is a `#[belongs_to]` relation, so `has` can't create its model; give the parent with `for_`",
         definition.name()
     );
