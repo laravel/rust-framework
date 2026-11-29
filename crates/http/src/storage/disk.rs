@@ -1,4 +1,4 @@
-use super::{error, local::Local};
+use super::{bucket::Bucket as _, error, local::Local};
 use crate::Result;
 use crate::config::filesystems::Promotion;
 use crate::stream::{Stream, StreamExt, TryStreamExt};
@@ -667,18 +667,8 @@ impl Disk {
                 "can't transfer a file onto itself",
             ));
         }
-        #[cfg(feature = "s3")]
-        if let (Backend::Store(Store::S3(source)), Store::S3(target)) = (&*self.0, destination_store)
-            && target.copy_from(source, &path, &destination_path).await?
-        {
-            if delete {
-                self.delete(&path).await?;
-            }
-            return Ok(());
-        }
-        if let (Backend::Store(Store::LaravelCloud(source)), Store::LaravelCloud(target)) =
-            (&*self.0, destination_store)
-            && target.copy_from(source, &path, &destination_path).await?
+        if let Backend::Store(source) = &*self.0
+            && destination_store.copy_from(source, &path, &destination_path).await?
         {
             if delete {
                 self.delete(&path).await?;
@@ -734,12 +724,7 @@ impl Disk {
             Ok(path) => path,
             Err(e) => return Box::pin(futures_util::stream::once(async { Err(e) })),
         };
-        match self.write_store() {
-            Store::Local(local) => local.clone().list(path, recursive, directories),
-            #[cfg(feature = "s3")]
-            Store::S3(s3) => s3.clone().list(path, recursive, directories),
-            Store::LaravelCloud(cloud) => cloud.clone().list(path, recursive, directories),
-        }
+        self.write_store().list(path, recursive, directories)
     }
     /// Creates a directory and any missing parent directories. Succeeds when the directory
     /// already exists. A read-through disk creates the directory on its primary. S3 has no
@@ -758,21 +743,7 @@ impl Disk {
     pub fn make_directory(&self, path: &str) -> impl Future<Output = Result<()>> + Send {
         crate::error::returned_here(async move {
             let path = normalize(path, false)?;
-            match self.write_store() {
-                Store::Local(local) => local
-                    .make_directory(&path)
-                    .await
-                    .map_err(|error| local.failed("create", &path, error)),
-                #[cfg(feature = "s3")]
-                Store::S3(s3) => s3
-                    .make_directory(&path)
-                    .await
-                    .map_err(|error| s3.failed("create", &path, error)),
-                Store::LaravelCloud(cloud) => cloud
-                    .make_directory(&path)
-                    .await
-                    .map_err(|error| cloud.failed("create", &path, error)),
-            }
+            self.write_store().make_directory(&path).await
         })
     }
     /// Whether a directory exists. A read-through disk checks its primary, then its fallback.
@@ -790,10 +761,7 @@ impl Disk {
         crate::error::returned_here(async move {
             let path = normalize(path, false)?;
             match &*self.0 {
-                Backend::Store(Store::Local(local)) => local.directory_exists(&path).await,
-                #[cfg(feature = "s3")]
-                Backend::Store(Store::S3(s3)) => s3.directory_exists(&path).await,
-                Backend::Store(Store::LaravelCloud(cloud)) => cloud.directory_exists(&path).await,
+                Backend::Store(store) => store.directory_exists(&path).await,
                 Backend::ReadThrough { primary, fallback, .. } => Ok(Box::pin(primary.directory_exists(&path)).await?
                     || Box::pin(fallback.directory_exists(&path)).await?),
             }
@@ -816,19 +784,7 @@ impl Disk {
         crate::error::returned_here(async move {
             let path = normalize(path, false)?;
             match &*self.0 {
-                Backend::Store(Store::Local(local)) => local
-                    .delete_directory(&path)
-                    .await
-                    .map_err(|error| local.failed("delete", &path, error)),
-                #[cfg(feature = "s3")]
-                Backend::Store(Store::S3(s3)) => s3
-                    .delete_directory(&path)
-                    .await
-                    .map_err(|error| s3.failed("delete", &path, error)),
-                Backend::Store(Store::LaravelCloud(cloud)) => cloud
-                    .delete_directory(&path)
-                    .await
-                    .map_err(|error| cloud.failed("delete", &path, error)),
+                Backend::Store(store) => store.delete_directory(&path).await,
                 Backend::ReadThrough { primary, fallback, .. } => {
                     if fallback.directory_exists(&path).await? {
                         Box::pin(fallback.delete_directory(&path)).await?;
@@ -889,70 +845,80 @@ impl Disk {
     }
 }
 
+/// Calls the same method on whichever driver the store holds...
+macro_rules! on_driver {
+    ($store:expr, $driver:ident => $call:expr) => {
+        match $store {
+            Store::Local($driver) => $call,
+            #[cfg(feature = "s3")]
+            Store::S3($driver) => $call,
+            Store::LaravelCloud($driver) => $call,
+        }
+    };
+}
+
 impl Store {
     pub(crate) async fn read_range(&self, path: &str, range: Option<&str>) -> Result<ReadFile> {
-        match self {
-            Self::Local(local) => local
-                .read_range(path, range)
-                .await
-                .map_err(|error| local.failed("read", path, error)),
-            #[cfg(feature = "s3")]
-            Self::S3(s3) => s3
-                .read_range(path, range)
-                .await
-                .map_err(|error| s3.failed("read", path, error)),
-            Self::LaravelCloud(cloud) => cloud
-                .read_range(path, range)
-                .await
-                .map_err(|error| cloud.failed("read", path, error)),
-        }
+        on_driver!(self, driver => driver.read_range(path, range).await)
+            .map_err(|error| self.failed("read", path, error))
     }
 
     async fn write(&self, path: &str, stream: ByteStream) -> Result<()> {
-        match self {
-            Self::Local(local) => local
-                .write(path, stream)
-                .await
-                .map_err(|error| local.failed("write", path, error)),
-            #[cfg(feature = "s3")]
-            Self::S3(s3) => s3
-                .write(path, stream)
-                .await
-                .map_err(|error| s3.failed("write", path, error)),
-            Self::LaravelCloud(cloud) => cloud
-                .write(path, stream)
-                .await
-                .map_err(|error| cloud.failed("write", path, error)),
-        }
+        on_driver!(self, driver => driver.write(path, stream).await).map_err(|error| self.failed("write", path, error))
     }
 
     async fn metadata(&self, path: &str) -> Result<Metadata> {
-        match self {
-            Self::Local(local) => local
-                .metadata(path)
-                .await
-                .map_err(|error| local.failed("read", path, error)),
-            #[cfg(feature = "s3")]
-            Self::S3(s3) => s3.metadata(path).await.map_err(|error| s3.failed("read", path, error)),
-            Self::LaravelCloud(cloud) => cloud
-                .metadata(path)
-                .await
-                .map_err(|error| cloud.failed("read", path, error)),
-        }
+        on_driver!(self, driver => driver.metadata(path).await).map_err(|error| self.failed("read", path, error))
     }
 
     async fn delete(&self, path: &str) -> Result<()> {
-        match self {
-            Self::Local(local) => local
-                .delete(path)
-                .await
-                .map_err(|error| local.failed("delete", path, error)),
+        on_driver!(self, driver => driver.delete(path).await).map_err(|error| self.failed("delete", path, error))
+    }
+
+    async fn make_directory(&self, path: &str) -> Result<()> {
+        on_driver!(self, driver => driver.make_directory(path).await)
+            .map_err(|error| self.failed("create", path, error))
+    }
+
+    async fn directory_exists(&self, path: &str) -> Result<bool> {
+        on_driver!(self, driver => driver.directory_exists(path).await)
+    }
+
+    async fn delete_directory(&self, path: &str) -> Result<()> {
+        on_driver!(self, driver => driver.delete_directory(path).await)
+            .map_err(|error| self.failed("delete", path, error))
+    }
+
+    fn list(&self, path: String, recursive: bool, directories: bool) -> EntryStream {
+        on_driver!(self, driver => driver.clone().list(path, recursive, directories))
+    }
+
+    /// Adds the operation and the file's location to `error`, unless it's a
+    /// [`NotFound`](super::NotFound), which already names its path.
+    fn failed(&self, operation: &str, path: &str, error: crate::Error) -> crate::Error {
+        if error.is::<super::NotFound>() {
+            return error;
+        }
+        let location = match self {
+            Self::Local(local) => local.root.join(path).display().to_string(),
             #[cfg(feature = "s3")]
-            Self::S3(s3) => s3.delete(path).await.map_err(|error| s3.failed("delete", path, error)),
-            Self::LaravelCloud(cloud) => cloud
-                .delete(path)
-                .await
-                .map_err(|error| cloud.failed("delete", path, error)),
+            Self::S3(s3) => format!("s3://{}/{path}", s3.config.bucket),
+            Self::LaravelCloud(cloud) => format!("laravel-cloud://{}/{path}", cloud.config.bucket),
+        };
+
+        error.context(format!("can't {operation} `{location}`"))
+    }
+
+    /// Copies an object between buckets on the bucket's side. Returns `false` when the stores
+    /// can't, so the caller streams the bytes instead.
+    async fn copy_from(&self, source: &Store, path: &str, destination: &str) -> Result<bool> {
+        match (source, self) {
+            #[cfg(feature = "s3")]
+            (Self::S3(source), Self::S3(target)) => target.copy_from(source, path, destination).await,
+            (Self::LaravelCloud(source), Self::LaravelCloud(target)) => {
+                target.copy_from(source, path, destination).await
+            }
+            _ => Ok(false),
         }
     }
 

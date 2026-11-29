@@ -2,10 +2,11 @@
 //! S3-compatible API. Requests are signed with AWS Signature Version 4 and sent with `reqwest`,
 //! so the driver needs neither the AWS SDK nor a Cargo feature.
 
-use super::{ByteStream, EntryStream, Metadata, ReadFile, error};
+use super::bucket::{Bucket, Head, ListPage, Object, Range, backend, invalid_response};
+use super::{Metadata, error};
+use crate::Result;
 use crate::config::filesystems::LaravelCloudDisk;
-use crate::{Error, Result};
-use bytes::{Bytes, BytesMut};
+use bytes::Bytes;
 use futures_util::StreamExt;
 use hmac::{Hmac, KeyInit, Mac};
 use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -19,8 +20,6 @@ use std::time::SystemTime;
 /// The bytes that SigV4 leaves unencoded in paths and query strings: letters, digits, `-`, `.`,
 /// `_`, and `~`.
 const UNRESERVED: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
-/// The size of each part of a multipart upload, which also decides when a write uses one.
-const PART: usize = 8 * 1024 * 1024;
 /// The longest that a presigned URL can stay valid, seven days.
 const MAX_PRESIGNED_SECONDS: u64 = 7 * 24 * 60 * 60;
 
@@ -53,16 +52,7 @@ impl std::fmt::Display for ServiceError {
 
 impl std::error::Error for ServiceError {}
 
-#[track_caller]
-fn backend(error: impl std::error::Error + Send + Sync + 'static) -> Error {
-    Error::from(error).context("the storage backend failed")
-}
-
-fn invalid_response(reason: &str) -> Error {
-    backend(std::io::Error::other(format!("Laravel Cloud Object Storage {reason}")))
-}
-
-fn service_code(error: &Error) -> Option<&str> {
+fn service_code(error: &crate::Error) -> Option<&str> {
     error
         .chain()
         .find_map(|error| error.downcast_ref::<ServiceError>())
@@ -75,17 +65,6 @@ impl LaravelCloud {
             config: Arc::new(config),
             client: Arc::new(OnceLock::new()),
         }
-    }
-
-    pub fn failed(&self, operation: &str, path: &str, error: Error) -> Error {
-        if error.is::<super::NotFound>() {
-            return error;
-        }
-
-        error.context(format!(
-            "can't {operation} `laravel-cloud://{}/{path}`",
-            self.config.bucket
-        ))
     }
 
     fn client(&self) -> Result<&reqwest::Client> {
@@ -197,134 +176,6 @@ impl LaravelCloud {
         self.config.public_url.clone()
     }
 
-    pub async fn read_range(&self, path: &str, range: Option<&str>) -> Result<ReadFile> {
-        let mut headers = HeaderMap::new();
-        let mut selected = None;
-        if let Some(range) = range {
-            let head = self
-                .send(Method::HEAD, path, &[], HeaderMap::new(), Bytes::new())
-                .await?;
-            let metadata = response_metadata(head.headers());
-            match super::web::byte_range(range, metadata.size) {
-                Ok(Some((start, length))) => {
-                    let etag = head
-                        .headers()
-                        .get(header::ETAG)
-                        .cloned()
-                        .ok_or_else(|| invalid_response("sent a HEAD response without an ETag"))?;
-                    let range = format!("bytes={start}-{}", start + length - 1);
-                    headers.insert(header::RANGE, HeaderValue::from_str(&range).map_err(backend)?);
-                    headers.insert(header::IF_MATCH, etag);
-                    selected = Some((start, length, metadata.size));
-                }
-                Err(()) => {
-                    return Ok(ReadFile {
-                        metadata,
-                        stream: Box::pin(futures_util::stream::empty()),
-                    });
-                }
-                Ok(None) => {}
-            }
-        }
-        let response = self.send(Method::GET, path, &[], headers, Bytes::new()).await?;
-        let mut metadata = response_metadata(response.headers());
-        if let Some((start, length, size)) = selected {
-            let expected = format!("bytes {start}-{}/{size}", start + length - 1);
-            let content_range = response.headers().get(header::CONTENT_RANGE);
-            if response.status() != StatusCode::PARTIAL_CONTENT
-                || content_range.and_then(|value| value.to_str().ok()) != Some(expected.as_str())
-                || metadata.size != length
-            {
-                return Err(invalid_response("returned an unexpected byte range"));
-            }
-            metadata.size = size;
-        }
-        let stream = response.bytes_stream().map(|chunk| chunk.map_err(backend));
-        Ok(ReadFile {
-            metadata,
-            stream: Box::pin(stream),
-        })
-    }
-
-    pub async fn metadata(&self, path: &str) -> Result<Metadata> {
-        let response = self
-            .send(Method::HEAD, path, &[], HeaderMap::new(), Bytes::new())
-            .await?;
-        Ok(response_metadata(response.headers()))
-    }
-
-    pub async fn write(&self, path: &str, mut stream: ByteStream) -> Result<()> {
-        let mut buffer = BytesMut::with_capacity(PART);
-        let mut upload: Option<Upload> = None;
-        let mut parts = Vec::new();
-        while let Some(chunk) = stream.next().await {
-            let mut chunk = chunk?;
-            while !chunk.is_empty() {
-                let count = (PART - buffer.len()).min(chunk.len());
-                buffer.extend_from_slice(&chunk.split_to(count));
-                if buffer.len() == PART {
-                    if upload.is_none() {
-                        upload = Some(self.start_upload(path).await?);
-                    }
-                    let active = upload.as_ref().expect("upload initialized");
-                    parts.push(active.part(buffer.split().freeze(), parts.len() + 1).await?);
-                }
-            }
-        }
-        let Some(mut upload) = upload else {
-            self.send(Method::PUT, path, &[], content_type(path), buffer.freeze())
-                .await?;
-            return Ok(());
-        };
-        if !buffer.is_empty() {
-            parts.push(upload.part(buffer.freeze(), parts.len() + 1).await?);
-        }
-        let mut xml = String::from("<CompleteMultipartUpload>");
-        for (number, etag) in parts.iter().enumerate() {
-            let _ = write!(
-                xml,
-                "<Part><PartNumber>{}</PartNumber><ETag>{}</ETag></Part>",
-                number + 1,
-                escape(etag)
-            );
-        }
-        xml.push_str("</CompleteMultipartUpload>");
-        let id = upload.id.clone().expect("active upload");
-        let response = self
-            .send(Method::POST, path, &[("uploadId", &id)], HeaderMap::new(), xml.into())
-            .await?;
-        // The bucket may report a failed completion in the body of a `200 OK` response.
-        let body = response.text().await.map_err(backend)?;
-        if body.contains("<Error>") {
-            return Err(backend(ServiceError {
-                status: StatusCode::OK,
-                code: element(&body, "Code").unwrap_or_default(),
-                message: element(&body, "Message").unwrap_or_default(),
-            }));
-        }
-        upload.id = None;
-        Ok(())
-    }
-
-    async fn start_upload(&self, path: &str) -> Result<Upload> {
-        let response = self
-            .send(Method::POST, path, &[("uploads", "")], content_type(path), Bytes::new())
-            .await?;
-        let xml = response.text().await.map_err(backend)?;
-        let id = element(&xml, "UploadId").ok_or_else(|| invalid_response("didn't return a multipart upload ID"))?;
-        Ok(Upload {
-            disk: self.clone(),
-            key: path.into(),
-            id: Some(id),
-        })
-    }
-
-    pub async fn delete(&self, path: &str) -> Result<()> {
-        self.send(Method::DELETE, path, &[], HeaderMap::new(), Bytes::new())
-            .await?;
-        Ok(())
-    }
-
     pub async fn copy_from(&self, source: &Self, path: &str, destination: &str) -> Result<bool> {
         if self.config.endpoint != source.config.endpoint {
             return Ok(false);
@@ -339,15 +190,7 @@ impl LaravelCloud {
             HeaderValue::from_str(&copy_source).map_err(backend)?,
         );
         let result = match self.send(Method::PUT, destination, &[], headers, Bytes::new()).await {
-            // The bucket may report a failed copy in the body of a `200 OK` response.
-            Ok(response) => match response.text().await.map_err(backend)? {
-                body if body.contains("<Error>") => Err(backend(ServiceError {
-                    status: StatusCode::OK,
-                    code: element(&body, "Code").unwrap_or_default(),
-                    message: element(&body, "Message").unwrap_or_default(),
-                })),
-                _ => Ok(()),
-            },
+            Ok(response) => succeeded(response).await,
             Err(error) => Err(error),
         };
         match result {
@@ -355,84 +198,6 @@ impl LaravelCloud {
             Err(error) if matches!(service_code(&error), Some("AccessDenied" | "NotImplemented")) => Ok(false),
             Err(error) => Err(error),
         }
-    }
-
-    async fn list_page(&self, prefix: &str, delimiter: bool, max_keys: &str, token: Option<&str>) -> Result<ListPage> {
-        let mut query = vec![("list-type", "2"), ("prefix", prefix), ("max-keys", max_keys)];
-        if delimiter {
-            query.push(("delimiter", "/"));
-        }
-        if let Some(token) = token {
-            query.push(("continuation-token", token));
-        }
-        let response = self
-            .send(Method::GET, "", &query, HeaderMap::new(), Bytes::new())
-            .await?;
-        let xml = response.text().await.map_err(backend)?;
-        Ok(ListPage {
-            keys: elements(&xml, "Contents")
-                .filter_map(|contents| element(contents, "Key"))
-                .collect(),
-            prefixes: elements(&xml, "CommonPrefixes")
-                .filter_map(|prefixes| element(prefixes, "Prefix"))
-                .collect(),
-            token: element(&xml, "NextContinuationToken").filter(|token| !token.is_empty()),
-        })
-    }
-
-    pub async fn directory_exists(&self, path: &str) -> Result<bool> {
-        let page = self.list_page(&format!("{path}/"), false, "1", None).await?;
-        Ok(!page.keys.is_empty())
-    }
-
-    pub async fn make_directory(&self, path: &str) -> Result<()> {
-        self.send(Method::PUT, &format!("{path}/"), &[], HeaderMap::new(), Bytes::new())
-            .await?;
-        Ok(())
-    }
-
-    pub async fn delete_directory(&self, path: &str) -> Result<()> {
-        let prefix = format!("{path}/");
-        let mut token = None;
-        loop {
-            let page = self.list_page(&prefix, false, "1000", token.as_deref()).await?;
-            for key in &page.keys {
-                self.delete(key).await?;
-            }
-            token = page.token;
-            if token.is_none() {
-                return Ok(());
-            }
-        }
-    }
-
-    pub fn list(self, path: String, recursive: bool, directories: bool) -> EntryStream {
-        let prefix = if path.is_empty() { path } else { format!("{path}/") };
-        self.list_prefix(prefix, recursive, directories)
-    }
-
-    fn list_prefix(self, prefix: String, recursive: bool, directories: bool) -> EntryStream {
-        Box::pin(async_stream::try_stream! {
-            let mut token = None;
-            loop {
-                let page = self.list_page(&prefix, !recursive || directories, "1000", token.as_deref()).await?;
-                if directories {
-                    for directory in page.prefixes {
-                        yield directory.trim_end_matches('/').to_owned();
-                        if recursive {
-                            let mut entries = self.clone().list_prefix(directory, true, true);
-                            while let Some(entry) = entries.next().await { yield entry?; }
-                        }
-                    }
-                } else {
-                    for key in page.keys {
-                        if !key.ends_with('/') { yield key; }
-                    }
-                }
-                token = page.token;
-                if token.is_none() { break; }
-            }
-        })
     }
 
     pub fn presign(&self, path: &str, expires: SystemTime, upload: bool) -> Result<super::web::SignedRequest> {
@@ -487,72 +252,137 @@ impl LaravelCloud {
     }
 }
 
-struct ListPage {
-    keys: Vec<String>,
-    prefixes: Vec<String>,
-    token: Option<String>,
-}
-
-/// A multipart upload in progress. Dropping it before it completes aborts the upload, so the
-/// bucket doesn't keep the parts.
-struct Upload {
-    disk: LaravelCloud,
-    key: String,
-    id: Option<String>,
-}
-
-impl Upload {
-    async fn part(&self, bytes: Bytes, number: usize) -> Result<String> {
-        if number > 10_000 {
-            return Err(error::unsupported(
-                "Laravel Cloud streaming writes are limited to 10,000 eight-MiB parts",
-            ));
-        }
-        let number = number.to_string();
-        let id = self.id.as_deref().expect("active upload");
+impl Bucket for LaravelCloud {
+    async fn head(&self, key: &str) -> Result<Head> {
         let response = self
-            .disk
+            .send(Method::HEAD, key, &[], HeaderMap::new(), Bytes::new())
+            .await?;
+        Ok(Head {
+            metadata: response_metadata(response.headers()),
+            etag: text(response.headers(), header::ETAG).map(str::to_owned),
+        })
+    }
+
+    async fn get(&self, key: &str, range: Option<&Range>) -> Result<Object> {
+        let mut headers = HeaderMap::new();
+        if let Some(range) = range {
+            headers.insert(header::RANGE, HeaderValue::from_str(&range.header()).map_err(backend)?);
+            headers.insert(header::IF_MATCH, HeaderValue::from_str(&range.etag).map_err(backend)?);
+        }
+        let response = self.send(Method::GET, key, &[], headers, Bytes::new()).await?;
+        let content_range = (response.status() == StatusCode::PARTIAL_CONTENT)
+            .then(|| text(response.headers(), header::CONTENT_RANGE).map(str::to_owned))
+            .flatten();
+        Ok(Object {
+            metadata: response_metadata(response.headers()),
+            content_range,
+            stream: Box::pin(response.bytes_stream().map(|chunk| chunk.map_err(backend))),
+        })
+    }
+
+    async fn put(&self, key: &str, body: Bytes) -> Result<()> {
+        self.send(Method::PUT, key, &[], content_type(key), body).await?;
+        Ok(())
+    }
+
+    async fn delete(&self, key: &str) -> Result<()> {
+        self.send(Method::DELETE, key, &[], HeaderMap::new(), Bytes::new())
+            .await?;
+        Ok(())
+    }
+
+    async fn list_page(&self, prefix: &str, delimiter: bool, max_keys: u16, token: Option<&str>) -> Result<ListPage> {
+        let max_keys = max_keys.to_string();
+        let mut query = vec![("list-type", "2"), ("prefix", prefix), ("max-keys", max_keys.as_str())];
+        if delimiter {
+            query.push(("delimiter", "/"));
+        }
+        if let Some(token) = token {
+            query.push(("continuation-token", token));
+        }
+        let response = self
+            .send(Method::GET, "", &query, HeaderMap::new(), Bytes::new())
+            .await?;
+        let xml = response.text().await.map_err(backend)?;
+        Ok(ListPage {
+            keys: elements(&xml, "Contents")
+                .filter_map(|contents| element(contents, "Key"))
+                .collect(),
+            prefixes: elements(&xml, "CommonPrefixes")
+                .filter_map(|prefixes| element(prefixes, "Prefix"))
+                .collect(),
+            token: element(&xml, "NextContinuationToken").filter(|token| !token.is_empty()),
+        })
+    }
+
+    async fn start_upload(&self, key: &str) -> Result<String> {
+        let response = self
+            .send(Method::POST, key, &[("uploads", "")], content_type(key), Bytes::new())
+            .await?;
+        let xml = response.text().await.map_err(backend)?;
+        element(&xml, "UploadId").ok_or_else(|| invalid_response("didn't return a multipart upload ID"))
+    }
+
+    async fn upload_part(&self, key: &str, id: &str, number: usize, body: Bytes) -> Result<String> {
+        let number = number.to_string();
+        let response = self
             .send(
                 Method::PUT,
-                &self.key,
+                key,
                 &[("partNumber", &number), ("uploadId", id)],
                 HeaderMap::new(),
-                bytes,
+                body,
             )
             .await?;
-        let etag = response
-            .headers()
-            .get(header::ETAG)
-            .and_then(|etag| etag.to_str().ok())
-            .ok_or_else(|| invalid_response("didn't return a part ETag"))?;
-        Ok(etag.to_owned())
+        text(response.headers(), header::ETAG)
+            .map(str::to_owned)
+            .ok_or_else(|| invalid_response("didn't return a part ETag"))
+    }
+
+    async fn complete_upload(&self, key: &str, id: &str, etags: &[String]) -> Result<()> {
+        let mut xml = String::from("<CompleteMultipartUpload>");
+        for (number, etag) in etags.iter().enumerate() {
+            let _ = write!(
+                xml,
+                "<Part><PartNumber>{}</PartNumber><ETag>{}</ETag></Part>",
+                number + 1,
+                escape(etag)
+            );
+        }
+        xml.push_str("</CompleteMultipartUpload>");
+        let response = self
+            .send(Method::POST, key, &[("uploadId", id)], HeaderMap::new(), xml.into())
+            .await?;
+        succeeded(response).await
+    }
+
+    async fn abort_upload(&self, key: &str, id: &str) -> Result<()> {
+        self.send(Method::DELETE, key, &[("uploadId", id)], HeaderMap::new(), Bytes::new())
+            .await?;
+        Ok(())
     }
 }
 
-impl Drop for Upload {
-    fn drop(&mut self) {
-        let Some(id) = self.id.take() else {
-            return;
-        };
-        let (disk, key) = (self.disk.clone(), std::mem::take(&mut self.key));
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                let _ = disk
-                    .send(
-                        Method::DELETE,
-                        &key,
-                        &[("uploadId", &id)],
-                        HeaderMap::new(),
-                        Bytes::new(),
-                    )
-                    .await;
-            });
-        }
+/// Fails when a `200 OK` response's body reports an error, as a failed copy or completion may.
+async fn succeeded(response: reqwest::Response) -> Result<()> {
+    let body = response.text().await.map_err(backend)?;
+    if !body.contains("<Error>") {
+        return Ok(());
     }
+
+    Err(backend(ServiceError {
+        status: StatusCode::OK,
+        code: element(&body, "Code").unwrap_or_default(),
+        message: element(&body, "Message").unwrap_or_default(),
+    }))
+}
+
+fn text(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
+    headers.get(name).and_then(|value| value.to_str().ok())
 }
 
 fn response_metadata(headers: &HeaderMap) -> Metadata {
-    let text = |name| headers.get(name).and_then(|value: &HeaderValue| value.to_str().ok());
+    let text = |name| text(headers, name);
     Metadata {
         size: text(header::CONTENT_LENGTH)
             .and_then(|length| length.parse().ok())

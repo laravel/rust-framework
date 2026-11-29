@@ -1,5 +1,6 @@
 //! `laravel::storage`, which the `laravel-rust` package documents.
 
+mod bucket;
 mod disk;
 mod error;
 mod laravel_cloud;
