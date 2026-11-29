@@ -27,6 +27,14 @@ fn store() -> Result<std::sync::Arc<dyn super::ErasedStore>> {
     Manager::of(Context::expect("a workflow command").services()).store()
 }
 
+/// The run with the ID a user typed, or `None` when no run has it or it isn't a run ID.
+async fn find(store: &dyn super::ErasedStore, id: &str) -> Result<Option<RunRecord>> {
+    match id.parse() {
+        Ok(id) => store.find(id).await,
+        Err(_) => Ok(None),
+    }
+}
+
 fn missing(id: &str) -> String {
     format!("no workflow run has the ID `{id}`")
 }
@@ -178,11 +186,7 @@ struct Show {
 impl Show {
     async fn handle(self, console: &mut Console) -> Result<u8> {
         let store = store()?;
-        let found = match self.id.parse() {
-            Ok(id) => store.find(id).await?,
-            Err(_) => None,
-        };
-        let Some(run) = found else {
+        let Some(run) = find(&*store, &self.id).await? else {
             console.error(missing(&self.id));
             return Ok(1);
         };
@@ -280,11 +284,7 @@ impl Retry {
         let store = store()?;
         let mut failing = false;
         for given in &self.ids {
-            let found = match given.parse() {
-                Ok(id) => store.find(id).await?,
-                Err(_) => None,
-            };
-            let Some(run) = found else {
+            let Some(run) = find(&*store, given).await? else {
                 console.error(missing(given));
                 failing = true;
                 continue;

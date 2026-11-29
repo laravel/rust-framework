@@ -142,6 +142,10 @@ impl DatabaseStore {
             .filter(col("status").eq(Status::Running.as_str()) & col("lease_token").eq(lease.as_str())))
     }
 
+    async fn holds(&self, id: &str, lease: &Lease) -> Result<bool> {
+        self.holding(id, lease)?.use_write_connection().exists().await
+    }
+
     fn steps(&self) -> Result<Builder> {
         Ok(self.connection()?.table(self.steps_table.as_str()))
     }
@@ -418,7 +422,7 @@ impl Store for DatabaseStore {
 
     async fn record(&self, id: RunId, lease: &Lease, entry: Entry) -> Result<bool> {
         let key = id.to_string();
-        if !self.holding(&key, lease)?.use_write_connection().exists().await? {
+        if !self.holds(&key, lease).await? {
             return Ok(false);
         }
 
@@ -446,7 +450,7 @@ impl Store for DatabaseStore {
 
     async fn wait(&self, id: RunId, lease: &Lease, token: &str, number: u32) -> Result<Waited> {
         let key = id.to_string();
-        if !self.holding(&key, lease)?.use_write_connection().exists().await? {
+        if !self.holds(&key, lease).await? {
             return Ok(Waited::Lost);
         }
         if let Some(owner) = self.take(token, &key, Some(number)).await? {
@@ -471,7 +475,7 @@ impl Store for DatabaseStore {
 
     async fn stop_waiting(&self, id: RunId, lease: &Lease, token: &str) -> Result<bool> {
         let key = id.to_string();
-        if !self.holding(&key, lease)?.use_write_connection().exists().await? {
+        if !self.holds(&key, lease).await? {
             return Ok(false);
         }
         self.wait_row(token, &key)?
@@ -539,7 +543,7 @@ impl Store for DatabaseStore {
 
     async fn set_attributes(&self, id: RunId, lease: &Lease, attributes: BTreeMap<String, String>) -> Result<bool> {
         let key = id.to_string();
-        if !self.holding(&key, lease)?.use_write_connection().exists().await? {
+        if !self.holds(&key, lease).await? {
             return Ok(false);
         }
         self.attributes()?
