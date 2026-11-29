@@ -1102,24 +1102,7 @@ fn register(
     let ticks = std::mem::take(&mut registrar.ticks);
     registrar.instance(ticks);
     #[cfg(feature = "database")]
-    {
-        let migrations = std::mem::take(&mut registrar.migrations);
-        migrations.validate().map_err(StartupError::Migrations)?;
-        registrar.instance(migrations);
-        if !registrar.is_bound::<crate::db::SchemaDumps>() {
-            registrar.instance(crate::db::SchemaDumps::default());
-        }
-        let refreshes = registrar.is_bound::<crate::db::migrations::refresh::RefreshDatabase>();
-        if refreshes && config.app.env != crate::config::app::Environment::Testing {
-            return Err(StartupError::RefreshDatabase(config.app.env.as_str().to_owned()));
-        }
-        if !refreshes && registrar.is_bound::<crate::db::seeders::SeedOnce>() {
-            return Err(StartupError::SeedOnce);
-        }
-        let seeders = std::mem::take(&mut registrar.seeders);
-        seeders.validate().map_err(StartupError::Seeders)?;
-        registrar.instance(seeders);
-    }
+    register_database(&mut registrar, config)?;
     let events = std::mem::take(&mut registrar.events);
     registrar.instance(events);
 
@@ -1132,6 +1115,32 @@ fn register(
         queue: queue_drivers,
         workflow: workflow_drivers,
     })
+}
+
+/// Bind the migrations, schema dumps, and seeders, and check that the test database options fit
+/// the environment.
+#[cfg(feature = "database")]
+fn register_database(registrar: &mut Registrar, config: &Config) -> Result<(), StartupError> {
+    let migrations = std::mem::take(&mut registrar.migrations);
+    migrations.validate().map_err(StartupError::Migrations)?;
+    registrar.instance(migrations);
+    if !registrar.is_bound::<crate::db::SchemaDumps>() {
+        registrar.instance(crate::db::SchemaDumps::default());
+    }
+
+    let refreshes = registrar.is_bound::<crate::db::migrations::refresh::RefreshDatabase>();
+    if refreshes && config.app.env != crate::config::app::Environment::Testing {
+        return Err(StartupError::RefreshDatabase(config.app.env.as_str().to_owned()));
+    }
+    if !refreshes && registrar.is_bound::<crate::db::seeders::SeedOnce>() {
+        return Err(StartupError::SeedOnce);
+    }
+
+    let seeders = std::mem::take(&mut registrar.seeders);
+    seeders.validate().map_err(StartupError::Seeders)?;
+    registrar.instance(seeders);
+
+    Ok(())
 }
 
 fn assemble(
