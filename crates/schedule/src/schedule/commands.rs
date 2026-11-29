@@ -1,7 +1,6 @@
 use crate::console::ConsoleInternals as _;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use comfy_table::Cell;
@@ -344,48 +343,40 @@ impl Invocation {
                     }
                 };
 
-                let span = task_span();
-                let described = AtomicBool::new(false);
-                let outcome = async {
+                async {
+                    let span = tracing::Span::current();
                     let outcome = panic::catch(async {
                         let failed = emit(ScheduledTaskStarting { task: task.info() }).await;
                         Ok((failed, task.execute(&self.invoke, self.captured).await))
                     })
                     .await;
                     let released = release(overlap).instrument(untraced()).await;
-                    let (mut failed, mut result) = outcome?;
+                    let (mut failed, mut result) =
+                        outcome.inspect_err(|error| crate::foundation::telemetry::fail(&span, error))?;
                     if let Err(error) = released {
                         result.error.get_or_insert(error);
                     }
                     failed |= emit(ScheduledTaskFinished { result: result.clone() }).await;
                     if let Some(error) = &result.error {
-                        crate::foundation::telemetry::fail(&tracing::Span::current(), error);
-                        described.store(true, Ordering::Relaxed);
+                        crate::foundation::telemetry::fail(&span, error);
+                        return Ok((Some(fail(result).await), true));
                     }
-                    if result.succeeded() {
-                        let progress = Progress::Finished {
-                            name: result.task.name.clone(),
-                            duration: result.duration.into(),
-                        };
-                        Ok((Some(progress), failed))
-                    } else {
-                        Ok((Some(fail(result).await), true))
+                    if failed {
+                        // A failed listener has no reason of its own...
+                        crate::foundation::telemetry::fail(
+                            &span,
+                            &crate::foundation::telemetry::Summary::new("_OTHER", "a listener of the task failed"),
+                        );
                     }
-                }
-                .instrument(span.clone())
-                .await;
 
-                match &outcome {
-                    Err(error) => crate::foundation::telemetry::fail(&span, error),
-                    // A failed task already gave its reason, and a failed listener has none of its own...
-                    Ok((_, true)) if !described.load(Ordering::Relaxed) => crate::foundation::telemetry::fail(
-                        &span,
-                        &crate::foundation::telemetry::Summary::new("_OTHER", "a listener of the task failed"),
-                    ),
-                    _ => {}
+                    let progress = Progress::Finished {
+                        name: result.task.name.clone(),
+                        duration: result.duration.into(),
+                    };
+                    Ok((Some(progress), failed))
                 }
-
-                outcome
+                .instrument(task_span())
+                .await
             })
             .await
     }
