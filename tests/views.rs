@@ -234,6 +234,97 @@ async fn error_shows_a_fields_first_message_or_nothing() {
 }
 
 #[tokio::test]
+async fn errors_and_form_errors_work_without_guards_when_empty_or_partial() {
+    let root = root(
+        "safe-errors",
+        &[
+            (
+                "resources/views/page.html",
+                concat!(
+                    "e={{ 1 if errors else 0 }}|",
+                    "fe={{ 1 if form_errors else 0 }}|",
+                    "fl={{ 1 if form_errors.login else 0 }}|",
+                    "fr={{ 1 if form_errors.register else 0 }}|",
+                    "el={% for m in errors.email %}{{ m }};{% endfor %}|",
+                    "en={% for m in errors.name %}{{ m }};{% endfor %}|",
+                    "ei={% for f, ms in errors|items %}{{ f }}={{ ms|length }};{% endfor %}|",
+                    "fle={% for m in form_errors.login.email %}{{ m }};{% endfor %}|",
+                    "flp={% for m in form_errors.login.password %}{{ m }};{% endfor %}|",
+                    "fre={% for m in form_errors.register.email %}{{ m }};{% endfor %}|",
+                    "fli={% for f, ms in form_errors.login|items %}{{ f }}={{ ms|length }};{% endfor %}|",
+                    "len={{ errors|length }}/{{ form_errors|length }}/{{ form_errors.login|length }}|",
+                    "fn={{ error('email', form='login') }}/{{ error('email', form='register') }}"
+                ),
+            ),
+            (
+                "resources/views/custom.html",
+                "{% for item in errors %}{{ item }};{% endfor %}",
+            ),
+        ],
+    );
+
+    assert_eq!(
+        render(&root, view("page", ())).await.unwrap(),
+        "e=0|fe=0|fl=0|fr=0|el=|en=|ei=|fle=|flp=|fre=|fli=|len=0/0/0|fn=/"
+    );
+
+    let default_errors = laravel::validation::InvalidInput::new()
+        .with("email", "Required.")
+        .with("email", "Invalid.");
+    assert_eq!(
+        render(&root, view("page", ()).with_errors(default_errors))
+            .await
+            .unwrap(),
+        "e=1|fe=1|fl=0|fr=0|el=Required.;Invalid.;|en=|ei=email=2;|fle=|flp=|fre=|fli=|len=1/1/0|fn=/"
+    );
+
+    let login_errors = laravel::validation::InvalidInput::new()
+        .with("email", "Bad login.")
+        .for_form("login");
+    assert_eq!(
+        render(&root, view("page", ()).with_errors(login_errors)).await.unwrap(),
+        "e=0|fe=1|fl=1|fr=0|el=|en=|ei=|fle=Bad login.;|flp=|fre=|fli=email=1;|len=0/1/1|fn=Bad login./"
+    );
+
+    assert_eq!(
+        render(&root, view("custom", data! { errors => ["one", "two"] }))
+            .await
+            .unwrap(),
+        "one;two;"
+    );
+
+    // Flashed session errors work the same way across a fresh GET and after a redirect.
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .with_config(|config, _| {
+            config.app.key = Some(laravel::crypt::Encrypter::generate_key(
+                laravel::crypt::Cipher::Aes256Cbc,
+            ));
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/account", || async { view("page", ()) });
+                route.post("/login", || async {
+                    let errors = laravel::validation::InvalidInput::new()
+                        .with("email", "Wrong password.")
+                        .for_form("login");
+                    laravel::http::Redirect::to("/account").with_errors(errors)
+                });
+            });
+        })
+        .create();
+
+    app.get("/account")
+        .await
+        .assert_ok()
+        .assert_see("e=0|fe=0|fl=0|fr=0|el=|en=|ei=|fle=|flp=|fre=|fli=|len=0/0/0|fn=/");
+
+    app.post("/login").follow_redirects().await.assert_ok().assert_see(
+        "e=0|fe=1|fl=1|fr=0|el=|en=|ei=|fle=Wrong password.;|flp=|fre=|fli=email=1;|len=0/1/1|fn=Wrong password./",
+    );
+}
+
+#[tokio::test]
 async fn misspelled_variables_are_errors_but_may_be_checked() {
     let root = root(
         "undefined",

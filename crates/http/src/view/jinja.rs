@@ -5,10 +5,10 @@ mod routes;
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock, Weak};
 
-use minijinja::value::{Kwargs, Object, Rest, ValueKind, merge_maps};
+use minijinja::value::{Enumerator, Kwargs, Object, ObjectRepr, Rest, ValueKind, merge_maps};
 use minijinja::{AutoEscape, Environment, ErrorKind, Output, State, UndefinedBehavior, Value};
 
-use super::{Engine, Format, Html, Template, TemplateError, ViewFinder};
+use super::{DataLayers, Engine, Format, Html, Template, TemplateError, ViewFinder};
 use crate::error::Result;
 use crate::html::escape;
 use crate::session::Session;
@@ -228,6 +228,7 @@ impl Engine for MiniJinja {
             prepared.shared.clone(),
             json_map(layers.request),
             json_map(layers.view),
+            error_context(&layers),
             Value::from(markup),
         ]);
 
@@ -268,6 +269,105 @@ impl Object for TemplateSession {}
 struct TemplateOldInput(serde_json::Map<String, serde_json::Value>);
 
 impl Object for TemplateOldInput {}
+
+/// A form's validation errors, keyed by field path. Missing fields yield an empty list so
+/// templates can loop over `errors.email` or `form_errors.login.email` without guarding each step,
+/// while `{% if errors %}` and `|items` reflect only the fields that failed.
+#[derive(Debug)]
+struct ErrorBag(serde_json::Map<String, serde_json::Value>);
+
+impl Object for ErrorBag {
+    fn repr(self: &Arc<Self>) -> ObjectRepr {
+        ObjectRepr::Map
+    }
+
+    fn is_true(self: &Arc<Self>) -> bool {
+        !self.0.is_empty()
+    }
+
+    fn enumerator_len(self: &Arc<Self>) -> Option<usize> {
+        Some(self.0.len())
+    }
+
+    fn enumerate(self: &Arc<Self>) -> Enumerator {
+        Enumerator::Values(self.0.keys().cloned().map(Value::from).collect())
+    }
+
+    fn get_value(self: &Arc<Self>, key: &Value) -> Option<Value> {
+        let key = key.as_str()?;
+        Some(
+            self.0
+                .get(key)
+                .map(json_value)
+                .unwrap_or_else(|| Value::from(Vec::<Value>::new())),
+        )
+    }
+}
+
+/// Validation errors grouped by form name. Missing forms yield an empty [`ErrorBag`] so templates
+/// can read `form_errors.login` and `form_errors.login.email` on pages with no errors.
+#[derive(Debug)]
+struct FormErrors(serde_json::Map<String, serde_json::Value>);
+
+impl Object for FormErrors {
+    fn repr(self: &Arc<Self>) -> ObjectRepr {
+        ObjectRepr::Map
+    }
+
+    fn is_true(self: &Arc<Self>) -> bool {
+        !self.0.is_empty()
+    }
+
+    fn enumerator_len(self: &Arc<Self>) -> Option<usize> {
+        Some(self.0.len())
+    }
+
+    fn enumerate(self: &Arc<Self>) -> Enumerator {
+        Enumerator::Values(self.0.keys().cloned().map(Value::from).collect())
+    }
+
+    fn get_value(self: &Arc<Self>, key: &Value) -> Option<Value> {
+        let key = key.as_str()?;
+        let bag = match self.0.get(key) {
+            Some(serde_json::Value::Object(map)) => ErrorBag(map.clone()),
+            Some(other) => return Some(json_value(other)),
+            None => ErrorBag(serde_json::Map::new()),
+        };
+        Some(Value::from_object(bag))
+    }
+}
+
+fn error_context(layers: &DataLayers<'_>) -> Value {
+    let find = |name: &str| {
+        layers
+            .view
+            .get(name)
+            .or_else(|| layers.request.get(name))
+            .or_else(|| layers.shared.get(name))
+    };
+
+    let mut entries = Vec::with_capacity(2);
+    match find("errors") {
+        Some(serde_json::Value::Object(map)) => {
+            entries.push(("errors", Value::from_object(ErrorBag(map.clone()))));
+        }
+        None => {
+            entries.push(("errors", Value::from_object(ErrorBag(serde_json::Map::new()))));
+        }
+        Some(_) => {}
+    }
+    match find("form_errors") {
+        Some(serde_json::Value::Object(map)) => {
+            entries.push(("form_errors", Value::from_object(FormErrors(map.clone()))));
+        }
+        None => {
+            entries.push(("form_errors", Value::from_object(FormErrors(serde_json::Map::new()))));
+        }
+        Some(_) => {}
+    }
+
+    Value::from_iter(entries)
+}
 
 /// The old input attached directly to the view with `View::with_input`.
 fn old_input(state: &State<'_, '_>, name: &str) -> Option<serde_json::Value> {

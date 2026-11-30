@@ -582,7 +582,7 @@ When a form fails [validation](validation.md#validating-in-a-handler), Laravel r
 
 Use "dot" notation for nested fields, such as `error("address.city")` and `old("address.city")`. `old` never returns password fields.
 
-Every view also receives an `errors` map containing all messages per field. Use it for an error summary (`{% if errors %}`) or to list every error on a field (`{% for message in errors.email|default([]) %}`). On a [page with several forms](validation.md#pages-with-several-forms), pass the form name to read its errors: `error("email", form="login")`.
+Every view also receives an `errors` map containing all messages per field. Use it for an error summary (`{% if errors %}`) or to list every error on a field (`{% for message in errors.email %}`). On a [page with several forms](validation.md#pages-with-several-forms), pass the form name to read its errors: `error("email", form="login")`.
 
 <a name="session-data"></a>
 ### Session data
