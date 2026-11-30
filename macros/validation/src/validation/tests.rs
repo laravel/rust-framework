@@ -35,9 +35,10 @@ fn inline_messages_and_each_chained_settings_expand_cleanly() {
             title: String,
             #[validate(
                 max_items(10).message("Choose at most :max tags."),
+                distinct.message("Choose a different name for each tag."),
                 each(
                     required.message("Tag #:position can't be blank."),
-                    distinct.message("Tag #:position is listed twice."),
+                    max_length(50).message(":Attribute #:position must be at most :max characters."),
                 )
                 .label("tag")
                 .invalid("Send text for each tag.")

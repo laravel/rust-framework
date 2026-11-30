@@ -133,7 +133,7 @@ struct Roles {
         max_items(3),
         contains("editor", "reviewer"),
         doesnt_contain("admin", "root"),
-        distinct,
+        distinct.message("Choose a different name for each role."),
         label = "roles",
         each(required, max_length(10)).label("role")
     )]
@@ -224,7 +224,7 @@ async fn membership_composes_with_counts_distinct_and_entry_rules_in_json_and_sp
                 "The roles field must not have more than 3 items.",
                 "The roles field is missing a required value.",
                 "The roles field must not contain any of the following: admin, root.",
-                "The roles field has a duplicate value."
+                "Choose a different name for each role."
             ],
             "permissions.3": ["The role field must not be greater than 10 characters."]
         }}));

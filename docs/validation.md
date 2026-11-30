@@ -1457,16 +1457,17 @@ A missing email now reads "Please enter your email address.", and an invalid one
 
 When a rule's message mentions another field, it uses that field's label too. For example, if `starts_on` has the label "arrival date", and `ends_on` has the label "departure date", the `after(starts_on)` rule on `ends_on` fails with "The departure date field must be a date after arrival date."
 
-For a list, put the list's rules and settings on the field, chain `.message(...)` onto each item rule inside `each(...)`, and chain `.label(...)` onto `each(...)`:
+For a list, put rules that check the whole list, such as `distinct`, on the field. Put rules that check one item inside `each(...)`. You may give either kind of rule a custom message, and you may chain `.label(...)` onto `each(...)` to name the items:
 
 ```rust
 #[laravel::input]
 pub struct StoreArticle {
     #[validate(
         max_items(10).message("Choose at most :max tags."),
+        distinct.message("Choose a different name for each tag."),
         each(
             required.message("Tag #:position can't be blank."),
-            distinct.message("Tag #:position is listed twice."),
+            max_length(50).message(":Attribute #:position must be at most :max characters."),
         )
         .label("tag"),
     )]
