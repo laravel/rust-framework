@@ -30,8 +30,9 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             "`Validate` requires a struct with named fields",
         ));
     };
-    // Every input field's Rust identifier, Rust name, input name, and type, so rules may reference
-    // other fields by Rust name and step into nested structs at compile time...
+    let struct_default = serde_default_path(&input.attrs);
+    // Every input field's Rust identifier, Rust name, input name, type, and attributes, so rules may
+    // reference other fields by Rust name and step into nested structs at compile time...
     let mut paths = Vec::new();
     for field in &fields.named {
         let names_field = names(&field.attrs)?;
@@ -44,13 +45,33 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             Some(name) => name,
             None => rename(&original, container.rename_all.as_ref())?,
         };
-        paths.push((ident, original, input_name, &field.ty));
+        paths.push((ident, original, input_name, &field.ty, field.attrs.as_slice()));
     }
-    let rust_names: Vec<String> = paths.iter().map(|(_, original, _, _)| original.clone()).collect();
+    let rust_names: Vec<String> = paths.iter().map(|(_, original, _, _, _)| original.clone()).collect();
     let field_methods = paths
         .iter()
-        .map(|(ident, _, input_name, field_ty)| {
+        .map(|(ident, original, input_name, field_ty, field_attrs)| {
             let method = field_method_ident(ident)?;
+            let check_method = format_ident!("__laravel_query_default_{original}", span = ident.span());
+            let field_default = serde_default_path(field_attrs);
+            let has_materializable_default = matches!(field_default, Some(Some(_)))
+                || (matches!(field_default, Some(None))
+                    && option_inner(field_ty).is_none()
+                    && sometimes_inner(field_ty).is_none())
+                || struct_default.is_some();
+            let default_serialize_ty = sometimes_inner(field_ty).unwrap_or(field_ty);
+            let query_default_check = if has_materializable_default {
+                quote! {
+                    pub fn #check_method<__LaravelCheck>(self)
+                    where
+                        __LaravelCheck: ::laravel::validation::__private::QueryDefaultCheck<#default_serialize_ty>,
+                    {}
+                }
+            } else {
+                quote! {
+                    pub fn #check_method<__LaravelCheck>(self) {}
+                }
+            };
             Ok(quote! {
                 pub fn #method(
                     self,
@@ -59,13 +80,14 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
                     __laravel_path.push(#input_name);
                     ::laravel::validation::__private::FieldNav::NEW
                 }
+
+                #query_default_check
             })
         })
         .collect::<syn::Result<Vec<_>>>()?;
     let name = &input.ident;
     let fields_ident = format_ident!("{name}Fields");
 
-    let struct_default = serde_default_path(&input.attrs);
     let mut declarations = Vec::new();
     let mut validated_only = Vec::new();
     let mut detects_children = false;
@@ -362,6 +384,8 @@ pub(crate) fn expand_query(mut input: DeriveInput) -> syn::Result<TokenStream> {
         rust_names.push(ident.to_string().trim_start_matches("r#").to_owned());
     }
     let mut referenced = std::collections::HashSet::new();
+    let mut nested_referenced: Vec<Vec<syn::Ident>> = Vec::new();
+    let mut field_types_by_rust_name: std::collections::HashMap<String, &Type> = std::collections::HashMap::new();
     for field in &fields.named {
         let names_field = names(&field.attrs)?;
         if names_field.skip {
@@ -369,6 +393,7 @@ pub(crate) fn expand_query(mut input: DeriveInput) -> syn::Result<TokenStream> {
         }
         let ident = field.ident.as_ref().expect("named field");
         let original = ident.to_string().trim_start_matches("r#").to_owned();
+        field_types_by_rust_name.insert(original.clone(), &field.ty);
         let field_name = match names_field.rename {
             Some(name) => name,
             None => rename(&original, container.rename_all.as_ref())?,
@@ -385,8 +410,56 @@ pub(crate) fn expand_query(mut input: DeriveInput) -> syn::Result<TokenStream> {
                 continue;
             }
             if let Ok(entries) = attr.parse_args_with(|input: ParseStream<'_>| Entry::parse_list(input, target)) {
-                collect_entry_references(&entries, &original, &field_name, &mut referenced);
+                collect_entry_references(
+                    &entries,
+                    &original,
+                    &field_name,
+                    &mut referenced,
+                    &mut nested_referenced,
+                );
             }
+        }
+    }
+
+    let mut nested_default_checks = Vec::new();
+    let mut seen_nested = std::collections::HashSet::new();
+    for segments in &nested_referenced {
+        let key: Vec<String> = segments
+            .iter()
+            .map(|seg| seg.to_string().trim_start_matches("r#").to_owned())
+            .collect();
+        if !seen_nested.insert(key.clone()) {
+            continue;
+        }
+        let Some(root_ty) = field_types_by_rust_name.get(&key[0]) else {
+            continue;
+        };
+        if depends_on_type_generics(root_ty, &input.generics) {
+            continue;
+        }
+        // Check every nested segment along the referenced path so defaulted nested fields must derive `Serialize`...
+        for depth in 2..=segments.len() {
+            let prefix_steps = segments[..depth - 1]
+                .iter()
+                .map(|segment| {
+                    let method = field_method_ident(segment)?;
+                    Ok(quote::quote_spanned! {segment.span()=>
+                        let __laravel_field = __laravel_field.next().#method(&mut __laravel_path);
+                    })
+                })
+                .collect::<syn::Result<Vec<_>>>()?;
+            let leaf = &segments[depth - 1];
+            let leaf_raw = leaf.to_string();
+            let leaf_raw = leaf_raw.trim_start_matches("r#");
+            let check_method = format_ident!("__laravel_query_default_{leaf_raw}", span = leaf.span());
+            nested_default_checks.push(quote::quote_spanned! {leaf.span()=>
+                let _ = || {
+                    let mut __laravel_path = ::laravel::validation::__private::FieldPath::new();
+                    let __laravel_field = ::laravel::validation::__private::FieldNav::<Self>::NEW;
+                    #(#prefix_steps)*
+                    __laravel_field.next().#check_method::<()>();
+                };
+            });
         }
     }
 
@@ -497,6 +570,7 @@ pub(crate) fn expand_query(mut input: DeriveInput) -> syn::Result<TokenStream> {
     Ok(quote! {
         impl #impl_generics ::laravel::http::QueryInput for #name #ty_generics #where_clause {
             fn __lenient() -> ::laravel::validation::__private::Lenient {
+                #(#nested_default_checks)*
                 #lenient
             }
 
@@ -544,18 +618,26 @@ fn collect_entry_references(
     rust_name: &str,
     field_name: &str,
     out: &mut std::collections::HashSet<String>,
+    nested: &mut Vec<Vec<syn::Ident>>,
 ) {
     for entry in entries {
         match entry {
             Entry::Builtin(rule, _, _, refs) => {
-                out.extend(refs.iter().cloned());
+                for path in refs {
+                    if let Some(first) = path.first() {
+                        out.insert(first.to_string().trim_start_matches("r#").to_owned());
+                    }
+                    if path.len() >= 2 {
+                        nested.push(path.clone());
+                    }
+                }
                 if rule.name == "confirmed" {
                     out.insert(format!("{rust_name}_confirmation"));
                     out.insert(format!("{field_name}_confirmation"));
                 }
             }
             Entry::Children(_, Children::Values(inner, _)) => {
-                collect_entry_references(inner, rust_name, field_name, out);
+                collect_entry_references(inner, rust_name, field_name, out, nested);
             }
             Entry::Custom(_, _) | Entry::Children(_, _) | Entry::Label(_) | Entry::Invalid(_) => {}
         }
@@ -575,14 +657,14 @@ fn field_default_value_expr(
             quote! {
                 match (#expr).present() {
                     ::core::option::Option::Some(__laravel_present) => {
-                        (&::laravel::validation::__private::DefaultInput(__laravel_present)).to_input_value_nullable()
+                        (&::laravel::validation::__private::DefaultInput(__laravel_present)).to_default_value_nullable()
                     }
-                    ::core::option::Option::None => ::core::option::Option::None,
+                    ::core::option::Option::None => ::laravel::validation::__private::DefaultValue::Absent,
                 }
             }
         } else {
             quote! {
-                (&::laravel::validation::__private::DefaultInput(&#expr)).to_input_value()
+                (&::laravel::validation::__private::DefaultInput(&#expr)).to_default_value()
             }
         }
     };
@@ -631,8 +713,11 @@ fn field_default_value_expr(
                         KnownDefaultInput as _, KnownStructDefault as _, UnknownDefaultInput as _,
                         UnknownStructDefault as _,
                     };
-                    let __laravel_default =
-                        (&::laravel::validation::__private::StructDefaultOf::<Self>::NEW).make_default()?;
+                    let ::core::option::Option::Some(__laravel_default) =
+                        (&::laravel::validation::__private::StructDefaultOf::<Self>::NEW).make_default()
+                    else {
+                        return ::laravel::validation::__private::DefaultValue::Unserializable;
+                    };
                     #convert
                 });
             })
@@ -642,15 +727,14 @@ fn field_default_value_expr(
 }
 
 fn emit_default_insert(value_expr: TokenStream, field_ty: &Type, field_name: &str, is_referenced: bool) -> TokenStream {
-    let convert = |target: TokenStream| {
-        if is_referenced {
-            quote!(::laravel::validation::__private::serialize_query_default(#target))
-        } else {
-            quote!((&::laravel::validation::__private::DefaultInput(#target)).to_input_value())
-        }
-    };
     if sometimes_inner(field_ty).is_some() {
-        let converted = convert(quote!(__laravel_present));
+        let converted = if is_referenced {
+            quote!(::laravel::validation::__private::serialize_query_default_nullable(
+                __laravel_present
+            ))
+        } else {
+            quote!((&::laravel::validation::__private::DefaultInput(__laravel_present)).to_input_value_nullable())
+        };
         quote! {
             if let ::core::option::Option::Some(__laravel_present) = (#value_expr).present() {
                 if let ::core::option::Option::Some(__laravel_input) = #converted {
@@ -659,7 +743,11 @@ fn emit_default_insert(value_expr: TokenStream, field_ty: &Type, field_name: &st
             }
         }
     } else {
-        let converted = convert(quote!(&#value_expr));
+        let converted = if is_referenced {
+            quote!(::laravel::validation::__private::serialize_query_default(&#value_expr))
+        } else {
+            quote!((&::laravel::validation::__private::DefaultInput(&#value_expr)).to_input_value())
+        };
         quote! {
             if let ::core::option::Option::Some(__laravel_input) = #converted {
                 __laravel_defaults.insert(::std::string::String::from(#field_name), __laravel_input);

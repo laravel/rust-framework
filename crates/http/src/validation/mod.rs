@@ -627,13 +627,17 @@ pub mod __private {
         fn apply(&self, mut rules: Rules, name: &'static str) -> Rules {
             let value_kind = value_kind_from_type::<T>();
             let item_kind = item_kind_from_type::<T>();
-            if value_kind != ValueKind::Raw || item_kind != ValueKind::Raw {
+            let has_schema = schema_from_type_name(std::any::type_name::<T>()).is_some();
+            if value_kind != ValueKind::Raw || item_kind != ValueKind::Raw || has_schema {
                 let definition = rules.0.entry(name.to_owned()).or_default();
                 if value_kind != ValueKind::Raw {
                     definition.value_kind = value_kind;
                 }
                 if item_kind != ValueKind::Raw {
                     definition.item_kind = item_kind;
+                }
+                if has_schema && definition.value_schema.is_none() {
+                    definition.value_schema = Some(schema_for_type::<T>);
                 }
             }
             rules
@@ -652,13 +656,128 @@ pub mod __private {
         }
 
         fn value_schema(&self) -> Option<Schema> {
-            let stripped = peel_type_wrappers(std::any::type_name::<T>());
-            if stripped == std::any::type_name::<crate::hash::Password>() {
-                return Some(Schema::Password);
-            }
-            let kind = value_kind_from_name(stripped);
-            (kind != ValueKind::Raw).then_some(Schema::Value(kind))
+            schema_for_type::<T>()
         }
+    }
+
+    fn schema_for_type<T: ?Sized>() -> Option<Schema> {
+        schema_from_type_name(std::any::type_name::<T>())
+    }
+
+    fn slice_or_array_elem(name: &str) -> Option<&str> {
+        let inner = name.strip_prefix('[')?.strip_suffix(']')?;
+        let mut angle = 0usize;
+        let mut paren = 0usize;
+        let mut bracket = 0usize;
+        for (index, ch) in inner.char_indices() {
+            match ch {
+                '<' => angle += 1,
+                '>' => angle = angle.saturating_sub(1),
+                '(' => paren += 1,
+                ')' => paren = paren.saturating_sub(1),
+                '[' => bracket += 1,
+                ']' => bracket = bracket.saturating_sub(1),
+                ';' if angle == 0 && paren == 0 && bracket == 0 => {
+                    return Some(inner[..index].trim());
+                }
+                _ => {}
+            }
+        }
+        Some(inner.trim())
+    }
+
+    fn leaf_or_schema_from_type_name(name: &str) -> Schema {
+        schema_from_type_name(name).unwrap_or(Schema::Value(ValueKind::Raw))
+    }
+
+    /// Reconstructs nested structural schemas (`Map`, `Set`, `List`, `Tuple`, `Nullable`,
+    /// `Password`, and typed leaves) from `std::any::type_name::<T>()`, so type aliases over
+    /// containers holding plain user enums keep their full validation and comparison semantics.
+    pub(super) fn schema_from_type_name(name: &str) -> Option<Schema> {
+        let mut name = name.trim();
+        loop {
+            if let Some(inner) = name.strip_prefix("&mut ") {
+                name = inner.trim();
+                continue;
+            }
+            if let Some(inner) = name.strip_prefix('&') {
+                name = inner.trim();
+                continue;
+            }
+            if let Some(args) = unwrap_generic(name, std::any::type_name::<Option<()>>()) {
+                return schema_from_type_name(args).map(Schema::nullable);
+            }
+            if let Some(args) = unwrap_generic(name, std::any::type_name::<Box<()>>())
+                .or_else(|| unwrap_generic(name, std::any::type_name::<Arc<()>>()))
+                .or_else(|| unwrap_generic(name, std::any::type_name::<Rc<()>>()))
+                .or_else(|| unwrap_generic(name, std::any::type_name::<Cell<()>>()))
+                .or_else(|| unwrap_generic(name, std::any::type_name::<RefCell<()>>()))
+                .or_else(|| unwrap_generic(name, std::any::type_name::<Mutex<()>>()))
+                .or_else(|| unwrap_generic(name, std::any::type_name::<RwLock<()>>()))
+                .or_else(|| unwrap_generic(name, std::any::type_name::<Wrapping<()>>()))
+                .or_else(|| unwrap_generic(name, std::any::type_name::<Saturating<()>>()))
+                .or_else(|| unwrap_generic(name, std::any::type_name::<Cow<'static, ()>>()))
+                .or_else(|| unwrap_generic(name, std::any::type_name::<super::Sometimes<()>>()))
+                && let Some(first_type) = split_top_level_args(args)
+                    .into_iter()
+                    .find(|arg| !arg.starts_with('\''))
+            {
+                name = first_type;
+                continue;
+            }
+            break;
+        }
+
+        if let Some(elem) = slice_or_array_elem(name) {
+            return Some(Schema::List(Box::new(leaf_or_schema_from_type_name(elem))));
+        }
+
+        if let Some(inner) = name.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+            let parts = split_top_level_args(inner);
+            if !parts.is_empty() {
+                return Some(Schema::Tuple(
+                    parts.into_iter().map(leaf_or_schema_from_type_name).collect(),
+                ));
+            }
+            return None;
+        }
+
+        if let Some(args) = unwrap_generic(name, std::any::type_name::<Vec<()>>())
+            .or_else(|| unwrap_generic(name, std::any::type_name::<VecDeque<()>>()))
+            .or_else(|| unwrap_generic(name, std::any::type_name::<LinkedList<()>>()))
+            .or_else(|| unwrap_generic(name, std::any::type_name::<BinaryHeap<()>>()))
+            && let Some(elem) = split_top_level_args(args).first()
+        {
+            return Some(Schema::List(Box::new(leaf_or_schema_from_type_name(elem))));
+        }
+
+        if let Some(args) = unwrap_generic(name, std::any::type_name::<HashSet<()>>())
+            .or_else(|| unwrap_generic(name, std::any::type_name::<BTreeSet<()>>()))
+            .or_else(|| unwrap_generic(name, std::any::type_name::<IndexSet<()>>()))
+            && let Some(elem) = split_top_level_args(args).first()
+        {
+            return Some(Schema::Set(Box::new(leaf_or_schema_from_type_name(elem))));
+        }
+
+        if let Some(args) = unwrap_generic(name, std::any::type_name::<HashMap<(), ()>>())
+            .or_else(|| unwrap_generic(name, std::any::type_name::<BTreeMap<(), ()>>()))
+            .or_else(|| unwrap_generic(name, std::any::type_name::<IndexMap<(), ()>>()))
+        {
+            let parts = split_top_level_args(args);
+            if let (Some(key), Some(value)) = (parts.first(), parts.get(1)) {
+                return Some(Schema::Map(
+                    value_kind_from_name(key),
+                    Box::new(leaf_or_schema_from_type_name(value)),
+                ));
+            }
+        }
+
+        if name == std::any::type_name::<crate::hash::Password>() {
+            return Some(Schema::Password);
+        }
+
+        let kind = value_kind_from_name(name);
+        (kind != ValueKind::Raw).then_some(Schema::Value(kind))
     }
 
     fn generic_prefix(example: &str) -> Option<&str> {
@@ -759,6 +878,7 @@ pub mod __private {
             || name == std::any::type_name::<AtomicU32>()
             || name == std::any::type_name::<AtomicUsize>()
             || name == std::any::type_name::<crate::numeric::Decimal>()
+            || name == crate::numeric::bigdecimal_type_name()
         {
             return ValueKind::Numeric;
         }
@@ -843,27 +963,7 @@ pub mod __private {
 
     fn item_kind_from_type<T: ?Sized>() -> ValueKind {
         let name = peel_type_wrappers(std::any::type_name::<T>());
-        if let Some(inner) = name.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            let mut angle = 0usize;
-            let mut paren = 0usize;
-            let mut bracket = 0usize;
-            let mut semi = None;
-            for (index, ch) in inner.char_indices() {
-                match ch {
-                    '<' => angle += 1,
-                    '>' => angle = angle.saturating_sub(1),
-                    '(' => paren += 1,
-                    ')' => paren = paren.saturating_sub(1),
-                    '[' => bracket += 1,
-                    ']' => bracket = bracket.saturating_sub(1),
-                    ';' if angle == 0 && paren == 0 && bracket == 0 => {
-                        semi = Some(index);
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-            let elem = semi.map_or(inner, |index| &inner[..index]);
+        if let Some(elem) = slice_or_array_elem(name) {
             return value_kind_from_name(elem);
         }
         if let Some(args) = unwrap_generic(name, std::any::type_name::<Vec<()>>())
@@ -896,8 +996,28 @@ pub mod __private {
         rules
     }
 
+    /// The outcome of materializing a field's serde default for validation.
+    #[derive(Clone, Debug)]
+    pub enum DefaultValue {
+        /// A serialized default value (including `InputValue::Null` for `Sometimes::Present(None)`).
+        Value(InputValue),
+        /// An intentionally absent default (`Option::None` or `Sometimes::Missing`).
+        Absent,
+        /// A serde default whose type doesn't implement `serde::Serialize` or failed to serialize.
+        Unserializable,
+    }
+
+    impl DefaultValue {
+        pub(super) fn into_option(self) -> Option<InputValue> {
+            match self {
+                Self::Value(value) => Some(value),
+                Self::Absent | Self::Unserializable => None,
+            }
+        }
+    }
+
     /// Attaches a derive-generated serde default provider for a struct field.
-    pub fn set_default_value(mut rules: Rules, name: &'static str, default_value: fn() -> Option<InputValue>) -> Rules {
+    pub fn set_default_value(mut rules: Rules, name: &'static str, default_value: fn() -> DefaultValue) -> Rules {
         rules.0.entry(name.to_owned()).or_default().default_value = Some(default_value);
         rules
     }
@@ -1036,26 +1156,40 @@ pub mod __private {
         }
     }
 
-    /// Autoref helper that converts a field's default value into an [`InputValue`] when its type
-    /// implements `serde::Serialize`, and falls back to `None` otherwise.
+    /// Autoref helper that converts a field's default value into a [`DefaultValue`] when its type
+    /// implements `serde::Serialize`, and reports [`DefaultValue::Unserializable`] otherwise.
     #[derive(Debug)]
     pub struct DefaultInput<'a, T: ?Sized>(pub &'a T);
 
     pub trait KnownDefaultInput {
         fn to_input_value(&self) -> Option<InputValue>;
         fn to_input_value_nullable(&self) -> Option<InputValue>;
+        fn to_default_value(&self) -> DefaultValue;
+        fn to_default_value_nullable(&self) -> DefaultValue;
     }
 
     impl<T: serde::Serialize + ?Sized> KnownDefaultInput for DefaultInput<'_, T> {
         fn to_input_value(&self) -> Option<InputValue> {
-            match serde_json::to_value(self.0).ok()? {
-                serde_json::Value::Null => None,
-                value => Some(InputValue::from(value)),
-            }
+            self.to_default_value().into_option()
         }
 
         fn to_input_value_nullable(&self) -> Option<InputValue> {
-            serde_json::to_value(self.0).ok().map(InputValue::from)
+            self.to_default_value_nullable().into_option()
+        }
+
+        fn to_default_value(&self) -> DefaultValue {
+            match serde_json::to_value(self.0) {
+                Ok(serde_json::Value::Null) => DefaultValue::Absent,
+                Ok(value) => DefaultValue::Value(InputValue::from(value)),
+                Err(_) => DefaultValue::Unserializable,
+            }
+        }
+
+        fn to_default_value_nullable(&self) -> DefaultValue {
+            match serde_json::to_value(self.0) {
+                Ok(value) => DefaultValue::Value(InputValue::from(value)),
+                Err(_) => DefaultValue::Unserializable,
+            }
         }
     }
 
@@ -1067,12 +1201,20 @@ pub mod __private {
         fn to_input_value_nullable(&self) -> Option<InputValue> {
             None
         }
+
+        fn to_default_value(&self) -> DefaultValue {
+            DefaultValue::Unserializable
+        }
+
+        fn to_default_value_nullable(&self) -> DefaultValue {
+            DefaultValue::Unserializable
+        }
     }
 
     impl<T: ?Sized> UnknownDefaultInput for &DefaultInput<'_, T> {}
 
-    /// Autoref helper that materializes `T::default()` as an [`InputValue`] when `T` implements
-    /// `Default + serde::Serialize`, and falls back to `None` otherwise.
+    /// Autoref helper that materializes `T::default()` as a [`DefaultValue`] when `T` implements
+    /// `Default + serde::Serialize`, and reports [`DefaultValue::Unserializable`] otherwise.
     #[derive(Debug)]
     pub struct DefaultValueOf<T: ?Sized>(PhantomData<fn() -> T>);
 
@@ -1081,21 +1223,22 @@ pub mod __private {
     }
 
     pub trait KnownDefaultValue {
-        fn default_input(&self) -> Option<InputValue>;
+        fn default_input(&self) -> DefaultValue;
     }
 
     impl<T: Default + serde::Serialize> KnownDefaultValue for DefaultValueOf<T> {
-        fn default_input(&self) -> Option<InputValue> {
-            match serde_json::to_value(T::default()).ok()? {
-                serde_json::Value::Null => None,
-                value => Some(InputValue::from(value)),
+        fn default_input(&self) -> DefaultValue {
+            match serde_json::to_value(T::default()) {
+                Ok(serde_json::Value::Null) => DefaultValue::Absent,
+                Ok(value) => DefaultValue::Value(InputValue::from(value)),
+                Err(_) => DefaultValue::Unserializable,
             }
         }
     }
 
     pub trait UnknownDefaultValue {
-        fn default_input(&self) -> Option<InputValue> {
-            None
+        fn default_input(&self) -> DefaultValue {
+            DefaultValue::Unserializable
         }
     }
 
@@ -1139,11 +1282,21 @@ pub mod __private {
 
     impl<T: serde::Serialize + ?Sized> QueryDefault for T {}
 
+    /// Parametric wrapper over [`QueryDefault`] so generated field navigators only enforce
+    /// `serde::Serialize` when a `#[laravel::query]` cross-field rule references the defaulted field.
+    pub trait QueryDefaultCheck<T: ?Sized> {}
+
+    impl<T: QueryDefault + ?Sized> QueryDefaultCheck<T> for () {}
+
     pub fn serialize_query_default<T: QueryDefault + ?Sized>(value: &T) -> Option<InputValue> {
         match serde_json::to_value(value).ok()? {
             serde_json::Value::Null => None,
             value => Some(InputValue::from(value)),
         }
+    }
+
+    pub fn serialize_query_default_nullable<T: QueryDefault + ?Sized>(value: &T) -> Option<InputValue> {
+        serde_json::to_value(value).ok().map(InputValue::from)
     }
 
     /// Collects serde-resolved input segments while walking a struct's typed field navigator.
@@ -1840,7 +1993,7 @@ struct Definition {
     aliases: Vec<String>,
     children: Option<Children>,
     value_schema: Option<fn() -> Option<Schema>>,
-    default_value: Option<fn() -> Option<InputValue>>,
+    default_value: Option<fn() -> __private::DefaultValue>,
     each_rules: Option<Vec<Rule>>,
     list: bool,
     keyed: bool,
@@ -2892,7 +3045,7 @@ impl Rules {
     ) -> crate::Result<Result<T, InvalidInput>> {
         let mut input = input.clone();
         loop {
-            let effective = with_missing_defaults(&input, self, defaults);
+            let effective = with_missing_defaults(&input, self, defaults)?;
             let validation = self.validate_input(&effective, request).await?;
             if validation.errors.is_full() {
                 return Ok(Err(validation.errors));
@@ -3771,8 +3924,48 @@ impl Validation {
     }
 }
 
-fn with_missing_defaults(input: &InputObject, rules: &Rules, defaults: &InputObject) -> InputObject {
+fn collect_referenced_paths(rules: &Rules) -> HashSet<String> {
+    let mut referenced = HashSet::new();
+    for (declared_name, definition) in &rules.0 {
+        for rule in &definition.rules {
+            rule.collect_referenced_fields(declared_name, &mut referenced);
+        }
+        if let Some(each_rules) = &definition.each_rules {
+            for rule in each_rules {
+                rule.collect_referenced_fields(declared_name, &mut referenced);
+            }
+        }
+    }
+    referenced
+}
+
+fn is_field_referenced(
+    prefix: &str,
+    declared_name: &str,
+    definition: &Definition,
+    local_referenced: &HashSet<String>,
+    root_referenced: &HashSet<String>,
+) -> bool {
+    definition.names(declared_name).any(|candidate| {
+        if local_referenced.contains(candidate) {
+            return true;
+        }
+        let full = child_path(prefix, candidate);
+        root_referenced.iter().any(|reference| {
+            reference == &full
+                || full
+                    .strip_prefix(reference.as_str())
+                    .is_some_and(|rest| rest.starts_with('.'))
+                || reference
+                    .strip_prefix(full.as_str())
+                    .is_some_and(|rest| rest.starts_with('.'))
+        })
+    })
+}
+
+fn with_missing_defaults(input: &InputObject, rules: &Rules, defaults: &InputObject) -> crate::Result<InputObject> {
     let mut effective = input.clone();
+    let root_referenced = collect_referenced_paths(rules);
     // 1. For already-submitted top-level fields, recursively fill missing inner fields from each
     //    nested struct's own `#[serde(default)]` attributes (never from parent defaults, and never
     //    fabricating entries into submitted maps).
@@ -3787,7 +3980,7 @@ fn with_missing_defaults(input: &InputObject, rules: &Rules, defaults: &InputObj
         if let Some(schema) = definition.comparison_schema()
             && let Some(value) = effective.get_mut(&existing_key)
         {
-            fill_schema_defaults(value, &schema);
+            fill_schema_defaults(value, &schema, declared_name, &root_referenced)?;
         }
     }
     // 2. For absent top-level fields, insert the query struct's own default value.
@@ -3796,50 +3989,62 @@ fn with_missing_defaults(input: &InputObject, rules: &Rules, defaults: &InputObj
             .names(name)
             .into_iter()
             .any(|candidate| effective.contains_key(candidate));
-        if !present && !value.is_null() {
+        let allow_null = rules
+            .definition(name)
+            .is_some_and(|(_, definition)| definition.sometimes);
+        if !present && (!value.is_null() || allow_null) {
             effective.insert(name.clone(), value.clone());
         }
     }
-    effective
+    Ok(effective)
 }
 
-fn fill_schema_defaults(value: &mut InputValue, schema: &Schema) {
+fn fill_schema_defaults(
+    value: &mut InputValue,
+    schema: &Schema,
+    prefix: &str,
+    root_referenced: &HashSet<String>,
+) -> crate::Result<()> {
     match schema {
         Schema::Nullable(inner) => {
             if !value.is_null() {
-                fill_schema_defaults(value, inner);
+                fill_schema_defaults(value, inner, prefix, root_referenced)?;
             }
         }
-        Schema::And(_, inner) => fill_schema_defaults(value, inner),
+        Schema::And(_, inner) => fill_schema_defaults(value, inner, prefix, root_referenced)?,
         Schema::Object(rules) => {
             if let InputValue::Object(object) = value {
-                fill_object_defaults(object, rules);
+                fill_object_defaults(object, rules, prefix, root_referenced)?;
             }
         }
         Schema::List(inner) | Schema::Set(inner) => match value {
             InputValue::Array(items) => {
-                for item in items {
-                    fill_schema_defaults(item, inner);
+                for (index, item) in items.iter_mut().enumerate() {
+                    let item_prefix = child_path(prefix, &index.to_string());
+                    fill_schema_defaults(item, inner, &item_prefix, root_referenced)?;
                 }
             }
             InputValue::Object(items) if items.keys().all(|key| is_list_index(key)) => {
-                for item in items.values_mut() {
-                    fill_schema_defaults(item, inner);
+                for (key, item) in items.iter_mut() {
+                    let item_prefix = child_path(prefix, key);
+                    fill_schema_defaults(item, inner, &item_prefix, root_referenced)?;
                 }
             }
             _ => {}
         },
         Schema::Map(_, inner) => {
             if let InputValue::Object(items) = value {
-                for item in items.values_mut() {
-                    fill_schema_defaults(item, inner);
+                for (key, item) in items.iter_mut() {
+                    let item_prefix = child_path(prefix, key);
+                    fill_schema_defaults(item, inner, &item_prefix, root_referenced)?;
                 }
             }
         }
         Schema::Tuple(schemas) => match value {
             InputValue::Array(items) => {
-                for (item, elem_schema) in items.iter_mut().zip(schemas) {
-                    fill_schema_defaults(item, elem_schema);
+                for (index, (item, elem_schema)) in items.iter_mut().zip(schemas).enumerate() {
+                    let item_prefix = child_path(prefix, &index.to_string());
+                    fill_schema_defaults(item, elem_schema, &item_prefix, root_referenced)?;
                 }
             }
             InputValue::Object(items) if items.keys().all(|key| is_list_index(key)) => {
@@ -3847,7 +4052,8 @@ fn fill_schema_defaults(value: &mut InputValue, schema: &Schema) {
                 keys.sort_by_key(|key| key.parse::<usize>().unwrap_or(usize::MAX));
                 for (key, elem_schema) in keys.into_iter().zip(schemas) {
                     if let Some(item) = items.get_mut(&key) {
-                        fill_schema_defaults(item, elem_schema);
+                        let item_prefix = child_path(prefix, &key);
+                        fill_schema_defaults(item, elem_schema, &item_prefix, root_referenced)?;
                     }
                 }
             }
@@ -3855,9 +4061,16 @@ fn fill_schema_defaults(value: &mut InputValue, schema: &Schema) {
         },
         Schema::Values(_) | Schema::Value(_) | Schema::Password => {}
     }
+    Ok(())
 }
 
-fn fill_object_defaults(object: &mut InputObject, rules: &Rules) {
+fn fill_object_defaults(
+    object: &mut InputObject,
+    rules: &Rules,
+    prefix: &str,
+    root_referenced: &HashSet<String>,
+) -> crate::Result<()> {
+    let local_referenced = collect_referenced_paths(rules);
     for (declared_name, definition) in &rules.0 {
         let existing_key = definition
             .names(declared_name)
@@ -3868,19 +4081,44 @@ fn fill_object_defaults(object: &mut InputObject, rules: &Rules) {
                 if let Some(schema) = definition.comparison_schema()
                     && let Some(value) = object.get_mut(&key)
                 {
-                    fill_schema_defaults(value, &schema);
+                    let next_prefix = child_path(prefix, declared_name);
+                    fill_schema_defaults(value, &schema, &next_prefix, root_referenced)?;
                 }
             }
             None => {
-                if let Some(default_fn) = definition.default_value
-                    && let Some(value) = default_fn()
-                    && (!value.is_null() || definition.sometimes)
-                {
-                    object.insert(declared_name.clone(), value);
+                if let Some(default_fn) = definition.default_value {
+                    match default_fn() {
+                        __private::DefaultValue::Value(value) => {
+                            if !value.is_null() || definition.sometimes {
+                                object.insert(declared_name.clone(), value);
+                            }
+                        }
+                        __private::DefaultValue::Absent => {}
+                        __private::DefaultValue::Unserializable => {
+                            let has_rules = !definition.rules.is_empty()
+                                || definition.each_rules.is_some()
+                                || definition.children.is_some();
+                            if has_rules
+                                || is_field_referenced(
+                                    prefix,
+                                    declared_name,
+                                    definition,
+                                    &local_referenced,
+                                    root_referenced,
+                                )
+                            {
+                                let field_path = child_path(prefix, declared_name);
+                                return Err(crate::error::fail(format!(
+                                    "query field default for `{field_path}` can't be serialized: derive `serde::Serialize` on its type so validation rules can check it"
+                                )));
+                            }
+                        }
+                    }
                 }
             }
         }
     }
+    Ok(())
 }
 
 fn strip_failed_lenient<'a>(

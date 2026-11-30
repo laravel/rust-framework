@@ -10,7 +10,7 @@ use ulid::Ulid;
 use uuid::Uuid;
 
 use crate::Result;
-use crate::numeric::Decimal;
+use crate::numeric::{Decimal, DecimalInternals as _};
 
 use super::super::Json;
 use super::temporal;
@@ -388,8 +388,6 @@ impl Decode for i64 {
 /// A whole number that arrived as a decimal, such as a `sum` of integers on PostgreSQL or MySQL.
 #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
 fn whole(value: &Decimal) -> Result<i64> {
-    use bigdecimal::ToPrimitive as _;
-
     if !value.is_integer() {
         return Err(crate::Error::msg(format!("the decimal {value} isn't a whole number")));
     }
@@ -662,7 +660,10 @@ impl Decode for Decimal {
             #[cfg(feature = "database-postgres")]
             AnyRow::Postgres(native_row) => match native_row.try_get_raw(index)?.type_info().name() {
                 "INT2" | "INT4" | "INT8" => Ok(i64::decode(row, index)?.into()),
-                _ => native_row.try_get(index).map_err(native),
+                _ => native_row
+                    .try_get::<bigdecimal::BigDecimal, _>(index)
+                    .map(Decimal::from_bigdecimal)
+                    .map_err(native),
             },
             #[cfg(feature = "database-mysql")]
             AnyRow::MySql(native_row) => {
@@ -674,7 +675,10 @@ impl Decode for Decimal {
                     Some("TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "BIGINT") => {
                         Ok(i64::decode(row, index)?.into())
                     }
-                    _ => native_row.try_get(index).map_err(native),
+                    _ => native_row
+                        .try_get::<bigdecimal::BigDecimal, _>(index)
+                        .map(Decimal::from_bigdecimal)
+                        .map_err(native),
                 }
             }
             #[cfg(feature = "database-sqlite")]

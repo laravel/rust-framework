@@ -61,7 +61,10 @@ macro_rules! bind_decimal {
         $query.$method($($sql,)? $value.map(|value| value.to_string()))
     };
     ($query:expr, $method:ident, $value:expr, $driver:ident $(, $sql:expr)?) => {
-        $query.$method($($sql,)? $value.as_deref())
+        $query.$method(
+            $($sql,)?
+            $value.as_deref().map(crate::numeric::DecimalInternals::as_bigdecimal),
+        )
     };
 }
 

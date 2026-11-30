@@ -42,16 +42,18 @@ pub const PASSWORD_NEWTYPE: &str = "__laravel_password";
 pub struct PasswordDecodingReport {
     /// Input-tree paths where a buffered [`Password`] was deserialized under a non-empty path.
     pub buffered_paths: Vec<Vec<String>>,
-    /// Non-empty plaintext values seen by buffered [`Password`] deserializers at the root path
-    /// (such as top-level `#[serde(flatten)]`, `#[serde(tag = "...")]`, or `#[serde(untagged)]`).
-    pub buffered_root_values: Vec<String>,
-    /// Active paths where a buffered [`Password`] exceeded [`MAX_PASSWORD_BYTES`].
-    pub buffered_too_long: Vec<Vec<String>>,
+    /// Non-empty `(active_path, plaintext)` values seen by buffered [`Password`] deserializers.
+    pub buffered_values: Vec<(Vec<String>, String)>,
+    /// Whether a buffered [`Password`] deserialized an empty string.
+    pub buffered_empty_seen: bool,
+    /// Active paths and submitted values where a buffered [`Password`] exceeded [`MAX_PASSWORD_BYTES`].
+    pub buffered_too_long: Vec<(Vec<String>, String)>,
 }
 
 impl Drop for PasswordDecodingReport {
     fn drop(&mut self) {
-        zeroize_strings(&mut self.buffered_root_values);
+        zeroize_path_strings(&mut self.buffered_values);
+        zeroize_path_strings(&mut self.buffered_too_long);
     }
 }
 
@@ -60,19 +62,21 @@ struct PasswordDecoding {
     direct: bool,
     active_path: Vec<String>,
     buffered_paths: Vec<Vec<String>>,
-    buffered_root_values: Vec<String>,
-    buffered_too_long: Vec<Vec<String>>,
+    buffered_values: Vec<(Vec<String>, String)>,
+    buffered_empty_seen: bool,
+    buffered_too_long: Vec<(Vec<String>, String)>,
     just_failed_password_too_long: bool,
 }
 
 impl Drop for PasswordDecoding {
     fn drop(&mut self) {
-        zeroize_strings(&mut self.buffered_root_values);
+        zeroize_path_strings(&mut self.buffered_values);
+        zeroize_path_strings(&mut self.buffered_too_long);
     }
 }
 
-fn zeroize_strings(values: &mut Vec<String>) {
-    for value in values.iter_mut() {
+fn zeroize_path_strings(values: &mut Vec<(Vec<String>, String)>) {
+    for (_, value) in values.iter_mut() {
         zeroize::Zeroize::zeroize(value);
     }
     values.clear();
@@ -103,12 +107,23 @@ pub fn track_password_decoding<T>(decode: impl FnOnce() -> T) -> (T, PasswordDec
             .as_mut()
             .map_or_else(PasswordDecodingReport::default, |state| PasswordDecodingReport {
                 buffered_paths: std::mem::take(&mut state.buffered_paths),
-                buffered_root_values: std::mem::take(&mut state.buffered_root_values),
+                buffered_values: std::mem::take(&mut state.buffered_values),
+                buffered_empty_seen: std::mem::replace(&mut state.buffered_empty_seen, false),
                 buffered_too_long: std::mem::take(&mut state.buffered_too_long),
             })
     });
     drop(guard);
     (result, report)
+}
+
+/// Returns the active input-tree path while [`track_password_decoding`] is running.
+#[must_use]
+pub fn current_password_decoding_path() -> Vec<String> {
+    PASSWORD_DECODING.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map_or_else(Vec::new, |state| state.active_path.clone())
+    })
 }
 
 /// Clears any recorded buffered-password length failures under the active decoding path after that
@@ -117,7 +132,7 @@ pub fn clear_buffered_password_too_long() {
     PASSWORD_DECODING.with(|cell| {
         if let Some(state) = cell.borrow_mut().as_mut() {
             let active = &state.active_path;
-            state.buffered_too_long.retain(|path| !path.starts_with(active));
+            state.buffered_too_long.retain(|(path, _)| !path.starts_with(active));
         }
     });
 }
@@ -206,15 +221,26 @@ fn finish_password<E: serde::de::Error>(password: String, buffered: bool) -> Res
         let too_long = password.len() > MAX_PASSWORD_BYTES;
         PASSWORD_DECODING.with(|cell| {
             if let Some(state) = cell.borrow_mut().as_mut() {
-                if state.active_path.is_empty()
-                    && !password.is_empty()
-                    && !state.buffered_root_values.contains(&password)
+                if password.is_empty() {
+                    state.buffered_empty_seen = true;
+                } else if !state
+                    .buffered_values
+                    .iter()
+                    .any(|(path, existing)| path == &state.active_path && existing == &password)
                 {
-                    state.buffered_root_values.push(password.clone());
+                    state
+                        .buffered_values
+                        .push((state.active_path.clone(), password.clone()));
                 }
                 if too_long {
-                    if !state.buffered_too_long.contains(&state.active_path) {
-                        state.buffered_too_long.push(state.active_path.clone());
+                    if !state
+                        .buffered_too_long
+                        .iter()
+                        .any(|(path, existing)| path == &state.active_path && existing == &password)
+                    {
+                        state
+                            .buffered_too_long
+                            .push((state.active_path.clone(), password.clone()));
                     }
                     state.just_failed_password_too_long = true;
                 }

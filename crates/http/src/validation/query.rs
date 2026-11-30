@@ -58,6 +58,34 @@ impl Lenient {
 ///     secret: Option<String>,
 /// }
 /// ```
+///
+/// The same requirement applies when a cross-field rule references a nested struct's defaulted
+/// field:
+///
+/// ```compile_fail
+/// use laravel::validation::Validate;
+/// use serde::Deserialize;
+///
+/// #[derive(Deserialize, Default)]
+/// enum Scope {
+///     #[default]
+///     Public,
+///     Private,
+/// }
+///
+/// #[derive(Deserialize, Validate)]
+/// struct Inner {
+///     #[serde(default)]
+///     scope: Scope,
+/// }
+///
+/// #[laravel::query]
+/// struct Search {
+///     inner: Inner,
+///     #[validate(prohibited_if(inner.scope, "public"))]
+///     secret: Option<String>,
+/// }
+/// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be read from a query string",
     label = "`{Self}` doesn't implement `QueryInput`",

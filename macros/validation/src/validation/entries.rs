@@ -74,7 +74,7 @@ pub(super) enum Children {
 }
 
 pub(super) enum Entry {
-    Builtin(&'static Builtin, syn::Ident, TokenStream, Vec<String>),
+    Builtin(&'static Builtin, syn::Ident, TokenStream, Vec<Vec<syn::Ident>>),
     Custom(Expr, Option<LitStr>),
     Children(Span, Children),
     Label(LitStr),

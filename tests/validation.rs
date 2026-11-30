@@ -6138,3 +6138,892 @@ async fn canonical_object_equality_respects_serde_defaults_and_sometimes_option(
         .assert_status(422)
         .assert_invalid(&["patches", "b", "c"]);
 }
+
+#[tokio::test]
+async fn decimal_extreme_exponents_and_malformed_spellings_return_422_without_aborting() {
+    use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+    use laravel::numeric::Decimal;
+
+    #[derive(Deserialize)]
+    #[expect(dead_code, reason = "only typed decoding is exercised")]
+    struct Money(Decimal);
+
+    #[derive(Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    #[expect(dead_code, reason = "only typed decoding is exercised")]
+    enum TaggedAmount {
+        Fixed { value: Decimal },
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    #[expect(dead_code, reason = "only typed decoding is exercised")]
+    enum UntaggedAmount {
+        Exact { value: Decimal },
+    }
+
+    #[derive(Deserialize)]
+    #[expect(dead_code, reason = "only typed decoding is exercised")]
+    struct InnerAmount {
+        flat_value: Decimal,
+    }
+
+    #[derive(Deserialize)]
+    #[expect(dead_code, reason = "only typed decoding is exercised")]
+    struct FlattenedAmount {
+        #[serde(flatten)]
+        inner: InnerAmount,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validation and decoding are exercised")]
+    struct HardenedDecimalPayload {
+        #[validate(not_one_of("1000"))]
+        amount: Decimal,
+        #[validate(min_items(1))]
+        hash_set: HashSet<Decimal>,
+        hash_map: HashMap<Decimal, String>,
+        #[validate(min_items(1))]
+        btree_set: BTreeSet<Decimal>,
+        btree_map: BTreeMap<Decimal, String>,
+        money: Money,
+        tagged: TaggedAmount,
+        untagged: UntaggedAmount,
+        flattened: FlattenedAmount,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/decimal", |Valid(_): Valid<HardenedDecimalPayload>| async { "ok" });
+            });
+        })
+        .create();
+
+    // 1. Extreme exponents in strings and raw JSON numbers must return 422 cleanly without SIGABRT/OOM
+    //    across HashSet, HashMap, BTreeSet, BTreeMap, and serde-buffered containers.
+    let extreme_json = r#"{
+        "amount": 1e9223372036854775807,
+        "hash_set": ["1e9223372036854775807", 1e9223372036854775807],
+        "hash_map": { "1e9223372036854775807": "a" },
+        "btree_set": ["1e9223372036854775807", 1e9223372036854775807],
+        "btree_map": { "1e9223372036854775807": "b" },
+        "money": "1e9223372036854775807",
+        "tagged": { "kind": "fixed", "value": "1e9223372036854775807" },
+        "untagged": { "value": "1e9223372036854775807" },
+        "flattened": { "flat_value": "1e9223372036854775807" }
+    }"#;
+    app.post("/api/decimal")
+        .header("content-type", "application/json")
+        .body(extreme_json)
+        .await
+        .assert_status(422)
+        .assert_invalid(&[
+            "amount",
+            "hash_set.0",
+            "hash_set.1",
+            "hash_map.1e9223372036854775807",
+            "btree_set.0",
+            "btree_set.1",
+            "btree_map.1e9223372036854775807",
+            "money",
+            "tagged",
+            "untagged",
+            "flattened",
+        ]);
+
+    // 2. Malformed spellings (sign after dot, i64::MIN-scale overflow, serde-buffered underscores) are rejected.
+    app.post("/api/decimal")
+        .json(json!({
+            "amount": ".+5",
+            "hash_set": [".-5"],
+            "hash_map": { "1e9223372036854775808": "a" },
+            "btree_set": ["1e-9223372036854775808"],
+            "btree_map": { "1e1001": "b" },
+            "money": "1_000",
+            "tagged": { "kind": "fixed", "value": "1_000" },
+            "untagged": { "value": "1_000" },
+            "flattened": { "flat_value": "1_000" }
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&[
+            "amount",
+            "hash_set.0",
+            "hash_map.1e9223372036854775808",
+            "btree_set.0",
+            "btree_map.1e1001",
+            "money",
+            "tagged",
+            "untagged",
+            "flattened",
+        ]);
+
+    // 3. Valid decimals still decode cleanly across every container and buffered path.
+    app.post("/api/decimal")
+        .json(json!({
+            "amount": "999.99",
+            "hash_set": ["1.5", "2.5"],
+            "hash_map": { "10.0": "a", "20.0": "b" },
+            "btree_set": ["1e309"],
+            "btree_map": { "1e-1000": "tiny" },
+            "money": "42.50",
+            "tagged": { "kind": "fixed", "value": "19.99" },
+            "untagged": { "value": "19.99" },
+            "flattened": { "flat_value": "19.99" }
+        }))
+        .await
+        .assert_ok();
+}
+
+#[tokio::test]
+async fn serde_buffered_password_failure_paths_scrub_old_input_and_request_debug() {
+    use std::sync::{Arc, Mutex};
+
+    use laravel::hash::Password;
+
+    #[derive(Deserialize)]
+    #[expect(dead_code, reason = "only password scrubbing is exercised")]
+    struct Creds {
+        secret_pass: Password,
+    }
+
+    #[derive(Deserialize)]
+    #[expect(dead_code, reason = "only password scrubbing is exercised")]
+    struct AccountWithFlatten {
+        username: String,
+        #[serde(flatten)]
+        creds: Creds,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only password scrubbing is exercised")]
+    struct SignupFlatten {
+        email: String,
+        account: AccountWithFlatten,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(tag = "kind")]
+    #[expect(dead_code, reason = "only password scrubbing is exercised")]
+    enum TaggedAuth {
+        Login { username: String, secret_pass: Password },
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only password scrubbing is exercised")]
+    struct TaggedWrapper {
+        email: String,
+        auth: TaggedAuth,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    #[expect(dead_code, reason = "only password scrubbing is exercised")]
+    enum UntaggedAuth {
+        Login { username: String, secret_pass: Password },
+        Token { token: String },
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only password scrubbing is exercised")]
+    struct UntaggedWrapper {
+        email: String,
+        auth: UntaggedAuth,
+    }
+
+    #[derive(Deserialize)]
+    #[expect(dead_code, reason = "only password scrubbing is exercised")]
+    struct TopFlatten {
+        email: String,
+        #[serde(flatten)]
+        creds: Creds,
+    }
+
+    impl Validate for TopFlatten {
+        fn declared_rules() -> Rules {
+            Rules::new().field("email", [Rule::required(), Rule::email()])
+        }
+    }
+
+    impl laravel::validation::ValidatesRequest for TopFlatten {
+        async fn authorize(_: &Request) -> laravel::Result<bool> {
+            Ok(true)
+        }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(tag = "kind")]
+    #[expect(dead_code, reason = "only password scrubbing is exercised")]
+    enum TopTagged {
+        Login { email: String, secret_pass: Password },
+    }
+
+    impl Validate for TopTagged {
+        fn declared_rules() -> Rules {
+            Rules::new().field("email", [Rule::required(), Rule::email()])
+        }
+    }
+
+    impl laravel::validation::ValidatesRequest for TopTagged {
+        async fn authorize(_: &Request) -> laravel::Result<bool> {
+            Ok(true)
+        }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    #[expect(dead_code, reason = "only password scrubbing is exercised")]
+    enum TopUntagged {
+        Login { email: String, secret_pass: Password },
+        Guest { guest: bool },
+    }
+
+    impl Validate for TopUntagged {
+        fn declared_rules() -> Rules {
+            Rules::new().field("email", [Rule::required(), Rule::email()])
+        }
+    }
+
+    impl laravel::validation::ValidatesRequest for TopUntagged {
+        async fn authorize(_: &Request) -> laravel::Result<bool> {
+            Ok(true)
+        }
+    }
+
+    let debug_log = Arc::new(Mutex::new(Vec::<String>::new()));
+    let captured = debug_log.clone();
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = Driver::Memory;
+        })
+        .with_routing(|routing, _| {
+            routing.web(move |route: &mut Router| {
+                let c1 = captured.clone();
+                route.post("/nested-flatten", move |request: Request| {
+                    let c1 = c1.clone();
+                    async move {
+                        let result = request.validate::<SignupFlatten>().await;
+                        c1.lock().unwrap().push(format!("{request:?}"));
+                        result?;
+                        Ok::<_, laravel::Error>("ok")
+                    }
+                });
+                let c2 = captured.clone();
+                route.post("/tagged-wrapper", move |request: Request| {
+                    let c2 = c2.clone();
+                    async move {
+                        let result = request.validate::<TaggedWrapper>().await;
+                        c2.lock().unwrap().push(format!("{request:?}"));
+                        result?;
+                        Ok::<_, laravel::Error>("ok")
+                    }
+                });
+                let c3 = captured.clone();
+                route.post("/untagged-wrapper", move |request: Request| {
+                    let c3 = c3.clone();
+                    async move {
+                        let result = request.validate::<UntaggedWrapper>().await;
+                        c3.lock().unwrap().push(format!("{request:?}"));
+                        result?;
+                        Ok::<_, laravel::Error>("ok")
+                    }
+                });
+                let c4 = captured.clone();
+                route.post("/top-flatten", move |request: Request| {
+                    let c4 = c4.clone();
+                    async move {
+                        let result = request.validate::<TopFlatten>().await;
+                        c4.lock().unwrap().push(format!("{request:?}"));
+                        result?;
+                        Ok::<_, laravel::Error>("ok")
+                    }
+                });
+                let c5 = captured.clone();
+                route.post("/top-tagged", move |request: Request| {
+                    let c5 = c5.clone();
+                    async move {
+                        let result = request.validate::<TopTagged>().await;
+                        c5.lock().unwrap().push(format!("{request:?}"));
+                        result?;
+                        Ok::<_, laravel::Error>("ok")
+                    }
+                });
+                let c6 = captured;
+                route.post("/top-untagged", move |request: Request| {
+                    let c6 = c6.clone();
+                    async move {
+                        let result = request.validate::<TopUntagged>().await;
+                        c6.lock().unwrap().push(format!("{request:?}"));
+                        result?;
+                        Ok::<_, laravel::Error>("ok")
+                    }
+                });
+                route.get("/old", |request: Request| async move {
+                    let session = request.session()?;
+                    Ok::<_, laravel::Error>(Json(session.get::<Value>("_old_input").unwrap_or(Value::Null)))
+                });
+            });
+        })
+        .create();
+
+    // 3a. Nested `#[serde(flatten)]` with missing sibling field (`username`).
+    let response = app
+        .post("/nested-flatten")
+        .header("referer", "/form")
+        .form([
+            ("email", "keep3a@example.com"),
+            ("account[secret_pass]", "LeakFlatten3a!"),
+            ("account[secret_pass_confirmation]", "LeakFlattenConfirm3a!"),
+        ])
+        .await;
+    response.assert_status(302);
+    let old: Value = app.get("/old").with_cookies_from(&response).await.assert_ok().json();
+    let old_text = old.to_string();
+    assert!(old_text.contains("keep3a@example.com"), "kept email: {old_text}");
+    assert!(!old_text.contains("LeakFlatten3a!"), "leaked 3a secret: {old_text}");
+    assert!(
+        !old_text.contains("LeakFlattenConfirm3a!"),
+        "leaked 3a confirmation: {old_text}"
+    );
+
+    // 3b. `#[serde(tag = "kind")]` with earlier mistyped sibling field (`username: 123`).
+    let response = app
+        .post("/tagged-wrapper")
+        .header("referer", "/form")
+        .header("accept", "text/html")
+        .header("content-type", "application/json")
+        .body(
+            json!({
+                "email": "keep3b-tag@example.com",
+                "auth": {
+                    "kind": "Login",
+                    "username": 123,
+                    "secret_pass": "LeakTagged3b!",
+                    "secret_pass_confirmation": "LeakTaggedConfirm3b!"
+                }
+            })
+            .to_string(),
+        )
+        .await;
+    response.assert_status(302);
+    let old: Value = app.get("/old").with_cookies_from(&response).await.assert_ok().json();
+    let old_text = old.to_string();
+    assert!(old_text.contains("keep3b-tag@example.com"), "kept email: {old_text}");
+    assert!(
+        !old_text.contains("LeakTagged3b!"),
+        "leaked 3b tagged secret: {old_text}"
+    );
+    assert!(
+        !old_text.contains("LeakTaggedConfirm3b!"),
+        "leaked 3b tagged confirmation: {old_text}"
+    );
+
+    // 3b (untagged). `#[serde(untagged)]` with earlier mistyped sibling field (`username: 123`).
+    let response = app
+        .post("/untagged-wrapper")
+        .header("referer", "/form")
+        .header("accept", "text/html")
+        .header("content-type", "application/json")
+        .body(
+            json!({
+                "email": "keep3b-untag@example.com",
+                "auth": {
+                    "username": 123,
+                    "secret_pass": "LeakUntagged3b!",
+                    "secret_pass_confirmation": "LeakUntaggedConfirm3b!"
+                }
+            })
+            .to_string(),
+        )
+        .await;
+    response.assert_status(302);
+    let old: Value = app.get("/old").with_cookies_from(&response).await.assert_ok().json();
+    let old_text = old.to_string();
+    assert!(old_text.contains("keep3b-untag@example.com"), "kept email: {old_text}");
+    assert!(
+        !old_text.contains("LeakUntagged3b!"),
+        "leaked 3b untagged secret: {old_text}"
+    );
+    assert!(
+        !old_text.contains("LeakUntaggedConfirm3b!"),
+        "leaked 3b untagged confirmation: {old_text}"
+    );
+
+    // 3c. Top-level `#[serde(flatten)]`, `#[serde(tag)]`, and `#[serde(untagged)]` with empty/null
+    //     primary password and non-empty `*_confirmation`.
+    let response = app
+        .post("/top-flatten")
+        .header("referer", "/form")
+        .form([
+            ("email", "not-an-email"),
+            ("secret_pass", ""),
+            ("secret_pass_confirmation", "LeakTopFlattenConfirm3c!"),
+        ])
+        .await;
+    response.assert_status(302);
+    let old: Value = app.get("/old").with_cookies_from(&response).await.assert_ok().json();
+    let old_text = old.to_string();
+    assert!(old_text.contains("not-an-email"), "kept email: {old_text}");
+    assert!(
+        !old_text.contains("LeakTopFlattenConfirm3c!"),
+        "leaked 3c flatten confirmation: {old_text}"
+    );
+
+    let response = app
+        .post("/top-tagged")
+        .header("referer", "/form")
+        .form([
+            ("kind", "Login"),
+            ("email", "not-an-email"),
+            ("secret_pass", ""),
+            ("secret_pass_confirmation", "LeakTopTaggedConfirm3c!"),
+        ])
+        .await;
+    response.assert_status(302);
+    let old: Value = app.get("/old").with_cookies_from(&response).await.assert_ok().json();
+    let old_text = old.to_string();
+    assert!(old_text.contains("not-an-email"), "kept email: {old_text}");
+    assert!(
+        !old_text.contains("LeakTopTaggedConfirm3c!"),
+        "leaked 3c tagged confirmation: {old_text}"
+    );
+
+    let response = app
+        .post("/top-untagged")
+        .header("referer", "/form")
+        .form([
+            ("email", "not-an-email"),
+            ("secret_pass", ""),
+            ("secret_pass_confirmation", "LeakTopUntaggedConfirm3c!"),
+        ])
+        .await;
+    response.assert_status(302);
+    let old: Value = app.get("/old").with_cookies_from(&response).await.assert_ok().json();
+    let old_text = old.to_string();
+    assert!(old_text.contains("not-an-email"), "kept email: {old_text}");
+    assert!(
+        !old_text.contains("LeakTopUntaggedConfirm3c!"),
+        "leaked 3c untagged confirmation: {old_text}"
+    );
+
+    // None of the captured `Request::Debug` outputs may contain any leaked secret or confirmation.
+    let all_debug = debug_log.lock().unwrap().join("\n");
+    for secret in [
+        "LeakFlatten3a!",
+        "LeakFlattenConfirm3a!",
+        "LeakTagged3b!",
+        "LeakTaggedConfirm3b!",
+        "LeakUntagged3b!",
+        "LeakUntaggedConfirm3b!",
+        "LeakTopFlattenConfirm3c!",
+        "LeakTopTaggedConfirm3c!",
+        "LeakTopUntaggedConfirm3c!",
+    ] {
+        assert!(
+            !all_debug.contains(secret),
+            "Request::Debug leaked `{secret}`: {all_debug}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn type_aliases_holding_non_known_value_kind_leaves_preserve_structural_schemas() {
+    use std::collections::{HashMap, HashSet};
+    use std::sync::{Arc, Mutex};
+
+    use laravel::hash::Password;
+    use uuid::Uuid;
+
+    #[derive(Deserialize, PartialEq, Eq, Hash)]
+    enum Role {
+        Admin,
+        User,
+    }
+
+    type NestedUuidMap = HashMap<String, HashMap<Uuid, Role>>;
+    type RolePair = (Role, Uuid);
+    type CredPair = (Role, Password);
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validation schemas and password scrubbing are exercised")]
+    struct AliasPayload {
+        nested: NestedUuidMap,
+        pair: RolePair,
+        #[validate(different(pair))]
+        other_pair: RolePair,
+        #[validate(distinct)]
+        pairs: Vec<RolePair>,
+        #[validate(min_items(2))]
+        pair_set: HashSet<RolePair>,
+        cred: CredPair,
+    }
+
+    let debug_log = Arc::new(Mutex::new(String::new()));
+    let captured = debug_log.clone();
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = Driver::Memory;
+        })
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/alias", |Valid(_): Valid<AliasPayload>| async { "ok" });
+            });
+            routing.web(move |route: &mut Router| {
+                route.post("/alias-web", move |request: Request| {
+                    let captured = captured.clone();
+                    async move {
+                        let result = request.validate::<AliasPayload>().await;
+                        *captured.lock().unwrap() = format!("{request:?}");
+                        result?;
+                        Ok::<_, laravel::Error>("ok")
+                    }
+                });
+                route.get("/old", |request: Request| async move {
+                    let session = request.session()?;
+                    Ok::<_, laravel::Error>(Json(session.get::<Value>("_old_input").unwrap_or(Value::Null)))
+                });
+            });
+        })
+        .create();
+
+    let lower = "550e8400-e29b-41d4-a716-446655440000";
+    let upper = "550E8400-E29B-41D4-A716-446655440000";
+    let other_uuid = "660e8400-e29b-41d4-a716-446655440000";
+
+    // Colliding inner UUID keys, canonical RolePair equality/distinct/set deduplication, and >72-byte CredPair password.
+    let response = app
+        .post("/api/alias")
+        .json(json!({
+            "nested": { "team": { (lower): "Admin", (upper): "User" } },
+            "pair": ["Admin", lower],
+            "other_pair": ["Admin", upper],
+            "pairs": [["Admin", lower], ["Admin", upper]],
+            "pair_set": [["Admin", lower], ["Admin", upper]],
+            "cred": ["Admin", "X".repeat(73)]
+        }))
+        .await;
+    response
+        .assert_status(422)
+        .assert_invalid(&["nested.team", "other_pair", "pairs", "pair_set", "cred.1"]);
+
+    // CredPair password is scrubbed from old input and Request::Debug on web redirect.
+    let response = app
+        .post("/alias-web")
+        .header("referer", "/form")
+        .header("accept", "text/html")
+        .header("content-type", "application/json")
+        .body(
+            json!({
+                "nested": { "team": { (lower): "Admin" } },
+                "pair": ["Admin", lower],
+                "other_pair": ["Admin", upper],
+                "pairs": [["Admin", lower]],
+                "pair_set": [["Admin", lower], ["User", other_uuid]],
+                "cred": ["Admin", "AliasSecretPass!"]
+            })
+            .to_string(),
+        )
+        .await;
+    response.assert_status(302);
+    let old: Value = app.get("/old").with_cookies_from(&response).await.assert_ok().json();
+    assert!(
+        !old.to_string().contains("AliasSecretPass!"),
+        "old input leaked CredPair password: {old}"
+    );
+    assert!(
+        !debug_log.lock().unwrap().contains("AliasSecretPass!"),
+        "Request::Debug leaked CredPair password"
+    );
+
+    // Distinct valid values succeed.
+    app.post("/api/alias")
+        .json(json!({
+            "nested": { "team": { (lower): "Admin", (other_uuid): "User" } },
+            "pair": ["Admin", lower],
+            "other_pair": ["Admin", other_uuid],
+            "pairs": [["Admin", lower], ["User", lower]],
+            "pair_set": [["Admin", lower], ["Admin", other_uuid]],
+            "cred": ["Admin", "valid-secret"]
+        }))
+        .await
+        .assert_ok();
+}
+
+#[tokio::test]
+async fn query_top_level_sometimes_option_preserves_present_none_vs_missing() {
+    use laravel::http::Query;
+    use laravel::validation::Sometimes;
+
+    fn present_none() -> Sometimes<Option<String>> {
+        Sometimes::Present(None)
+    }
+
+    #[laravel::query]
+    #[expect(dead_code, reason = "only query validation is exercised")]
+    struct PresentNoneQuery {
+        #[serde(default = "present_none")]
+        #[validate(present)]
+        present_note: Sometimes<Option<String>>,
+        #[serde(default = "present_none")]
+        #[validate(missing_with(other))]
+        conflict_note: Sometimes<Option<String>>,
+        #[serde(default)]
+        #[validate(missing_with(other))]
+        absent_note: Sometimes<Option<String>>,
+        #[serde(default = "present_none")]
+        trigger: Sometimes<Option<String>>,
+        #[validate(missing_with(trigger))]
+        blocked: Option<String>,
+        other: Option<String>,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.get("/sometimes", |Query(q): Query<PresentNoneQuery>| async move {
+                    Json(json!({
+                        "present_note_is_present": q.present_note.present().is_some(),
+                        "absent_note_is_present": q.absent_note.present().is_some(),
+                    }))
+                });
+            });
+        })
+        .create();
+
+    // Without `other` or `blocked`, `present_note` satisfies `present` via `Sometimes::Present(None)`
+    // while `absent_note` stays `Sometimes::Missing`.
+    let ok = app.get("/api/sometimes").await.assert_ok().json();
+    assert_eq!(
+        ok,
+        json!({ "present_note_is_present": true, "absent_note_is_present": false })
+    );
+
+    // When `other` is submitted, `conflict_note` (default `Sometimes::Present(None)`) triggers
+    // `missing_with(other)` while `absent_note` (default `Sometimes::Missing`) does not.
+    let response = app.get("/api/sometimes?other=yes").await;
+    response.assert_status(400);
+    let errors = response.json()["errors"].clone();
+    assert!(
+        errors.get("conflict_note").is_some(),
+        "expected conflict_note error: {errors}"
+    );
+    assert!(
+        errors.get("absent_note").is_none(),
+        "unexpected absent_note error: {errors}"
+    );
+
+    // When `blocked` is submitted (lenient Option), `trigger` (default `Sometimes::Present(None)`)
+    // causes `missing_with(trigger)` to strip `blocked` back to None instead of letting it pass!
+    #[laravel::query]
+    #[expect(dead_code, reason = "only query validation is exercised")]
+    struct RequiredBlockedQuery {
+        #[serde(default = "present_none")]
+        trigger: Sometimes<Option<String>>,
+        #[validate(missing_with(trigger))]
+        blocked: String,
+    }
+
+    let app2 = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.get("/blocked", |Query(_): Query<RequiredBlockedQuery>| async { "ok" });
+            });
+        })
+        .create();
+
+    let response = app2.get("/api/blocked?blocked=forbidden").await;
+    response.assert_status(400);
+    assert!(
+        response.json()["errors"].get("blocked").is_some(),
+        "expected blocked error: {}",
+        response.json()
+    );
+}
+
+#[tokio::test]
+async fn query_nested_unserializable_default_cannot_bypass_cross_field_rules() {
+    use laravel::http::Query;
+
+    #[derive(Default, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum NonSerScope {
+        #[default]
+        Public,
+        Private,
+    }
+
+    #[derive(Default, Deserialize)]
+    struct NonSerExtra(#[expect(dead_code, reason = "only deserialized")] String);
+
+    #[derive(Deserialize, Validate)]
+    #[expect(dead_code, reason = "only query validation is exercised")]
+    struct InnerWithRule {
+        #[serde(default)]
+        scope: NonSerScope,
+        #[validate(prohibited_if(scope, "public"))]
+        admin_only: Option<String>,
+    }
+
+    #[laravel::query]
+    #[expect(dead_code, reason = "only query validation is exercised")]
+    struct SearchWithInnerRule {
+        inner: InnerWithRule,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[expect(dead_code, reason = "only query validation is exercised")]
+    struct InnerUnreferenced {
+        #[serde(default)]
+        extra: NonSerExtra,
+        name: String,
+    }
+
+    #[laravel::query]
+    #[expect(dead_code, reason = "only query validation is exercised")]
+    struct SearchUnreferenced {
+        inner: InnerUnreferenced,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.get("/guarded", |Query(_): Query<SearchWithInnerRule>| async { "ok" });
+                route.get("/unreferenced", |Query(_): Query<SearchUnreferenced>| async { "ok" });
+            });
+        })
+        .create();
+
+    // Absent nested defaulted field referenced by `prohibited_if` without `Serialize` fails loudly
+    // (500 operational error) instead of silently bypassing `prohibited_if`.
+    let response = app.get("/api/guarded?inner[admin_only]=secret").await;
+    response.assert_status(500);
+
+    // Unreferenced nested non-`Serialize` default still works normally.
+    app.get("/api/unreferenced?inner[name]=hello").await.assert_ok();
+}
+
+#[tokio::test]
+async fn recovered_untagged_password_too_long_inside_tagged_parent_does_not_poison_sibling() {
+    use laravel::hash::Password;
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    #[expect(dead_code, reason = "only typed decoding error attribution is exercised")]
+    enum Choice {
+        WithPassword { password: Password },
+        WithCode { password: String },
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    #[expect(dead_code, reason = "only typed decoding error attribution is exercised")]
+    enum StrictChoice {
+        WithPassword { password: Password },
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    #[expect(dead_code, reason = "only typed decoding error attribution is exercised")]
+    enum OtherChoice {
+        Number(u32),
+        Flag(bool),
+    }
+
+    #[derive(Deserialize)]
+    #[serde(tag = "kind")]
+    #[expect(dead_code, reason = "only typed decoding error attribution is exercised")]
+    enum Action {
+        Verify { choice: Choice, other: OtherChoice },
+        Strict { choice: StrictChoice, other: OtherChoice },
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only typed decoding error attribution is exercised")]
+    struct ActionForm {
+        action: Action,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/action", |Valid(_): Valid<ActionForm>| async { "ok" });
+            });
+        })
+        .create();
+
+    let overlong = "X".repeat(73);
+
+    // 1. `Choice::WithPassword` fails PasswordTooLong, `Choice::WithCode` recovers, then `other`
+    //    fails `UntaggedMismatch`: must report generic invalid error, NOT PasswordTooLong.
+    let response = app
+        .post("/api/action")
+        .json(json!({
+            "action": {
+                "kind": "Verify",
+                "choice": { "password": overlong },
+                "other": "not-a-number-or-bool"
+            }
+        }))
+        .await;
+    response.assert_status(422);
+    assert_eq!(
+        response.json()["errors"],
+        json!({ "action": ["The action field is invalid."] })
+    );
+
+    // 2. When `StrictChoice` genuinely fails PasswordTooLong (no fallback) and `other` is valid,
+    //    must report PasswordTooLong.
+    let response = app
+        .post("/api/action")
+        .json(json!({
+            "action": {
+                "kind": "Strict",
+                "choice": { "password": overlong },
+                "other": 42
+            }
+        }))
+        .await;
+    response.assert_status(422);
+    assert_eq!(
+        response.json()["errors"],
+        json!({ "action": ["The action field must not be greater than 72 bytes."] })
+    );
+
+    // 3. When `StrictChoice` genuinely fails PasswordTooLong and `other` is also invalid, shortening
+    //    the password advances past `StrictChoice` into `OtherChoice`, so `StrictChoice`'s
+    //    PasswordTooLong is still reported accurately.
+    let response = app
+        .post("/api/action")
+        .json(json!({
+            "action": {
+                "kind": "Strict",
+                "choice": { "password": overlong },
+                "other": "bad"
+            }
+        }))
+        .await;
+    response.assert_status(422);
+    assert_eq!(
+        response.json()["errors"],
+        json!({ "action": ["The action field must not be greater than 72 bytes."] })
+    );
+}

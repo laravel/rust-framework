@@ -202,7 +202,7 @@ impl Arguments {
         ident: &syn::Ident,
         input: ParseStream<'_>,
         target: Target<'_>,
-    ) -> syn::Result<(TokenStream, Vec<String>)> {
+    ) -> syn::Result<(TokenStream, Vec<Vec<syn::Ident>>)> {
         let rule = quote!(::laravel::validation::Rule);
         let usage = |span| syn::Error::new(span, self.usage(&ident.to_string()));
         let fix = |error: syn::Error| usage(error.span());
@@ -292,9 +292,9 @@ impl Arguments {
                 if !content.is_empty() {
                     return Err(usage(span));
                 }
-                refs.push(other[0].to_string().trim_start_matches("r#").to_owned());
-                let other = reference(&other, target.fields)?;
-                quote!(#rule::#ident(#other))
+                let resolved = reference(&other, target.fields)?;
+                refs.push(other);
+                quote!(#rule::#ident(#resolved))
             }
             (Self::References, Shape::Listed(content)) => {
                 let mut others = Vec::new();
@@ -307,14 +307,12 @@ impl Arguments {
                 if others.is_empty() || !content.is_empty() {
                     return Err(usage(span));
                 }
-                for other in &others {
-                    refs.push(other[0].to_string().trim_start_matches("r#").to_owned());
-                }
-                let others = others
+                let resolved = others
                     .iter()
                     .map(|other| reference(other, target.fields))
                     .collect::<syn::Result<Vec<_>>>()?;
-                quote!(#rule::#ident([#(#others),*]))
+                refs.extend(others);
+                quote!(#rule::#ident([#(#resolved),*]))
             }
             (Self::Choices, Shape::Listed(content)) => {
                 let choices = strings(&content).map_err(fix)?;
@@ -335,9 +333,9 @@ impl Arguments {
                 if !content.is_empty() {
                     return Err(usage(span));
                 }
-                refs.push(other[0].to_string().trim_start_matches("r#").to_owned());
-                let other = reference(&other, target.fields)?;
-                quote!(#rule::#ident(#other, #value))
+                let resolved = reference(&other, target.fields)?;
+                refs.push(other);
+                quote!(#rule::#ident(#resolved, #value))
             }
             (Self::Values, Shape::Listed(content)) => {
                 let values = content.parse_terminated(Expr::parse, Token![,]).map_err(fix)?;

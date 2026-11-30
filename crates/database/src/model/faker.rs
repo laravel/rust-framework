@@ -14,7 +14,7 @@ use fake::rand::rngs::StdRng;
 use fake::rand::{Rng, RngExt, SeedableRng};
 
 use crate::context::{Context, Internals};
-use crate::numeric::Decimal;
+use crate::numeric::{Decimal, DecimalInternals as _};
 use crate::str::{Ulid, Uuid};
 use crate::time::civil::Date;
 use crate::time::{Timestamp, ToSpan, ZonedDateTimeArithmetic};
@@ -265,7 +265,7 @@ impl Faker {
         };
         assert!(low <= high, "`decimal` needs a range with at least one value");
         let scaled = self.state.with_rng(|rng| rng.random_range(low..=high));
-        Decimal::new(scaled.into(), i64::from(scale))
+        Decimal::from_bigdecimal(bigdecimal::BigDecimal::new(scaled.into(), i64::from(scale)))
     }
 
     /// Returns a floating-point number in `range`, such as `fake.float(0.0..=5.0)`.

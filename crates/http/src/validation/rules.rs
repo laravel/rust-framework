@@ -1426,6 +1426,10 @@ impl Rule {
     pub(super) fn stops_on_failure(&self) -> bool {
         !matches!(self.kind, Kind::Custom(_)) && ValidationRule::implicit(self)
     }
+
+    pub(super) fn collect_referenced_fields(&self, field_name: &str, out: &mut std::collections::HashSet<String>) {
+        self.kind.collect_referenced_fields(field_name, out);
+    }
 }
 
 impl ValidationRule for Rule {
@@ -1765,6 +1769,127 @@ impl Kind {
             | Self::MinKilobytes(_)
             | Self::MaxKilobytes(_)
             | Self::Database(_) => false,
+        }
+    }
+
+    fn collect_referenced_fields(&self, field_name: &str, out: &mut std::collections::HashSet<String>) {
+        match self {
+            Self::FromType(inner) => inner.collect_referenced_fields(field_name, out),
+            Self::Confirmed => {
+                out.insert(format!("{field_name}_confirmation"));
+            }
+            Self::Prohibits(fields)
+            | Self::RequiredWith(fields)
+            | Self::RequiredWithAll(fields)
+            | Self::RequiredWithout(fields)
+            | Self::RequiredWithoutAll(fields)
+            | Self::PresentWith(fields)
+            | Self::PresentWithAll(fields)
+            | Self::MissingWith(fields)
+            | Self::MissingWithAll(fields) => {
+                out.extend(fields.iter().cloned());
+            }
+            Self::RequiredIf(other, _)
+            | Self::AcceptedIf(other, _)
+            | Self::DeclinedIf(other, _)
+            | Self::PresentIf(other, _)
+            | Self::MissingIf(other, _)
+            | Self::ProhibitedIf(other, _)
+            | Self::RequiredUnless(other, _)
+            | Self::PresentUnless(other, _)
+            | Self::MissingUnless(other, _)
+            | Self::ProhibitedUnless(other, _)
+            | Self::RequiredIfAccepted(other)
+            | Self::RequiredIfDeclined(other)
+            | Self::ProhibitedIfAccepted(other)
+            | Self::ProhibitedIfDeclined(other)
+            | Self::Same(other)
+            | Self::Different(other)
+            | Self::Gt(other)
+            | Self::Gte(other)
+            | Self::Lt(other)
+            | Self::Lte(other)
+            | Self::DateEquals(other)
+            | Self::After(other)
+            | Self::AfterOrEqual(other)
+            | Self::Before(other)
+            | Self::BeforeOrEqual(other) => {
+                out.insert(other.clone());
+            }
+            Self::Bail
+            | Self::Custom(_)
+            | Self::Required
+            | Self::Filled
+            | Self::Present
+            | Self::Missing
+            | Self::Prohibited
+            | Self::Accepted
+            | Self::Declined
+            | Self::String
+            | Self::StringType
+            | Self::Password
+            | Self::MinLength(_)
+            | Self::MaxLength(_)
+            | Self::Ascii
+            | Self::Alpha
+            | Self::AlphaNum
+            | Self::AlphaDash
+            | Self::Lowercase
+            | Self::Uppercase
+            | Self::Email
+            | Self::UrlSchemes(_)
+            | Self::HexColor
+            | Self::Ip
+            | Self::Ipv4
+            | Self::Ipv6
+            | Self::MacAddress
+            | Self::Json
+            | Self::Uuid(_)
+            | Self::Ulid
+            | Self::Regex(_)
+            | Self::NotRegex(_)
+            | Self::Base64
+            | Self::Digits(_)
+            | Self::DigitsBetween(..)
+            | Self::MinDigits(_)
+            | Self::MaxDigits(_)
+            | Self::OneOf(_)
+            | Self::NotOneOf(_)
+            | Self::StartsWith(_)
+            | Self::DoesntStartWith(_)
+            | Self::EndsWith(_)
+            | Self::DoesntEndWith(_)
+            | Self::CurrentPassword
+            | Self::StrongPassword(_)
+            | Self::Database(_)
+            | Self::MinValue(_)
+            | Self::MaxValue(_)
+            | Self::Between { .. }
+            | Self::Decimal(_)
+            | Self::DecimalBetween(..)
+            | Self::MultipleOf(_)
+            | Self::Date
+            | Self::DateTime
+            | Self::Timezone
+            | Self::DateFormat(_)
+            | Self::AfterToday
+            | Self::TodayOrAfter
+            | Self::BeforeToday
+            | Self::TodayOrBefore
+            | Self::MinItems(_)
+            | Self::MaxItems(_)
+            | Self::List
+            | Self::AllowedKeys(_)
+            | Self::RequiredKeys(_)
+            | Self::Contains(_)
+            | Self::DoesntContain(_)
+            | Self::Distinct
+            | Self::File
+            | Self::Image
+            | Self::Mimes(_)
+            | Self::Extensions(_)
+            | Self::MinKilobytes(_)
+            | Self::MaxKilobytes(_) => {}
         }
     }
 }

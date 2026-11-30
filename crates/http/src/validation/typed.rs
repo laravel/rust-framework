@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::collections::{HashSet, VecDeque};
 use std::fmt;
 
 use indexmap::IndexMap;
@@ -128,10 +129,12 @@ fn is_ulid_target<T>() -> bool {
 
 fn is_decimal_target<T>() -> bool {
     is_wrapped_target::<T>(std::any::type_name::<crate::numeric::Decimal>())
+        || is_wrapped_target::<T>(crate::numeric::bigdecimal_type_name())
 }
 
 fn is_decimal_output<T>() -> bool {
-    std::any::type_name::<T>() == std::any::type_name::<crate::numeric::Decimal>()
+    let name = std::any::type_name::<T>();
+    name == std::any::type_name::<crate::numeric::Decimal>() || name == crate::numeric::bigdecimal_type_name()
 }
 
 fn check_ulid_slot(slot: Slot<'_>) -> Result<(), Failure> {
@@ -144,12 +147,15 @@ fn check_ulid_slot(slot: Slot<'_>) -> Result<(), Failure> {
 }
 
 fn check_decimal_slot(slot: Slot<'_>) -> Result<(), Failure> {
-    if let Slot::Value(InputValue::String(text)) = slot
-        && text.contains('_')
-    {
-        return Err(Failure::new(Kind::Invalid));
+    match slot {
+        Slot::Value(InputValue::String(text)) if crate::numeric::validate_decimal_text(text).is_err() => {
+            Err(Failure::new(Kind::Invalid))
+        }
+        Slot::Value(InputValue::Number(number)) if crate::numeric::validate_decimal_text(number.as_str()).is_err() => {
+            Err(Failure::new(Kind::Invalid))
+        }
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 fn read<T: DeserializeOwned>(
@@ -157,14 +163,17 @@ fn read<T: DeserializeOwned>(
     format: &dyn Fn(&[String], &Message) -> String,
 ) -> (Result<T, InvalidInput>, Vec<Vec<String>>) {
     let mut value = None;
-    let (result, passwords) = read_with(slot, format, &mut |input| {
+    let (result, passwords) = read_with(slot, format, &mut |input, probe| {
         if is_ulid_target::<T>() {
             check_ulid_slot(input.slot)?;
         }
         if is_decimal_target::<T>() {
             check_decimal_slot(input.slot)?;
         }
-        value = Some(T::deserialize(input)?);
+        let decoded = T::deserialize(input)?;
+        if !probe {
+            value = Some(decoded);
+        }
         Ok(())
     });
 
@@ -175,14 +184,15 @@ fn read<T: DeserializeOwned>(
 
 /// Read the input with `deserialize` until a reading succeeds or a failure can't be worked around.
 /// It names no type to read, so it compiles once for every type.
-fn read_with<'a>(
-    slot: Slot<'a>,
+fn read_with(
+    slot: Slot<'_>,
     format: &dyn Fn(&[String], &Message) -> String,
-    deserialize: &mut dyn for<'s> FnMut(Input<'a, 's>) -> Result<(), Failure>,
+    deserialize: &mut dyn for<'a, 's> FnMut(Input<'a, 's>, bool) -> Result<(), Failure>,
 ) -> (Result<(), InvalidInput>, Vec<Vec<String>>) {
     let mut failed: IndexMap<Vec<String>, Failed> = IndexMap::new();
     let mut password_paths: Vec<Vec<String>> = Vec::new();
     let values_read = Cell::new(0);
+    let empty_sentinels = IndexMap::new();
 
     loop {
         let state = State {
@@ -201,34 +211,38 @@ fn read_with<'a>(
             state: &state,
         };
 
-        let (reading, report) = crate::hash::track_password_decoding(|| deserialize(input));
-        for path in state
-            .password_paths
-            .into_inner()
-            .into_iter()
-            .chain(report.buffered_paths.iter().cloned())
-        {
-            if !path.is_empty() && !password_paths.contains(&path) {
-                password_paths.push(path);
-            }
-        }
-        if !report.buffered_root_values.is_empty() {
-            collect_matching_string_paths(slot, &report.buffered_root_values, &mut password_paths);
-        }
+        let (reading, report) = crate::hash::track_password_decoding(|| deserialize(input, false));
+        record_direct_passwords(state.password_paths.into_inner(), &mut password_paths);
+        record_report_passwords(slot, &report, &empty_sentinels, &mut password_paths);
 
         let failure = match reading {
             Ok(()) => {
+                if report.buffered_empty_seen {
+                    probe_empty_passwords(slot, format, deserialize, &mut password_paths);
+                }
                 let errors = state.errors.into_inner();
                 let result = if errors.is_empty() { Ok(()) } else { Err(errors) };
                 return (result, password_paths);
             }
             Err(mut failure) => {
-                if matches!(failure.kind, Kind::UntaggedMismatch) {
+                if let Kind::UntaggedMismatch(ref enum_name) = failure.kind {
                     let failure_path = failure.path.as_deref().unwrap_or(&[]);
-                    if report
+                    let matching_too_long: Vec<&str> = report
                         .buffered_too_long
                         .iter()
-                        .any(|path| path.as_slice() == failure_path || path.starts_with(failure_path))
+                        .filter(|(path, _)| path.as_slice() == failure_path || path.starts_with(failure_path))
+                        .map(|(_, value)| value.as_str())
+                        .collect();
+                    if !matching_too_long.is_empty()
+                        && reprobe_password_too_long(
+                            slot,
+                            failure_path,
+                            enum_name,
+                            &matching_too_long,
+                            &failed,
+                            format,
+                            deserialize,
+                        )
                     {
                         failure.kind = Kind::PasswordTooLong;
                     }
@@ -273,45 +287,674 @@ fn read_with<'a>(
                 if !reported && !errors.is_full() {
                     errors.add(key(&path), format(&path, &message));
                 }
+                probe_failed_passwords(slot, format, deserialize, &mut password_paths);
                 return (Err(errors), password_paths);
             }
         }
     }
 }
 
-fn collect_matching_string_paths(slot: Slot<'_>, secrets: &[String], out: &mut Vec<Vec<String>>) {
-    fn walk_value(value: &InputValue, secrets: &[String], segments: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+const MAX_PASSWORD_PROBES: usize = 16;
+const MAX_PROBE_VALUES: usize = 4096;
+const MAX_PROBE_EVENTS_PER_RUN: usize = 16;
+
+#[derive(Clone)]
+enum OwnedSlot {
+    Object(InputObject),
+    Value(InputValue),
+}
+
+impl OwnedSlot {
+    fn from_slot(slot: Slot<'_>) -> Option<Self> {
+        match slot {
+            Slot::Object(map) => Some(Self::Object(map.clone())),
+            Slot::Value(value) => Some(Self::Value(value.clone())),
+            Slot::Placeholder(_) => None,
+        }
+    }
+
+    fn as_slot(&self) -> Slot<'_> {
+        match self {
+            Self::Object(map) => Slot::Object(map),
+            Self::Value(value) => Slot::Value(value),
+        }
+    }
+
+    fn value_at_mut(&mut self, path: &[String]) -> Option<SlotMut<'_>> {
+        if path.is_empty() {
+            return Some(match self {
+                Self::Object(map) => SlotMut::Object(map),
+                Self::Value(value) => SlotMut::Value(value),
+            });
+        }
+        let mut current = match self {
+            Self::Object(map) => map.get_mut(&path[0])?,
+            Self::Value(value) => step_value_mut(value, &path[0])?,
+        };
+        for segment in &path[1..] {
+            current = step_value_mut(current, segment)?;
+        }
+        Some(SlotMut::Value(current))
+    }
+}
+
+enum SlotMut<'a> {
+    Object(&'a mut InputObject),
+    Value(&'a mut InputValue),
+}
+
+impl SlotMut<'_> {
+    fn as_object_mut(&mut self) -> Option<&mut InputObject> {
+        match self {
+            Self::Object(map) => Some(map),
+            Self::Value(InputValue::Object(map)) => Some(map),
+            Self::Value(_) => None,
+        }
+    }
+}
+
+fn step_value_mut<'a>(value: &'a mut InputValue, segment: &str) -> Option<&'a mut InputValue> {
+    match value {
+        InputValue::Object(map) => map.get_mut(segment),
+        InputValue::Array(items) => segment.parse::<usize>().ok().and_then(|index| items.get_mut(index)),
+        _ => None,
+    }
+}
+
+fn step_value<'a>(value: &'a InputValue, segment: &str) -> Option<&'a InputValue> {
+    match value {
+        InputValue::Object(map) => map.get(segment),
+        InputValue::Array(items) => segment.parse::<usize>().ok().and_then(|index| items.get(index)),
+        _ => None,
+    }
+}
+
+fn slot_exceeds_limit(slot: Slot<'_>, limit: usize) -> bool {
+    fn walk_value(value: &InputValue, count: &mut usize, limit: usize) -> bool {
+        *count += 1;
+        if *count > limit {
+            return true;
+        }
+        match value {
+            InputValue::Array(items) => items.iter().any(|item| walk_value(item, count, limit)),
+            InputValue::Object(map) => walk_object(map, count, limit),
+            _ => false,
+        }
+    }
+
+    fn walk_object(map: &InputObject, count: &mut usize, limit: usize) -> bool {
+        *count += 1;
+        if *count > limit {
+            return true;
+        }
+        map.values().any(|value| walk_value(value, count, limit))
+    }
+
+    let mut count = 0;
+    match slot {
+        Slot::Object(map) => walk_object(map, &mut count, limit),
+        Slot::Value(value) => walk_value(value, &mut count, limit),
+        Slot::Placeholder(_) => false,
+    }
+}
+
+fn push_unique_path(out: &mut Vec<Vec<String>>, path: Vec<String>) {
+    if !path.is_empty() && !out.contains(&path) {
+        out.push(path);
+    }
+}
+
+fn record_direct_passwords(paths: Vec<Vec<String>>, out: &mut Vec<Vec<String>>) {
+    for path in paths {
+        push_unique_path(out, path);
+    }
+}
+
+fn record_report_passwords(
+    slot: Slot<'_>,
+    report: &crate::hash::PasswordDecodingReport,
+    sentinels: &IndexMap<String, Vec<String>>,
+    out: &mut Vec<Vec<String>>,
+) {
+    let mut matched_prefixes: Vec<Vec<String>> = Vec::new();
+    for (prefix, secret) in &report.buffered_values {
+        if let Some(exact) = sentinels.get(secret) {
+            push_unique_path(out, exact.clone());
+            if !prefix.is_empty() && !matched_prefixes.contains(prefix) {
+                matched_prefixes.push(prefix.clone());
+            }
+            continue;
+        }
+        let before = out.len();
+        collect_matching_string_paths_under(slot, prefix, secret, out);
+        if out.len() > before && !prefix.is_empty() && !matched_prefixes.contains(prefix) {
+            matched_prefixes.push(prefix.clone());
+        }
+    }
+    for path in &report.buffered_paths {
+        if !path.is_empty() && !matched_prefixes.contains(path) {
+            push_unique_path(out, path.clone());
+        }
+    }
+}
+
+fn collect_matching_string_paths_under(slot: Slot<'_>, prefix: &[String], secret: &str, out: &mut Vec<Vec<String>>) {
+    fn walk_value(value: &InputValue, secret: &str, segments: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
         match value {
             InputValue::String(text) => {
-                if !segments.is_empty() && secrets.iter().any(|secret| secret == text) && !out.contains(segments) {
+                if !segments.is_empty() && text == secret && !out.contains(segments) {
                     out.push(segments.clone());
                 }
             }
             InputValue::Array(items) => {
                 for (index, item) in items.iter().enumerate() {
                     segments.push(index.to_string());
-                    walk_value(item, secrets, segments, out);
+                    walk_value(item, secret, segments, out);
                     segments.pop();
                 }
             }
-            InputValue::Object(map) => walk_object(map, secrets, segments, out),
+            InputValue::Object(map) => walk_object(map, secret, segments, out),
             InputValue::Null | InputValue::Bool(_) | InputValue::Number(_) | InputValue::File(_) => {}
         }
     }
 
-    fn walk_object(map: &InputObject, secrets: &[String], segments: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+    fn walk_object(map: &InputObject, secret: &str, segments: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
         for (key, value) in map {
             segments.push(key.clone());
-            walk_value(value, secrets, segments, out);
+            walk_value(value, secret, segments, out);
             segments.pop();
         }
     }
 
+    if prefix.is_empty() {
+        let mut segments = Vec::new();
+        match slot {
+            Slot::Object(map) => walk_object(map, secret, &mut segments, out),
+            Slot::Value(value) => walk_value(value, secret, &mut segments, out),
+            Slot::Placeholder(_) => {}
+        }
+        return;
+    }
+
+    let target = match slot {
+        Slot::Object(map) => map.get(&prefix[0]).and_then(|mut current| {
+            for segment in &prefix[1..] {
+                current = step_value(current, segment)?;
+            }
+            Some(current)
+        }),
+        Slot::Value(value) => prefix
+            .iter()
+            .try_fold(value, |current, segment| step_value(current, segment)),
+        Slot::Placeholder(_) => None,
+    };
+
+    if let Some(value) = target {
+        let mut segments = prefix.to_vec();
+        walk_value(value, secret, &mut segments, out);
+    }
+}
+
+/// Verifies that an `UntaggedMismatch` at `failure_path` was genuinely caused by a buffered
+/// over-length `Password` rather than an earlier recovered sibling untagged enum.
+fn reprobe_password_too_long(
+    slot: Slot<'_>,
+    failure_path: &[String],
+    enum_name: &str,
+    too_long_values: &[&str],
+    failed: &IndexMap<Vec<String>, Failed>,
+    format: &dyn Fn(&[String], &Message) -> String,
+    deserialize: &mut dyn for<'a, 's> FnMut(Input<'a, 's>, bool) -> Result<(), Failure>,
+) -> bool {
+    fn shorten_value(value: &mut InputValue, targets: &[&str]) -> bool {
+        match value {
+            InputValue::String(text) if targets.contains(&text.as_str()) => {
+                *text = "x".to_owned();
+                true
+            }
+            InputValue::Array(items) => items
+                .iter_mut()
+                .fold(false, |changed, item| shorten_value(item, targets) | changed),
+            InputValue::Object(map) => shorten_object(map, targets),
+            _ => false,
+        }
+    }
+
+    fn shorten_object(map: &mut InputObject, targets: &[&str]) -> bool {
+        map.values_mut()
+            .fold(false, |changed, value| shorten_value(value, targets) | changed)
+    }
+
+    if slot_exceeds_limit(slot, MAX_PROBE_VALUES) {
+        return false;
+    }
+    let Some(mut cloned) = OwnedSlot::from_slot(slot) else {
+        return false;
+    };
+    let changed = match cloned.value_at_mut(failure_path) {
+        Some(SlotMut::Object(map)) => shorten_object(map, too_long_values),
+        Some(SlotMut::Value(value)) => shorten_value(value, too_long_values),
+        None => false,
+    };
+    if !changed {
+        return false;
+    }
+
+    let values_read = Cell::new(0);
+    let state = State {
+        errors: RefCell::new(InvalidInput::new()),
+        served: RefCell::new(None),
+        password_paths: RefCell::new(Vec::new()),
+        failed,
+        format,
+        values_read: &values_read,
+    };
+    let input = Input {
+        slot: cloned.as_slot(),
+        path: Vec::new(),
+        input_path: Vec::new(),
+        mismatched_ancestor: None,
+        state: &state,
+    };
+    let (result, _) = crate::hash::track_password_decoding(|| deserialize(input, true));
+    match result {
+        Ok(()) => true,
+        Err(reprobe) => {
+            let reprobe_path = reprobe.path.as_deref().unwrap_or(&[]);
+            reprobe_path != failure_path
+                || !matches!(&reprobe.kind, Kind::UntaggedMismatch(other) if other == enum_name)
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum ProbeExpected {
+    Password,
+    String,
+    Integer,
+    Float,
+    Bool,
+    Seq,
+    Map,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum ProbeUnexpected {
+    Null,
+    Bool(bool),
+    Number,
+    String(String),
+    Seq,
+    Map,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum ProbeEvent {
+    Missing {
+        path: Vec<String>,
+        field: &'static str,
+    },
+    InvalidType {
+        path: Vec<String>,
+        unexpected: ProbeUnexpected,
+        expected: ProbeExpected,
+    },
+}
+
+thread_local! {
+    static PROBE_EVENTS: RefCell<Option<Vec<ProbeEvent>>> = const { RefCell::new(None) };
+}
+
+struct ProbeEventsGuard(Option<Vec<ProbeEvent>>);
+
+impl Drop for ProbeEventsGuard {
+    fn drop(&mut self) {
+        PROBE_EVENTS.with(|cell| {
+            *cell.borrow_mut() = self.0.take();
+        });
+    }
+}
+
+fn record_probe_event(event: ProbeEvent) {
+    PROBE_EVENTS.with(|cell| {
+        if let Some(events) = cell.borrow_mut().as_mut()
+            && events.len() < MAX_PROBE_EVENTS_PER_RUN
+            && !events.contains(&event)
+        {
+            events.push(event);
+        }
+    });
+}
+
+fn with_probe_events<T>(run: impl FnOnce() -> T) -> (T, Vec<ProbeEvent>) {
+    let previous = PROBE_EVENTS.with(|cell| cell.borrow_mut().replace(Vec::new()));
+    let guard = ProbeEventsGuard(previous);
+    let result = run();
+    let events = PROBE_EVENTS.with(|cell| cell.borrow_mut().as_mut().map(std::mem::take).unwrap_or_default());
+    drop(guard);
+    (result, events)
+}
+
+fn classify_expected(expected: &dyn de::Expected) -> ProbeExpected {
+    let text = expected.to_string();
+    if text == "a password string" {
+        return ProbeExpected::Password;
+    }
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("string") || lower.contains("str") || lower.contains("character") || lower.contains("char") {
+        ProbeExpected::String
+    } else if lower.contains("bool") {
+        ProbeExpected::Bool
+    } else if lower.contains("float") || lower.contains("f32") || lower.contains("f64") {
+        ProbeExpected::Float
+    } else if lower.contains("integer")
+        || lower.contains("i8")
+        || lower.contains("i16")
+        || lower.contains("i32")
+        || lower.contains("i64")
+        || lower.contains("i128")
+        || lower.contains("u8")
+        || lower.contains("u16")
+        || lower.contains("u32")
+        || lower.contains("u64")
+        || lower.contains("u128")
+        || lower.contains("usize")
+        || lower.contains("isize")
+    {
+        ProbeExpected::Integer
+    } else if lower.contains("sequence") || lower.contains("tuple") || lower.contains("array") {
+        ProbeExpected::Seq
+    } else if lower.contains("map") || lower.contains("struct") {
+        ProbeExpected::Map
+    } else {
+        ProbeExpected::Other
+    }
+}
+
+fn classify_unexpected(unexpected: de::Unexpected<'_>) -> ProbeUnexpected {
+    match unexpected {
+        de::Unexpected::Unit | de::Unexpected::Option => ProbeUnexpected::Null,
+        de::Unexpected::Bool(value) => ProbeUnexpected::Bool(value),
+        de::Unexpected::Signed(_) | de::Unexpected::Unsigned(_) | de::Unexpected::Float(_) => ProbeUnexpected::Number,
+        de::Unexpected::Str(text) => ProbeUnexpected::String(text.to_owned()),
+        de::Unexpected::Seq => ProbeUnexpected::Seq,
+        de::Unexpected::Map => ProbeUnexpected::Map,
+        _ => ProbeUnexpected::Other,
+    }
+}
+
+fn value_matches_unexpected(value: &InputValue, unexpected: &ProbeUnexpected) -> bool {
+    match (value, unexpected) {
+        (InputValue::Null, ProbeUnexpected::Null) => true,
+        (InputValue::Bool(actual), ProbeUnexpected::Bool(expected)) => actual == expected,
+        (InputValue::Number(_), ProbeUnexpected::Number) => true,
+        (InputValue::String(actual), ProbeUnexpected::String(expected)) => actual == expected,
+        (InputValue::Array(_), ProbeUnexpected::Seq) => true,
+        (InputValue::Object(_), ProbeUnexpected::Map) => true,
+        _ => false,
+    }
+}
+
+fn make_sentinel(path: Vec<String>, sentinels: &mut IndexMap<String, Vec<String>>, next_id: &mut usize) -> String {
+    let sentinel = format!("__laravel_pw_probe_{}__", *next_id);
+    *next_id += 1;
+    sentinels.insert(sentinel.clone(), path);
+    sentinel
+}
+
+fn dummy_value_for(
+    expected: &ProbeExpected,
+    path: Vec<String>,
+    sentinels: &mut IndexMap<String, Vec<String>>,
+    next_id: &mut usize,
+) -> InputValue {
+    match expected {
+        ProbeExpected::Password | ProbeExpected::String | ProbeExpected::Other => {
+            InputValue::String(make_sentinel(path, sentinels, next_id))
+        }
+        ProbeExpected::Integer | ProbeExpected::Float => InputValue::Number(serde_json::Number::from(1)),
+        ProbeExpected::Bool => InputValue::Bool(false),
+        ProbeExpected::Seq => InputValue::Array(Vec::new()),
+        ProbeExpected::Map => InputValue::Object(InputObject::new()),
+    }
+}
+
+fn run_password_probe(
+    candidate: &OwnedSlot,
+    sentinels: &IndexMap<String, Vec<String>>,
+    format: &dyn Fn(&[String], &Message) -> String,
+    deserialize: &mut dyn for<'a, 's> FnMut(Input<'a, 's>, bool) -> Result<(), Failure>,
+    out: &mut Vec<Vec<String>>,
+) -> (bool, Vec<ProbeEvent>) {
+    let empty_failed = IndexMap::new();
+    let values_read = Cell::new(0);
+    let state = State {
+        errors: RefCell::new(InvalidInput::new()),
+        served: RefCell::new(None),
+        password_paths: RefCell::new(Vec::new()),
+        failed: &empty_failed,
+        format,
+        values_read: &values_read,
+    };
+    let input = Input {
+        slot: candidate.as_slot(),
+        path: Vec::new(),
+        input_path: Vec::new(),
+        mismatched_ancestor: None,
+        state: &state,
+    };
+    let ((_, report), events) = with_probe_events(|| crate::hash::track_password_decoding(|| deserialize(input, true)));
+    record_direct_passwords(state.password_paths.into_inner(), out);
+    record_report_passwords(candidate.as_slot(), &report, sentinels, out);
+    (report.buffered_empty_seen, events)
+}
+
+/// Replaces every empty string in `slot` with a unique sentinel and runs a single probe reading so
+/// buffered `Password` fields submitted as `""` are located accurately for confirmation scrubbing.
+fn probe_empty_passwords(
+    slot: Slot<'_>,
+    format: &dyn Fn(&[String], &Message) -> String,
+    deserialize: &mut dyn for<'a, 's> FnMut(Input<'a, 's>, bool) -> Result<(), Failure>,
+    out: &mut Vec<Vec<String>>,
+) {
+    if slot_exceeds_limit(slot, MAX_PROBE_VALUES) {
+        return;
+    }
+    let Some(mut cloned) = OwnedSlot::from_slot(slot) else {
+        return;
+    };
+    let mut sentinels = IndexMap::new();
+    let mut next_id = 0;
+    if replace_empty_strings(&mut cloned, &mut sentinels, &mut next_id) {
+        run_password_probe(&cloned, &sentinels, format, deserialize, out);
+    }
+}
+
+fn replace_empty_strings(
+    slot: &mut OwnedSlot,
+    sentinels: &mut IndexMap<String, Vec<String>>,
+    next_id: &mut usize,
+) -> bool {
+    fn walk_value(
+        value: &mut InputValue,
+        segments: &mut Vec<String>,
+        sentinels: &mut IndexMap<String, Vec<String>>,
+        next_id: &mut usize,
+    ) -> bool {
+        match value {
+            InputValue::String(text) if text.is_empty() && !segments.is_empty() => {
+                *text = make_sentinel(segments.clone(), sentinels, next_id);
+                true
+            }
+            InputValue::Array(items) => {
+                let mut changed = false;
+                for (index, item) in items.iter_mut().enumerate() {
+                    segments.push(index.to_string());
+                    changed |= walk_value(item, segments, sentinels, next_id);
+                    segments.pop();
+                }
+                changed
+            }
+            InputValue::Object(map) => walk_object(map, segments, sentinels, next_id),
+            _ => false,
+        }
+    }
+
+    fn walk_object(
+        map: &mut InputObject,
+        segments: &mut Vec<String>,
+        sentinels: &mut IndexMap<String, Vec<String>>,
+        next_id: &mut usize,
+    ) -> bool {
+        let mut changed = false;
+        for (key, value) in map.iter_mut() {
+            segments.push(key.clone());
+            changed |= walk_value(value, segments, sentinels, next_id);
+            segments.pop();
+        }
+        changed
+    }
+
     let mut segments = Vec::new();
     match slot {
-        Slot::Object(map) => walk_object(map, secrets, &mut segments, out),
-        Slot::Value(value) => walk_value(value, secrets, &mut segments, out),
-        Slot::Placeholder(_) => {}
+        OwnedSlot::Object(map) => walk_object(map, &mut segments, sentinels, next_id),
+        OwnedSlot::Value(value) => walk_value(value, &mut segments, sentinels, next_id),
+    }
+}
+
+/// On deserialization failure, runs a tightly bounded BFS probe over cloned input trees, patching
+/// missing or mistyped sibling fields and null/empty password slots so buffered `Password` fields
+/// inside `#[serde(flatten)]`, `#[serde(tag)]`, and `#[serde(untagged)]` still execute and get
+/// scrubbed from old input and `Request::Debug`.
+fn probe_failed_passwords(
+    slot: Slot<'_>,
+    format: &dyn Fn(&[String], &Message) -> String,
+    deserialize: &mut dyn for<'a, 's> FnMut(Input<'a, 's>, bool) -> Result<(), Failure>,
+    out: &mut Vec<Vec<String>>,
+) {
+    if slot_exceeds_limit(slot, MAX_PROBE_VALUES) {
+        return;
+    }
+    let Some(base) = OwnedSlot::from_slot(slot) else {
+        return;
+    };
+
+    let mut queue: VecDeque<(OwnedSlot, IndexMap<String, Vec<String>>)> = VecDeque::new();
+    queue.push_back((base, IndexMap::new()));
+    let mut tried_events: HashSet<ProbeEvent> = HashSet::new();
+    let mut next_id = 0;
+    let mut runs = 0;
+
+    while let Some((candidate, sentinels)) = queue.pop_front() {
+        if runs >= MAX_PASSWORD_PROBES {
+            break;
+        }
+        runs += 1;
+        let (empty_seen, mut events) = run_password_probe(&candidate, &sentinels, format, deserialize, out);
+        if empty_seen && runs < MAX_PASSWORD_PROBES {
+            let mut empty_candidate = candidate.clone();
+            let mut empty_sentinels = sentinels.clone();
+            if replace_empty_strings(&mut empty_candidate, &mut empty_sentinels, &mut next_id) {
+                runs += 1;
+                run_password_probe(&empty_candidate, &empty_sentinels, format, deserialize, out);
+            }
+        }
+
+        // Prioritize patching mistyped values before fabricating missing fields for other variants...
+        events.sort_by_key(|event| match event {
+            ProbeEvent::InvalidType {
+                expected: ProbeExpected::Password,
+                ..
+            } => 0,
+            ProbeEvent::InvalidType { .. } => 1,
+            ProbeEvent::Missing { .. } => 2,
+        });
+
+        for event in events {
+            if !tried_events.insert(event.clone()) {
+                continue;
+            }
+            let mut next_candidate = candidate.clone();
+            let mut next_sentinels = sentinels.clone();
+            if apply_probe_patch(&mut next_candidate, &event, &mut next_sentinels, &mut next_id) {
+                queue.push_back((next_candidate, next_sentinels));
+            }
+        }
+    }
+}
+
+fn apply_probe_patch(
+    slot: &mut OwnedSlot,
+    event: &ProbeEvent,
+    sentinels: &mut IndexMap<String, Vec<String>>,
+    next_id: &mut usize,
+) -> bool {
+    match event {
+        ProbeEvent::Missing { path, field } => {
+            let Some(mut target) = slot.value_at_mut(path) else {
+                return false;
+            };
+            let Some(object) = target.as_object_mut() else {
+                return false;
+            };
+            if object.contains_key(*field) {
+                return false;
+            }
+            let mut field_path = path.clone();
+            field_path.push((*field).to_owned());
+            let sentinel = make_sentinel(field_path, sentinels, next_id);
+            object.insert((*field).to_owned(), InputValue::String(sentinel));
+            true
+        }
+        ProbeEvent::InvalidType {
+            path,
+            unexpected,
+            expected,
+        } => {
+            let Some(mut target) = slot.value_at_mut(path) else {
+                return false;
+            };
+            if let Some(object) = target.as_object_mut() {
+                let mut matching_keys: Vec<String> = object
+                    .iter()
+                    .filter(|(_, value)| value_matches_unexpected(value, unexpected))
+                    .map(|(key, _)| key.clone())
+                    .collect();
+                if matching_keys.is_empty() {
+                    return false;
+                }
+                if *expected == ProbeExpected::Password {
+                    let confirm_keys: Vec<String> = matching_keys
+                        .iter()
+                        .filter(|key| object.contains_key(&format!("{key}_confirmation")))
+                        .cloned()
+                        .collect();
+                    if !confirm_keys.is_empty() {
+                        matching_keys = confirm_keys;
+                    }
+                }
+                let mut patched = false;
+                for key in matching_keys.into_iter().take(16) {
+                    let mut field_path = path.clone();
+                    field_path.push(key.clone());
+                    let replacement = dummy_value_for(expected, field_path, sentinels, next_id);
+                    if let Some(entry) = object.get_mut(&key) {
+                        *entry = replacement;
+                        patched = true;
+                    }
+                }
+                return patched;
+            }
+            if let SlotMut::Value(value) = target
+                && value_matches_unexpected(value, unexpected)
+            {
+                *value = dummy_value_for(expected, path.clone(), sentinels, next_id);
+                return true;
+            }
+            false
+        }
     }
 }
 
@@ -523,8 +1166,12 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
             InputValue::Number(number) => {
                 // Decimal's deserialize_any has no exact-number hint, so keep its text out of the float visitor...
                 let output = std::any::type_name::<V::Value>();
-                if output == std::any::type_name::<crate::numeric::Decimal>() {
-                    visitor.visit_str(number.as_str())
+                if is_decimal_output::<V::Value>() {
+                    if crate::numeric::validate_decimal_text(number.as_str()).is_err() {
+                        Err(Failure::new(Kind::Invalid))
+                    } else {
+                        visitor.visit_str(number.as_str())
+                    }
                 } else if output == std::any::type_name::<Value>()
                     || output == std::any::type_name::<serde_json::Number>()
                 {
@@ -545,7 +1192,7 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
                 visitor.visit_borrowed_str("")
             }
             InputValue::String(text) => {
-                if is_decimal_output::<V::Value>() && text.contains('_') {
+                if is_decimal_output::<V::Value>() && crate::numeric::validate_decimal_text(text).is_err() {
                     Err(Failure::new(Kind::Invalid))
                 } else {
                     visitor.visit_borrowed_str(text)
@@ -613,7 +1260,7 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
     fn deserialize_str<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Failure> {
         match self.slot {
             Slot::Value(InputValue::String(text)) => {
-                if is_decimal_output::<V::Value>() && text.contains('_') {
+                if is_decimal_output::<V::Value>() && crate::numeric::validate_decimal_text(text).is_err() {
                     return Err(Failure::new(Kind::Invalid).at(&self.path));
                 }
                 self.at(visitor.visit_borrowed_str(text))
@@ -1012,7 +1659,7 @@ impl<'a> de::MapAccess<'a> for Fields<'_, 'a, '_> {
         if is_ulid_target::<K>() && !super::text::ulid(key) {
             return Err(Failure::new(Kind::Invalid).at(&path_of(self.parent, key)));
         }
-        if is_decimal_target::<K>() && key.contains('_') {
+        if is_decimal_target::<K>() && crate::numeric::validate_decimal_text(key).is_err() {
             return Err(Failure::new(Kind::Invalid).at(&path_of(self.parent, key)));
         }
 
@@ -1122,7 +1769,7 @@ impl<'a> de::Deserializer<'a> for Key<'a> {
     type Error = Failure;
 
     fn deserialize_any<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Failure> {
-        if is_decimal_output::<V::Value>() && self.0.contains('_') {
+        if is_decimal_output::<V::Value>() && crate::numeric::validate_decimal_text(self.0).is_err() {
             return Err(Failure::new(Kind::Invalid));
         }
         visitor.visit_borrowed_str(self.0)
@@ -1263,7 +1910,7 @@ enum Kind {
     Unknown(String),
     Selected,
     PasswordTooLong,
-    UntaggedMismatch,
+    UntaggedMismatch(String),
     Invalid,
 }
 
@@ -1293,7 +1940,7 @@ impl Failure {
             Kind::PasswordTooLong => {
                 Message::rule("max_bytes").with("max", crate::hash::MAX_PASSWORD_BYTES.to_string())
             }
-            Kind::UntaggedMismatch | Kind::Invalid => Message::rule("invalid"),
+            Kind::UntaggedMismatch(_) | Kind::Invalid => Message::rule("invalid"),
         };
 
         (path, message)
@@ -1307,7 +1954,7 @@ impl fmt::Display for Failure {
             Kind::Unknown(field) => write!(f, "unknown field `{field}`"),
             Kind::Selected => f.write_str("unknown variant"),
             Kind::PasswordTooLong => f.write_str("password too long"),
-            Kind::UntaggedMismatch | Kind::Invalid => f.write_str("invalid value"),
+            Kind::UntaggedMismatch(_) | Kind::Invalid => f.write_str("invalid value"),
         }
     }
 }
@@ -1320,16 +1967,27 @@ impl de::Error for Failure {
         if crate::hash::take_just_failed_password_too_long() {
             return Self::new(Kind::PasswordTooLong);
         }
-        if message
-            .to_string()
-            .starts_with("data did not match any variant of untagged enum")
-        {
-            return Self::new(Kind::UntaggedMismatch);
+        let text = message.to_string();
+        if let Some(enum_name) = text.strip_prefix("data did not match any variant of untagged enum ") {
+            return Self::new(Kind::UntaggedMismatch(enum_name.to_owned()));
         }
         Self::new(Kind::Invalid)
     }
 
+    fn invalid_type(unexp: de::Unexpected<'_>, exp: &dyn de::Expected) -> Self {
+        record_probe_event(ProbeEvent::InvalidType {
+            path: crate::hash::current_password_decoding_path(),
+            unexpected: classify_unexpected(unexp),
+            expected: classify_expected(exp),
+        });
+        Self::new(Kind::Invalid)
+    }
+
     fn missing_field(field: &'static str) -> Self {
+        record_probe_event(ProbeEvent::Missing {
+            path: crate::hash::current_password_decoding_path(),
+            field,
+        });
         Self::new(Kind::Missing(field))
     }
 
@@ -1534,5 +2192,60 @@ mod tests {
         assert!(is_decimal_target::<PhantomData<Option<Box<Decimal>>>>());
         assert!(!is_decimal_target::<String>());
         assert!(!is_decimal_target::<Option<String>>());
+    }
+
+    #[test]
+    fn decimal_index_set_and_index_map_reject_extreme_exponents_without_aborting() {
+        use indexmap::{IndexMap, IndexSet};
+
+        use crate::numeric::Decimal;
+
+        #[derive(Debug, Deserialize)]
+        #[expect(dead_code, reason = "only decoding is under test")]
+        struct IndexedDecimals {
+            set: IndexSet<Decimal>,
+            map: IndexMap<Decimal, String>,
+        }
+
+        let payload: Value = serde_json::from_str(
+            r#"{"set":["1e9223372036854775807",1e9223372036854775807],"map":{"1e9223372036854775807":"x"}}"#,
+        )
+        .unwrap();
+        let invalid = read::<IndexedDecimals>(&payload).unwrap_err();
+        let fields: Vec<&str> = invalid.errors().keys().map(String::as_str).collect();
+        assert_eq!(fields, ["set.0", "set.1", "map.1e9223372036854775807"]);
+    }
+
+    #[test]
+    fn empty_string_buffered_password_discovers_exact_key_without_overwriting_decoded_value() {
+        use crate::hash::Password;
+
+        #[derive(Debug, Deserialize)]
+        struct Creds {
+            secret_pass: Password,
+        }
+
+        #[derive(Debug, Deserialize)]
+        struct Flat {
+            email: String,
+            #[serde(flatten)]
+            creds: Creds,
+        }
+
+        let input = crate::http::input::from_json_map(
+            json!({
+                "email": "keep@example.com",
+                "secret_pass": "",
+                "secret_pass_confirmation": "LeakConfirmEmpty!"
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        let (decoded, passwords) = deserialize_input_passwords::<Flat>(&input);
+        let flat = decoded.expect("empty password string deserializes cleanly");
+        assert_eq!(flat.email, "keep@example.com");
+        assert_eq!(flat.creds.secret_pass.as_str(), "");
+        assert_eq!(passwords, vec![vec!["secret_pass".to_owned()]]);
     }
 }

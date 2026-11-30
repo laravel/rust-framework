@@ -467,7 +467,7 @@ fn effective_object_field<'a>(
         Some(value) => Some(Cow::Borrowed(value)),
         None => def
             .default_value
-            .and_then(|default_fn| default_fn())
+            .and_then(|default_fn| default_fn().into_option())
             .filter(|value| !(strip_null && value.is_null()))
             .map(Cow::Owned),
     }
