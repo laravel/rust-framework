@@ -594,8 +594,14 @@ pub(crate) fn get_input<'a>(input: &'a InputObject, path: &str) -> Option<&'a In
         return Some(value);
     }
     let mut segments = path.split('.');
-    let mut value = input.get(segments.next()?)?;
+    let value = input.get(segments.next()?)?;
+    descend_input(value, segments)
+}
 
+pub(crate) fn descend_input<'a, 's>(
+    mut value: &'a InputValue,
+    segments: impl Iterator<Item = &'s str>,
+) -> Option<&'a InputValue> {
     for segment in segments {
         value = match value {
             InputValue::Object(object) => object.get(segment)?,

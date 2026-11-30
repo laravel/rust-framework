@@ -1336,6 +1336,7 @@ async fn typed_fields_check_their_format_without_a_rule() {
 #[serde(rename_all = "camelCase")]
 #[expect(dead_code, reason = "the test checks only the declared rules")]
 struct ShippingAddress {
+    #[serde(alias = "country")]
     country_code: String,
     #[validate(required_if(country_code, "US"))]
     postal_code: Option<String>,
@@ -1346,6 +1347,7 @@ struct ShippingAddress {
 #[serde(rename_all = "camelCase")]
 #[expect(dead_code, reason = "the test checks only the declared rules")]
 struct CheckoutForm {
+    #[serde(alias = "shipping")]
     shipping_address: ShippingAddress,
     #[validate(required_if(shipping_address.country_code, "US"))]
     phone_number: Option<String>,
@@ -1415,6 +1417,37 @@ async fn typed_field_paths_step_through_private_nested_wrappers_and_support_per_
         .await,
         json!({ "phone": ["Canadian orders need a phone."] })
     );
+}
+
+#[tokio::test]
+async fn nested_conditions_use_the_same_fields_as_decoding() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/checkout", |Valid(order): Valid<CheckoutForm>| async move {
+                    order.shipping_address.country_code
+                });
+            });
+        })
+        .create();
+
+    for input in [
+        json!({"shippingAddress": {"countryCode": "US", "postalCode": "60601"}, "shippingAddress.countryCode": "CA"}),
+        json!({"shipping": {"country": "US", "postalCode": "60601"}}),
+    ] {
+        app.post("/api/checkout")
+            .json(input)
+            .await
+            .assert_status(422)
+            .assert_invalid(&["phoneNumber"]);
+    }
+
+    app.post("/api/checkout")
+        .json(json!({"shipping": {"country": "CA"}, "shipping.countryCode": "US"}))
+        .await
+        .assert_ok()
+        .assert_see("CA");
 }
 
 #[derive(Deserialize, Validate)]

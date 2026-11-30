@@ -461,19 +461,10 @@ impl<'a> Field<'a> {
     ///
     /// `name` resolves relative to the object that declares this rule, so inside a list or map
     /// entry it stays within that entry without splitting ancestor keys on `.`. Use dots to reach
-    /// nested fields. A declared field also looks up its serde aliases, and the value under the
-    /// primary name takes precedence.
+    /// nested fields. Validation follows declared objects one field at a time, honoring serde
+    /// aliases without letting a literal dotted key replace a nested field.
     pub fn get(&self, name: &str) -> Option<&'a InputValue> {
-        if let Some(definition) = self.rules.0.get(name) {
-            return definition.names(name).find_map(|name| self.lookup(name));
-        }
-        if let Some((head, tail)) = name.split_once('.')
-            && let Some(definition) = self.rules.0.get(head)
-        {
-            let selected = definition.names(head).find(|name| self.lookup(name).is_some())?;
-            return self.lookup(&format!("{selected}.{tail}"));
-        }
-        self.lookup(name)
+        self.rules.submitted_at(self.object, name)
     }
 
     pub(super) fn confirmation(&self) -> Option<&'a InputValue> {
@@ -1082,6 +1073,25 @@ impl Rules {
             )
     }
 
+    fn submitted_at<'a>(&self, object: &'a InputObject, path: &str) -> Option<&'a InputValue> {
+        if let Some((head, tail)) = path.split_once('.')
+            && let Some(definition) = self.0.get(head)
+        {
+            let (_, value) = definition.submitted(head, object)?;
+            let schema = definition.resolved_schema();
+            if let Some(rules) = schema.as_ref().and_then(Schema::object_rules) {
+                let InputValue::Object(object) = value else { return None };
+                return rules.submitted_at(object, tail);
+            }
+            return crate::http::input::descend_input(value, tail.split('.'));
+        }
+
+        match self.0.get(path) {
+            Some(definition) => definition.submitted(path, object).map(|(_, value)| value),
+            None => crate::http::input::get_input(object, path),
+        }
+    }
+
     fn label_for(&self, path: &str) -> Option<String> {
         for (declared_name, definition) in &self.0 {
             for name in definition.names(declared_name) {
@@ -1272,6 +1282,14 @@ impl Schema {
             Self::Password => {
                 paths.push(segments.clone());
             }
+        }
+    }
+
+    fn object_rules(&self) -> Option<&Rules> {
+        match self {
+            Self::Object(rules) => Some(rules),
+            Self::Nullable(inner) => inner.object_rules(),
+            _ => None,
         }
     }
 
