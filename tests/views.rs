@@ -1853,3 +1853,41 @@ async fn views_render_attached_old_input_without_leaking_passwords_or_files() {
             r#"title=Short|pw=|secret=|primary=Home/|dotted={"label":"Work"}|avatar=|err=The title field must be at least 10 characters."#,
         );
 }
+
+#[tokio::test]
+async fn view_and_into_response_support_with_status() {
+    use laravel::http::{IntoResponse, Json, StatusCode};
+
+    let dir = root("with-status", &[("resources/views/errors.html", "err={{ message }}")]);
+
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_BASE_PATH", dir.to_str().unwrap())]))
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/view-status", || async {
+                    view("errors", data! { message => "invalid" }).with_status(422)
+                });
+                route.get("/text-status", || async { "Database unavailable".with_status(503) });
+                route.get("/json-status", || async {
+                    Json(serde_json::json!({ "queued": true })).with_status(StatusCode::ACCEPTED)
+                });
+            });
+        })
+        .create();
+
+    app.get("/view-status")
+        .await
+        .assert_status(422)
+        .assert_view_is("errors")
+        .assert_see("err=invalid");
+
+    app.get("/text-status")
+        .await
+        .assert_status(503)
+        .assert_see("Database unavailable");
+
+    app.get("/json-status")
+        .await
+        .assert_status(202)
+        .assert_json_path("queued", true);
+}

@@ -35,7 +35,7 @@ use crate::time::Timestamp;
 
 pub use self::aggregate::{Numeric, Ordered, RelationCount};
 #[doc(hidden)]
-pub use self::column::{__Text, QueryTable};
+pub use self::column::{__Date, __Json, __Text, __Time, __Vector, QueryTable};
 pub use self::column::{Column, ComparableList, ComparableTo};
 #[doc(hidden)]
 pub use self::create::{__Related, __create_many, __require_columns, CreateBuilder, Parent};

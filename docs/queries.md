@@ -224,6 +224,7 @@ db::table("users").filter(col("votes").ge(100));
 | `eq`, `ne` | `=`, `<>` |
 | `lt`, `le`, `gt`, `ge` | `<`, `<=`, `>`, `>=` |
 | `like` | `like`, or `ilike` on PostgreSQL |
+| `starts_with`, `ends_with`, `contains` | `like` with `%` and `_` escaped automatically |
 | `like_case_sensitive` | `like`, or `glob` on SQLite |
 | `is_in`, `is_not_in` | `in (...)`, `not in (...)` |
 | `is_null`, `is_not_null` | `is null`, `is not null` |
@@ -235,7 +236,7 @@ The argument of a comparison is a value, so a string there is a bound parameter.
 db::table("posts").filter(col("updated_at").gt(col("created_at")));
 ```
 
-`like` matches a pattern, ignoring case with each database's default settings.
+`like` matches a pattern, ignoring case with each database's default settings. For literal prefix, suffix, or substring matching against user input, use `starts_with`, `ends_with`, or `contains`, which escape `%`, `_`, and `\` automatically.
 
 When case matters, such as for coupon codes, use `like_case_sensitive`. It distinguishes `SUMMER25` from `summer25` on every database regardless of the column's collation:
 
@@ -305,10 +306,10 @@ pub struct UserSearch {
     email: Option<String>,
 }
 
-pub async fn index(Valid(search): Valid<UserSearch>) -> laravel::Result<Json<Vec<User>>> {
+pub async fn index(search: Valid<UserSearch>) -> laravel::Result<Json<Vec<User>>> {
     let terms: Vec<Condition> = [
-        search.name.as_deref().map(|name| col("name").like(format!("%{name}%"))),
-        search.email.as_deref().map(|email| col("email").like(format!("%{email}%"))),
+        search.name.as_deref().map(|name| col("name").contains(name)),
+        search.email.as_deref().map(|email| col("email").contains(email)),
     ]
     .into_iter()
     .flatten()

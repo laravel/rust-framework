@@ -217,7 +217,7 @@ pub struct Filters {
 
 pub async fn index(Query(filters): Query<Filters>) -> laravel::Result<Page> {
     let users = User::query()
-        .filter(filters.search.as_ref().map(|term| User::name.like(format!("%{term}%"))))
+        .filter(filters.search.as_ref().map(|term| User::name.contains(term)))
         .order_by(User::name)
         .paginate(15)
         .await?

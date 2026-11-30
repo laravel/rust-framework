@@ -70,6 +70,7 @@ pub fn view(name: impl Into<String>, data: impl IntoViewData) -> View {
         markup: Vec::new(),
         old_input: None,
         block: None,
+        status: None,
         headers: PendingHeaders::default(),
         location: Location::caller(),
     }
@@ -103,12 +104,24 @@ pub struct View {
     markup: Vec<(String, Html)>,
     old_input: Option<Map<String, Value>>,
     block: Option<String>,
+    status: Option<http::StatusCode>,
     headers: PendingHeaders,
     location: &'static Location<'static>,
 }
 
 impl View {
     crate::http::response_headers::header_methods!(headers);
+
+    /// Respond with another status, such as `422` or `StatusCode::UNPROCESSABLE_ENTITY`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the number isn't a valid status code.
+    #[track_caller]
+    pub fn with_status(mut self, status: impl crate::http::IntoStatusCode) -> Self {
+        self.status = Some(status.into_status_code());
+        self
+    }
 
     pub(crate) fn set_old_input(&mut self, input: Map<String, Value>) {
         self.old_input = Some(input);
@@ -278,7 +291,13 @@ fn request_data<'a>(shared: &'a ViewData, session: Option<&Session>) -> Result<C
 impl IntoResponse for View {
     fn into_response(self) -> Response {
         let mut response = match self.render() {
-            Ok(html) => self.headers.finish(html.into_response()),
+            Ok(html) => {
+                let response = self.headers.finish(html.into_response());
+                match self.status {
+                    Some(status) => response.with_status(status),
+                    None => response,
+                }
+            }
             Err(error) => error.into_response(),
         };
         response.extensions_mut().insert(RenderedView {

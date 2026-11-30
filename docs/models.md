@@ -298,13 +298,11 @@ User::query()
     .await?;
 ```
 
-You can also filter models by nested JSON keys using `db::col` with arrow notation:
+You can also filter models by nested JSON keys directly on the typed column with `path`, or check JSON array membership and length with `json_contains` and `json_length`:
 
 ```rust
-use laravel::db::col;
-
 let dark_mode_users = User::query()
-    .filter(col("preferences->theme").eq("dark"))
+    .filter(User::preferences.path("theme").eq("dark"))
     .get()
     .await?;
 ```

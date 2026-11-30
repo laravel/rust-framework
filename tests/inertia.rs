@@ -983,3 +983,45 @@ async fn inertia_render_returns_page_directly_without_shadowing_response() {
         .equals("title", "Hello")
         .flash("toast", "Loaded!");
 }
+
+#[tokio::test]
+async fn page_with_status_preserves_page_type_for_document_and_inertia_visits() {
+    async fn throttled() -> Page {
+        inertia::render("Errors/TooManyAttempts", props! { seconds => 30 }).with_status(429)
+    }
+
+    let dir =
+        crate::support::TempDir::with_files("inertia-with-status", &[("resources/views/app.html", "{{ inertia }}")]);
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_BASE_PATH", dir.to_str().unwrap())]))
+        .with_config(|config, _| {
+            config.app.name = "Test".to_owned();
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = Driver::Memory;
+            config.session.cookie = "test_session".to_owned();
+        })
+        .with_middleware(|middleware, _| {
+            middleware.web(|web| {
+                web.append(inertia::middleware(HandleInertiaRequests));
+            });
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route: &mut Router| {
+                route.get("/throttled", throttled);
+            });
+        })
+        .create();
+
+    app.get("/throttled").await.assert_status(429);
+
+    let response = app
+        .get("/throttled")
+        .header("x-inertia", "true")
+        .header("x-inertia-version", "1")
+        .await;
+    response.assert_status(429);
+    response
+        .assert_inertia()
+        .component("Errors/TooManyAttempts")
+        .equals("seconds", 30);
+}

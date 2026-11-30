@@ -5732,4 +5732,40 @@ mod decode_first_projection {
             .assert_status(422)
             .assert_invalid(&["title"]);
     }
+
+    #[tokio::test]
+    async fn valid_and_valid_request_deref_and_deref_mut() {
+        use laravel::validation::{Valid, ValidRequest};
+
+        #[derive(serde::Deserialize, Validate)]
+        #[validate(anyone)]
+        struct Input {
+            #[validate(required)]
+            name: String,
+        }
+
+        let app = super::api_app(|route: &mut Router| {
+            route.post("/valid", |mut form: Valid<Input>| async move {
+                form.name.push('!');
+                let owned: Input = form.into_inner();
+                owned.name
+            });
+            route.post("/valid-request", |mut form: ValidRequest<Input>| async move {
+                form.name.push('?');
+                format!("{}:{}", form.name, form.request().method())
+            });
+        });
+
+        app.post("/api/valid")
+            .json(json!({ "name": "Taylor" }))
+            .await
+            .assert_ok()
+            .assert_see("Taylor!");
+
+        app.post("/api/valid-request")
+            .json(json!({ "name": "Taylor" }))
+            .await
+            .assert_ok()
+            .assert_see("Taylor?:POST");
+    }
 }

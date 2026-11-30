@@ -187,7 +187,6 @@ Requests that exceed the limit never reach your handler. Instead, Laravel return
 Because the `429` response is produced from a `TooManyAttempts` [error](errors.md), Laravel renders JSON for API requests and an error page for browser requests. To render a custom response, such as an Inertia page showing the remaining wait time, register a renderer for `TooManyAttempts` in `src/app.rs`. Laravel still attaches the rate limit headers automatically:
 
 ```rust
-use laravel::http::IntoResponse;
 use laravel::inertia::props;
 use laravel::rate_limit::TooManyAttempts;
 
@@ -199,7 +198,6 @@ use laravel::rate_limit::TooManyAttempts;
             request
                 .inertia()?
                 .render("Errors/TooManyAttempts", props! { seconds => seconds })
-                .into_response()
                 .with_status(status),
         )
     });

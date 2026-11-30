@@ -71,9 +71,13 @@ pub(crate) fn expand_json(input: DeriveInput) -> TokenStream {
             }
         }
     };
+    let (implementation, types, constraints) = input.generics.split_for_impl();
+    let json_column = quote! {
+        impl #implementation ::laravel::model::__Json for #name #types #constraints {}
+    };
     let binding = binding(name, input.generics, format_ident!("json"), format_ident!("Json"));
 
-    quote!(#binding #decode #encryptable #project)
+    quote!(#binding #decode #encryptable #project #json_column)
 }
 
 pub(crate) fn expand_enum(input: DeriveInput) -> syn::Result<TokenStream> {

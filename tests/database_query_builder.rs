@@ -2257,3 +2257,45 @@ fn postgres_binds_every_integer_as_bigint() {
         &[value(1_i64), value(2_i64), value(0.5_f64)],
     );
 }
+
+#[tokio::test]
+async fn expr_starts_with_ends_with_and_contains_escape_wildcards() -> laravel::Result<()> {
+    let conn = sqlite();
+    conn.schema()
+        .create("posts", |table| {
+            table.id();
+            table.string("title");
+        })
+        .await?;
+
+    conn.table("posts")
+        .insert([
+            values! { title: "100% pure_rust" },
+            values! { title: "1000 pureXrust" },
+            values! { title: "Laravel Rust" },
+        ])
+        .await?;
+
+    let starts: Vec<String> = conn
+        .table("posts")
+        .filter(col("title").starts_with("100%"))
+        .pluck("title")
+        .await?;
+    assert_eq!(starts, vec!["100% pure_rust"]);
+
+    let ends: Vec<String> = conn
+        .table("posts")
+        .filter(col("title").ends_with("pure_rust"))
+        .pluck("title")
+        .await?;
+    assert_eq!(ends, vec!["100% pure_rust"]);
+
+    let contains: Vec<String> = conn
+        .table("posts")
+        .filter(col("title").contains("% pure_"))
+        .pluck("title")
+        .await?;
+    assert_eq!(contains, vec!["100% pure_rust"]);
+
+    Ok(())
+}

@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use super::Model;
 use crate::db::{
-    Builder, Condition, Decode, Direction, Expr, InOrderOfColumn, IntoColumn, IntoExpr, Order, OrderColumn, Selection,
-    col,
+    Builder, Condition, Decode, Direction, Expr, InOrderOfColumn, IntoColumn, IntoExpr, Json, JsonElement, Order,
+    OrderColumn, Selection, Value, Vector, col,
 };
-use crate::time::{Timestamp, ZonedDateTime};
+use crate::time::{Timestamp, ZonedDateTime, civil};
 
 /// A column of model `M` whose values have type `T`, such as `User::email`.
 ///
@@ -176,6 +176,14 @@ impl<M, T> Column<M, T> {
     /// On a column of an `Option` type, `ne(None)` matches rows where the column isn't NULL.
     pub fn ne(self, value: impl ComparableTo<T>) -> Condition {
         self.expr().ne(value.into_expr())
+    }
+
+    /// Matches rows where the column differs from `value`, treating NULL as a value of its own.
+    ///
+    /// Unlike [`Self::ne`], a NULL column matches when `value` isn't NULL. Negate the condition
+    /// with `!` for a null-safe equality check where NULL matches NULL.
+    pub fn is_distinct_from(self, value: impl ComparableTo<T>) -> Condition {
+        self.expr().is_distinct_from(value.into_expr())
     }
 
     /// Matches rows where the column is less than `value`.
@@ -424,6 +432,109 @@ impl<M, T: __Text> Column<M, T> {
     /// As with [`Self::starts_with`], the `%` and `_` characters in `text` match only themselves.
     pub fn contains(self, text: impl AsRef<str>) -> Condition {
         self.expr().like_text("%", text.as_ref(), "%")
+    }
+}
+
+/// A column type that has a calendar date (`date`, `year`, `month`, and `day`).
+#[doc(hidden)]
+pub trait __Date {}
+
+impl __Date for Timestamp {}
+impl __Date for ZonedDateTime {}
+impl __Date for civil::Date {}
+impl __Date for civil::DateTime {}
+impl<T: __Date> __Date for Option<T> {}
+
+impl<M, T: __Date> Column<M, T> {
+    /// Returns the date part of this column, as [`Expr::date`].
+    #[must_use]
+    pub fn date(self) -> Expr {
+        self.expr().date()
+    }
+
+    /// Returns the year of this column as an integer, as [`Expr::year`].
+    #[must_use]
+    pub fn year(self) -> Expr {
+        self.expr().year()
+    }
+
+    /// Returns the month of this column as an integer from 1 to 12, as [`Expr::month`].
+    #[must_use]
+    pub fn month(self) -> Expr {
+        self.expr().month()
+    }
+
+    /// Returns the day of the month of this column as an integer from 1 to 31, as [`Expr::day`].
+    #[must_use]
+    pub fn day(self) -> Expr {
+        self.expr().day()
+    }
+}
+
+/// A column type that has a time of day (`time`).
+#[doc(hidden)]
+pub trait __Time {}
+
+impl __Time for Timestamp {}
+impl __Time for ZonedDateTime {}
+impl __Time for civil::DateTime {}
+impl __Time for civil::Time {}
+impl<T: __Time> __Time for Option<T> {}
+
+impl<M, T: __Time> Column<M, T> {
+    /// Returns the time part of this column, as [`Expr::time`].
+    #[must_use]
+    pub fn time(self) -> Expr {
+        self.expr().time()
+    }
+}
+
+/// A column type stored as JSON, supporting [`Column::path`], [`Column::json_contains`], and
+/// [`Column::json_length`].
+#[doc(hidden)]
+pub trait __Json {}
+
+impl __Json for serde_json::Value {}
+impl __Json for serde_json::Map<String, serde_json::Value> {}
+impl<T> __Json for Json<T> {}
+impl<T: JsonElement> __Json for Vec<T> {}
+impl<T: __Json> __Json for Option<T> {}
+
+impl<M, T: __Json> Column<M, T> {
+    /// Returns an expression for the JSON value at `path` inside this column, qualified with the
+    /// model's table, such as `User::preferences.path("theme")` or
+    /// `User::preferences.path("languages[0]")`.
+    #[must_use]
+    pub fn path(self, path: impl AsRef<str>) -> Expr {
+        let path = path.as_ref().trim_start_matches("->");
+        col(format!("{}.{}->{path}", self.table, self.name))
+    }
+
+    /// Matches rows where this JSON column contains `value`, as [`Expr::json_contains`].
+    pub fn json_contains<'a>(self, value: impl Into<Value<'a>>) -> Condition {
+        self.expr().json_contains(value)
+    }
+
+    /// Returns the number of elements in this JSON array column, as [`Expr::json_length`].
+    #[must_use]
+    pub fn json_length(self) -> Expr {
+        self.expr().json_length()
+    }
+}
+
+/// A vector column type, supporting [`Column::cosine_distance`].
+#[doc(hidden)]
+pub trait __Vector {}
+
+impl __Vector for Vector {}
+impl<T: __Vector> __Vector for Option<T> {}
+
+impl<M, T: __Vector> Column<M, T> {
+    /// Returns the cosine distance between this vector column and `embedding`, as
+    /// [`Expr::cosine_distance`].
+    #[must_use]
+    pub fn cosine_distance(self, embedding: &[f32]) -> Expr {
+        self.expr().cosine_distance(embedding)
     }
 }
 

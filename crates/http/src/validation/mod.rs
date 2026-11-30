@@ -3055,12 +3055,35 @@ pub(super) fn blank(value: &str) -> bool {
 
 /// Request input decoded and validated before the handler runs.
 ///
-/// Take `Valid<T>` as the handler's last argument, because it reads the request body. When the
-/// input is invalid, a JSON or API request gets a `422` response, and a browser form gets a
-/// redirect back with the errors and old input. To render the form yourself instead, call
-/// [`Request::validate`] and match its error.
+/// Take `Valid<T>` as the handler's last argument, because it reads the request body. It
+/// dereferences to `T`, so you can read fields directly as `form.email`, or destructure
+/// `Valid(form): Valid<T>` (or call [`into_inner`](Self::into_inner)) when you need the owned
+/// value. When the input is invalid, a JSON or API request gets a `422` response, and a browser
+/// form gets a redirect back with the errors and old input. To render the form yourself instead,
+/// call [`Request::validate`] and match its error.
 #[derive(Debug)]
 pub struct Valid<T: ValidatesRequest>(pub T);
+
+impl<T: ValidatesRequest> Valid<T> {
+    /// Returns the validated input by value.
+    pub fn into_inner(self) -> T {
+        self.0
+    }
+}
+
+impl<T: ValidatesRequest> std::ops::Deref for Valid<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: ValidatesRequest> std::ops::DerefMut for Valid<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+}
 
 impl<S, T> FromRequest<S> for Valid<T>
 where
@@ -3119,6 +3142,12 @@ impl<T: ValidatesRequest> std::ops::Deref for ValidRequest<T> {
 
     fn deref(&self) -> &T {
         &self.input
+    }
+}
+
+impl<T: ValidatesRequest> std::ops::DerefMut for ValidRequest<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.input
     }
 }
 

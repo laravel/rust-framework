@@ -809,6 +809,48 @@ impl Expr {
         ))
     }
 
+    /// Match rows where this expression starts with `text`.
+    ///
+    /// The `%`, `_`, and `\` characters in `text` match only themselves. Each database ignores case
+    /// the same way it does for [`Self::like`].
+    ///
+    /// ```
+    /// use laravel::db::{self, col};
+    ///
+    /// let admins = db::table("users").filter(col("name").starts_with("Admin"));
+    /// ```
+    pub fn starts_with(self, text: impl AsRef<str>) -> Condition {
+        self.like_text("", text.as_ref(), "%")
+    }
+
+    /// Match rows where this expression ends with `text`.
+    ///
+    /// As with [`Self::starts_with`], the `%`, `_`, and `\` characters in `text` match only
+    /// themselves.
+    ///
+    /// ```
+    /// use laravel::db::{self, col};
+    ///
+    /// let team = db::table("users").filter(col("email").ends_with("@laravel.com"));
+    /// ```
+    pub fn ends_with(self, text: impl AsRef<str>) -> Condition {
+        self.like_text("%", text.as_ref(), "")
+    }
+
+    /// Match rows where this expression contains `text`.
+    ///
+    /// As with [`Self::starts_with`], the `%`, `_`, and `\` characters in `text` match only
+    /// themselves.
+    ///
+    /// ```
+    /// use laravel::db::{self, col};
+    ///
+    /// let matches = db::table("posts").filter(col("title").contains("100%"));
+    /// ```
+    pub fn contains(self, text: impl AsRef<str>) -> Condition {
+        self.like_text("%", text.as_ref(), "%")
+    }
+
     /// A `like` match of `prefix`, `text`, and `suffix`, where `%` and `_` in `text` match only themselves.
     pub(crate) fn like_text(self, prefix: &str, text: &str, suffix: &str) -> Condition {
         let mut pattern = String::with_capacity(prefix.len() + text.len() + suffix.len());

@@ -170,11 +170,30 @@ pub const fn middleware<M: Middleware>(middleware: M) -> Adapter<M> {
 /// }
 /// ```
 #[must_use = "a page render does nothing unless it is returned"]
-pub struct Page(Result<::inertia::Response>);
+pub struct Page {
+    response: Result<::inertia::Response>,
+    status: Option<http::StatusCode>,
+}
 
 impl Page {
-    fn map(self, f: impl FnOnce(::inertia::Response) -> ::inertia::Response) -> Self {
-        Self(self.0.map(f))
+    fn new(response: Result<::inertia::Response>) -> Self {
+        Self { response, status: None }
+    }
+
+    fn map(mut self, f: impl FnOnce(::inertia::Response) -> ::inertia::Response) -> Self {
+        self.response = self.response.map(f);
+        self
+    }
+
+    /// Respond with another status, such as `429` or `StatusCode::TOO_MANY_REQUESTS`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the number isn't a valid status code.
+    #[track_caller]
+    pub fn with_status(mut self, status: impl crate::http::IntoStatusCode) -> Self {
+        self.status = Some(status.into_status_code());
+        self
     }
 
     /// Add a prop.
@@ -254,8 +273,14 @@ impl fmt::Debug for Page {
 
 impl crate::http::IntoResponse for Page {
     fn into_response(self) -> crate::http::Response {
-        match self.0 {
-            Ok(response) => crate::http::IntoResponse::into_response(response),
+        match self.response {
+            Ok(response) => {
+                let response = crate::http::IntoResponse::into_response(response);
+                match self.status {
+                    Some(status) => response.with_status(status),
+                    None => response,
+                }
+            }
             Err(error) => crate::http::IntoResponse::into_response(error),
         }
     }
@@ -281,7 +306,7 @@ impl Inertia {
     /// `props` may be [`Props`], usually built with [`props!`], or any `Serialize` type that
     /// serializes to an object, such as a struct.
     pub fn render(&self, component: impl Into<String>, props: impl IntoProps) -> Page {
-        Page(Ok(self.0.render(component, props)))
+        Page::new(Ok(self.0.render(component, props)))
     }
 
     /// Share a prop with this request's page.
@@ -386,7 +411,7 @@ impl<S: Send + Sync> axum::extract::OptionalFromRequestParts<S> for Inertia {
 /// Panics outside of the application.
 #[track_caller]
 pub fn render(component: impl Into<String>, props: impl IntoProps) -> Page {
-    Page(current("laravel::inertia::render()").map(|inertia| inertia.render(component, props)))
+    Page::new(current("laravel::inertia::render()").map(|inertia| inertia.render(component, props)))
 }
 
 /// Flashes data to the next page. The data goes in the page's `flash` field rather than its

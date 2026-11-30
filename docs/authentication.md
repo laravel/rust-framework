@@ -151,7 +151,7 @@ pub struct Login {
     remember: bool,
 }
 
-pub async fn login(auth: Auth<User>, Valid(form): Valid<Login>) -> laravel::Result<Redirect> {
+pub async fn login(auth: Auth<User>, form: Valid<Login>) -> laravel::Result<Redirect> {
     auth.attempt(&form.email, &form.password).remember(form.remember).await?;
 
     Ok(Redirect::intended(dashboard::show, ()))
@@ -235,7 +235,7 @@ use laravel::auth::Auth;
 use laravel::prelude::*;
 use laravel::validation::invalid;
 
-pub async fn login(auth: Auth<User>, Valid(form): Valid<Login>) -> laravel::Result<Redirect> {
+pub async fn login(auth: Auth<User>, form: Valid<Login>) -> laravel::Result<Redirect> {
     let Some(user) = auth.validate(&form.email, &form.password).await? else {
         tracing::info!(email = form.email, "failed login");
 

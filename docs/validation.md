@@ -639,8 +639,8 @@ pub async fn store(request: Request) -> laravel::Result<Response> {
                 .with_errors(errors)
                 .with_input(&request)
                 .fragment("form")
-                .into_response()
-                .with_status(StatusCode::UNPROCESSABLE_ENTITY));
+                .with_status(StatusCode::UNPROCESSABLE_ENTITY)
+                .into_response());
         }
         Err(ValidationError::Failed(error)) => return Err(error),
     };

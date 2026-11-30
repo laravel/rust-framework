@@ -645,3 +645,124 @@ on_each_database! {
     requests_validate_and_fill_columns_of_application_types => "laravel_column_requests",
     columns_structs_write_each_column => "laravel_column_structs",
 }
+
+#[tokio::test]
+async fn typed_columns_support_json_temporal_distinct_and_vector_helpers() -> laravel::Result<()> {
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, db::Json)]
+    struct Preferences {
+        theme: String,
+        languages: Vec<String>,
+    }
+
+    #[model(table = "column_symmetry_users")]
+    struct SymUser {
+        id: i64,
+        name: String,
+        team_id: Option<i64>,
+        preferences: Preferences,
+        roles: db::Json<Vec<String>>,
+        created_at: laravel::time::Timestamp,
+    }
+
+    #[model(table = "column_symmetry_docs")]
+    struct SymDoc {
+        id: i64,
+        embedding: Option<db::Vector>,
+    }
+
+    // Compile-time check that vector columns expose cosine_distance.
+    let _distance = SymDoc::embedding.cosine_distance(&[0.1, 0.2, 0.3]);
+
+    let app = laravel::Application::configure()
+        .replace_env(laravel::config::Env::from_iter([("DATABASE_URL", "sqlite::memory:")]))
+        .create();
+
+    app.scope(async || -> laravel::Result<()> {
+        db::default_connection()?
+            .schema()
+            .create("column_symmetry_users", |table| {
+                table.id();
+                table.string("name");
+                table.integer("team_id").nullable();
+                table.json("preferences");
+                table.json("roles");
+                table.timestamp("created_at");
+            })
+            .await?;
+
+        let y2026: laravel::time::Timestamp = "2026-06-15T14:30:00Z".parse()?;
+        let y2025: laravel::time::Timestamp = "2025-01-10T08:00:00Z".parse()?;
+
+        SymUser::create()
+            .name("Taylor")
+            .team_id(Some(1))
+            .preferences(Preferences {
+                theme: "dark".into(),
+                languages: vec!["rust".into(), "go".into()],
+            })
+            .roles(db::Json(vec!["admin".into(), "editor".into()]))
+            .created_at(y2026)
+            .await?;
+        SymUser::create()
+            .name("Abigail")
+            .team_id(None::<i64>)
+            .preferences(Preferences {
+                theme: "light".into(),
+                languages: vec!["rust".into()],
+            })
+            .roles(db::Json(vec!["viewer".into()]))
+            .created_at(y2025)
+            .await?;
+
+        let dark: Vec<String> = SymUser::query()
+            .filter(SymUser::preferences.path("theme").eq("dark"))
+            .pluck(SymUser::name)
+            .await?;
+        assert_eq!(dark, vec!["Taylor"]);
+
+        let multi_lang: Vec<String> = SymUser::query()
+            .filter(SymUser::preferences.path("languages").json_length().gt(1))
+            .pluck(SymUser::name)
+            .await?;
+        assert_eq!(multi_lang, vec!["Taylor"]);
+
+        let admins: Vec<String> = SymUser::query()
+            .filter(SymUser::roles.json_contains("admin"))
+            .pluck(SymUser::name)
+            .await?;
+        assert_eq!(admins, vec!["Taylor"]);
+
+        let two_roles: Vec<String> = SymUser::query()
+            .filter(SymUser::roles.json_length().eq(2))
+            .pluck(SymUser::name)
+            .await?;
+        assert_eq!(two_roles, vec!["Taylor"]);
+
+        let not_team_1: Vec<String> = SymUser::query()
+            .filter(SymUser::team_id.is_distinct_from(1))
+            .pluck(SymUser::name)
+            .await?;
+        assert_eq!(not_team_1, vec!["Abigail"]);
+
+        let in_2026: Vec<String> = SymUser::query()
+            .filter(
+                SymUser::created_at.year().eq(2026)
+                    & SymUser::created_at.month().eq(6)
+                    & SymUser::created_at.day().eq(15),
+            )
+            .pluck(SymUser::name)
+            .await?;
+        assert_eq!(in_2026, vec!["Taylor"]);
+
+        let by_date: Vec<String> = SymUser::query()
+            .filter(SymUser::created_at.date().eq("2025-01-10"))
+            .pluck(SymUser::name)
+            .await?;
+        assert_eq!(by_date, vec!["Abigail"]);
+
+        let _time_expr = SymUser::created_at.time();
+
+        Ok(())
+    })
+    .await
+}

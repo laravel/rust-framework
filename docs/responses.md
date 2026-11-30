@@ -205,11 +205,11 @@ pub async fn export() -> (StatusCode, &'static str) {
 }
 ```
 
-If you already have a `Response`, you may change its status code with `with_status`, passing either a `StatusCode` or a numeric status code:
+You may also change the status code of any response with `with_status`, passing either a `StatusCode` or a numeric status code. On `View` and `Page`, `with_status` keeps the concrete type:
 
 ```rust
 pub async fn readiness() -> Response {
-    Response::new("Database unavailable").with_status(StatusCode::SERVICE_UNAVAILABLE)
+    "Database unavailable".with_status(StatusCode::SERVICE_UNAVAILABLE)
 }
 ```
 
