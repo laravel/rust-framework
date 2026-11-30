@@ -1,6 +1,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
+use std::time::Duration;
 
 use indexmap::IndexMap;
 
@@ -23,6 +25,9 @@ pub(super) enum CanonicalScalar {
     DateTime(jiff::civil::DateTime),
     Time(jiff::civil::Time),
     ZonedDateTime(jiff::ZonedDateTime),
+    Path(PathBuf),
+    SignedDuration(jiff::SignedDuration),
+    Duration(Duration),
 }
 
 pub(super) fn parse_value(value: &InputValue, kind: ValueKind) -> Option<CanonicalScalar> {
@@ -69,12 +74,18 @@ pub(super) fn parse_value(value: &InputValue, kind: ValueKind) -> Option<Canonic
             .as_str()
             .and_then(|text| text.parse::<jiff::ZonedDateTime>().ok())
             .map(CanonicalScalar::ZonedDateTime),
+        ValueKind::Path => value.as_str().map(|text| CanonicalScalar::Path(PathBuf::from(text))),
+        ValueKind::SignedDuration => value
+            .as_str()
+            .and_then(|text| text.parse::<jiff::SignedDuration>().ok())
+            .map(CanonicalScalar::SignedDuration),
+        ValueKind::Duration => parse_duration(value).map(CanonicalScalar::Duration),
     }
 }
 
 pub(super) fn parse_str(text: &str, kind: ValueKind) -> Option<CanonicalScalar> {
     match kind {
-        ValueKind::Raw => None,
+        ValueKind::Raw | ValueKind::Duration => None,
         ValueKind::Numeric | ValueKind::F32 | ValueKind::F64 => {
             Decimal::parse_for_kind(text, kind).map(CanonicalScalar::Decimal)
         }
@@ -97,6 +108,46 @@ pub(super) fn parse_str(text: &str, kind: ValueKind) -> Option<CanonicalScalar> 
             .parse::<jiff::ZonedDateTime>()
             .ok()
             .map(CanonicalScalar::ZonedDateTime),
+        ValueKind::Path => Some(CanonicalScalar::Path(PathBuf::from(text))),
+        ValueKind::SignedDuration => text
+            .parse::<jiff::SignedDuration>()
+            .ok()
+            .map(CanonicalScalar::SignedDuration),
+    }
+}
+
+fn parse_duration(value: &InputValue) -> Option<Duration> {
+    let InputValue::Object(map) = value else {
+        return None;
+    };
+    if map.len() != 2 {
+        return None;
+    }
+    let secs = parse_u64(map.get("secs")?)?;
+    let nanos = parse_u32(map.get("nanos")?)?;
+    secs.checked_add(u64::from(nanos / 1_000_000_000))?;
+    Some(Duration::new(secs, nanos))
+}
+
+fn parse_u64(value: &InputValue) -> Option<u64> {
+    match value {
+        InputValue::Number(number) => number
+            .as_i128()
+            .and_then(|value| u64::try_from(value).ok())
+            .or_else(|| number.as_u128().and_then(|value| u64::try_from(value).ok())),
+        InputValue::String(text) => text.trim().parse::<u64>().ok(),
+        _ => None,
+    }
+}
+
+fn parse_u32(value: &InputValue) -> Option<u32> {
+    match value {
+        InputValue::Number(number) => number
+            .as_i128()
+            .and_then(|value| u32::try_from(value).ok())
+            .or_else(|| number.as_u128().and_then(|value| u32::try_from(value).ok())),
+        InputValue::String(text) => text.trim().parse::<u32>().ok(),
+        _ => None,
     }
 }
 
@@ -443,7 +494,30 @@ fn hash_scalar<H: Hasher>(value: &InputValue, kind: ValueKind, state: &mut H) {
     hash_input(value, state);
 }
 
-fn ordered_list_items(value: &InputValue) -> Option<Vec<&InputValue>> {
+pub(super) fn tuple_elements_equal(
+    left: &InputValue,
+    right: &InputValue,
+    left_schema: Option<&Schema>,
+    right_schema: Option<&Schema>,
+) -> bool {
+    let left_schema = left_schema.map(super::peel_wrappers);
+    let right_schema = right_schema.map(super::peel_wrappers);
+    match (left_schema, right_schema) {
+        (Some(Schema::Value(lk)), Some(Schema::Value(rk))) => scalar_equal(left, right, *lk, *rk),
+        (Some(Schema::Value(lk)), None) => scalar_equal(left, right, *lk, ValueKind::Raw),
+        (None, Some(Schema::Value(rk))) => scalar_equal(left, right, ValueKind::Raw, *rk),
+        (Some(ls), Some(Schema::Value(ValueKind::Raw))) => {
+            values_equal(left, right, ValueKind::Raw, ValueKind::Raw, Some(ls))
+        }
+        (Some(Schema::Value(ValueKind::Raw)), Some(rs)) => {
+            values_equal(left, right, ValueKind::Raw, ValueKind::Raw, Some(rs))
+        }
+        (Some(ls), _) => values_equal(left, right, ValueKind::Raw, ValueKind::Raw, Some(ls)),
+        (None, rs) => values_equal(left, right, ValueKind::Raw, ValueKind::Raw, rs),
+    }
+}
+
+pub(super) fn ordered_list_items(value: &InputValue) -> Option<Vec<&InputValue>> {
     match value {
         InputValue::Array(items) => Some(items.iter().collect()),
         InputValue::Object(items) if items.keys().all(|key| is_list_index(key)) => {

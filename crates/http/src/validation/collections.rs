@@ -3,7 +3,7 @@ use std::collections::HashSet;
 
 use super::canonical::{self, CanonicalValue};
 use super::messages::{Message, display_value};
-use super::{Field, ValueKind};
+use super::{Field, Schema, ValueKind};
 use crate::http::input::InputValue;
 
 pub(super) fn min_items(field: &Field<'_>, min: usize) -> Option<Message> {
@@ -52,6 +52,21 @@ pub(super) fn required_keys(field: &Field<'_>, keys: &[String]) -> Option<Messag
 }
 
 pub(super) fn contains(field: &Field<'_>, values: &[InputValue]) -> Option<Message> {
+    if let Some(Schema::Tuple(schemas)) = field.schema.map(super::peel_wrappers) {
+        return field
+            .value
+            .and_then(canonical::ordered_list_items)
+            .is_none_or(|items| {
+                !values.iter().all(|value| {
+                    items.iter().enumerate().any(|(index, item)| {
+                        let elem_schema = schemas.get(index);
+                        let elem_kind = elem_schema.map_or(ValueKind::Raw, |schema| schema.root_kinds().0);
+                        canonical::values_equal(item, value, elem_kind, elem_kind, elem_schema)
+                    })
+                })
+            })
+            .then(|| Message::rule("contains"));
+    }
     let schema = canonical::item_schema(field.schema);
     collection(field)
         .is_none_or(|items| {
@@ -65,6 +80,27 @@ pub(super) fn contains(field: &Field<'_>, values: &[InputValue]) -> Option<Messa
 }
 
 pub(super) fn doesnt_contain(field: &Field<'_>, values: &[InputValue]) -> Option<Message> {
+    let failure = || {
+        Message::rule("doesnt_contain").with(
+            "values",
+            values.iter().map(display_value).collect::<Vec<_>>().join(", "),
+        )
+    };
+    if let Some(Schema::Tuple(schemas)) = field.schema.map(super::peel_wrappers) {
+        return field
+            .value
+            .and_then(canonical::ordered_list_items)
+            .is_none_or(|items| {
+                values.iter().any(|value| {
+                    items.iter().enumerate().any(|(index, item)| {
+                        let elem_schema = schemas.get(index);
+                        let elem_kind = elem_schema.map_or(ValueKind::Raw, |schema| schema.root_kinds().0);
+                        canonical::values_equal(item, value, elem_kind, elem_kind, elem_schema)
+                    })
+                })
+            })
+            .then(failure);
+    }
     let schema = canonical::item_schema(field.schema);
     collection(field)
         .is_none_or(|items| {
@@ -74,15 +110,37 @@ pub(super) fn doesnt_contain(field: &Field<'_>, values: &[InputValue]) -> Option
                     .any(|item| canonical::values_equal(item, value, field.item_kind, field.item_kind, schema))
             })
         })
-        .then(|| {
-            Message::rule("doesnt_contain").with(
-                "values",
-                values.iter().map(display_value).collect::<Vec<_>>().join(", "),
-            )
-        })
+        .then(failure)
 }
 
 pub(super) fn distinct(field: &Field<'_>) -> Option<Message> {
+    if let Some(Schema::Tuple(schemas)) = field.schema.map(super::peel_wrappers) {
+        let Some(items) = field.value.and_then(canonical::ordered_list_items) else {
+            return Some(Message::rule("array"));
+        };
+        let typed_len = items.len().min(schemas.len());
+        for i in 0..typed_len {
+            for j in (i + 1)..items.len() {
+                if canonical::tuple_elements_equal(items[i], items[j], schemas.get(i), schemas.get(j)) {
+                    return Some(Message::rule("distinct"));
+                }
+            }
+        }
+        if items.len() > typed_len {
+            #[expect(
+                clippy::mutable_key_type,
+                reason = "Schema's Regex pool is never read during Eq/Hash"
+            )]
+            let mut seen = HashSet::with_capacity(items.len() - typed_len);
+            if items[typed_len..]
+                .iter()
+                .any(|value| !seen.insert(CanonicalValue::new(value, ValueKind::Raw, None)))
+            {
+                return Some(Message::rule("distinct"));
+            }
+        }
+        return None;
+    }
     let schema = canonical::item_schema(field.schema);
     collection(field).map_or_else(
         || Some(Message::rule("array")),

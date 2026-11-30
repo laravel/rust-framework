@@ -211,10 +211,14 @@ impl Request {
             })
             .collect();
 
-        self.passwords
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend(paths);
+        {
+            let mut guard = self.passwords.lock().unwrap_or_else(PoisonError::into_inner);
+            for path in paths {
+                if !guard.contains(&path) {
+                    guard.push(path);
+                }
+            }
+        }
         self.publish_form_input();
     }
 

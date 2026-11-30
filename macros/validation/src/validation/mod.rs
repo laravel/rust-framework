@@ -146,19 +146,16 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
         let kind_of = quote!(::laravel::validation::__private::KindOf);
         let set_of = quote!(::laravel::validation::__private::SetOf);
         let map_key_of = quote!(::laravel::validation::__private::MapKeyOf);
-        let container_schema = (!depends_on_type_generics(ty, &input.generics))
-            .then(|| container_schema_expr(ty))
-            .flatten()
-            .map(|expr| {
-                quote! {
-                    let rules = ::laravel::validation::__private::set_value_schema(rules, #field_name, || {
-                        use ::laravel::validation::__private::{
-                            RawKind as _, TypedKind as _, UnvalidatedChildren as _, ValidatedChildren as _,
-                        };
-                        ::core::option::Option::Some(#expr)
-                    });
-                }
-            });
+        let container_schema = container_schema_expr(ty).map(|expr| {
+            quote! {
+                let rules = ::laravel::validation::__private::set_value_schema(rules, #field_name, || {
+                    use ::laravel::validation::__private::{
+                        RawKind as _, TypedKind as _, UnvalidatedChildren as _, ValidatedChildren as _,
+                    };
+                    ::core::option::Option::Some(#expr)
+                });
+            }
+        });
         let apply_kind = quote! {
             let rules = (&#kind_of::<#ty>::NEW).apply(rules, #field_name);
             #container_schema

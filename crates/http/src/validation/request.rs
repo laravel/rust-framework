@@ -29,7 +29,9 @@ impl Request {
     /// returns a `500` error.
     pub fn json<T: DeserializeOwned>(&self) -> Result<T> {
         let value = InputValue::from(self.json_body()?);
-        typed::deserialize(&value).map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
+        let (decoded, passwords) = typed::deserialize_passwords(&value);
+        self.hide_passwords(passwords);
+        decoded.map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
     }
 
     /// Decodes and validates the request's input with the rules declared on `T`.
@@ -68,15 +70,15 @@ impl Request {
     ) -> impl std::future::Future<Output = Result<T, ValidationError>> + Send + '_ {
         let input = self.input_tree();
         async move {
+            let declared = T::declared_rules();
+            self.hide_passwords(declared.password_paths(input));
             if !T::authorize(self).await.map_err(ValidationError::Failed)? {
                 return Err(ValidationError::Failed(crate::abort_with(
                     403,
                     "This action is unauthorized.",
                 )));
             }
-            let rules = T::rules(self, T::declared_rules())
-                .await
-                .map_err(ValidationError::Failed)?;
+            let rules = T::rules(self, declared).await.map_err(ValidationError::Failed)?;
             self.hide_passwords(rules.password_paths(input));
             let mut validation = rules
                 .validate_input(input, Some(self))
@@ -86,11 +88,17 @@ impl Request {
                 validation.reject(conflict);
             }
             let decoded = std::cell::Cell::new(None);
-            decode_validated(input, validation, &|input, message| {
-                decoded.set(Some(typed::deserialize_input_with::<T>(input, message)?));
+            let discovered_passwords = std::cell::RefCell::new(Vec::new());
+            let result = decode_validated(input, validation, &|input, message| {
+                let (value, passwords) = typed::deserialize_input_with_passwords::<T>(input, message);
+                discovered_passwords.borrow_mut().extend(passwords);
+                decoded.set(Some(value?));
                 Ok(())
-            })
-            .map_err(|errors| ValidationError::Invalid(errors.for_form(submitted_form(input).unwrap_or(T::form()))))?;
+            });
+            self.hide_passwords(expand_password_confirmations(input, discovered_passwords.into_inner()));
+            result.map_err(|errors| {
+                ValidationError::Invalid(errors.for_form(submitted_form(input).unwrap_or(T::form())))
+            })?;
             super::invalid_input::ValidatedForm::set(T::form());
 
             Ok(decoded
@@ -115,8 +123,10 @@ impl Request {
     /// email field is required." The error names at most 1,000 fields. For input of more than
     /// about a thousand values, it names only the first missing fields.
     pub fn parse<T: DeserializeOwned>(&self) -> Result<T> {
-        typed::deserialize_input(&self.non_file_input())
-            .map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
+        let input = self.non_file_input();
+        let (decoded, passwords) = typed::deserialize_input_passwords(&input);
+        self.hide_passwords(expand_password_confirmations(&input, passwords));
+        decoded.map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
     }
 
     /// Deserializes and validates the query string alone into a [`QueryInput`] type, ignoring the
@@ -156,13 +166,79 @@ impl Request {
     pub async fn query<T: DeserializeOwned + QueryInput>(&self) -> Result<T> {
         let input = self.query_input();
         let rules = T::declared_rules();
+        self.hide_passwords(rules.password_paths(&input));
         let defaults = T::__defaults();
-        rules
+        let discovered_passwords = std::sync::Mutex::new(Vec::new());
+        let result = rules
             .decode_query(&input, Some(self), T::__lenient(), &defaults, |input, message| {
-                typed::deserialize_input_with::<T>(input, message)
+                let (value, passwords) = typed::deserialize_input_with_passwords::<T>(input, message);
+                discovered_passwords
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .extend(passwords);
+                value
             })
-            .await?
-            .map_err(|invalid| Error::new(StatusCode::BAD_REQUEST, invalid))
+            .await?;
+        let discovered = discovered_passwords
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.hide_passwords(expand_password_confirmations(&input, discovered));
+        result.map_err(|invalid| Error::new(StatusCode::BAD_REQUEST, invalid))
+    }
+}
+
+fn expand_password_confirmations(input: &InputObject, paths: Vec<Vec<String>>) -> Vec<Vec<String>> {
+    let mut expanded = Vec::with_capacity(paths.len());
+    for path in paths {
+        for index in 0..path.len().saturating_sub(1) {
+            let Some(parent) = object_at_segments(input, &path[..index]) else {
+                break;
+            };
+            let confirmation = format!("{}_confirmation", path[index]);
+            let Some(confirm_value) = parent.get(&confirmation) else {
+                continue;
+            };
+            let mut confirm_path = path[..index].to_vec();
+            confirm_path.push(confirmation);
+            if has_value_at_segments(confirm_value, &path[index + 1..]) {
+                confirm_path.extend(path[index + 1..].iter().cloned());
+            }
+            expanded.push(confirm_path);
+        }
+        expanded.push(path);
+    }
+    expanded
+}
+
+fn object_at_segments<'a>(input: &'a InputObject, segments: &[String]) -> Option<&'a InputObject> {
+    let Some((first, rest)) = segments.split_first() else {
+        return Some(input);
+    };
+    let mut current = input.get(first)?;
+    for segment in rest {
+        current = step_input(current, segment)?;
+    }
+    match current {
+        InputValue::Object(object) => Some(object),
+        _ => None,
+    }
+}
+
+fn has_value_at_segments(mut value: &InputValue, segments: &[String]) -> bool {
+    for segment in segments {
+        let Some(next) = step_input(value, segment) else {
+            return false;
+        };
+        value = next;
+    }
+    true
+}
+
+fn step_input<'a>(value: &'a InputValue, segment: &str) -> Option<&'a InputValue> {
+    match value {
+        InputValue::Object(object) => object.get(segment),
+        InputValue::Array(items) => segment.parse::<usize>().ok().and_then(|index| items.get(index)),
+        _ => None,
     }
 }
 

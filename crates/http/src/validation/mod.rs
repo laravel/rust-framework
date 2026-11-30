@@ -81,6 +81,9 @@ pub enum ValueKind {
     DateTime,
     Time,
     ZonedDateTime,
+    Path,
+    SignedDuration,
+    Duration,
 }
 
 #[doc(hidden)]
@@ -336,6 +339,26 @@ pub mod __private {
         const VALUE: ValueKind = ValueKind::ZonedDateTime;
     }
 
+    impl KnownValueKind for PathBuf {
+        const VALUE: ValueKind = ValueKind::Path;
+    }
+
+    impl KnownValueKind for Path {
+        const VALUE: ValueKind = ValueKind::Path;
+    }
+
+    impl KnownValueKind for jiff::SignedDuration {
+        const VALUE: ValueKind = ValueKind::SignedDuration;
+    }
+
+    impl KnownValueKind for std::time::Duration {
+        const VALUE: ValueKind = ValueKind::Duration;
+    }
+
+    impl KnownValueKind for crate::time::ExactDuration {
+        const VALUE: ValueKind = ValueKind::Duration;
+    }
+
     macro_rules! raw_kind {
         ($($kind:ty),+ $(,)?) => {
             $(
@@ -350,8 +373,6 @@ pub mod __private {
         String,
         str,
         char,
-        PathBuf,
-        Path,
         OsString,
         OsStr,
         serde_json::Value,
@@ -1472,7 +1493,7 @@ pub trait ValidationRule: Send + Sync {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Children {
     /// Recursive schema of a `Validate` type (`Address`, `Vec<Line>`, `BTreeMap<String, Vec<Line>>`, etc.).
     Schema(fn() -> Schema),
@@ -1480,7 +1501,7 @@ enum Children {
     EachTyped(fn() -> Schema),
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Definition {
     rules: Vec<Rule>,
     nullable: bool,
@@ -1592,13 +1613,20 @@ fn merge_schema(explicit: Schema, typed: Schema) -> Schema {
     match (explicit, typed) {
         (Schema::Nullable(explicit), Schema::Nullable(typed)) => Schema::nullable(merge_schema(*explicit, *typed)),
         (Schema::Nullable(explicit), typed) => Schema::nullable(merge_schema(*explicit, typed)),
-        (explicit, Schema::Nullable(typed)) => merge_schema(explicit, *typed),
+        (explicit, Schema::Nullable(typed)) => Schema::nullable(merge_schema(explicit, *typed)),
         (Schema::And(rules, explicit), typed) => Schema::And(rules, Box::new(merge_schema(*explicit, typed))),
+        (explicit, Schema::And(rules, typed)) => Schema::And(rules, Box::new(merge_schema(explicit, *typed))),
         (Schema::Values(rules), typed) => attach_to_item(typed, rules),
         (Schema::List(explicit), Schema::List(typed)) => Schema::List(Box::new(merge_schema(*explicit, *typed))),
         (Schema::Set(explicit) | Schema::List(explicit), Schema::Set(typed)) => {
             Schema::Set(Box::new(merge_schema(*explicit, *typed)))
         }
+        (Schema::List(explicit), Schema::Tuple(typed)) => Schema::Tuple(
+            typed
+                .into_iter()
+                .map(|elem| merge_schema(explicit.clone_schema(), elem))
+                .collect(),
+        ),
         (Schema::Map(explicit_key, explicit), Schema::Map(typed_key, typed)) => {
             let key_kind = if explicit_key == ValueKind::Raw {
                 typed_key
@@ -1625,6 +1653,15 @@ fn peel_nullable(mut schema: &Schema) -> &Schema {
     schema
 }
 
+pub(super) fn peel_wrappers(mut schema: &Schema) -> &Schema {
+    loop {
+        match schema {
+            Schema::Nullable(inner) | Schema::And(_, inner) => schema = inner,
+            _ => return schema,
+        }
+    }
+}
+
 fn attach_map_key_kind(schema: Schema, key_kind: ValueKind) -> Schema {
     if key_kind == ValueKind::Raw {
         return schema;
@@ -1643,6 +1680,12 @@ fn attach_item_rules(schema: Schema, rules: Vec<Rule>) -> Schema {
         Schema::List(inner) => Schema::List(Box::new(attach_to_item(*inner, rules))),
         Schema::Set(inner) => Schema::Set(Box::new(attach_to_item(*inner, rules))),
         Schema::Map(key_kind, inner) => Schema::Map(key_kind, Box::new(attach_to_item(*inner, rules))),
+        Schema::Tuple(elements) => Schema::Tuple(
+            elements
+                .into_iter()
+                .map(|elem| attach_to_item(elem, rules.clone()))
+                .collect(),
+        ),
         other => attach_to_item(other, rules),
     }
 }
@@ -1941,7 +1984,14 @@ impl Rules {
     #[must_use]
     pub fn each_value<M>(mut self, name: impl Into<String>, rules: impl IntoRules<M>) -> Self {
         let definition = self.0.entry(name.into()).or_default();
-        if matches!(&definition.children, Some(Children::Schema(schema)) if !schema().is_collection()) {
+        if matches!(
+            &definition.children,
+            Some(Children::Schema(schema))
+                if {
+                    let schema = schema();
+                    !schema.is_collection() && !matches!(peel_wrappers(&schema), Schema::Tuple(_))
+                }
+        ) {
             definition.children = None;
         }
         definition
@@ -2054,7 +2104,7 @@ impl Rules {
                     .then(|| self.schema_at(declared_name))
                     .flatten()
             });
-            let (key_kind, deduplicates) = match comparison_schema.as_ref().map(peel_nullable) {
+            let (key_kind, deduplicates) = match comparison_schema.as_ref().map(peel_wrappers) {
                 Some(Schema::Map(schema_key_kind, _)) if definition.key_kind == ValueKind::Raw => {
                     (*schema_key_kind, definition.deduplicates)
                 }
@@ -2196,6 +2246,7 @@ impl Rules {
             }
 
             // Recurse into every submitted name and alias so duplicate/aliased keys never leak passwords.
+            let check_confirmation = !schema.is_password() && schema.contains_password();
             for candidate in definition.names(declared_name) {
                 if candidate.contains('.') {
                     for (resolved, value) in self.resolve_all_submitted(object, candidate, false) {
@@ -2207,11 +2258,34 @@ impl Rules {
                         schema.collect_password_paths(value, segments, paths);
                         segments.truncate(saved);
                     }
-                } else if let Some(value) = object.get(candidate) {
-                    let saved = segments.len();
-                    segments.push(candidate.to_owned());
-                    schema.collect_password_paths(value, segments, paths);
-                    segments.truncate(saved);
+                    if check_confirmation {
+                        let confirmation = format!("{candidate}_confirmation");
+                        for (resolved, value) in self.resolve_all_submitted(object, &confirmation, false) {
+                            let Some(value) = value else {
+                                continue;
+                            };
+                            let saved = segments.len();
+                            segments.extend(resolved);
+                            schema.collect_password_paths(value, segments, paths);
+                            segments.truncate(saved);
+                        }
+                    }
+                } else {
+                    if let Some(value) = object.get(candidate) {
+                        let saved = segments.len();
+                        segments.push(candidate.to_owned());
+                        schema.collect_password_paths(value, segments, paths);
+                        segments.truncate(saved);
+                    }
+                    if check_confirmation {
+                        let confirmation = format!("{candidate}_confirmation");
+                        if let Some(value) = object.get(&confirmation) {
+                            let saved = segments.len();
+                            segments.push(confirmation);
+                            schema.collect_password_paths(value, segments, paths);
+                            segments.truncate(saved);
+                        }
+                    }
                 }
             }
         }
@@ -2541,7 +2615,7 @@ impl<'a> SchemaContext<'a> {
         kinds: (ValueKind, ValueKind),
         schema: Option<&'a Schema>,
     ) -> Field<'a> {
-        let (key_kind, deduplicates) = match schema.map(peel_nullable) {
+        let (key_kind, deduplicates) = match schema.map(peel_wrappers) {
             Some(Schema::Map(key_kind, _)) => (*key_kind, false),
             Some(Schema::Set(_)) => (ValueKind::Raw, true),
             _ => (ValueKind::Raw, false),
@@ -2568,6 +2642,21 @@ impl<'a> SchemaContext<'a> {
 }
 
 impl Schema {
+    fn clone_schema(&self) -> Self {
+        match self {
+            Self::Object(rules) => Self::Object(Rules(rules.0.clone())),
+            Self::List(inner) => Self::List(Box::new(inner.clone_schema())),
+            Self::Set(inner) => Self::Set(Box::new(inner.clone_schema())),
+            Self::Map(key_kind, inner) => Self::Map(*key_kind, Box::new(inner.clone_schema())),
+            Self::Tuple(elements) => Self::Tuple(elements.iter().map(Self::clone_schema).collect()),
+            Self::Nullable(inner) => Self::Nullable(Box::new(inner.clone_schema())),
+            Self::And(rules, inner) => Self::And(rules.clone(), Box::new(inner.clone_schema())),
+            Self::Values(rules) => Self::Values(rules.clone()),
+            Self::Value(kind) => Self::Value(*kind),
+            Self::Password => Self::Password,
+        }
+    }
+
     fn is_collection(&self) -> bool {
         match self {
             Self::List(_) | Self::Set(_) | Self::Map(_, _) => true,
@@ -2722,6 +2811,11 @@ impl Schema {
                         if !inner.needs_validation() {
                             continue;
                         }
+                        let entry_kinds = if item_kinds == (ValueKind::Raw, ValueKind::Raw) {
+                            inner.root_kinds()
+                        } else {
+                            item_kinds
+                        };
                         inner
                             .validate_value(
                                 entry_value,
@@ -2729,7 +2823,7 @@ impl Schema {
                                 None,
                                 entry_presentation,
                                 None,
-                                item_kinds,
+                                entry_kinds,
                                 (ValueKind::Raw, ValueKind::Raw),
                                 entry_comparison,
                                 context,
@@ -2763,6 +2857,7 @@ impl Schema {
                             break;
                         };
                         let entry_path = format!("{path}.{entry_key}");
+                        validation.remember_presentation(&entry_path, entry_presentation);
                         let element_kinds = element_schema.root_kinds();
                         element_schema
                             .validate_value(
@@ -3346,16 +3441,40 @@ fn with_missing_defaults(input: &InputObject, rules: &Rules, defaults: &InputObj
         return input.clone();
     }
     let mut effective = input.clone();
+    merge_missing_defaults(&mut effective, Some(rules), defaults);
+    effective
+}
+
+fn merge_missing_defaults(effective: &mut InputObject, rules: Option<&Rules>, defaults: &InputObject) {
     for (name, value) in defaults {
-        if !rules
-            .names(name)
-            .into_iter()
-            .any(|candidate| effective.contains_key(candidate))
-        {
-            effective.insert(name.clone(), value.clone());
+        let submitted_key = match rules {
+            Some(rules) => rules
+                .names(name)
+                .into_iter()
+                .find(|candidate| effective.contains_key(*candidate))
+                .map(str::to_owned),
+            None => effective.contains_key(name).then(|| name.clone()),
+        };
+        match submitted_key {
+            None => {
+                if !value.is_null() {
+                    effective.insert(name.clone(), value.clone());
+                }
+            }
+            Some(existing_key) => {
+                if let (Some(InputValue::Object(existing_obj)), InputValue::Object(default_obj)) =
+                    (effective.get_mut(&existing_key), value)
+                {
+                    let child_schema = rules.and_then(|rules| rules.schema_at(name));
+                    let child_rules = child_schema.as_ref().and_then(|schema| match peel_wrappers(schema) {
+                        Schema::Object(rules) => Some(rules),
+                        _ => None,
+                    });
+                    merge_missing_defaults(existing_obj, child_rules, default_obj);
+                }
+            }
         }
     }
-    effective
 }
 
 fn strip_failed_lenient<'a>(

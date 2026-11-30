@@ -4172,3 +4172,961 @@ async fn wrapped_and_keyed_ulids_reject_values_exceeding_128_bits() {
 
     app.post("/api/ulids-parse").json(json!([valid])).await.assert_ok();
 }
+
+#[tokio::test]
+async fn confirmed_containers_and_nested_structs_with_passwords_scrub_confirmations() {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    use laravel::hash::Password;
+
+    #[derive(Deserialize, Validate)]
+    #[expect(dead_code, reason = "only validation and scrubbing are exercised")]
+    struct Creds {
+        username: String,
+        secret: Password,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validation and scrubbing are exercised")]
+    struct ConfirmedContainers {
+        #[validate(required)]
+        label: String,
+        #[validate(confirmed)]
+        creds: Creds,
+        #[validate(confirmed)]
+        bad_shape: Creds,
+        #[validate(confirmed)]
+        pair: (String, Password),
+        #[validate(confirmed)]
+        list: Vec<Password>,
+        #[validate(confirmed)]
+        map: HashMap<String, Password>,
+    }
+
+    let debug_output = Arc::new(Mutex::new(String::new()));
+    let captured = debug_output.clone();
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = Driver::Memory;
+        })
+        .with_routing(|routing, _| {
+            routing.web(move |route: &mut Router| {
+                route.post("/confirm", move |request: Request| {
+                    let captured = captured.clone();
+                    async move {
+                        let result = request.validate::<ConfirmedContainers>().await;
+                        *captured.lock().unwrap() = format!("{request:?}");
+                        result?;
+                        Ok::<_, laravel::Error>("ok")
+                    }
+                });
+                route.get("/old", |request: Request| async move {
+                    let session = request.session()?;
+                    Ok::<_, laravel::Error>(Json(session.get::<Value>("_old_input").unwrap_or(Value::Null)))
+                });
+            });
+        })
+        .create();
+
+    let response = app
+        .post("/confirm")
+        .header("referer", "/form")
+        .form([
+            ("label", ""),
+            ("creds[username]", "alice"),
+            ("creds[secret]", "S_CREDS_MAIN"),
+            ("creds_confirmation[username]", "alice"),
+            ("creds_confirmation[secret]", "S_CREDS_CONFIRM"),
+            ("bad_shape[username]", "bob"),
+            ("bad_shape[secret]", "S_BAD_MAIN"),
+            ("bad_shape_confirmation", "S_BAD_SHAPE_CONFIRM"),
+            ("pair[0]", "carol"),
+            ("pair[1]", "S_PAIR_MAIN"),
+            ("pair_confirmation[0]", "carol"),
+            ("pair_confirmation[1]", "S_PAIR_CONFIRM"),
+            ("list[0]", "S_LIST_MAIN"),
+            ("list_confirmation[0]", "S_LIST_CONFIRM"),
+            ("map[primary]", "S_MAP_MAIN"),
+            ("map_confirmation[primary]", "S_MAP_CONFIRM"),
+        ])
+        .await;
+    response.assert_status(302);
+
+    let old_input = app.get("/old").with_cookies_from(&response).await.json();
+    let serialized_old = old_input.to_string();
+    let debug = debug_output.lock().unwrap().clone();
+
+    for secret in [
+        "S_CREDS_MAIN",
+        "S_CREDS_CONFIRM",
+        "S_BAD_MAIN",
+        "S_BAD_SHAPE_CONFIRM",
+        "S_PAIR_MAIN",
+        "S_PAIR_CONFIRM",
+        "S_LIST_MAIN",
+        "S_LIST_CONFIRM",
+        "S_MAP_MAIN",
+        "S_MAP_CONFIRM",
+    ] {
+        assert!(
+            !serialized_old.contains(secret),
+            "old input leaked {secret}: {serialized_old}"
+        );
+        assert!(!debug.contains(secret), "Debug output leaked {secret}: {debug}");
+    }
+    assert_eq!(old_input["creds"]["username"], "alice");
+    assert_eq!(old_input["creds_confirmation"]["username"], "alice");
+}
+
+#[tokio::test]
+async fn each_value_on_tuple_preserves_tuple_schema_passwords_and_max_bytes() {
+    use std::sync::{Arc, Mutex};
+
+    use laravel::hash::Password;
+
+    #[derive(Deserialize, Validate)]
+    #[expect(dead_code, reason = "only validation and scrubbing are exercised")]
+    struct TupleEach {
+        #[validate(required)]
+        label: String,
+        creds: (String, Password),
+        opt_creds: Option<(String, Option<Password>)>,
+    }
+
+    impl ValidatesRequest for TupleEach {
+        async fn authorize(_: &Request) -> laravel::Result<bool> {
+            Ok(true)
+        }
+
+        async fn rules(_: &Request, rules: Rules) -> laravel::Result<Rules> {
+            Ok(rules
+                .each_value("creds", [Rule::required()])
+                .each_value("opt_creds", [Rule::min_length(3)]))
+        }
+    }
+
+    let debug_output = Arc::new(Mutex::new(String::new()));
+    let captured = debug_output.clone();
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = Driver::Memory;
+        })
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/tuple-each", |Valid(_): Valid<TupleEach>| async { "ok" });
+            });
+            routing.web(move |route: &mut Router| {
+                route.post("/tuple-each-web", move |request: Request| {
+                    let captured = captured.clone();
+                    async move {
+                        let result = request.validate::<TupleEach>().await;
+                        *captured.lock().unwrap() = format!("{request:?}");
+                        result?;
+                        Ok::<_, laravel::Error>("ok")
+                    }
+                });
+                route.get("/old", |request: Request| async move {
+                    let session = request.session()?;
+                    Ok::<_, laravel::Error>(Json(session.get::<Value>("_old_input").unwrap_or(Value::Null)))
+                });
+            });
+        })
+        .create();
+
+    let overlong = "P".repeat(73);
+
+    app.post("/api/tuple-each")
+        .json(json!({
+            "label": "ok",
+            "creds": ["", overlong],
+            "opt_creds": ["ab", overlong]
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["creds.0", "creds.1", "opt_creds.0", "opt_creds.1"]);
+
+    app.post("/api/tuple-each")
+        .json(json!({
+            "label": "ok",
+            "creds": ["alice", "short-secret"],
+            "opt_creds": ["alice", null]
+        }))
+        .await
+        .assert_ok();
+
+    let response = app
+        .post("/tuple-each-web")
+        .header("referer", "/form")
+        .form([
+            ("label", ""),
+            ("creds[0]", "alice"),
+            ("creds[1]", "S_TUPLE_EACH_SECRET"),
+            ("opt_creds[0]", "bob"),
+            ("opt_creds[1]", "S_OPT_TUPLE_SECRET"),
+        ])
+        .await;
+    response.assert_status(302);
+
+    let old_input = app.get("/old").with_cookies_from(&response).await.json();
+    let serialized_old = old_input.to_string();
+    let debug = debug_output.lock().unwrap().clone();
+
+    for secret in ["S_TUPLE_EACH_SECRET", "S_OPT_TUPLE_SECRET"] {
+        assert!(!serialized_old.contains(secret), "old input leaked {secret}");
+        assert!(!debug.contains(secret), "Debug leaked {secret}: {debug}");
+    }
+}
+
+#[tokio::test]
+async fn request_validate_hides_declared_passwords_before_authorize_and_rules_fail() {
+    use std::sync::{Arc, Mutex};
+
+    use laravel::hash::Password;
+
+    #[derive(Deserialize, Validate)]
+    #[expect(dead_code, reason = "only early redaction is exercised")]
+    struct DeniedForm {
+        secret_phrase: Password,
+    }
+
+    impl ValidatesRequest for DeniedForm {
+        async fn authorize(request: &Request) -> laravel::Result<bool> {
+            let inside_debug = format!("{request:?}");
+            assert!(
+                !inside_debug.contains("S_DENIED_SECRET"),
+                "Debug inside authorize leaked secret: {inside_debug}"
+            );
+            assert!(
+                !inside_debug.contains("S_DENIED_CONFIRM"),
+                "Debug inside authorize leaked confirmation: {inside_debug}"
+            );
+            Ok(false)
+        }
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[expect(dead_code, reason = "only early redaction is exercised")]
+    struct BrokenRulesForm {
+        passcode: Password,
+    }
+
+    impl ValidatesRequest for BrokenRulesForm {
+        async fn authorize(_: &Request) -> laravel::Result<bool> {
+            Ok(true)
+        }
+
+        async fn rules(_: &Request, _: Rules) -> laravel::Result<Rules> {
+            Err(laravel::Error::msg("rules lookup failed"))
+        }
+    }
+
+    let captured_403 = Arc::new(Mutex::new(String::new()));
+    let captured_500 = Arc::new(Mutex::new(String::new()));
+    let c403 = captured_403.clone();
+    let c500 = captured_500.clone();
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(move |route: &mut Router| {
+                route.post("/denied", move |request: Request| {
+                    let c403 = c403.clone();
+                    async move {
+                        let result = request.validate::<DeniedForm>().await;
+                        *c403.lock().unwrap() = format!("{request:?}");
+                        result?;
+                        Ok::<_, laravel::Error>("ok")
+                    }
+                });
+                route.post("/broken", move |request: Request| {
+                    let c500 = c500.clone();
+                    async move {
+                        let result = request.validate::<BrokenRulesForm>().await;
+                        *c500.lock().unwrap() = format!("{request:?}");
+                        result?;
+                        Ok::<_, laravel::Error>("ok")
+                    }
+                });
+            });
+        })
+        .create();
+
+    app.post("/api/denied")
+        .json(json!({
+            "secret_phrase": "S_DENIED_SECRET",
+            "secret_phrase_confirmation": "S_DENIED_CONFIRM"
+        }))
+        .await
+        .assert_status(403);
+
+    let debug_403 = captured_403.lock().unwrap().clone();
+    assert!(!debug_403.contains("S_DENIED_SECRET"), "403 Debug leaked: {debug_403}");
+    assert!(
+        !debug_403.contains("S_DENIED_CONFIRM"),
+        "403 Debug leaked confirmation: {debug_403}"
+    );
+
+    app.post("/api/broken")
+        .json(json!({ "passcode": "S_BROKEN_SECRET" }))
+        .await
+        .assert_status(500);
+
+    let debug_500 = captured_500.lock().unwrap().clone();
+    assert!(!debug_500.contains("S_BROKEN_SECRET"), "500 Debug leaked: {debug_500}");
+}
+
+#[tokio::test]
+async fn opaque_type_aliases_newtypes_and_enums_containing_password_scrub_and_enforce_max_bytes() {
+    use std::sync::{Arc, Mutex};
+
+    use laravel::hash::Password;
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Role {
+        Admin,
+        Member,
+    }
+
+    type CredPair = (Role, Password);
+
+    #[derive(Deserialize)]
+    #[expect(dead_code, reason = "only validation and scrubbing are exercised")]
+    struct Secret(Password);
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    #[expect(dead_code, reason = "only validation and scrubbing are exercised")]
+    enum ExternalAuth {
+        Pw(Password),
+        Nested { secret: Password },
+    }
+
+    #[derive(Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    #[expect(dead_code, reason = "only validation and scrubbing are exercised")]
+    enum TaggedAuth {
+        Pw { secret: Password },
+        Guest,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    #[expect(dead_code, reason = "only validation and scrubbing are exercised")]
+    enum UntaggedAuth {
+        Code(u32),
+        Pw(Password),
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validation and scrubbing are exercised")]
+    struct OpaquePasswords {
+        #[validate(required)]
+        label: String,
+        #[validate(confirmed)]
+        cred: CredPair,
+        secret: Secret,
+        ext: ExternalAuth,
+        ext_nested: ExternalAuth,
+        tagged: TaggedAuth,
+        untagged: UntaggedAuth,
+    }
+
+    let debug_output = Arc::new(Mutex::new(String::new()));
+    let captured = debug_output.clone();
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = Driver::Memory;
+        })
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/opaque", |Valid(_): Valid<OpaquePasswords>| async { "ok" });
+            });
+            routing.web(move |route: &mut Router| {
+                route.post("/opaque-web", move |request: Request| {
+                    let captured = captured.clone();
+                    async move {
+                        let result = request.validate::<OpaquePasswords>().await;
+                        *captured.lock().unwrap() = format!("{request:?}");
+                        result?;
+                        Ok::<_, laravel::Error>("ok")
+                    }
+                });
+                route.get("/old", |request: Request| async move {
+                    let session = request.session()?;
+                    Ok::<_, laravel::Error>(Json(session.get::<Value>("_old_input").unwrap_or(Value::Null)))
+                });
+            });
+        })
+        .create();
+
+    let overlong = "Z".repeat(73);
+
+    // Every wrapped `Password` enforces the 72-byte limit.
+    let invalid = app
+        .post("/api/opaque")
+        .json(json!({
+            "label": "ok",
+            "cred": ["admin", overlong],
+            "cred_confirmation": ["admin", overlong],
+            "secret": overlong,
+            "ext": { "pw": overlong },
+            "ext_nested": { "nested": { "secret": overlong } },
+            "tagged": { "kind": "pw", "secret": overlong },
+            "untagged": overlong
+        }))
+        .await;
+    invalid
+        .assert_status(422)
+        .assert_invalid(&["cred.1", "secret", "ext", "ext_nested.secret", "tagged", "untagged"]);
+
+    // Valid values pass.
+    app.post("/api/opaque")
+        .json(json!({
+            "label": "ok",
+            "cred": ["admin", "short-1"],
+            "cred_confirmation": ["admin", "short-1"],
+            "secret": "short-2",
+            "ext": { "pw": "short-3" },
+            "ext_nested": { "nested": { "secret": "short-4" } },
+            "tagged": { "kind": "pw", "secret": "short-5" },
+            "untagged": "short-6"
+        }))
+        .await
+        .assert_ok();
+
+    // Web redirect failure scrubs every wrapped `Password` (and `cred_confirmation`) from `_old_input` and `Debug`.
+    let response = app
+        .post("/opaque-web")
+        .header("referer", "/form")
+        .form([
+            ("label", ""),
+            ("cred[0]", "admin"),
+            ("cred[1]", "S_CREDPAIR_SECRET"),
+            ("cred_confirmation[0]", "admin"),
+            ("cred_confirmation[1]", "S_CREDPAIR_CONFIRM"),
+            ("secret", "S_NEWTYPE_SECRET"),
+            ("ext[pw]", "S_EXT_SECRET"),
+            ("ext_nested[nested][secret]", "S_EXT_NESTED_SECRET"),
+            ("tagged[kind]", "pw"),
+            ("tagged[secret]", "S_TAGGED_SECRET"),
+            ("untagged", "S_UNTAGGED_SECRET"),
+        ])
+        .await;
+    response.assert_status(302);
+
+    let old_input = app.get("/old").with_cookies_from(&response).await.json();
+    let serialized_old = old_input.to_string();
+    let debug = debug_output.lock().unwrap().clone();
+
+    for secret in [
+        "S_CREDPAIR_SECRET",
+        "S_CREDPAIR_CONFIRM",
+        "S_NEWTYPE_SECRET",
+        "S_EXT_SECRET",
+        "S_EXT_NESTED_SECRET",
+        "S_TAGGED_SECRET",
+        "S_UNTAGGED_SECRET",
+    ] {
+        assert!(
+            !serialized_old.contains(secret),
+            "old input leaked {secret}: {serialized_old}"
+        );
+        assert!(!debug.contains(secret), "Debug leaked {secret}: {debug}");
+    }
+}
+
+#[tokio::test]
+async fn peel_wrappers_preserves_set_deduplication_and_map_key_kind_under_and() {
+    use std::collections::{HashMap, HashSet};
+
+    #[derive(Deserialize, Validate)]
+    #[expect(dead_code, reason = "only validation is exercised")]
+    struct WrappedCollections {
+        #[validate(each(min_items(2)))]
+        sets: Vec<HashSet<u32>>,
+        #[validate(each(min_items(2)))]
+        set_map: HashMap<String, HashSet<u32>>,
+        #[validate(each(min_items(2)))]
+        uuid_maps: Vec<HashMap<uuid::Uuid, String>>,
+        #[validate(each(required))]
+        dotted_sets: Vec<HashSet<u32>>,
+    }
+
+    impl ValidatesRequest for WrappedCollections {
+        async fn authorize(_: &Request) -> laravel::Result<bool> {
+            Ok(true)
+        }
+
+        async fn rules(_: &Request, rules: Rules) -> laravel::Result<Rules> {
+            Ok(rules.field("dotted_sets.0", [Rule::min_items(2)]))
+        }
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/wrapped-colls", |Valid(_): Valid<WrappedCollections>| async { "ok" });
+            });
+        })
+        .create();
+
+    app.post("/api/wrapped-colls")
+        .json(json!({
+            "sets": [[1, "1"]],
+            "set_map": { "a": [2, "2"] },
+            "uuid_maps": [{
+                "550e8400-e29b-41d4-a716-446655440000": "a",
+                "550E8400-E29B-41D4-A716-446655440000": "b"
+            }],
+            "dotted_sets": [[3, "3"]]
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["sets.0", "set_map.a", "uuid_maps.0", "dotted_sets.0"]);
+
+    app.post("/api/wrapped-colls")
+        .json(json!({
+            "sets": [[1, "2"]],
+            "set_map": { "a": [2, "3"] },
+            "uuid_maps": [{
+                "550e8400-e29b-41d4-a716-446655440000": "a",
+                "660e8400-e29b-41d4-a716-446655440000": "b"
+            }],
+            "dotted_sets": [[3, "4"]]
+        }))
+        .await
+        .assert_ok();
+}
+
+#[tokio::test]
+async fn tuple_fields_enforce_canonical_distinct_contains_and_doesnt_contain() {
+    use std::collections::HashSet;
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validation is exercised")]
+    struct TupleRules {
+        #[validate(distinct)]
+        nums: (u32, u32),
+        #[validate(distinct)]
+        uuids: (uuid::Uuid, uuid::Uuid),
+        #[validate(distinct)]
+        sets: (HashSet<u32>, HashSet<u32>),
+        #[validate(contains(1))]
+        has_num: (u32, String),
+        #[validate(doesnt_contain("550E8400-E29B-41D4-A716-446655440000"))]
+        no_uuid: (u32, uuid::Uuid),
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/tuple-rules", |Valid(_): Valid<TupleRules>| async { "ok" });
+            });
+        })
+        .create();
+
+    app.post("/api/tuple-rules")
+        .json(json!({
+            "nums": [1, "1"],
+            "uuids": [
+                "550e8400-e29b-41d4-a716-446655440000",
+                "550E8400-E29B-41D4-A716-446655440000"
+            ],
+            "sets": [[1, 2], ["2", "1"]],
+            "has_num": ["2", "ok"],
+            "no_uuid": [1, "550e8400-e29b-41d4-a716-446655440000"]
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["nums", "uuids", "sets", "has_num", "no_uuid"]);
+
+    app.post("/api/tuple-rules")
+        .json(json!({
+            "nums": [1, "2"],
+            "uuids": [
+                "550e8400-e29b-41d4-a716-446655440000",
+                "660e8400-e29b-41d4-a716-446655440000"
+            ],
+            "sets": [[1, 2], ["2", "3"]],
+            "has_num": ["1", "ok"],
+            "no_uuid": [1, "660e8400-e29b-41d4-a716-446655440000"]
+        }))
+        .await
+        .assert_ok();
+}
+
+#[tokio::test]
+async fn wrapped_and_enum_ulids_reject_overflow_in_typed_deserializer() {
+    use std::collections::HashMap;
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    #[expect(dead_code, reason = "only typed deserialization is exercised")]
+    enum UlidAction {
+        ById(ulid::Ulid),
+        Opt(Option<ulid::Ulid>),
+        Pair(Box<ulid::Ulid>, u32),
+        Named { id: Option<ulid::Ulid> },
+    }
+
+    #[derive(Deserialize)]
+    #[expect(dead_code, reason = "only typed deserialization is exercised")]
+    struct ParsedUlids {
+        opt: Option<ulid::Ulid>,
+        boxed: Box<ulid::Ulid>,
+        opt_box: Option<Box<ulid::Ulid>>,
+        map: HashMap<Box<ulid::Ulid>, String>,
+        action_by_id: UlidAction,
+        action_opt: UlidAction,
+        action_pair: UlidAction,
+        action_named: UlidAction,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/parse-ulids", |request: Request| async move {
+                    let _: ParsedUlids = request.parse()?;
+                    Ok::<_, laravel::Error>("ok")
+                });
+            });
+        })
+        .create();
+
+    let overflow = "80000000000000000000000000";
+    let valid = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+
+    app.post("/api/parse-ulids")
+        .json(json!({
+            "opt": overflow,
+            "boxed": overflow,
+            "opt_box": overflow,
+            "map": { overflow: "a" },
+            "action_by_id": { "by_id": overflow },
+            "action_opt": { "opt": overflow },
+            "action_pair": { "pair": [overflow, 1] },
+            "action_named": { "named": { "id": overflow } }
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&[
+            "opt",
+            "boxed",
+            "opt_box",
+            &format!("map.{overflow}"),
+            "action_by_id",
+            "action_opt",
+            "action_pair.0",
+            "action_named.id",
+        ]);
+
+    app.post("/api/parse-ulids")
+        .json(json!({
+            "opt": null,
+            "boxed": valid,
+            "opt_box": valid,
+            "map": { valid: "a" },
+            "action_by_id": { "by_id": valid },
+            "action_opt": { "opt": null },
+            "action_pair": { "pair": [valid, 1] },
+            "action_named": { "named": { "id": valid } }
+        }))
+        .await
+        .assert_ok();
+}
+
+#[tokio::test]
+async fn generic_structs_preserve_nested_map_key_kinds_and_set_schemas() {
+    use std::collections::HashMap;
+
+    #[derive(Deserialize, Validate)]
+    #[expect(dead_code, reason = "only validation is exercised")]
+    struct Member {
+        #[validate(required)]
+        name: String,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validation is exercised")]
+    struct Matrix<T> {
+        grid: Vec<HashMap<uuid::Uuid, T>>,
+        #[validate(each(min_items(2)))]
+        checked: Vec<HashMap<uuid::Uuid, T>>,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/matrix", |Valid(_): Valid<Matrix<Member>>| async { "ok" });
+            });
+        })
+        .create();
+
+    app.post("/api/matrix")
+        .json(json!({
+            "grid": [{
+                "550e8400-e29b-41d4-a716-446655440000": { "name": "Alice" },
+                "550E8400-E29B-41D4-A716-446655440000": { "name": "Bob" }
+            }],
+            "checked": [{
+                "550e8400-e29b-41d4-a716-446655440000": { "name": "Alice" },
+                "550E8400-E29B-41D4-A716-446655440000": { "name": "Bob" }
+            }]
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["grid.0", "checked.0"]);
+
+    app.post("/api/matrix")
+        .json(json!({
+            "grid": [{
+                "550e8400-e29b-41d4-a716-446655440000": { "name": "Alice" }
+            }],
+            "checked": [{
+                "550e8400-e29b-41d4-a716-446655440000": { "name": "Alice" },
+                "660e8400-e29b-41d4-a716-446655440000": { "name": "Bob" }
+            }]
+        }))
+        .await
+        .assert_ok();
+}
+
+#[tokio::test]
+async fn query_nested_defaulted_struct_merges_missing_fields_for_cross_field_rules() {
+    fn default_mode() -> String {
+        "public".to_owned()
+    }
+
+    #[derive(Deserialize, serde::Serialize, Validate)]
+    struct Filter {
+        #[serde(default = "default_mode", alias = "m")]
+        mode: String,
+        #[serde(default)]
+        unused: Option<String>,
+    }
+
+    impl Default for Filter {
+        fn default() -> Self {
+            Self {
+                mode: default_mode(),
+                unused: None,
+            }
+        }
+    }
+
+    #[laravel::query]
+    struct Search {
+        #[default]
+        #[serde(alias = "f")]
+        filter: Filter,
+        #[validate(prohibited_if(filter.mode, "public"))]
+        secret: String,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.get("/search", |request: Request| async move {
+                    let search: Search = request.query().await?;
+                    Ok::<_, laravel::Error>(format!("{}:{}", search.filter.mode, search.secret))
+                });
+            });
+        })
+        .create();
+
+    // Partial nested object still inherits `filter.mode = "public"`, triggering `prohibited_if`.
+    app.get("/api/search?filter[unused]=1&secret=top")
+        .await
+        .assert_status(400);
+
+    // Works through the outer serde alias as well.
+    app.get("/api/search?f[unused]=1&secret=top").await.assert_status(400);
+
+    // Overriding `filter.mode` via primary name or inner alias allows `secret`.
+    app.get("/api/search?filter[mode]=private&secret=top")
+        .await
+        .assert_ok()
+        .assert_see("private:top");
+
+    app.get("/api/search?f[m]=private&secret=top")
+        .await
+        .assert_ok()
+        .assert_see("private:top");
+}
+
+#[tokio::test]
+async fn canonical_form_parity_holds_for_pathbuf_signed_duration_and_duration() {
+    use std::collections::{HashMap, HashSet};
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use laravel::time::{ExactDuration, SignedDuration};
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only canonical parity is exercised")]
+    struct CanonicalExtra {
+        #[validate(min_items(2))]
+        path_set: HashSet<PathBuf>,
+        path_map: HashMap<PathBuf, String>,
+        #[validate(distinct)]
+        paths: Vec<PathBuf>,
+        path_a: PathBuf,
+        #[validate(different(path_a), not_one_of("a/b"))]
+        path_b: PathBuf,
+        #[validate(min_items(2))]
+        signed_set: HashSet<SignedDuration>,
+        signed_map: HashMap<SignedDuration, String>,
+        signed_a: SignedDuration,
+        #[validate(different(signed_a), not_one_of("PT1M"))]
+        signed_b: SignedDuration,
+        #[validate(min_items(2))]
+        dur_set: HashSet<Duration>,
+        #[validate(distinct)]
+        exact_list: Vec<ExactDuration>,
+        dur_a: Duration,
+        #[validate(different(dur_a))]
+        dur_b: ExactDuration,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/canonical-extra", |Valid(_): Valid<CanonicalExtra>| async { "ok" });
+            });
+        })
+        .create();
+
+    app.post("/api/canonical-extra")
+        .json(json!({
+            "path_set": ["a/b", "a//b", "a/./b", "a/b/"],
+            "path_map": { "a/b": "1", "a/./b/": "2" },
+            "paths": ["x/y", "x//y"],
+            "path_a": "a/b",
+            "path_b": "a/./b",
+            "signed_set": ["PT60S", "PT1M"],
+            "signed_map": { "PT60S": "1", "PT1M": "2" },
+            "signed_a": "PT60S",
+            "signed_b": "PT1M",
+            "dur_set": [
+                { "secs": 1, "nanos": 0 },
+                { "secs": "1", "nanos": "0" },
+                { "secs": 0, "nanos": 1_000_000_000 }
+            ],
+            "exact_list": [
+                { "secs": 2, "nanos": 0 },
+                { "secs": "1", "nanos": "1000000000" }
+            ],
+            "dur_a": { "secs": 5, "nanos": 0 },
+            "dur_b": { "secs": "5", "nanos": "0" }
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&[
+            "path_set",
+            "path_map",
+            "paths",
+            "path_b",
+            "signed_set",
+            "signed_map",
+            "signed_b",
+            "dur_set",
+            "exact_list",
+            "dur_b",
+        ]);
+
+    app.post("/api/canonical-extra")
+        .json(json!({
+            "path_set": ["a/b", "a/c"],
+            "path_map": { "a/b": "1", "a/c": "2" },
+            "paths": ["x/y", "x/z"],
+            "path_a": "a/b",
+            "path_b": "a/c",
+            "signed_set": ["PT60S", "PT61S"],
+            "signed_map": { "PT60S": "1", "PT2M": "2" },
+            "signed_a": "PT60S",
+            "signed_b": "PT2M",
+            "dur_set": [
+                { "secs": 1, "nanos": 0 },
+                { "secs": 2, "nanos": 0 }
+            ],
+            "exact_list": [
+                { "secs": 1, "nanos": 0 },
+                { "secs": 2, "nanos": 0 }
+            ],
+            "dur_a": { "secs": 5, "nanos": 0 },
+            "dur_b": { "secs": 6, "nanos": 0 }
+        }))
+        .await
+        .assert_ok();
+}
+
+#[tokio::test]
+async fn typed_unit_and_unit_struct_reject_non_null_inputs() {
+    #[derive(Deserialize)]
+    struct Marker;
+
+    #[derive(Deserialize)]
+    #[expect(dead_code, reason = "only typed deserialization is exercised")]
+    struct UnitPayload {
+        unit: (),
+        marker: Marker,
+        opt_unit: Option<()>,
+        name: String,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/unit", |request: Request| async move {
+                    let _: UnitPayload = request.parse()?;
+                    Ok::<_, laravel::Error>("ok")
+                });
+            });
+        })
+        .create();
+
+    for bad in [json!("not-null"), json!(123), json!(true), json!([]), json!({})] {
+        app.post("/api/unit")
+            .json(json!({
+                "unit": bad,
+                "marker": bad,
+                "opt_unit": bad
+            }))
+            .await
+            .assert_status(422)
+            .assert_invalid(&["unit", "marker", "opt_unit", "name"]);
+    }
+
+    app.post("/api/unit")
+        .json(json!({
+            "unit": null,
+            "marker": null,
+            "opt_unit": null,
+            "name": "ok"
+        }))
+        .await
+        .assert_ok();
+}

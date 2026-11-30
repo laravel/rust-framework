@@ -1,5 +1,6 @@
 //! `laravel::hash`, which the `laravel-rust` package documents.
 
+use std::cell::RefCell;
 use std::fmt;
 use std::ops::RangeInclusive;
 use std::str::FromStr;
@@ -31,6 +32,130 @@ pub fn valid_rounds(rounds: u32) -> Result<u32, String> {
 
 /// The most bytes of a password bcrypt uses.
 pub const MAX_PASSWORD_BYTES: usize = 72;
+
+/// Internal marker name used when deserializing [`Password`] so the validation deserializer can
+/// record password paths and enforce [`MAX_PASSWORD_BYTES`] inside arbitrary user types.
+pub const PASSWORD_NEWTYPE: &str = "__laravel_password";
+
+#[derive(Default)]
+struct PasswordDecoding {
+    direct: bool,
+    active_path: Vec<String>,
+    buffered_paths: Vec<Vec<String>>,
+    buffered_too_long: bool,
+}
+
+thread_local! {
+    static PASSWORD_DECODING: RefCell<Option<PasswordDecoding>> = const { RefCell::new(None) };
+}
+
+struct PasswordDecodingGuard(Option<PasswordDecoding>);
+
+impl Drop for PasswordDecodingGuard {
+    fn drop(&mut self) {
+        PASSWORD_DECODING.with(|cell| {
+            *cell.borrow_mut() = self.0.take();
+        });
+    }
+}
+
+/// Runs `decode` while tracking [`Password`] values deserialized through serde-buffered
+/// deserializers, returning any discovered input paths and whether any buffered password exceeded
+/// [`MAX_PASSWORD_BYTES`].
+pub fn track_password_decoding<T>(decode: impl FnOnce() -> T) -> (T, Vec<Vec<String>>, bool) {
+    let previous = PASSWORD_DECODING.with(|cell| cell.borrow_mut().replace(PasswordDecoding::default()));
+    let guard = PasswordDecodingGuard(previous);
+    let result = decode();
+    let (paths, too_long) = PASSWORD_DECODING.with(|cell| {
+        cell.borrow_mut().as_mut().map_or_else(
+            || (Vec::new(), false),
+            |state| (std::mem::take(&mut state.buffered_paths), state.buffered_too_long),
+        )
+    });
+    drop(guard);
+    (result, paths, too_long)
+}
+
+/// Marks the active [`Password`] deserialization as handled directly by the validation
+/// deserializer so the buffered fallback doesn't double-report it.
+pub fn with_direct_password_decoding<T>(decode: impl FnOnce() -> T) -> T {
+    struct DirectGuard(bool);
+
+    impl Drop for DirectGuard {
+        fn drop(&mut self) {
+            PASSWORD_DECODING.with(|cell| {
+                if let Some(state) = cell.borrow_mut().as_mut() {
+                    state.direct = self.0;
+                }
+            });
+        }
+    }
+
+    let previous = PASSWORD_DECODING.with(|cell| {
+        cell.borrow_mut()
+            .as_mut()
+            .is_some_and(|state| std::mem::replace(&mut state.direct, true))
+    });
+    let _guard = DirectGuard(previous);
+    decode()
+}
+
+/// Pushes an input path segment while decoding a child value so serde-buffered deserializers know
+/// which input path owns a nested [`Password`].
+pub fn with_password_decoding_segment<T>(segment: &str, decode: impl FnOnce() -> T) -> T {
+    struct SegmentGuard(bool);
+
+    impl Drop for SegmentGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                PASSWORD_DECODING.with(|cell| {
+                    if let Some(state) = cell.borrow_mut().as_mut() {
+                        state.active_path.pop();
+                    }
+                });
+            }
+        }
+    }
+
+    let pushed = PASSWORD_DECODING.with(|cell| {
+        if let Some(state) = cell.borrow_mut().as_mut() {
+            state.active_path.push(segment.to_owned());
+            true
+        } else {
+            false
+        }
+    });
+    let _guard = SegmentGuard(pushed);
+    decode()
+}
+
+fn record_buffered_password() -> bool {
+    PASSWORD_DECODING.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let Some(state) = slot.as_mut() else {
+            return false;
+        };
+        if state.direct {
+            return false;
+        }
+        if !state.active_path.is_empty() && !state.buffered_paths.contains(&state.active_path) {
+            state.buffered_paths.push(state.active_path.clone());
+        }
+        true
+    })
+}
+
+fn finish_password<E: serde::de::Error>(password: String, buffered: bool) -> Result<Password, E> {
+    if buffered && password.len() > MAX_PASSWORD_BYTES {
+        PASSWORD_DECODING.with(|cell| {
+            if let Some(state) = cell.borrow_mut().as_mut() {
+                state.buffered_too_long = true;
+            }
+        });
+        return Err(E::custom(PasswordTooLong));
+    }
+    Ok(Password(password))
+}
 
 /// Hashes a password with the configured rounds and returns the `$2y$` hash to store.
 ///
@@ -258,9 +383,43 @@ impl From<PasswordHash> for String {
 /// # Ok(())
 /// # }
 /// ```
-#[derive(Clone, PartialEq, Eq, serde::Deserialize)]
-#[serde(transparent)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Password(String);
+
+impl<'de> serde::Deserialize<'de> for Password {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PasswordVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for PasswordVisitor {
+            type Value = Password;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a password string")
+            }
+
+            fn visit_newtype_struct<D: serde::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<Self::Value, D::Error> {
+                let buffered = record_buffered_password();
+                let password = <String as serde::Deserialize>::deserialize(deserializer)?;
+                finish_password(password, buffered)
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                let buffered = record_buffered_password();
+                finish_password(value.to_owned(), buffered)
+            }
+
+            fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Self::Value, E> {
+                let buffered = record_buffered_password();
+                finish_password(value, buffered)
+            }
+        }
+
+        deserializer.deserialize_newtype_struct(PASSWORD_NEWTYPE, PasswordVisitor)
+    }
+}
 
 impl Password {
     /// Returns the password as it was submitted.
