@@ -958,6 +958,34 @@ pub async fn store(
 
 `update!(post { ..&input })` and the builder's `fill(&input)` accept a borrowed reference as well.
 
+When a fill struct doesn't come from an HTTP request, such as a domain struct used by a console command or background job, derive `Fill` directly with `#[fills(Post)]`, and add `Validate` if you also want to check its fields with [`validate`](validation.md#validating-outside-a-request):
+
+```rust
+use laravel::model::{Fill, create};
+use laravel::validation::Validate;
+
+use crate::models::{Post, User};
+
+#[derive(Validate, Fill)]
+#[fills(Post)]
+pub struct PublishPost {
+    #[validate(required, max_length(255))]
+    pub title: String,
+    #[validate(required)]
+    pub body: String,
+}
+
+pub async fn publish(author: &User, input: PublishPost) -> laravel::Result<Post> {
+    input.validate().await?;
+
+    create!(Post {
+        user: author,
+        ..input
+    })
+    .await
+}
+```
+
 When building partial-update endpoints that only submit changed fields, wrap optional form fields in `Sometimes<T>`. To learn more, check out [Updating only the fields a request sends](#updating-only-the-fields-a-request-sends).
 
 To learn more about `#[laravel::input]` structs, validation rules, authorization, and custom error messages, check out the [validation guide](validation.md#validation-quickstart).

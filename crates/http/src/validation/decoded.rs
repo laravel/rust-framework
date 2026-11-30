@@ -20,7 +20,7 @@ use super::presence::{parse_bool, parse_bool_str};
 use super::typed;
 use super::{Rules, Sometimes, blank, child_path, sorted_list_entries};
 use crate::http::UploadedFile;
-use crate::http::input::InputValue;
+use crate::http::input::{InputObject, InputValue};
 
 /// Whether validation runs on a request body (`Valid<T>`) or query parameters (`#[laravel::query]`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,6 +184,70 @@ impl<T: Project + DeserializeOwned + Sync + 'static> ConfirmOps for ProjectConfi
 }
 
 impl<'a> Decoded<'a> {
+    /// Materializes a projected struct as an [`InputObject`] for standalone [`Validate::validate`]
+    /// calls so built-in rules, `confirmed`, and custom [`ValidationRule`](super::ValidationRule)s
+    /// see the struct's fields in `field.value` and `field.input`.
+    pub(crate) fn to_input_object(&self) -> InputObject {
+        match self {
+            Self::Struct(s) => s
+                .fields
+                .iter()
+                .filter_map(|(&name, field)| {
+                    if field.value.is_missing() {
+                        return None;
+                    }
+                    if field.is_option && !field.is_sometimes && field.value.is_null() {
+                        return None;
+                    }
+                    Some((name.to_owned(), field.value.to_input_value()))
+                })
+                .collect(),
+            _ => InputObject::new(),
+        }
+    }
+
+    pub(crate) fn to_input_value(&self) -> InputValue {
+        match self {
+            Self::Missing | Self::Null => InputValue::Null,
+            Self::Bool(b) => InputValue::Bool(*b),
+            Self::Int(n) => {
+                i64::try_from(*n).map_or_else(|_| InputValue::String(n.to_string()), |n| InputValue::Number(n.into()))
+            }
+            Self::UInt(n) => {
+                u64::try_from(*n).map_or_else(|_| InputValue::String(n.to_string()), |n| InputValue::Number(n.into()))
+            }
+            Self::F32(n) => serde_json::Number::from_f64(f64::from(*n))
+                .map_or_else(|| InputValue::String(n.to_string()), InputValue::Number),
+            Self::F64(n) => {
+                serde_json::Number::from_f64(*n).map_or_else(|| InputValue::String(n.to_string()), InputValue::Number)
+            }
+            Self::Decimal(d) => InputValue::String(d.to_string()),
+            Self::String(s) => InputValue::String(s.clone()),
+            Self::Uuid(u) => InputValue::String(u.to_string()),
+            Self::Ulid(u) => InputValue::String(u.to_string()),
+            Self::Ip(ip) => InputValue::String(ip.to_string()),
+            Self::Timestamp(t) => InputValue::String(t.to_string()),
+            Self::Date(d) => InputValue::String(d.to_string()),
+            Self::DateTime(dt) => InputValue::String(dt.to_string()),
+            Self::Time(t) => InputValue::String(t.to_string()),
+            Self::ZonedDateTime(z) => InputValue::String(z.to_string()),
+            Self::SignedDuration(d) => InputValue::String(d.to_string()),
+            Self::Duration(d) => InputValue::String(format!("{d:?}")),
+            Self::File(f) => InputValue::File(f.clone()),
+            Self::Json(v) => InputValue::from(v.clone()),
+            Self::Struct(_) => InputValue::Object(self.to_input_object()),
+            Self::List(items) => InputValue::Array(items.iter().map(Self::to_input_value).collect()),
+            Self::Set(set) => InputValue::Array(set.items.iter().map(Self::to_input_value).collect()),
+            Self::Map(map) => InputValue::Object(
+                map.entries
+                    .iter()
+                    .map(|(k, _, v)| (k.clone(), v.to_input_value()))
+                    .collect(),
+            ),
+            Self::Raw(raw) => (*raw).clone(),
+        }
+    }
+
     pub(crate) fn is_null(&self) -> bool {
         matches!(self, Self::Null | Self::Json(Value::Null) | Self::Raw(InputValue::Null))
     }

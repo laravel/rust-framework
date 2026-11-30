@@ -674,11 +674,10 @@ On a page with [several forms](#pages-with-several-forms), errors you add are au
 <a name="validating-outside-a-request"></a>
 ## Validating outside a request
 
-Sometimes you'll need to check data that didn't come from a request, such as each row of a JSON file that a console command imports. Derive `Validate` on a struct to declare the row's rules, then call `Rules::validate` with the JSON object:
+Sometimes you'll need to check data that didn't come from a request, such as each row of a CSV file that a console command imports. Derive `Validate` on a struct to declare the row's rules, build the struct, and call `validate`:
 
 ```rust
 use laravel::validation::{Validate, ValidationError};
-use serde_json::{Map, Value};
 
 #[derive(Validate)]
 struct ImportedPost {
@@ -688,12 +687,33 @@ struct ImportedPost {
     body: String,
 }
 
-pub async fn validate_post(row: &Map<String, Value>) -> Result<(), ValidationError> {
-    ImportedPost::declared_rules().validate(row).await
+pub async fn import_row(row: &[String]) -> laravel::Result<()> {
+    let post = ImportedPost {
+        title: row[0].clone(),
+        body: row[1].clone(),
+    };
+
+    match post.validate().await {
+        Ok(()) => {
+            // Store the post...
+        }
+        Err(ValidationError::Invalid(errors)) => {
+            for (field, messages) in errors.errors() {
+                for message in messages {
+                    println!("{field}: {message}");
+                }
+            }
+        }
+        Err(ValidationError::Failed(error)) => return Err(error),
+    }
+
+    Ok(())
 }
 ```
 
-`Rules::validate` returns `Ok(())` when the rules pass, or `ValidationError::Invalid` with the field errors when they fail. It only validates the JSON object and does not deserialize it into the struct.
+`validate` checks the struct's fields directly, including nested `Validate` structs, custom rules, and database rules such as `unique` and `exists`. `Option::None` counts as missing, so `required` rejects it while non-implicit rules skip it. `Sometimes::Missing` skips all of its rules, including `required`.
+
+Inside a handler returning `laravel::Result`, you may propagate `post.validate().await?` directly with `?`. Laravel turns `ValidationError::Invalid` into a `422` JSON response for API requests or a redirect back with the errors for browser requests. If you also want to save the struct with `create!` or `update!` without tying it to HTTP, derive `Fill` alongside `Validate` with `#[fills(Post)]` and spread `..post`. To learn more, check out the models guide's section on [fill structs](models.md#fill-structs).
 
 <a name="lenient-input"></a>
 ## Filters that ignore bad values

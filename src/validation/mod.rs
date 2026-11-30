@@ -89,9 +89,9 @@
 //! - `unique` and `exists` with a `filter` that reads `route::<Project>("project")`.
 //! - `current_password`.
 //!
-//! [`Rules::validate`] has no request, so these rules fail there with a `500`. `ignore = user` and
-//! `current_password` read the session guard's user. On a route that has neither a session nor a
-//! request guard, they fail with a `500` whose message names the fix.
+//! [`Validate::validate`] and [`Rules::validate`] have no request, so these rules fail there with a
+//! `500`. `ignore = user` and `current_password` read the session guard's user. On a route that has
+//! neither a session nor a request guard, they fail with a `500` whose message names the fix.
 
 #[cfg(feature = "database")]
 mod database;

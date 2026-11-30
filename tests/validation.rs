@@ -5607,4 +5607,129 @@ mod decode_first_projection {
         let (status, response) = submit::<Shipment>(json!({"method": "air", "weight": 0})).await;
         assert_eq!((status, errors(&response)), (422, vec!["notes".to_owned()]));
     }
+
+    #[tokio::test]
+    async fn validate_method_checks_structs_directly_without_a_request() {
+        use std::collections::BTreeMap;
+
+        use laravel::numeric::Decimal;
+        use laravel::validation::{Field, RuleError, Sometimes, ValidationError, ValidationRule};
+
+        struct Lowercase;
+
+        impl ValidationRule for Lowercase {
+            async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+                match field.value.and_then(|v| v.as_str()) {
+                    Some(text) if text == text.to_lowercase() => Ok(()),
+                    _ => Err(field.reject("The :attribute field must be lowercase.")),
+                }
+            }
+        }
+
+        #[derive(Deserialize, Validate)]
+        struct Address {
+            #[validate(required)]
+            city: String,
+        }
+
+        #[derive(Validate)]
+        #[validate(form = "import")]
+        struct ImportedPost {
+            #[validate(required, max_length(10))]
+            title: String,
+            #[validate(required, Lowercase)]
+            slug: String,
+            #[validate(min_length(5))]
+            subtitle: Option<String>,
+            #[validate(required)]
+            published_on: Option<jiff::civil::Date>,
+            #[validate(required)]
+            nickname: Sometimes<String>,
+            #[validate(decimal(2))]
+            price: Decimal,
+            #[validate(after(starts_on))]
+            ends_on: jiff::civil::Date,
+            starts_on: jiff::civil::Date,
+            address: Address,
+        }
+
+        let bad = ImportedPost {
+            title: String::new(),
+            slug: "Bad-Slug".into(),
+            subtitle: None,
+            published_on: None,
+            nickname: Sometimes::Missing,
+            price: "12.5".parse().unwrap(),
+            starts_on: "2026-06-10".parse().unwrap(),
+            ends_on: "2026-06-01".parse().unwrap(),
+            address: Address { city: String::new() },
+        };
+
+        let err = bad.validate().await.unwrap_err();
+        let ValidationError::Invalid(invalid) = err else {
+            panic!("expected Invalid, got {err:?}");
+        };
+        assert_eq!(invalid.form(), "import");
+        let keys: Vec<&str> = invalid.errors().keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            vec!["title", "slug", "published_on", "price", "ends_on", "address.city"]
+        );
+        assert_eq!(invalid.errors()["slug"], vec!["The slug field must be lowercase."]);
+
+        let good = ImportedPost {
+            title: "Hello".into(),
+            slug: "hello-world".into(),
+            subtitle: None,
+            published_on: Some("2026-06-01".parse().unwrap()),
+            nickname: Sometimes::Present("tay".into()),
+            price: "12.50".parse().unwrap(),
+            starts_on: "2026-06-01".parse().unwrap(),
+            ends_on: "2026-06-10".parse().unwrap(),
+            address: Address { city: "Austin".into() },
+        };
+        good.validate().await.unwrap();
+
+        // Wrapper and collection Validate impls validate inner structs instead of returning Ok(()).
+        let boxed = Box::new(Address { city: String::new() });
+        assert!(matches!(boxed.validate().await, Err(ValidationError::Invalid(e)) if e.errors().contains_key("city")));
+
+        let opt_some = Some(Address { city: String::new() });
+        assert!(
+            matches!(opt_some.validate().await, Err(ValidationError::Invalid(e)) if e.errors().contains_key("city"))
+        );
+        let opt_none: Option<Address> = None;
+        opt_none.validate().await.unwrap();
+
+        let list = vec![Address { city: "Austin".into() }, Address { city: String::new() }];
+        assert!(matches!(list.validate().await, Err(ValidationError::Invalid(e)) if e.errors().contains_key("1.city")));
+
+        let mut map = BTreeMap::new();
+        map.insert("home".to_owned(), Address { city: String::new() });
+        assert!(
+            matches!(map.validate().await, Err(ValidationError::Invalid(e)) if e.errors().contains_key("home.city"))
+        );
+    }
+
+    #[tokio::test]
+    async fn validate_method_propagates_to_422_response_in_a_handler() {
+        #[derive(Validate)]
+        struct ImportedPost {
+            #[validate(required)]
+            title: String,
+        }
+
+        let app = super::api_app(|route: &mut Router| {
+            route.post("/import", || async {
+                let post = ImportedPost { title: String::new() };
+                post.validate().await?;
+                Ok::<_, laravel::Error>("ok")
+            });
+        });
+
+        app.post("/api/import")
+            .await
+            .assert_status(422)
+            .assert_invalid(&["title"]);
+    }
 }

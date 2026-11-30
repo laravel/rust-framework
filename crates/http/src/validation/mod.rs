@@ -299,6 +299,41 @@ pub trait Validate: decoded::Project {
         "default"
     }
 
+    /// Validates this value against its declared rules without an HTTP request.
+    ///
+    /// Rules check the struct's fields directly, including nested `Validate` structs, collections,
+    /// custom rules, and database rules such as `unique` and `exists`. `Option::None` counts as
+    /// missing, so `required` rejects it while non-implicit rules skip it; `Sometimes::Missing`
+    /// skips all of its rules, including `required`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ValidationError::Invalid`] with the field errors when rules fail, or
+    /// [`ValidationError::Failed`] when a rule cannot run (such as a failed database query or a
+    /// request-only rule like `current_password`).
+    ///
+    /// ```no_run
+    /// use laravel::validation::{Validate, ValidationError};
+    ///
+    /// #[derive(Validate)]
+    /// struct ImportedPost {
+    ///     #[validate(required, max_length(255))]
+    ///     title: String,
+    ///     #[validate(required)]
+    ///     body: String,
+    /// }
+    ///
+    /// async fn check(post: &ImportedPost) -> Result<(), ValidationError> {
+    ///     post.validate().await
+    /// }
+    /// ```
+    fn validate(&self) -> impl Future<Output = Result<(), ValidationError>> + Send
+    where
+        Self: Sync,
+    {
+        validate_root(self)
+    }
+
     /// The recursive validation schema of this type, used for standalone `Rules::validate`, labels,
     /// and early password path discovery.
     #[doc(hidden)]
@@ -314,6 +349,63 @@ pub trait Validate: decoded::Project {
     }
 }
 
+async fn validate_root<T: Validate + Sync + ?Sized>(value: &T) -> Result<(), ValidationError> {
+    let mut visited = HashSet::new();
+    let ctx = ProjectContext {
+        has_confirmed: T::__schema().has_confirmed_inner(&mut visited),
+    };
+    let raw = value.project(None, "", &ctx).to_input_value();
+    let tree = value.project(Some(&raw), "", &ctx);
+    let empty_failures = HashMap::new();
+    let mut validation = Validation::default();
+
+    match (&tree, &raw) {
+        (Decoded::Struct(decoded_struct), InputValue::Object(input)) => {
+            let rules = (decoded_struct.rules)();
+            validation = rules
+                .validate_decoded(&tree, input, &empty_failures, None, ValidationMode::Request)
+                .await
+                .map_err(ValidationError::Failed)?;
+        }
+        (Decoded::List(_) | Decoded::Set(_) | Decoded::Map(_), _) => {
+            let empty_rules = Rules::new();
+            let vctx = ValidateContext {
+                input: &EMPTY_OBJECT,
+                failed_paths: &empty_failures,
+                request: None,
+                mode: ValidationMode::Request,
+            };
+            validate_decoded_children(
+                &tree,
+                Some(&raw),
+                "",
+                &[],
+                &DEFAULT_PRESENTATION,
+                &DEFAULT_PRESENTATION,
+                None,
+                false,
+                None,
+                &EMPTY_OBJECT,
+                "",
+                &[],
+                &empty_rules,
+                None,
+                &vctx,
+                &mut validation,
+            )
+            .await
+            .map_err(ValidationError::Failed)?;
+        }
+        _ => {}
+    }
+
+    if validation.errors.is_empty() {
+        Ok(())
+    } else {
+        Err(ValidationError::Invalid(validation.errors.for_form(T::form())))
+    }
+}
+
 impl<T: Validate + ?Sized> Validate for Box<T> {
     fn declared_rules() -> Rules {
         T::declared_rules()
@@ -325,6 +417,10 @@ impl<T: Validate + ?Sized> Validate for Box<T> {
 
     fn __schema() -> Schema {
         T::__schema()
+    }
+
+    fn __project_root<'a>(&'a self, input: &'a InputObject, ctx: &ProjectContext) -> Decoded<'a> {
+        (**self).__project_root(input, ctx)
     }
 }
 
@@ -1936,7 +2032,7 @@ fn validate_decoded_children<'a>(
                     if validation.errors.is_full() {
                         return Ok(());
                     }
-                    let entry_path = format!("{path}.{entry_key}");
+                    let entry_path = child_path(path, entry_key);
                     validation.remember_presentation(&entry_path, item_presentation);
                     let entry_raw = match raw {
                         Some(InputValue::Object(obj)) => obj.get(entry_key),
@@ -1971,7 +2067,7 @@ fn validate_decoded_children<'a>(
                         if validation.errors.is_full() {
                             return Ok(());
                         }
-                        let entry_path = format!("{path}.{entry_key}");
+                        let entry_path = child_path(path, &entry_key);
                         validation.remember_presentation(&entry_path, item_presentation);
                         let mut entry_segments = segments.to_vec();
                         entry_segments.push(entry_key);
@@ -1999,7 +2095,7 @@ fn validate_decoded_children<'a>(
                             return Ok(());
                         }
                         let entry_key = index.to_string();
-                        let entry_path = format!("{path}.{entry_key}");
+                        let entry_path = child_path(path, &entry_key);
                         validation.remember_presentation(&entry_path, item_presentation);
                         let mut entry_segments = segments.to_vec();
                         entry_segments.push(entry_key);
@@ -2045,7 +2141,7 @@ fn validate_decoded_children<'a>(
                         if validation.errors.is_full() {
                             return Ok(());
                         }
-                        let entry_path = format!("{path}.{entry_key}");
+                        let entry_path = child_path(path, &entry_key);
                         validation.remember_presentation(&entry_path, item_presentation);
                         let mut entry_segments = segments.to_vec();
                         entry_segments.push(entry_key);
@@ -2073,7 +2169,7 @@ fn validate_decoded_children<'a>(
                             return Ok(());
                         }
                         let entry_key = index.to_string();
-                        let entry_path = format!("{path}.{entry_key}");
+                        let entry_path = child_path(path, &entry_key);
                         validation.remember_presentation(&entry_path, item_presentation);
                         let mut entry_segments = segments.to_vec();
                         entry_segments.push(entry_key);
@@ -2368,7 +2464,7 @@ impl Schema {
                         if validation.errors.is_full() {
                             return Ok(());
                         }
-                        let entry_path = format!("{path}.{entry_key}");
+                        let entry_path = child_path(path, &entry_key);
                         validation.remember_presentation(&entry_path, entry_presentation);
                         let mut entry_segments = segments.to_vec();
                         entry_segments.push(entry_key);

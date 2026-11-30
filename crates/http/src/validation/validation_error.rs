@@ -4,8 +4,8 @@ use super::InvalidInput;
 
 /// The error from validating input: field errors, or a failure that stopped validation.
 ///
-/// [`Request::validate`](crate::http::Request::validate) and [`Rules::validate`](super::Rules::validate)
-/// return this error, so a handler can match the field errors without downcasting. When a handler
+/// [`Request::validate`](crate::http::Request::validate), [`Validate::validate`](super::Validate::validate),
+/// and [`Rules::validate`](super::Rules::validate) return this error, so a handler can match the field errors without downcasting. When a handler
 /// that returns [`laravel::Result`](crate::Result) propagates it with `?`, the response is the usual
 /// validation response for field errors, or the usual error response for a failure.
 ///
