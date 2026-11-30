@@ -165,7 +165,7 @@ impl Hooks for Subscriber {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, db::Enum)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, laravel::Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
     Open,

@@ -3,18 +3,21 @@ use serde::de::DeserializeOwned;
 
 use super::decoded::{Decoded, ProjectContext, ValidationMode};
 use super::invalid_input::submitted_form;
-use super::{QueryInput, ValidatesRequest, ValidationError, strip_failed_lenient, typed};
+use super::{FromInput, QueryInput, ValidatesRequest, ValidationError, strip_failed_lenient, typed};
 use crate::error::{Error, Result};
-use crate::http::Request;
 use crate::http::input::{InputObject, InputValue};
+use crate::http::request::BodyKind;
+use crate::http::{Json, Request};
+use axum::body::Body;
+use axum::extract::FromRequest;
 
 impl Request {
     /// Returns the JSON body deserialized into a type, whatever its shape: an object, a list such
     /// as a batch of items, or a single value. Request input holds only objects, so a handler
-    /// reads a list or a single value with this method.
+    /// reads a list or a single value with this method. The type must implement [`FromInput`].
     ///
     /// ```no_run
-    /// # #[derive(serde::Deserialize)] struct Item { sku: String }
+    /// # #[derive(serde::Deserialize, laravel::validation::Validate)] struct Item { sku: String }
     /// async fn import(request: laravel::http::Request) -> laravel::Result<String> {
     ///     let items: Vec<Item> = request.json()?;
     ///     Ok(format!("{} items", items.len()))
@@ -27,7 +30,7 @@ impl Request {
     /// [`parse`](Self::parse), returns a `422` error that names the field when the body doesn't fit
     /// the type. In middleware that hasn't read the body with [`load_input`](Self::load_input),
     /// returns a `500` error.
-    pub fn json<T: DeserializeOwned>(&self) -> Result<T> {
+    pub fn json<T: FromInput>(&self) -> Result<T> {
         let value = InputValue::from(self.json_body()?);
         let (decoded, passwords) = typed::deserialize_passwords(&value);
         let passwords = match &value {
@@ -142,7 +145,8 @@ impl Request {
         }
     }
 
-    /// Deserializes all of the request's non-file input into a type.
+    /// Deserializes all of the request's non-file input into a type that implements [`FromInput`],
+    /// such as a struct marked with `#[laravel::input]`.
     ///
     /// Forms send every value as text, so numbers and booleans are parsed from the text. For
     /// example, `age=42` reads as a `u32`, and a checked checkbox's `on` reads as `true`.
@@ -157,7 +161,7 @@ impl Request {
     /// that doesn't match the type. For example, a missing `email` field gets the message "The
     /// email field is required." The error names at most 1,000 fields. For input of more than
     /// about a thousand values, it names only the first missing fields.
-    pub fn parse<T: DeserializeOwned>(&self) -> Result<T> {
+    pub fn parse<T: FromInput>(&self) -> Result<T> {
         let input = self.non_file_input();
         let (decoded, passwords) = typed::deserialize_input_passwords(&input);
         self.hide_passwords(expand_password_confirmations(&input, passwords));
@@ -332,5 +336,22 @@ fn step_input<'a>(value: &'a InputValue, segment: &str) -> Option<&'a InputValue
         InputValue::Object(object) => object.get(segment),
         InputValue::Array(items) => segment.parse::<usize>().ok().and_then(|index| items.get(index)),
         _ => None,
+    }
+}
+
+impl<S: Send + Sync, T: FromInput> FromRequest<S> for Json<T> {
+    type Rejection = Error;
+
+    async fn from_request(request: http::Request<Body>, _state: &S) -> Result<Self> {
+        let mut request = Request::from_http(request);
+        if request.body_kind() != BodyKind::Json {
+            return Err(crate::abort_with(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "The request body must be JSON, with a `Content-Type` of `application/json`.",
+            ));
+        }
+
+        request.load_input().await?;
+        request.json().map(Self)
     }
 }

@@ -177,13 +177,12 @@ In the handler, match on the field or use its helpers. `present()` returns the s
 <a name="enum-and-id-fields"></a>
 ### Enum and ID fields
 
-A form often offers a fixed set of choices, such as whether a new post is a draft or published right away. To accept one of those choices, declare the field as your own enum and derive `db::Enum` for it, as you would for an [enum column](models.md#enum-columns). The field then accepts only the variants' Serde names, so with `#[serde(rename_all = "snake_case")]`, `visibility=published` decodes to `Visibility::Published` and `visibility=archived` fails validation:
+A form often offers a fixed set of choices, such as whether a new post is a draft or published right away. To accept one of those choices, declare the field as your own enum and derive `Enum` for it, as you would for an [enum column](models.md#enum-columns). The field then accepts only the variants' Serde names, so with `#[serde(rename_all = "snake_case")]`, `visibility=published` decodes to `Visibility::Published` and `visibility=archived` fails validation:
 
 ```rust
-use laravel::db;
 use laravel::prelude::*;
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, db::Enum)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum Visibility {
     Draft,
@@ -200,10 +199,10 @@ pub struct StorePost {
 
 Rules such as `one_of` and `distinct` compare a variant by its Serde name, so write `one_of("draft")` rather than the variant's Rust name.
 
-Some applications wrap IDs in their own types, so a `CategoryId` can't be passed where a `UserId` belongs. Derive `db::Newtype` for such a wrapper, and the field accepts and validates the same input as the type it wraps:
+Some applications wrap IDs in their own types, so a `CategoryId` can't be passed where a `UserId` belongs. Derive `Newtype` for such a wrapper, and the field accepts and validates the same input as the type it wraps:
 
 ```rust
-#[derive(Clone, Copy, Debug, Deserialize, db::Newtype)]
+#[derive(Clone, Copy, Debug, Deserialize, Newtype)]
 pub struct CategoryId(i64);
 
 #[laravel::input]
@@ -708,11 +707,10 @@ A list page often reads its filters from the query string, as in `/issues?priori
 Mark your filter struct with `#[laravel::query]` and extract it with `Query<T>`. Every field with a fallback (`Option<T>`, `#[default]`, or `#[default = value]`) is lenient: if a parameter is blank, doesn't decode (such as an unknown enum value or `assignee=abc` for an `i64`), or fails its `#[validate(..)]` rules, Laravel drops that field and uses its fallback while keeping the rest:
 
 ```rust
-use laravel::db;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 
-#[derive(Deserialize, Serialize, db::Enum)]
+#[derive(Deserialize, Serialize, Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum Priority {
     Low,
@@ -1514,9 +1512,9 @@ pub struct UpdateRoles {
 These rules compare the values of your own [enums](#enum-and-id-fields) by their Serde names, after decoding. So a variant sent under a Serde `alias`, such as `"administrator"` in this example, counts as `"admin"`, and `["admin", "administrator"]` fails `distinct`:
 
 ```rust
-use laravel::db;
+use laravel::prelude::*;
 
-#[derive(Serialize, Deserialize, db::Enum)]
+#[derive(Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     Member,

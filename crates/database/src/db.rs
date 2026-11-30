@@ -123,7 +123,7 @@ pub use crate::__db_values as values;
 /// in parentheses, as in `total: (Money { .. })`.
 ///
 /// Each field of the struct must be a column type that binds and decodes, such as a `String`, a
-/// number, an `Option`, or a [`Newtype`](macro@Newtype). A struct with generic parameters or no
+/// number, an `Option`, or a struct that derives `laravel::Newtype`. A struct with generic parameters or no
 /// fields is a compile error.
 ///
 /// `create!` checks that a `#[embed]` field has a value, as it does for a required column:
@@ -138,38 +138,6 @@ pub use crate::__db_values as values;
 /// # Ok(()) }
 /// ```
 pub use laravel_rust_database_macros::Embed;
-/// Derive binding and decoding for a fieldless enum, stored as text.
-///
-/// The enum must implement Serde's `Serialize` and `Deserialize`. Each variant's text is its Serde
-/// name, so `rename`, `rename_all`, and `alias` apply. A variant that doesn't serialize as a string
-/// fails when you bind it, before the query runs. For enums with fields, derive [`Json`](macro@Json)
-/// instead.
-///
-/// ```no_run
-/// # async fn example() -> laravel::Result<()> {
-/// use laravel::db;
-///
-/// #[derive(serde::Serialize, serde::Deserialize, db::Enum)]
-/// #[serde(rename_all = "snake_case")]
-/// enum Status { Pending, Active }
-///
-/// let status = Status::Active;
-/// db::query!("INSERT INTO users (status) VALUES ({status})").insert().await?;
-///
-/// let user = db::query!("SELECT status FROM users LIMIT 1").select_one().await?;
-/// if let Some(user) = user {
-///     let status: Status = user.try_get("status")?;
-/// }
-/// # Ok(()) }
-/// ```
-///
-/// A variant with fields is a compile error:
-///
-/// ```compile_fail
-/// #[derive(serde::Serialize, serde::Deserialize, laravel::db::Enum)]
-/// enum Status { Active { id: i64 } }
-/// ```
-pub use laravel_rust_database_macros::Enum;
 /// Derive [`FromRow`](trait@FromRow) for a struct with named fields, mapping each field from the
 /// column with the same name.
 ///
@@ -217,49 +185,6 @@ pub use laravel_rust_database_macros::FromRow;
 /// # Ok(()) }
 /// ```
 pub use laravel_rust_database_macros::Json;
-/// Derive binding and decoding for a struct with one field, such as `struct Email(String)`.
-///
-/// The database stores the struct as the value of its field. The field may be any type that binds
-/// and decodes, such as `String`, an integer, or a `Decimal`, and the struct reads and writes the
-/// same column type that its field would. Wrap the struct in `Option` for a nullable column.
-///
-/// The derived struct works in more places, depending on its field and the traits it implements:
-///
-/// - A struct over a `String` works with the `like`, `starts_with`, `ends_with`, and `contains`
-///   filters of a model's typed column.
-/// - A struct that implements `Add` and `Sub` takes `+=` and `-=` in `update!`.
-/// - A struct over a key type, such as `i64` or `Uuid`, that implements `Eq`, `Hash`, `Display`,
-///   and `Deserialize` can be a model's key. The model gets its values as it would for a key of the
-///   field's type.
-///
-/// ```no_run
-/// # async fn example() -> laravel::Result<()> {
-/// use laravel::db;
-///
-/// #[derive(db::Newtype)]
-/// struct Email(String);
-///
-/// let email = Email("taylor@laravel.com".into());
-/// db::query!("INSERT INTO users (email) VALUES ({email})").insert().await?;
-///
-/// let user = db::query!("SELECT email FROM users LIMIT 1").select_one().await?;
-/// if let Some(user) = user {
-///     let email: Email = user.try_get("email")?;
-/// }
-/// # Ok(()) }
-/// ```
-///
-/// Decoding builds the struct from the stored value directly, so checks in the struct's own
-/// constructors don't run on a value the database already holds.
-///
-/// A struct with more than one field is a compile error. Derive [`Json`](macro@Json) to store one
-/// as JSON:
-///
-/// ```compile_fail
-/// #[derive(laravel::db::Newtype)]
-/// struct Money { cents: i64, currency: String }
-/// ```
-pub use laravel_rust_database_macros::Newtype;
 /// Compile a directory of migrations into the binary. The `laravel-rust` package documents this
 /// macro as `laravel::db::migrations!`.
 pub use laravel_rust_database_macros::migrations;

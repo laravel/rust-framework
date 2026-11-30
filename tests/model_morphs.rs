@@ -132,9 +132,10 @@ pub struct Image {
 }
 
 /// A form's type and key fields, which name one model of `Commentable`.
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, laravel::validation::Validate)]
 pub struct Target {
-    pub commentable_type: MorphType<Commentable>,
+    #[validate(one_of("post", "clip"))]
+    pub commentable_type: String,
     pub commentable_id: i64,
 }
 
@@ -184,7 +185,8 @@ fn app(connection: ConnectionConfig) -> Application {
                     |post: Post, comment: Comment| async move { format!("{}: {}", post.title, comment.body) },
                 );
                 route.post("/commentables", |Json(target): Json<Target>| async move {
-                    let found = Commentable::find(target.commentable_type, target.commentable_id).await?;
+                    let commentable_type = MorphType::<Commentable>::parse(&target.commentable_type).or_abort(422)?;
+                    let found = Commentable::find(commentable_type, target.commentable_id).await?;
                     Ok::<_, laravel::Error>(match found {
                         Some(Commentable::Post(post)) => format!("post {}", post.title),
                         Some(Commentable::Video(video)) => format!("video {}", video.name),

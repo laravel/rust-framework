@@ -817,7 +817,7 @@ impl ValidatesRequest for NewPayment {
     }
 }
 
-#[derive(Debug, PartialEq, Deserialize, Serialize, db::Enum)]
+#[derive(Debug, PartialEq, Deserialize, Serialize, laravel::Enum)]
 #[serde(rename_all = "snake_case")]
 enum ContactStatus {
     PendingReview,
@@ -1119,12 +1119,12 @@ async fn validated_contact_contract(definition: ConnectionConfig) -> laravel::Re
         Some(0)
     );
 
-    #[derive(Serialize, Deserialize, db::Enum)]
+    #[derive(Serialize, Deserialize, laravel::Enum)]
     #[serde(tag = "type")]
     enum StructuredStatus {
         Active,
     }
-    #[derive(Serialize, Deserialize, db::Enum)]
+    #[derive(Serialize, Deserialize, laravel::Enum)]
     enum UnserializableStatus {
         #[serde(skip_serializing)]
         Hidden,

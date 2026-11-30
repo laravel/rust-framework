@@ -1197,7 +1197,7 @@ async fn params_that_dont_fit_the_route_are_server_errors() {
 
 #[tokio::test]
 async fn request_route_helpers_keep_route_parameters_separate_from_input() {
-    #[derive(serde::Deserialize)]
+    #[derive(serde::Deserialize, laravel::validation::Validate)]
     struct Submitted {
         account: Option<String>,
         user: Option<i64>,

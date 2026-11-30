@@ -22,8 +22,7 @@ use self::refunds::Refund;
 #[error("The card was declined")]
 struct PaymentFailed;
 
-#[derive(Debug, Deserialize)]
-#[expect(dead_code, reason = "only deserialized")]
+#[derive(Debug, Deserialize, laravel::validation::Validate)]
 struct NewUser {
     name: String,
     email: String,
@@ -1346,7 +1345,7 @@ async fn requires_api_key(request: Request, next: laravel::http::Next) -> larave
 #[laravel::http::middleware]
 async fn requires_terms(mut request: Request, next: laravel::http::Next) -> laravel::Result<laravel::http::Response> {
     request.load_input().await?;
-    #[derive(serde::Deserialize)]
+    #[derive(serde::Deserialize, laravel::validation::Validate)]
     struct Terms {
         terms: Option<serde_json::Value>,
     }

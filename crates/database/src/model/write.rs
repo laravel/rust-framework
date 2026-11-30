@@ -259,12 +259,12 @@ impl FillValue<Option<Timestamp>> for Option<ZonedDateTime> {
 /// A value for a column of type `T`, which an update's setters accept.
 ///
 /// An update accepts every value that [`FillValue`] accepts. In `update!`, it also accepts `+=`
-/// and `-=` on a number, or on a [`db::Newtype`](macro@crate::db::Newtype) that implements `Add`
+/// and `-=` on a number, or on a `Newtype` that implements `Add`
 /// and `Sub`.
 #[diagnostic::on_unimplemented(
     message = "a `{Self}` can't update a `{T}` column",
     label = "expected a value of the column's type",
-    note = "a column takes its own type or a reference to it, `&str` or `Cow<str>` for `String`, `&[u8]` for `Vec<u8>`, `ZonedDateTime` or `&ZonedDateTime` for `Timestamp`, a `String` or `Password` for `PasswordHash`, a `String` for `RememberToken`, or the plain value for `Encrypted<T>`; an `Option` column also takes these, or an `Option` of a reference, `&str`, `&[u8]`, or `ZonedDateTime`; `+=` and `-=` take a number, or a `db::Newtype` that implements `Add` and `Sub`"
+    note = "a column takes its own type or a reference to it, `&str` or `Cow<str>` for `String`, `&[u8]` for `Vec<u8>`, `ZonedDateTime` or `&ZonedDateTime` for `Timestamp`, a `String` or `Password` for `PasswordHash`, a `String` for `RememberToken`, or the plain value for `Encrypted<T>`; an `Option` column also takes these, or an `Option` of a reference, `&str`, `&[u8]`, or `ZonedDateTime`; `+=` and `-=` take a number, or a `Newtype` that implements `Add` and `Sub`"
 )]
 pub trait UpdateValue<T>: Send {
     #[doc(hidden)]

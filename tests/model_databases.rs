@@ -73,7 +73,7 @@ pub struct Node {
     pub children: HasMany<Node>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize, db::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize, laravel::Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum Priority {
     Urgent,

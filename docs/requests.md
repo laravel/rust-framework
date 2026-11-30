@@ -200,12 +200,12 @@ To learn more about setting and deleting cookies, check out the cookies guide's 
 <a name="retrieving-input"></a>
 ### Retrieving input
 
-A request's body input comes from a JSON object, a URL-encoded form, or a `multipart/form-data` body. You read body input by defining a struct for the fields you expect, so your handler only sees what it asks for and query string parameters can't bleed into form or JSON bodies. When those fields need validation rules such as a maximum length, use [`Valid<T>`](#typed-validated-input). When you don't need validation rules, deserialize the body directly with `parse`:
+A request's body input comes from a JSON object, a URL-encoded form, or a `multipart/form-data` body. You read body input by defining a struct for the fields you expect, so your handler only sees what it asks for and query string parameters can't bleed into form or JSON bodies. When those fields need validation rules such as a maximum length, use [`Valid<T>`](#typed-validated-input). When you don't need validation rules, deserialize the body directly with `parse`. Mark the struct with `#[laravel::input]`, as you would for validated input, so Laravel knows how to read each field and which fields hold passwords:
 
 ```rust
 use laravel::prelude::*;
 
-#[derive(Deserialize)]
+#[laravel::input]
 pub struct NewUser {
     name: String,
     email: String,
@@ -236,11 +236,10 @@ Laravel's default middleware trim whitespace from every input value except passw
 A search or listing page usually reads its filters from the query string, such as `/products?status=archived&max_price=50`. Mark a struct with `#[laravel::query]` and take a `Query<T>` argument in your handler. It reads only the query string, ignoring any body the request has, and parses text into dates, enums, numbers, and other typed fields:
 
 ```rust
-use laravel::db;
 use laravel::prelude::*;
 use laravel::time::civil::Date;
 
-#[derive(Serialize, Deserialize, db::Enum)]
+#[derive(Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
     Active,
@@ -277,12 +276,12 @@ Because `Query<T>` doesn't read the request body, it may appear in any position 
 <a name="the-raw-body-and-json"></a>
 ### The raw body and JSON
 
-`Valid<T>` and `request.parse()` only read named fields, so they can't read a JSON body whose top level is an array or a single value, such as `[{"sku": "A"}]`. To deserialize the JSON body directly into any type, use `request.json()` instead:
+`Valid<T>` and `request.parse()` only read named fields, so they can't read a JSON body whose top level is an array or a single value, such as `[{"sku": "A"}]`. To deserialize the JSON body directly into a list or a single value, use `request.json()` instead:
 
 ```rust
 use laravel::prelude::*;
 
-#[derive(Deserialize)]
+#[laravel::input]
 pub struct Item {
     sku: String,
     quantity: u32,
@@ -463,9 +462,8 @@ Your handler only runs when the input fits the struct and passes its rules. Othe
 
 ```rust
 use laravel::http::{Next, Request, Response, middleware};
-use serde::Deserialize;
 
-#[derive(Deserialize)]
+#[laravel::input]
 struct LoginAttempt {
     email: Option<String>,
 }

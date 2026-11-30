@@ -261,13 +261,13 @@ pub fn __stamp<T: From<Timestamp>>(now: Timestamp) -> T {
 /// The database assigns integer keys. When a create doesn't set the key, it generates a version 7
 /// [`Uuid`](uuid::Uuid) or a [`Ulid`](ulid::Ulid). A create must always set a `String` key.
 ///
-/// A [`db::Newtype`](macro@crate::db::Newtype) over one of these types can also be a key, and gets
+/// A `Newtype` over one of these types can also be a key, and gets
 /// its value the same way as the type it wraps. The newtype must also implement `Eq`, `Hash`,
 /// `Display`, and `Deserialize`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be a model key",
     label = "expected an integer, `Uuid`, `Ulid`, or `String` key",
-    note = "a `db::Newtype` over one of these is a key when it also implements `Eq`, `Hash`, `Display`, and `Deserialize`; implement `laravel::model::ModelKey` for another key type"
+    note = "a `Newtype` over one of these is a key when it also implements `Eq`, `Hash`, `Display`, and `Deserialize`; implement `laravel::model::ModelKey` for another key type"
 )]
 pub trait ModelKey:
     Clone + Eq + Hash + fmt::Debug + fmt::Display + Decode + IntoExpr + Serialize + DeserializeOwned + Send + Sync + 'static

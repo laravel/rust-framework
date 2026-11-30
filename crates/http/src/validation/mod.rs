@@ -428,6 +428,44 @@ impl Validate for crate::hash::Password {
     }
 }
 
+/// A type that request input decodes into: text, a number, a `bool`, a `Decimal`, a date or time,
+/// a `Uuid` or `Ulid`, an IP address, a `Password`, an `UploadedFile`, a `serde_json::Value`, a
+/// struct that derives [`Validate`], an enum or struct that derives `Enum` or `Newtype`, or an
+/// `Option`, `Sometimes`, `Box`, `Vec`, set, or map of those.
+///
+/// [`Request::parse`], [`Request::json`], and the [`Json`](crate::http::Json) extractor require
+/// it. Every type above implements it, so you never implement it yourself.
+///
+/// ```no_run
+/// #[derive(serde::Deserialize, laravel::validation::Validate)]
+/// struct Item {
+///     sku: String,
+/// }
+///
+/// async fn import(request: laravel::http::Request) -> laravel::Result<String> {
+///     let items: Vec<Item> = request.json()?;
+///     Ok(format!("{} items", items.len()))
+/// }
+/// ```
+///
+/// A type outside that set, such as a tuple, doesn't compile:
+///
+/// ```compile_fail
+/// async fn store(request: laravel::http::Request) -> laravel::Result<()> {
+///     let (name, age): (String, u32) = request.json()?;
+///     Ok(())
+/// }
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "Laravel can't read `{Self}` from request input",
+    label = "`{Self}` isn't an input type",
+    note = "for a struct, derive `Deserialize` and `Validate`, or use `#[laravel::input]`; for a fieldless enum, derive `Enum`; for a one-field struct such as `struct Email(String)`, derive `Newtype`",
+    note = "request input can't decode into tuples, enums with data, or types such as `Cell`, `Cow`, or `PathBuf`"
+)]
+pub trait FromInput: DeserializeOwned + decoded::Project {}
+
+impl<T: DeserializeOwned + decoded::Project> FromInput for T {}
+
 /// An input type that a request may submit: who may submit it, and the rules to validate it with.
 ///
 /// [`Valid`], [`ValidRequest`], and [`Request::validate`] require this trait. The derive implements

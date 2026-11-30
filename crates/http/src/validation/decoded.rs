@@ -837,13 +837,13 @@ impl Hash for Decoded<'_> {
 ///
 /// Every field of a validated struct implements this trait. The framework implements it for text,
 /// booleans, numbers, `Decimal`, dates and times, `Uuid`, `Ulid`, IP addresses, `Password`,
-/// `UploadedFile`, `serde_json::Value`, `Option`, `Sometimes`, `Box`, `Vec`, sets, maps, and
-/// derived input structs. `#[derive(db::Enum)]` and `#[derive(db::Newtype)]` implement it for an
+/// `UploadedFile`, `serde_json::Value` and `Map`, `Option`, `Sometimes`, `Box`, `Vec`, sets, maps, and
+/// derived input structs. `#[derive(Enum)]` and `#[derive(Newtype)]` implement it for an
 /// application's own enums and one-field structs.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be a field of a validated struct",
     label = "`{Self}` isn't a form field type",
-    note = "for a fieldless enum, derive `db::Enum`; for a one-field struct such as `struct Email(String)`, derive `db::Newtype`; for a nested object, derive `Validate` or use `#[laravel::input]`",
+    note = "for a fieldless enum, derive `Enum`; for a one-field struct such as `struct Email(String)`, derive `Newtype`; for a nested object, derive `Validate` or use `#[laravel::input]`",
     note = "validated fields can't be tuples, enums with data, or types such as `Cell`, `Cow`, or `PathBuf`"
 )]
 pub trait Project {
@@ -1050,6 +1050,12 @@ impl Project for crate::time::ExactDuration {
 impl Project for Value {
     fn project<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
         Decoded::Json(self.clone())
+    }
+}
+
+impl Project for serde_json::Map<String, Value> {
+    fn project<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
+        Decoded::Json(Value::Object(self.clone()))
     }
 }
 

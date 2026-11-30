@@ -377,7 +377,7 @@ where
 
 /// A column type that `like` and the other text conditions match as text.
 ///
-/// A `String`, a [`db::Newtype`](macro@crate::db::Newtype) over one, and an `Option` of either
+/// A `String`, a `Newtype` over one, and an `Option` of either
 /// implement it.
 #[doc(hidden)]
 pub trait __Text {}

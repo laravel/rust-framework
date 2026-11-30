@@ -1,4 +1,4 @@
-//! Model columns of application types: `db::Newtype` structs, `db::Enum` enums, `db::Json`
+//! Model columns of application types: `laravel::Newtype` structs, `laravel::Enum` enums, `db::Json`
 //! structs, and `db::Embed` structs over several columns, through creates, factories, filters,
 //! updates, validation, and serialization.
 
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 /// A newtype whose constructor checks its value, which request decoding runs through `try_from`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, db::Newtype)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, laravel::Newtype)]
 #[serde(try_from = "String")]
 pub struct Email(String);
 
@@ -36,7 +36,7 @@ fn email(address: &str) -> Email {
 }
 
 /// A newtype key, which the database assigns as it does an `i64`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, db::Newtype)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, laravel::Newtype)]
 pub struct CustomerId(i64);
 
 impl fmt::Display for CustomerId {
@@ -46,7 +46,7 @@ impl fmt::Display for CustomerId {
 }
 
 /// A newtype with `Add` and `Sub`, so `update!` takes `+=` and `-=` on its columns.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, db::Newtype)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, laravel::Newtype)]
 pub struct Cents(i64);
 
 impl Add for Cents {
@@ -66,12 +66,12 @@ impl Sub for Cents {
 }
 
 /// A newtype with a named field.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, db::Newtype)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, laravel::Newtype)]
 pub struct Locale {
     tag: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, db::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, laravel::Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum Plan {
     Free,

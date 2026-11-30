@@ -139,9 +139,10 @@ Because Redis values are stored as strings, serialize structured Rust types your
 ```rust
 use laravel::prelude::*;
 use laravel::redis;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-#[derive(Serialize, Deserialize)]
+#[laravel::input]
+#[derive(Serialize)]
 pub struct Preferences {
     pub theme: String,
 }

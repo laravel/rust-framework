@@ -13,7 +13,7 @@ Most files in your application use the same handful of Laravel types: requests, 
 ```rust
 use laravel::prelude::*;
 
-#[derive(Deserialize)]
+#[laravel::input]
 pub struct Rename {
     name: Option<String>,
 }
@@ -40,6 +40,7 @@ The prelude includes the types most handlers and route files use:
 - `Valid` for [validated input](validation.md#validation-quickstart), and `Authenticated` for [the logged-in user](authentication.md#retrieving-the-logged-in-user)
 - The `route!` and `redirect!` macros for [route URLs](urls.md#urls-for-routes) and [redirects](responses.md#redirecting-to-routes)
 - The `view` function and `data!` macro for [views](views.md)
+- The `Enum` and `Newtype` derives, for your own enums and single-field structs in [model columns](models.md#enum-columns) and [form fields](validation.md#enum-and-id-fields)
 
 It also adds methods to types you already use:
 

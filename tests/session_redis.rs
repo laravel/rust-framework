@@ -42,7 +42,7 @@ fn application(prefix: &str) -> Application {
         })
         .with_routing(|routing, _| {
             routing.web(|route| {
-                #[derive(serde::Deserialize)]
+                #[derive(serde::Deserialize, laravel::validation::Validate)]
                 struct Remembered {
                     #[serde(default)]
                     name: String,

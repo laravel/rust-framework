@@ -82,7 +82,7 @@ impl Middleware for LowercaseNames {
     }
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, laravel::validation::Validate)]
 struct EchoInput {
     name: Option<String>,
     tags: Option<Vec<String>>,
@@ -668,7 +668,7 @@ async fn tuples_wrap_an_application_response_type() {
         .assert_json(json!({ "report": "monthly" }));
 }
 
-#[derive(Debug, serde::Deserialize, serde::Serialize)]
+#[derive(Debug, serde::Deserialize, serde::Serialize, laravel::validation::Validate)]
 struct NewPost {
     title: String,
 }

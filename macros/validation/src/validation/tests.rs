@@ -850,11 +850,11 @@ fn rejects_rules_it_cannot_apply_reliably() {
         ),
         (
             quote!(#[serde(flatten)] fields: Fields),
-            "`Validate` doesn't support this serde attribute; declare the fields directly, or give the field its own type that derives `db::Newtype`",
+            "`Validate` doesn't support this serde attribute; declare the fields directly, or give the field its own type that derives `Newtype`",
         ),
         (
             quote!(#[serde(deserialize_with = "custom")] name: String),
-            "`Validate` doesn't support this serde attribute; declare the fields directly, or give the field its own type that derives `db::Newtype`",
+            "`Validate` doesn't support this serde attribute; declare the fields directly, or give the field its own type that derives `Newtype`",
         ),
         (
             quote!(#[serde(skip)] #[validate(required)] name: String),

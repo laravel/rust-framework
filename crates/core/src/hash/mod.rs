@@ -1,6 +1,5 @@
 //! `laravel::hash`, which the `laravel-rust` package documents.
 
-use std::cell::RefCell;
 use std::fmt;
 use std::ops::RangeInclusive;
 use std::str::FromStr;
@@ -34,224 +33,8 @@ pub fn valid_rounds(rounds: u32) -> Result<u32, String> {
 pub const MAX_PASSWORD_BYTES: usize = 72;
 
 /// Internal marker name used when deserializing [`Password`] so the validation deserializer can
-/// record password paths and enforce [`MAX_PASSWORD_BYTES`] inside arbitrary user types.
+/// record password paths and enforce [`MAX_PASSWORD_BYTES`].
 pub const PASSWORD_NEWTYPE: &str = "__laravel_password";
-
-/// Report collected while decoding [`Password`] values through serde-buffered deserializers.
-#[derive(Debug, Default)]
-pub struct PasswordDecodingReport {
-    /// Input-tree paths where a buffered [`Password`] was deserialized under a non-empty path.
-    pub buffered_paths: Vec<Vec<String>>,
-    /// Non-empty `(active_path, plaintext)` values seen by buffered [`Password`] deserializers.
-    pub buffered_values: Vec<(Vec<String>, String)>,
-    /// Whether a buffered [`Password`] deserialized an empty string.
-    pub buffered_empty_seen: bool,
-    /// Active paths and submitted values where a buffered [`Password`] exceeded [`MAX_PASSWORD_BYTES`].
-    pub buffered_too_long: Vec<(Vec<String>, String)>,
-}
-
-impl Drop for PasswordDecodingReport {
-    fn drop(&mut self) {
-        zeroize_path_strings(&mut self.buffered_values);
-        zeroize_path_strings(&mut self.buffered_too_long);
-    }
-}
-
-#[derive(Default)]
-struct PasswordDecoding {
-    direct: bool,
-    active_path: Vec<String>,
-    buffered_paths: Vec<Vec<String>>,
-    buffered_values: Vec<(Vec<String>, String)>,
-    buffered_empty_seen: bool,
-    buffered_too_long: Vec<(Vec<String>, String)>,
-    just_failed_password_too_long: bool,
-}
-
-impl Drop for PasswordDecoding {
-    fn drop(&mut self) {
-        zeroize_path_strings(&mut self.buffered_values);
-        zeroize_path_strings(&mut self.buffered_too_long);
-    }
-}
-
-fn zeroize_path_strings(values: &mut Vec<(Vec<String>, String)>) {
-    for (_, value) in values.iter_mut() {
-        zeroize::Zeroize::zeroize(value);
-    }
-    values.clear();
-}
-
-thread_local! {
-    static PASSWORD_DECODING: RefCell<Option<PasswordDecoding>> = const { RefCell::new(None) };
-}
-
-struct PasswordDecodingGuard(Option<PasswordDecoding>);
-
-impl Drop for PasswordDecodingGuard {
-    fn drop(&mut self) {
-        PASSWORD_DECODING.with(|cell| {
-            *cell.borrow_mut() = self.0.take();
-        });
-    }
-}
-
-/// Runs `decode` while tracking [`Password`] values deserialized through serde-buffered
-/// deserializers, returning any discovered paths, root-buffered values, and over-length paths.
-pub fn track_password_decoding<T>(decode: impl FnOnce() -> T) -> (T, PasswordDecodingReport) {
-    let previous = PASSWORD_DECODING.with(|cell| cell.borrow_mut().replace(PasswordDecoding::default()));
-    let guard = PasswordDecodingGuard(previous);
-    let result = decode();
-    let report = PASSWORD_DECODING.with(|cell| {
-        cell.borrow_mut()
-            .as_mut()
-            .map_or_else(PasswordDecodingReport::default, |state| PasswordDecodingReport {
-                buffered_paths: std::mem::take(&mut state.buffered_paths),
-                buffered_values: std::mem::take(&mut state.buffered_values),
-                buffered_empty_seen: std::mem::replace(&mut state.buffered_empty_seen, false),
-                buffered_too_long: std::mem::take(&mut state.buffered_too_long),
-            })
-    });
-    drop(guard);
-    (result, report)
-}
-
-/// Returns the active input-tree path while [`track_password_decoding`] is running.
-#[must_use]
-pub fn current_password_decoding_path() -> Vec<String> {
-    PASSWORD_DECODING.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .map_or_else(Vec::new, |state| state.active_path.clone())
-    })
-}
-
-/// Clears any recorded buffered-password length failures under the active decoding path after that
-/// child succeeds (for example, when a later variant of an untagged enum matches).
-pub fn clear_buffered_password_too_long() {
-    PASSWORD_DECODING.with(|cell| {
-        if let Some(state) = cell.borrow_mut().as_mut() {
-            let active = &state.active_path;
-            state.buffered_too_long.retain(|(path, _)| !path.starts_with(active));
-        }
-    });
-}
-
-/// Consumes whether the immediately preceding [`Password`] deserialization failed for exceeding
-/// [`MAX_PASSWORD_BYTES`].
-pub fn take_just_failed_password_too_long() -> bool {
-    PASSWORD_DECODING.with(|cell| {
-        cell.borrow_mut()
-            .as_mut()
-            .is_some_and(|state| std::mem::replace(&mut state.just_failed_password_too_long, false))
-    })
-}
-
-/// Marks the active [`Password`] deserialization as handled directly by the validation
-/// deserializer so the buffered fallback doesn't double-report it.
-pub fn with_direct_password_decoding<T>(decode: impl FnOnce() -> T) -> T {
-    struct DirectGuard(bool);
-
-    impl Drop for DirectGuard {
-        fn drop(&mut self) {
-            PASSWORD_DECODING.with(|cell| {
-                if let Some(state) = cell.borrow_mut().as_mut() {
-                    state.direct = self.0;
-                }
-            });
-        }
-    }
-
-    let previous = PASSWORD_DECODING.with(|cell| {
-        cell.borrow_mut()
-            .as_mut()
-            .is_some_and(|state| std::mem::replace(&mut state.direct, true))
-    });
-    let _guard = DirectGuard(previous);
-    decode()
-}
-
-/// Pushes an input path segment while decoding a child value so serde-buffered deserializers know
-/// which input path owns a nested [`Password`].
-pub fn with_password_decoding_segment<T>(segment: &str, decode: impl FnOnce() -> T) -> T {
-    struct SegmentGuard(bool);
-
-    impl Drop for SegmentGuard {
-        fn drop(&mut self) {
-            if self.0 {
-                PASSWORD_DECODING.with(|cell| {
-                    if let Some(state) = cell.borrow_mut().as_mut() {
-                        state.active_path.pop();
-                    }
-                });
-            }
-        }
-    }
-
-    let pushed = PASSWORD_DECODING.with(|cell| {
-        if let Some(state) = cell.borrow_mut().as_mut() {
-            state.active_path.push(segment.to_owned());
-            true
-        } else {
-            false
-        }
-    });
-    let _guard = SegmentGuard(pushed);
-    decode()
-}
-
-fn record_buffered_password() -> bool {
-    PASSWORD_DECODING.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        let Some(state) = slot.as_mut() else {
-            return false;
-        };
-        if state.direct {
-            return false;
-        }
-        if !state.active_path.is_empty() && !state.buffered_paths.contains(&state.active_path) {
-            state.buffered_paths.push(state.active_path.clone());
-        }
-        true
-    })
-}
-
-fn finish_password<E: serde::de::Error>(password: String, buffered: bool) -> Result<Password, E> {
-    if buffered {
-        let too_long = password.len() > MAX_PASSWORD_BYTES;
-        PASSWORD_DECODING.with(|cell| {
-            if let Some(state) = cell.borrow_mut().as_mut() {
-                if password.is_empty() {
-                    state.buffered_empty_seen = true;
-                } else if !state
-                    .buffered_values
-                    .iter()
-                    .any(|(path, existing)| path == &state.active_path && existing == &password)
-                {
-                    state
-                        .buffered_values
-                        .push((state.active_path.clone(), password.clone()));
-                }
-                if too_long {
-                    if !state
-                        .buffered_too_long
-                        .iter()
-                        .any(|(path, existing)| path == &state.active_path && existing == &password)
-                    {
-                        state
-                            .buffered_too_long
-                            .push((state.active_path.clone(), password.clone()));
-                    }
-                    state.just_failed_password_too_long = true;
-                }
-            }
-        });
-        if too_long {
-            return Err(E::custom(PasswordTooLong));
-        }
-    }
-    Ok(Password(password))
-}
 
 /// Hashes a password with the configured rounds and returns the `$2y$` hash to store.
 ///
@@ -497,19 +280,15 @@ impl<'de> serde::Deserialize<'de> for Password {
                 self,
                 deserializer: D,
             ) -> Result<Self::Value, D::Error> {
-                let buffered = record_buffered_password();
-                let password = <String as serde::Deserialize>::deserialize(deserializer)?;
-                finish_password(password, buffered)
+                <String as serde::Deserialize>::deserialize(deserializer).map(Password)
             }
 
             fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                let buffered = record_buffered_password();
-                finish_password(value.to_owned(), buffered)
+                Ok(Password(value.to_owned()))
             }
 
             fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Self::Value, E> {
-                let buffered = record_buffered_password();
-                finish_password(value, buffered)
+                Ok(Password(value))
             }
         }
 

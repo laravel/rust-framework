@@ -193,7 +193,7 @@ Laravel supports the following field types out of the box (any of them may be wr
 | `Uuid`, `Ulid` | `laravel::str` | UUIDs and ULIDs |
 | `IpAddr`, `Ipv4Addr`, `Ipv6Addr` | `std::net` | IP addresses |
 | `Json<T>`, `serde_json::Value`, `#[derive(db::Json)]` | `laravel::db` | [JSON columns](#json-columns) |
-| `#[derive(db::Enum)]` | `laravel::db` | [Enum columns](#enum-columns) |
+| `#[derive(Enum)]` | Prelude | [Enum columns](#enum-columns) |
 | `Vector` | `laravel::db::Vector` | Vector embeddings (`pgvector` / MariaDB) |
 | `Encrypted<T>` | `laravel::crypt::Encrypted` | [Encrypted columns](encryption.md#encrypting-model-columns) |
 | `PasswordHash` | `laravel::hash::PasswordHash` | Hashed passwords |
@@ -209,15 +209,15 @@ Model query methods (`update`, `increment`, and `decrement`) also maintain `upda
 <a name="enum-columns"></a>
 ### Enum columns
 
-To store a Rust enum in a text column, derive `db::Enum` alongside `Clone`, `Debug`, `Serialize`, and `Deserialize`. Laravel stores each variant using its Serde name (such as `"pro"` with `#[serde(rename_all = "snake_case")]`):
+To store a Rust enum in a text column, derive `Enum` alongside `Clone`, `Debug`, `Serialize`, and `Deserialize`. Laravel stores each variant using its Serde name (such as `"pro"` with `#[serde(rename_all = "snake_case")]`):
 
 ```rust
 // src/models/customer.rs
-use laravel::db;
+use laravel::prelude::*;
 use laravel::model::model;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, db::Enum)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum Plan {
     Free,
@@ -698,12 +698,12 @@ Sometimes you need to sort rows in a custom domain order rather than alphabetica
 
 ```rust
 // src/models/ticket.rs
-use laravel::db;
+use laravel::prelude::*;
 use laravel::model::model;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, db::Enum)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum Priority {
     Low,

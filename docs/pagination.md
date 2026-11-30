@@ -262,9 +262,8 @@ By default, paginators read the page number or cursor from the request's query s
 ```rust
 use laravel::pagination::Paginator;
 use laravel::prelude::*;
-use serde::Deserialize;
 
-#[derive(Deserialize)]
+#[laravel::input]
 pub struct Search {
     page: Option<u64>,
 }

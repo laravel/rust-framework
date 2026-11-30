@@ -1117,7 +1117,7 @@ async fn a_generic_field_applies_its_types_rules_automatically() {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize, PartialEq, laravel::db::Enum)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, laravel::Enum)]
 #[serde(rename_all = "snake_case")]
 enum Priority {
     Low,
@@ -2508,7 +2508,7 @@ async fn serde_rename_all_lowercase_matches_serde_field_name() {
 
 #[tokio::test]
 async fn unit_enum_rejects_object_wrapping_type_confusion() {
-    #[derive(Debug, PartialEq, Deserialize, serde::Serialize, laravel::db::Enum)]
+    #[derive(Debug, PartialEq, Deserialize, serde::Serialize, laravel::Enum)]
     enum Role {
         User,
         Admin,
@@ -3073,7 +3073,7 @@ async fn nested_maps_sets_and_enum_collections_preserve_canonical_schemas() {
     use std::collections::{HashMap, HashSet};
     use std::net::IpAddr;
 
-    #[derive(Deserialize, PartialEq, Eq, Hash, serde::Serialize, laravel::db::Enum)]
+    #[derive(Deserialize, PartialEq, Eq, Hash, serde::Serialize, laravel::Enum)]
     #[serde(rename_all = "snake_case")]
     enum Role {
         Admin,
@@ -3878,30 +3878,15 @@ async fn peel_wrappers_preserves_set_deduplication_and_map_key_kind_under_and() 
 }
 
 #[tokio::test]
-async fn wrapped_and_enum_ulids_reject_overflow_in_typed_deserializer() {
+async fn wrapped_ulids_reject_overflow_in_typed_deserializer() {
     use std::collections::HashMap;
 
-    #[derive(Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    #[expect(dead_code, reason = "only typed deserialization is exercised")]
-    enum UlidAction {
-        ById(ulid::Ulid),
-        Opt(Option<ulid::Ulid>),
-        Pair(Box<ulid::Ulid>, u32),
-        Named { id: Option<ulid::Ulid> },
-    }
-
-    #[derive(Deserialize)]
-    #[expect(dead_code, reason = "only typed deserialization is exercised")]
+    #[derive(Deserialize, Validate)]
     struct ParsedUlids {
         opt: Option<ulid::Ulid>,
         boxed: Box<ulid::Ulid>,
         opt_box: Option<Box<ulid::Ulid>>,
         map: HashMap<Box<ulid::Ulid>, String>,
-        action_by_id: UlidAction,
-        action_opt: UlidAction,
-        action_pair: UlidAction,
-        action_named: UlidAction,
     }
 
     let app = api_app(|route: &mut Router| {
@@ -3919,35 +3904,18 @@ async fn wrapped_and_enum_ulids_reject_overflow_in_typed_deserializer() {
             "opt": overflow,
             "boxed": overflow,
             "opt_box": overflow,
-            "map": { overflow: "a" },
-            "action_by_id": { "by_id": overflow },
-            "action_opt": { "opt": overflow },
-            "action_pair": { "pair": [overflow, 1] },
-            "action_named": { "named": { "id": overflow } }
+            "map": { overflow: "a" }
         }))
         .await
         .assert_status(422)
-        .assert_invalid(&[
-            "opt",
-            "boxed",
-            "opt_box",
-            &format!("map.{overflow}"),
-            "action_by_id",
-            "action_opt",
-            "action_pair.0",
-            "action_named.id",
-        ]);
+        .assert_invalid(&["opt", "boxed", "opt_box", &format!("map.{overflow}")]);
 
     app.post("/api/parse-ulids")
         .json(json!({
             "opt": null,
             "boxed": valid,
             "opt_box": valid,
-            "map": { valid: "a" },
-            "action_by_id": { "by_id": valid },
-            "action_opt": { "opt": null },
-            "action_pair": { "pair": [valid, 1] },
-            "action_named": { "named": { "id": valid } }
+            "map": { valid: "a" }
         }))
         .await
         .assert_ok();
@@ -4124,56 +4092,12 @@ async fn canonical_form_parity_holds_for_signed_and_exact_durations() {
 }
 
 #[tokio::test]
-async fn typed_unit_and_unit_struct_reject_non_null_inputs() {
-    #[derive(Deserialize)]
-    struct Marker;
-
-    #[derive(Deserialize)]
-    #[expect(dead_code, reason = "only typed deserialization is exercised")]
-    struct UnitPayload {
-        unit: (),
-        marker: Marker,
-        opt_unit: Option<()>,
-        name: String,
-    }
-
-    let app = api_app(|route: &mut Router| {
-        route.post("/unit", |request: Request| async move {
-            let _: UnitPayload = request.parse()?;
-            Ok::<_, laravel::Error>("ok")
-        });
-    });
-
-    for bad in [json!("not-null"), json!(123), json!(true), json!([]), json!({})] {
-        app.post("/api/unit")
-            .json(json!({
-                "unit": bad,
-                "marker": bad,
-                "opt_unit": bad
-            }))
-            .await
-            .assert_status(422)
-            .assert_invalid(&["unit", "marker", "opt_unit", "name"]);
-    }
-
-    app.post("/api/unit")
-        .json(json!({
-            "unit": null,
-            "marker": null,
-            "opt_unit": null,
-            "name": "ok"
-        }))
-        .await
-        .assert_ok();
-}
-
-#[tokio::test]
 async fn decimal_rejects_underscore_spellings_across_rules_sets_maps_and_conditionals() {
     use std::collections::{HashMap, HashSet};
 
     use laravel::numeric::Decimal;
 
-    #[derive(Deserialize, laravel::db::Newtype)]
+    #[derive(Deserialize, laravel::Newtype)]
     struct Price(Decimal);
 
     #[derive(Deserialize, Validate)]
@@ -4492,14 +4416,12 @@ async fn request_json_scrubs_nested_password_confirmations_from_debug_and_form_i
 
     use laravel::hash::Password;
 
-    #[derive(Deserialize)]
-    #[expect(dead_code, reason = "only password scrubbing is exercised")]
+    #[derive(Deserialize, Validate)]
     struct Creds {
         secret: Password,
     }
 
-    #[derive(Deserialize)]
-    #[expect(dead_code, reason = "only password scrubbing is exercised")]
+    #[derive(Deserialize, Validate)]
     struct Payload {
         email: String,
         creds: Creds,
@@ -4571,107 +4493,6 @@ async fn request_json_scrubs_nested_password_confirmations_from_debug_and_form_i
 }
 
 #[tokio::test]
-async fn recovered_untagged_password_too_long_does_not_corrupt_sibling_errors() {
-    use laravel::hash::Password;
-
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    #[expect(dead_code, reason = "only error reporting is exercised")]
-    enum Choice {
-        WithPassword { password: Password },
-        WithCode { code: String },
-    }
-
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    #[expect(dead_code, reason = "only error reporting is exercised")]
-    enum OtherChoice {
-        Num(u32),
-        Flag(bool),
-    }
-
-    #[derive(Deserialize)]
-    #[expect(dead_code, reason = "only error reporting is exercised")]
-    struct SiblingPayload {
-        choice: Choice,
-        other: uuid::Uuid,
-        other_enum: OtherChoice,
-    }
-
-    #[derive(Deserialize)]
-    #[expect(dead_code, reason = "only error reporting is exercised")]
-    struct FlattenedPayload {
-        #[serde(flatten)]
-        choice: Choice,
-        other: uuid::Uuid,
-    }
-
-    let app = api_app(|route: &mut Router| {
-        route.post("/sibling", |request: Request| async move {
-            let _: SiblingPayload = request.parse()?;
-            Ok::<_, laravel::Error>("ok")
-        });
-        route.post("/flat-sibling", |request: Request| async move {
-            let _: FlattenedPayload = request.parse()?;
-            Ok::<_, laravel::Error>("ok")
-        });
-    });
-
-    let overlong = "a".repeat(73);
-
-    // `choice` tries `WithPassword` (>72 bytes), then recovers via `WithCode`.
-    // Sibling failures on `other` and `other_enum` must report invalid, NOT password max_bytes.
-    let response = app
-        .post("/api/sibling")
-        .json(json!({
-            "choice": { "password": overlong, "code": "ok" },
-            "other": "not-a-uuid",
-            "other_enum": "not-num-or-bool"
-        }))
-        .await;
-    response.assert_status(422);
-    let body: Value = response.json();
-    assert_eq!(body["errors"]["other"], json!(["The other field is invalid."]));
-    assert_eq!(
-        body["errors"]["other_enum"],
-        json!(["The other enum field is invalid."])
-    );
-
-    // When `choice` itself fails every variant due to the overlong password, `choice` reports max_bytes.
-    let response = app
-        .post("/api/sibling")
-        .json(json!({
-            "choice": { "password": overlong },
-            "other": "550e8400-e29b-41d4-a716-446655440000",
-            "other_enum": 1
-        }))
-        .await;
-    response.assert_status(422);
-    let body: Value = response.json();
-    assert_eq!(
-        body["errors"]["choice"],
-        json!(["The choice field must not be greater than 72 bytes."])
-    );
-
-    // Top-level flattened `choice` recovering via `WithCode` must not corrupt sibling `other`'s error.
-    let response = app
-        .post("/api/flat-sibling")
-        .json(json!({
-            "password": overlong,
-            "code": "ok",
-            "other": "not-a-uuid"
-        }))
-        .await;
-    response.assert_status(422);
-    let body: Value = response.json();
-    let error_text = body["errors"].to_string();
-    assert!(
-        !error_text.contains("72 bytes"),
-        "recovered flattened enum corrupted error with 72-byte message: {error_text}"
-    );
-}
-
-#[tokio::test]
 async fn generic_maps_and_sets_preserve_canonical_value_kind_without_extra_bounds() {
     use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -4681,7 +4502,7 @@ async fn generic_maps_and_sets_preserve_canonical_value_kind_without_extra_bound
         name: String,
     }
 
-    #[derive(Deserialize, PartialEq, Eq, Hash, laravel::db::Newtype)]
+    #[derive(Deserialize, PartialEq, Eq, Hash, laravel::Newtype)]
     struct CustomKey(String);
 
     #[derive(Deserialize, Validate)]
@@ -4916,7 +4737,7 @@ async fn decimal_extreme_exponents_and_malformed_spellings_return_422_without_ab
 
     use laravel::numeric::Decimal;
 
-    #[derive(Deserialize, laravel::db::Newtype)]
+    #[derive(Deserialize, laravel::Newtype)]
     struct Money(Decimal);
 
     #[derive(Deserialize, Validate)]
@@ -5071,7 +4892,7 @@ async fn type_aliases_preserve_structural_schemas() {
     use laravel::hash::Password;
     use uuid::Uuid;
 
-    #[derive(Deserialize, PartialEq, Eq, Hash, serde::Serialize, laravel::db::Enum)]
+    #[derive(Deserialize, PartialEq, Eq, Hash, serde::Serialize, laravel::Enum)]
     enum Role {
         Admin,
         User,
@@ -5279,7 +5100,7 @@ async fn query_top_level_sometimes_option_preserves_present_none_vs_missing() {
 async fn query_nested_unserializable_default_cannot_bypass_cross_field_rules() {
     use laravel::http::Query;
 
-    #[derive(Default, Deserialize, serde::Serialize, laravel::db::Enum)]
+    #[derive(Default, Deserialize, serde::Serialize, laravel::Enum)]
     #[serde(rename_all = "snake_case")]
     enum NonSerScope {
         #[default]
@@ -5287,7 +5108,7 @@ async fn query_nested_unserializable_default_cannot_bypass_cross_field_rules() {
         Private,
     }
 
-    #[derive(Default, Deserialize, laravel::db::Newtype)]
+    #[derive(Default, Deserialize, laravel::Newtype)]
     struct NonSerExtra(String);
 
     #[derive(Deserialize, Validate)]
@@ -5320,7 +5141,7 @@ async fn query_nested_unserializable_default_cannot_bypass_cross_field_rules() {
         route.get("/unreferenced", |Query(_): Query<SearchUnreferenced>| async { "ok" });
     });
 
-    // The absent nested default is a `db::Enum`, so `prohibited_if` reads it instead of skipping.
+    // The absent nested default is a `laravel::Enum`, so `prohibited_if` reads it instead of skipping.
     app.get("/api/guarded?inner[admin_only]=secret")
         .await
         .assert_status(400)
@@ -5426,7 +5247,7 @@ async fn missing_or_null_password_fields_still_scrub_confirmation_from_old_input
 async fn unserializable_serde_defaults_compare_canonically_in_sets_lists_and_different() {
     use std::collections::HashSet;
 
-    #[derive(Deserialize, Default, PartialEq, Eq, Hash, serde::Serialize, laravel::db::Enum)]
+    #[derive(Deserialize, Default, PartialEq, Eq, Hash, serde::Serialize, laravel::Enum)]
     #[serde(rename_all = "snake_case")]
     enum UnserializableRole {
         #[default]
@@ -5483,7 +5304,7 @@ async fn unserializable_serde_defaults_compare_canonically_in_sets_lists_and_dif
 async fn query_non_serialize_defaults_enforce_self_and_cross_field_rules_without_serialize_bound() {
     use laravel::http::Query;
 
-    #[derive(Deserialize, Default, PartialEq, Eq, serde::Serialize, laravel::db::Enum)]
+    #[derive(Deserialize, Default, PartialEq, Eq, serde::Serialize, laravel::Enum)]
     #[serde(rename_all = "snake_case")]
     enum NonSerMode {
         #[default]
@@ -5614,7 +5435,7 @@ mod decode_first_projection {
         (response.status().as_u16(), response.json())
     }
 
-    #[derive(Debug, Deserialize, serde::Serialize, laravel::db::Enum)]
+    #[derive(Debug, Deserialize, serde::Serialize, laravel::Enum)]
     #[serde(rename_all = "snake_case")]
     enum Unordered {
         #[serde(alias = "r")]
@@ -5633,13 +5454,13 @@ mod decode_first_projection {
         pair: Option<Unordered>,
     }
 
-    #[derive(Debug, Deserialize, laravel::db::Newtype)]
+    #[derive(Debug, Deserialize, laravel::Newtype)]
     struct Tag(String);
 
-    #[derive(Debug, Deserialize, PartialEq, Eq, Hash, laravel::db::Newtype)]
+    #[derive(Debug, Deserialize, PartialEq, Eq, Hash, laravel::Newtype)]
     struct Code(String);
 
-    #[derive(Debug, Deserialize, PartialEq, laravel::db::Newtype)]
+    #[derive(Debug, Deserialize, PartialEq, laravel::Newtype)]
     struct Amount(u32);
 
     #[derive(Deserialize, Validate)]

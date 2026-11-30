@@ -101,7 +101,7 @@ impl Value<'_> {
         match serde_json::to_value(value) {
             Ok(serde_json::Value::String(value)) => Self::Text(Some(Cow::Owned(value))),
             Ok(_) => Self::Json(Some(EncodedJson(Err(Arc::new(serde::ser::Error::custom(
-                "db::Enum requires a Serde string representation; use db::Json for other representations",
+                "Enum requires a Serde string representation; use db::Json for other representations",
             )))))),
             Err(error) => Self::Json(Some(EncodedJson(Err(Arc::new(error))))),
         }
@@ -428,7 +428,7 @@ where
 ///
 /// Implement it alongside `From<T> for Value` so `Option<T>` binds too. Return the NULL of the
 /// variant that `T` encodes as. For a struct with one field, derive
-/// [`Newtype`](macro@crate::db::Newtype) instead.
+/// `Newtype` instead.
 ///
 /// ```
 /// use laravel::db::{Nullable, Value};

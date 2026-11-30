@@ -102,8 +102,9 @@ pub use laravel_http::validation::invalid;
 pub(crate) use laravel_http::validation::*;
 #[doc(inline)]
 pub use laravel_http::validation::{
-    Field, InputObject, InputValue, IntoRules, InvalidInput, Message, Number, PasswordRule, Rule, RuleError, RuleValue,
-    Rules, Sometimes, Valid, ValidRequest, Validate, ValidatesRequest, ValidationError, ValidationRule, regex,
+    Field, FromInput, InputObject, InputValue, IntoRules, InvalidInput, Message, Number, PasswordRule, Rule, RuleError,
+    RuleValue, Rules, Sometimes, Valid, ValidRequest, Validate, ValidatesRequest, ValidationError, ValidationRule,
+    regex,
 };
 
 /// Derives [`Validate`] from `#[validate(..)]` attributes on a named struct's fields.
@@ -117,7 +118,7 @@ pub use laravel_http::validation::{
 ///
 /// Every field's type must be one that validation can read: text, numbers, `bool`, `Decimal`, the
 /// `jiff` date and time types, `Uuid`, `Ulid`, IP addresses, `Password`, `UploadedFile`,
-/// `serde_json::Value`, a type that derives `Validate`, `db::Enum`, `db::Newtype`, or `db::Json`,
+/// `serde_json::Value`, a type that derives `Validate`, `Enum`, `Newtype`, or `db::Json`,
 /// or one of the containers above holding them. Any other field type, such as a tuple, fails to
 /// compile with an error that names the derive to add.
 ///

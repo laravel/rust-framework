@@ -7,7 +7,7 @@ use super::value::{EncodedJson, Nullable};
 /// A type whose `Vec`, slice, or array binds as a JSON array.
 ///
 /// Primitives, strings, decimals, UUIDs, ULIDs, and IP addresses implement it, and
-/// `#[derive(db::Json)]` and `#[derive(db::Enum)]` implement it for your types. `u8` doesn't, because
+/// `#[derive(db::Json)]` and `#[derive(Enum)]` implement it for your types. `u8` doesn't, because
 /// a `Vec<u8>` binds as binary bytes.
 pub trait JsonElement: Serialize {}
 

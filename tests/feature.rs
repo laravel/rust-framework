@@ -219,7 +219,7 @@ async fn show_early_access(Authenticated(customer): Authenticated<Customer>) -> 
     Ok(customer.features().active(early_access).await?.to_string())
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, laravel::validation::Validate)]
 struct FlagChange {
     value: Option<serde_json::Value>,
 }

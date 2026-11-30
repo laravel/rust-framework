@@ -21,13 +21,13 @@ async fn home() -> &'static str {
     "home"
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, laravel::validation::Validate)]
 struct Title {
     #[serde(default)]
     title: String,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, laravel::validation::Validate)]
 struct Name {
     #[serde(default)]
     name: String,

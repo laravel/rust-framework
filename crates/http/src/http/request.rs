@@ -35,7 +35,7 @@ use crate::str::Str;
 /// JSON bodies. Uploaded files arrive as `UploadedFile` fields of a validated type:
 ///
 /// ```no_run
-/// #[derive(serde::Deserialize)]
+/// #[laravel::input]
 /// struct Signup {
 ///     name: Option<String>,
 ///     #[serde(default)]

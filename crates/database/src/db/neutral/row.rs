@@ -293,7 +293,7 @@ impl AnyRow {
 /// `Option` of each implement it.
 ///
 /// Implement it for your own column types, usually by decoding a supported type and converting it.
-/// For a struct with one field, derive [`Newtype`](macro@crate::db::Newtype) instead.
+/// For a struct with one field, derive `Newtype` instead.
 /// `AnyRow::try_get` rejects SQL NULL before calling `decode`, and `Option<T>` decodes NULL as `None`
 /// for every `T: Decode`. A type that implements `Decode` also maps a one-column row with
 /// [`FromRow`], so it works as a `FromRow` field and with `pluck` and `value`.

@@ -80,14 +80,14 @@ pub(crate) fn expand_enum(input: DeriveInput) -> syn::Result<TokenStream> {
     let Data::Enum(data) = &input.data else {
         return Err(syn::Error::new_spanned(
             &input.ident,
-            "`db::Enum` requires a fieldless enum",
+            "`Enum` requires a fieldless enum",
         ));
     };
     for variant in &data.variants {
         if !matches!(variant.fields, Fields::Unit) {
             return Err(syn::Error::new_spanned(
                 variant,
-                "`db::Enum` requires fieldless variants; use `db::Json` for associated data",
+                "`Enum` requires fieldless variants; use `db::Json` to store an enum with data",
             ));
         }
     }
@@ -117,7 +117,10 @@ pub(crate) fn expand_enum(input: DeriveInput) -> syn::Result<TokenStream> {
     };
     let binding = binding(&name, input.generics, format_ident!("__enum"), format_ident!("Text"));
 
-    Ok(quote!(#binding #decode #project))
+    Ok(quote! {
+        ::laravel::__database! { #binding #decode }
+        #project
+    })
 }
 
 pub(crate) fn expand_newtype(input: DeriveInput) -> syn::Result<TokenStream> {
@@ -125,7 +128,7 @@ pub(crate) fn expand_newtype(input: DeriveInput) -> syn::Result<TokenStream> {
     if !input.generics.params.is_empty() {
         return Err(syn::Error::new_spanned(
             &input.generics,
-            "`db::Newtype` doesn't support generic types",
+            "`Newtype` doesn't support generic types",
         ));
     }
     let field = match &input.data {
@@ -135,7 +138,7 @@ pub(crate) fn expand_newtype(input: DeriveInput) -> syn::Result<TokenStream> {
     let Some(field) = field else {
         return Err(syn::Error::new_spanned(
             name,
-            "`db::Newtype` requires a struct with one field, such as `struct Email(String);`",
+            "`Newtype` requires a struct with one field, such as `struct Email(String);`",
         ));
     };
     let inner = &field.ty;
@@ -152,6 +155,7 @@ pub(crate) fn expand_newtype(input: DeriveInput) -> syn::Result<TokenStream> {
     // over a number has no `like`, one over text has no `with_sum`, one without `Add` has no `+=`,
     // and one without `Display` isn't a key.
     Ok(quote! {
+        ::laravel::__database! {
         impl ::laravel::db::Nullable for #name {
             fn null() -> ::laravel::db::Value<'static> {
                 <#inner as ::laravel::db::Nullable>::null()
@@ -222,24 +226,6 @@ pub(crate) fn expand_newtype(input: DeriveInput) -> syn::Result<TokenStream> {
                 update.__decrement(column, self.0)
             }
         }
-        impl ::laravel::validation::__private::Project for #name
-        where
-            for<'__laravel> #inner: ::laravel::validation::__private::Project,
-        {
-            fn project<'__laravel_a>(
-                &'__laravel_a self,
-                raw: ::core::option::Option<&'__laravel_a ::laravel::validation::InputValue>,
-                path: &str,
-                ctx: &::laravel::validation::__private::ProjectContext,
-            ) -> ::laravel::validation::__private::Decoded<'__laravel_a> {
-                ::laravel::validation::__private::Project::project(&self.#member, raw, path, ctx)
-            }
-        }
-        impl ::laravel::url::RouteParam for #name where for<'__laravel> #inner: ::laravel::url::RouteParam {
-            fn to_route_param(&self) -> ::std::string::String {
-                ::laravel::url::RouteParam::to_route_param(&self.#member)
-            }
-        }
         impl ::laravel::model::ModelKey for #name
         where
             for<'__laravel> #inner: ::laravel::model::ModelKey,
@@ -262,6 +248,25 @@ pub(crate) fn expand_newtype(input: DeriveInput) -> syn::Result<TokenStream> {
                     }
                     ::laravel::model::KeySource::Input => ::laravel::model::KeySource::Input,
                 }
+            }
+        }
+        }
+        impl ::laravel::validation::__private::Project for #name
+        where
+            for<'__laravel> #inner: ::laravel::validation::__private::Project,
+        {
+            fn project<'__laravel_a>(
+                &'__laravel_a self,
+                raw: ::core::option::Option<&'__laravel_a ::laravel::validation::InputValue>,
+                path: &str,
+                ctx: &::laravel::validation::__private::ProjectContext,
+            ) -> ::laravel::validation::__private::Decoded<'__laravel_a> {
+                ::laravel::validation::__private::Project::project(&self.#member, raw, path, ctx)
+            }
+        }
+        impl ::laravel::url::RouteParam for #name where for<'__laravel> #inner: ::laravel::url::RouteParam {
+            fn to_route_param(&self) -> ::std::string::String {
+                ::laravel::url::RouteParam::to_route_param(&self.#member)
             }
         }
     })

@@ -369,12 +369,13 @@ struct User {
 }
 ```
 
-To map a column into a single-field wrapper struct, derive `db::Newtype`. The struct then binds and decodes as the value it wraps, so it works as a `FromRow` field and as a [model](models.md) column:
+To map a column into a single-field wrapper struct, derive `Newtype`, which the [prelude](prelude.md) imports. The struct then binds and decodes as the value it wraps, so it works as a `FromRow` field and as a [model](models.md) column:
 
 ```rust
 use laravel::db;
+use laravel::prelude::*;
 
-#[derive(Debug, db::Newtype)]
+#[derive(Debug, Newtype)]
 struct Email(String);
 
 #[derive(Debug, db::FromRow)]
@@ -489,13 +490,14 @@ A `Vec` or other collection captured as `{roles}` binds as a single JSON value, 
 <a name="enums-and-ip-addresses"></a>
 ### Enums, UUIDs, and IP addresses
 
-To store an enum without fields as text, derive `db::Enum`. It uses the same names as Serde, so `#[serde(rename_all)]` and `#[serde(rename)]` decide what's stored:
+To store an enum without fields as text, derive `Enum`, which the [prelude](prelude.md) imports. It uses the same names as Serde, so `#[serde(rename_all)]` and `#[serde(rename)]` decide what's stored:
 
 ```rust
 use laravel::db;
+use laravel::prelude::*;
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, db::Enum)]
+#[derive(Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
 enum Status {
     PendingReview,

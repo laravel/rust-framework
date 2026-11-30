@@ -103,7 +103,7 @@ async fn create_team(id: i64, name: &str) -> laravel::Result<()> {
     .await
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, laravel::validation::Validate)]
 struct NewTeams {
     names: Vec<String>,
 }

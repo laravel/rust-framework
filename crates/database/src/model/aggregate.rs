@@ -115,7 +115,7 @@ impl From<RelationCount> for Order {
 
 /// A column type that `with_sum` adds up and `with_avg` averages.
 ///
-/// Integers, floats, and `Decimal` implement it, as do a [`db::Newtype`](crate::db::Newtype)
+/// Integers, floats, and `Decimal` implement it, as do a `Newtype`
 /// over one of them and an `Option` of any of these.
 #[diagnostic::on_unimplemented(
     message = "`with_sum` and `with_avg` can't compute over a `{Self}` column",
@@ -130,7 +130,7 @@ pub trait Numeric {
 
 /// A column type that `with_max` and `with_min` pick a value from.
 ///
-/// Numbers, text, dates, and times implement it, as do a [`db::Newtype`](crate::db::Newtype)
+/// Numbers, text, dates, and times implement it, as do a `Newtype`
 /// over one of them and an `Option` of any of these.
 #[diagnostic::on_unimplemented(
     message = "`with_max` and `with_min` can't compare `{Self}` values",
