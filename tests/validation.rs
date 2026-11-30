@@ -5130,3 +5130,1011 @@ async fn typed_unit_and_unit_struct_reject_non_null_inputs() {
         .await
         .assert_ok();
 }
+
+#[tokio::test]
+async fn decimal_rejects_underscore_spellings_across_rules_sets_maps_and_conditionals() {
+    use std::collections::{HashMap, HashSet};
+
+    use laravel::numeric::Decimal;
+
+    #[derive(Deserialize)]
+    #[expect(dead_code, reason = "only typed decoding is exercised")]
+    struct Price(Decimal);
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validation and decoding are exercised")]
+    struct DecimalPayload {
+        #[validate(not_one_of("1000"))]
+        amount: Decimal,
+        #[validate(min_items(2), distinct)]
+        set: HashSet<Decimal>,
+        map: HashMap<Decimal, String>,
+        trigger: Decimal,
+        #[validate(prohibited_if(trigger, "1000"))]
+        secret: Option<String>,
+        opt: Option<Decimal>,
+        boxed: Box<Decimal>,
+        list: Vec<Decimal>,
+        price: Price,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/decimal", |Valid(_): Valid<DecimalPayload>| async { "ok" });
+            });
+        })
+        .create();
+
+    // Underscore-separated spellings must be rejected everywhere so they cannot bypass
+    // `not_one_of`, `HashSet` `min_items`/`distinct`, `HashMap` colliding keys, or `prohibited_if`.
+    app.post("/api/decimal")
+        .json(json!({
+            "amount": "1_000",
+            "set": ["1_000", "1000"],
+            "map": { "1_000": "a", "1000": "b" },
+            "trigger": "1_000",
+            "secret": "top",
+            "opt": "2_500.50",
+            "boxed": "3_000",
+            "list": ["4_000"],
+            "price": "5_000"
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&[
+            "amount",
+            "set.0",
+            "map.1_000",
+            "trigger",
+            "opt",
+            "boxed",
+            "list.0",
+            "price",
+        ]);
+
+    // Standard decimal spellings still decode and enforce canonical rules.
+    app.post("/api/decimal")
+        .json(json!({
+            "amount": "1000.00",
+            "set": ["1000", "1000.0"],
+            "map": { "1000": "a", "1000.0": "b" },
+            "trigger": "1000.0",
+            "secret": "top",
+            "opt": null,
+            "boxed": "3000",
+            "list": ["4000.25"],
+            "price": "5000"
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["amount", "set", "map", "secret"]);
+
+    app.post("/api/decimal")
+        .json(json!({
+            "amount": "999.99",
+            "set": ["1000", "2000"],
+            "map": { "1000": "a", "2000": "b" },
+            "trigger": "500",
+            "secret": "top",
+            "opt": "2500.50",
+            "boxed": "3000",
+            "list": ["4000.25"],
+            "price": "5000"
+        }))
+        .await
+        .assert_ok();
+}
+
+#[tokio::test]
+async fn query_partial_map_and_nested_struct_defaults_match_serde_decoding() {
+    use std::collections::HashMap;
+
+    #[derive(Deserialize, Serialize, Validate)]
+    struct Bounds {
+        min: u32,
+        #[serde(default)]
+        max: u32,
+    }
+
+    #[derive(Deserialize, Serialize, Validate)]
+    #[serde(default)]
+    struct StructDefaultFilter {
+        mode: String,
+    }
+
+    impl Default for StructDefaultFilter {
+        fn default() -> Self {
+            Self {
+                mode: "public".to_owned(),
+            }
+        }
+    }
+
+    #[laravel::query]
+    struct SearchBounds {
+        #[default = Bounds { min: 1, max: 50 }]
+        bounds: Bounds,
+        #[validate(prohibited_if(bounds.max, 0))]
+        flag: String,
+    }
+
+    #[laravel::query]
+    struct SearchMap {
+        #[default = HashMap::from([("role".to_owned(), "admin".to_owned()), ("env".to_owned(), "prod".to_owned())])]
+        #[validate(min_items(2), required_keys("role"))]
+        tags: HashMap<String, String>,
+    }
+
+    #[laravel::query]
+    struct SearchStructDefault {
+        filter: StructDefaultFilter,
+        #[validate(prohibited_if(filter.mode, "public"))]
+        secret: String,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.get("/bounds", |request: Request| async move {
+                    let search: SearchBounds = request.query().await?;
+                    Ok::<_, laravel::Error>(format!("{}:{}:{}", search.bounds.min, search.bounds.max, search.flag))
+                });
+                route.get("/map", |request: Request| async move {
+                    let search: SearchMap = request.query().await?;
+                    Ok::<_, laravel::Error>(format!(
+                        "len={}:has_role={}:role={:?}",
+                        search.tags.len(),
+                        search.tags.contains_key("role"),
+                        search.tags.get("role")
+                    ))
+                });
+                route.get("/struct-default", |request: Request| async move {
+                    let search: SearchStructDefault = request.query().await?;
+                    Ok::<_, laravel::Error>(format!("{}:{}", search.filter.mode, search.secret))
+                });
+            });
+        })
+        .create();
+
+    // Partial nested struct `bounds[min]=5` decodes `max` via `Bounds`'s own `#[serde(default)]` = 0
+    // (NOT `50` from `SearchBounds`), so `prohibited_if(bounds.max, 0)` rejects `flag`.
+    app.get("/api/bounds?bounds[min]=5&flag=yes").await.assert_status(400);
+
+    // Absent `bounds` uses `SearchBounds`'s default (`max: 50`), so `flag` is allowed.
+    app.get("/api/bounds?flag=yes").await.assert_ok().assert_see("1:50:yes");
+
+    // Explicitly supplying `bounds[max]=10` allows `flag`.
+    app.get("/api/bounds?bounds[min]=5&bounds[max]=10&flag=yes")
+        .await
+        .assert_ok()
+        .assert_see("5:10:yes");
+
+    // Partial map `tags[only]=1` must NOT inherit default entries (`role=admin, env=prod`) from `SearchMap`
+    // to falsely pass `min_items(2)` or `has_keys("role")`. Failing validation strips lenient `tags` and falls
+    // back to the 2-entry default.
+    app.get("/api/map?tags[only]=1")
+        .await
+        .assert_ok()
+        .assert_see("len=2:has_role=true:role=Some(\"admin\")");
+
+    // A submitted 2-entry map without `role` fails `has_keys("role")` (must NOT inherit `role=admin`
+    // from the parent default), stripping lenient `tags` to fall back to the default.
+    app.get("/api/map?tags[a]=1&tags[b]=2")
+        .await
+        .assert_ok()
+        .assert_see("len=2:has_role=true:role=Some(\"admin\")");
+
+    // A submitted 2-entry map with `role=guest` passes with its exact submitted entries.
+    app.get("/api/map?tags[role]=guest&tags[b]=2")
+        .await
+        .assert_ok()
+        .assert_see("len=2:has_role=true:role=Some(\"guest\")");
+
+    // Required nested struct with struct-level `#[serde(default)]` still materializes its own default.
+    app.get("/api/struct-default?filter[unused]=1&secret=top")
+        .await
+        .assert_status(400);
+    app.get("/api/struct-default?filter[mode]=private&secret=top")
+        .await
+        .assert_ok()
+        .assert_see("private:top");
+}
+
+#[tokio::test]
+async fn query_with_serde_default_and_deny_unknown_fields_rejects_unknown_params() {
+    #[laravel::query]
+    #[serde(default, deny_unknown_fields)]
+    struct StrictSearch {
+        #[serde(alias = "p")]
+        page: u32,
+        q: String,
+    }
+
+    impl Default for StrictSearch {
+        fn default() -> Self {
+            Self {
+                page: 1,
+                q: String::new(),
+            }
+        }
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.get("/strict", |request: Request| async move {
+                    let search: StrictSearch = request.query().await?;
+                    Ok::<_, laravel::Error>(format!("{}:{}", search.page, search.q))
+                });
+            });
+        })
+        .create();
+
+    // Unknown parameters must be rejected with 400 rather than stripped by `Lenient::All`.
+    app.get("/api/strict?extra=1")
+        .await
+        .assert_status(400)
+        .assert_invalid(&["extra"]);
+
+    // Known fields (and aliases) remain lenient and fall back to defaults when invalid.
+    app.get("/api/strict?page=abc&q=rust")
+        .await
+        .assert_ok()
+        .assert_see("1:rust");
+    app.get("/api/strict?p=abc&q=go").await.assert_ok().assert_see("1:go");
+}
+
+#[tokio::test]
+async fn runtime_each_value_on_map_without_derive_each_preserves_map_and_tuple_schema() {
+    use std::collections::HashMap;
+
+    #[derive(Deserialize, Validate)]
+    #[expect(dead_code, reason = "only validation and decoding are exercised")]
+    struct LineItem {
+        #[validate(required, min_length(3))]
+        sku: String,
+    }
+
+    type AliasedMap = HashMap<u32, (LineItem, String)>;
+
+    #[derive(Deserialize, Validate)]
+    #[expect(dead_code, reason = "only validation and decoding are exercised")]
+    struct RuntimeMapRules {
+        items: HashMap<u32, (LineItem, String)>,
+        labels: HashMap<String, String>,
+        aliased: AliasedMap,
+    }
+
+    impl laravel::validation::ValidatesRequest for RuntimeMapRules {
+        async fn authorize(_: &Request) -> laravel::Result<bool> {
+            Ok(true)
+        }
+
+        async fn rules(_: &Request, rules: Rules) -> laravel::Result<Rules> {
+            Ok(rules
+                .each_value("items", [Rule::required()])
+                .each_value("labels", [Rule::required(), Rule::max_length(5)])
+                .each_value("aliased", [Rule::required()]))
+        }
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/runtime-maps", |Valid(_): Valid<RuntimeMapRules>| async { "ok" });
+            });
+        })
+        .create();
+
+    // String map keys, nested tuple `LineItem` rules, and colliding numeric map keys all stay intact.
+    app.post("/api/runtime-maps")
+        .json(json!({
+            "items": { "1": [{ "sku": "ab" }, "note"] },
+            "labels": { "home": "too-long-label" },
+            "aliased": { "1": [{ "sku": "abc" }, "a"], "01": [{ "sku": "def" }, "b"] }
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["items.1.0.sku", "labels.home", "aliased"]);
+
+    // Colliding keys on direct `items` are also rejected.
+    app.post("/api/runtime-maps")
+        .json(json!({
+            "items": { "1": [{ "sku": "abc" }, "a"], "01": [{ "sku": "def" }, "b"] },
+            "labels": { "home": "ok" },
+            "aliased": { "1": [{ "sku": "abc" }, "a"] }
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["items"]);
+
+    // Valid maps pass both runtime `each_value` and nested tuple/struct rules.
+    app.post("/api/runtime-maps")
+        .json(json!({
+            "items": { "1": [{ "sku": "abc" }, "note"] },
+            "labels": { "home": "ok" },
+            "aliased": { "2": [{ "sku": "xyz" }, "ok"] }
+        }))
+        .await
+        .assert_ok();
+}
+
+#[tokio::test]
+async fn top_level_flatten_tag_and_untagged_scrub_passwords_from_old_input_and_debug() {
+    use std::sync::{Arc, Mutex};
+
+    use laravel::hash::Password;
+
+    #[derive(Deserialize)]
+    #[expect(dead_code, reason = "only password scrubbing is exercised")]
+    struct Creds {
+        secret: Password,
+    }
+
+    #[derive(Deserialize)]
+    #[expect(dead_code, reason = "only password scrubbing is exercised")]
+    struct FlatLogin {
+        email: String,
+        #[serde(flatten)]
+        creds: Creds,
+    }
+
+    impl Validate for FlatLogin {
+        fn declared_rules() -> Rules {
+            Rules::new().field("email", [Rule::required(), Rule::email()])
+        }
+    }
+
+    impl laravel::validation::ValidatesRequest for FlatLogin {
+        async fn authorize(_: &Request) -> laravel::Result<bool> {
+            Ok(true)
+        }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    #[expect(dead_code, reason = "only password scrubbing is exercised")]
+    enum TaggedLogin {
+        Login { email: String, secret: Password },
+    }
+
+    impl Validate for TaggedLogin {
+        fn declared_rules() -> Rules {
+            Rules::new().field("email", [Rule::required(), Rule::email()])
+        }
+    }
+
+    impl laravel::validation::ValidatesRequest for TaggedLogin {
+        async fn authorize(_: &Request) -> laravel::Result<bool> {
+            Ok(true)
+        }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    #[expect(dead_code, reason = "only password scrubbing is exercised")]
+    enum UntaggedLogin {
+        WithCreds { email: String, creds: Creds },
+        Guest { guest: bool },
+    }
+
+    impl Validate for UntaggedLogin {
+        fn declared_rules() -> Rules {
+            Rules::new().field("email", [Rule::required(), Rule::email()])
+        }
+    }
+
+    impl laravel::validation::ValidatesRequest for UntaggedLogin {
+        async fn authorize(_: &Request) -> laravel::Result<bool> {
+            Ok(true)
+        }
+    }
+
+    let debug_log = Arc::new(Mutex::new(Vec::<String>::new()));
+    let captured = debug_log.clone();
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = Driver::Memory;
+        })
+        .with_routing(|routing, _| {
+            routing.web(move |route: &mut Router| {
+                let c1 = captured.clone();
+                route.post("/flat", move |request: Request| {
+                    let c1 = c1.clone();
+                    async move {
+                        let result = request.validate::<FlatLogin>().await;
+                        c1.lock().unwrap().push(format!("{request:?}"));
+                        result?;
+                        Ok::<_, laravel::Error>("ok")
+                    }
+                });
+                let c2 = captured.clone();
+                route.post("/tagged", move |request: Request| {
+                    let c2 = c2.clone();
+                    async move {
+                        let result = request.validate::<TaggedLogin>().await;
+                        c2.lock().unwrap().push(format!("{request:?}"));
+                        result?;
+                        Ok::<_, laravel::Error>("ok")
+                    }
+                });
+                let c3 = captured;
+                route.post("/untagged", move |request: Request| {
+                    let c3 = c3.clone();
+                    async move {
+                        let result = request.validate::<UntaggedLogin>().await;
+                        c3.lock().unwrap().push(format!("{request:?}"));
+                        result?;
+                        Ok::<_, laravel::Error>("ok")
+                    }
+                });
+                route.get("/old", |request: Request| async move {
+                    let session = request.session()?;
+                    Ok::<_, laravel::Error>(Json(session.get::<Value>("_old_input").unwrap_or(Value::Null)))
+                });
+            });
+        })
+        .create();
+
+    let overlong = "X".repeat(73);
+
+    // 1. Top-level `#[serde(flatten)]` with mismatched confirmation and invalid email triggers redirect.
+    let response = app
+        .post("/flat")
+        .header("referer", "/form")
+        .form([
+            ("email", "not-an-email"),
+            ("secret", "flat-super-secret"),
+            ("secret_confirmation", "flat-confirm-typo"),
+        ])
+        .await;
+    response.assert_status(302);
+    let old: Value = app.get("/old").with_cookies_from(&response).await.assert_ok().json();
+    let old_text = old.to_string();
+    assert!(old_text.contains("not-an-email"), "old input kept email: {old_text}");
+    assert!(
+        !old_text.contains("flat-super-secret"),
+        "old input leaked flatten password: {old_text}"
+    );
+    assert!(
+        !old_text.contains("flat-confirm-typo"),
+        "old input leaked flatten confirmation: {old_text}"
+    );
+
+    // 2. Top-level `#[serde(tag = "kind")]` with overlong password (>72 bytes) also scrubs before failing.
+    let response = app
+        .post("/tagged")
+        .header("referer", "/form")
+        .form([
+            ("kind", "login"),
+            ("email", "user@example.com"),
+            ("secret", overlong.as_str()),
+            ("secret_confirmation", "tagged-confirm-typo"),
+        ])
+        .await;
+    response.assert_status(302);
+    let old: Value = app.get("/old").with_cookies_from(&response).await.assert_ok().json();
+    let old_text = old.to_string();
+    assert!(
+        !old_text.contains(&overlong),
+        "old input leaked tagged overlong password: {old_text}"
+    );
+    assert!(
+        !old_text.contains("tagged-confirm-typo"),
+        "old input leaked tagged confirmation: {old_text}"
+    );
+
+    // 3. Top-level `#[serde(untagged)]` with nested `creds` + `creds_confirmation`.
+    let response = app
+        .post("/untagged")
+        .header("referer", "/form")
+        .form([
+            ("email", "not-an-email"),
+            ("creds[secret]", "untagged-secret-pw"),
+            ("creds_confirmation[secret]", "untagged-confirm-pw"),
+        ])
+        .await;
+    response.assert_status(302);
+    let old: Value = app.get("/old").with_cookies_from(&response).await.assert_ok().json();
+    let old_text = old.to_string();
+    assert!(
+        !old_text.contains("untagged-secret-pw"),
+        "old input leaked untagged password: {old_text}"
+    );
+    assert!(
+        !old_text.contains("untagged-confirm-pw"),
+        "old input leaked untagged confirmation: {old_text}"
+    );
+
+    // None of the captured `Request::Debug` outputs may contain any plaintext password or confirmation.
+    let all_debug = debug_log.lock().unwrap().join("\n");
+    for leaked in [
+        "flat-super-secret",
+        "flat-confirm-typo",
+        overlong.as_str(),
+        "tagged-confirm-typo",
+        "untagged-secret-pw",
+        "untagged-confirm-pw",
+    ] {
+        assert!(
+            !all_debug.contains(leaked),
+            "Request::Debug leaked `{leaked}`: {all_debug}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn request_json_scrubs_nested_password_confirmations_from_debug_and_form_input() {
+    use std::sync::{Arc, Mutex};
+
+    use laravel::hash::Password;
+
+    #[derive(Deserialize)]
+    #[expect(dead_code, reason = "only password scrubbing is exercised")]
+    struct Creds {
+        secret: Password,
+    }
+
+    #[derive(Deserialize)]
+    #[expect(dead_code, reason = "only password scrubbing is exercised")]
+    struct Payload {
+        email: String,
+        creds: Creds,
+    }
+
+    let debug_output = Arc::new(Mutex::new(String::new()));
+    let captured = debug_output.clone();
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = Driver::Memory;
+        })
+        .with_routing(|routing, _| {
+            routing.web(move |route: &mut Router| {
+                route.post("/json-pw", move |request: Request| {
+                    let captured = captured.clone();
+                    async move {
+                        let result = request.json::<Payload>();
+                        *captured.lock().unwrap() = format!("{request:?}");
+                        let _ = result?;
+                        laravel::validation::invalid!("email" => "Taken.");
+                        #[expect(unreachable_code, reason = "`invalid!` returns early")]
+                        Ok::<_, laravel::Error>("ok")
+                    }
+                });
+                route.get("/old", |request: Request| async move {
+                    let session = request.session()?;
+                    Ok::<_, laravel::Error>(Json(session.get::<Value>("_old_input").unwrap_or(Value::Null)))
+                });
+            });
+        })
+        .create();
+
+    let response = app
+        .post("/json-pw")
+        .header("referer", "/form")
+        .header("accept", "text/html")
+        .header("content-type", "application/json")
+        .body(
+            json!({
+                "email": "user@example.com",
+                "creds": { "secret": "json-primary-secret" },
+                "creds_confirmation": { "secret": "json-nested-confirm-secret" }
+            })
+            .to_string(),
+        )
+        .await;
+    response.assert_status(302);
+
+    let debug = debug_output.lock().unwrap().clone();
+    assert!(
+        !debug.contains("json-primary-secret"),
+        "debug leaked primary password: {debug}"
+    );
+    assert!(
+        !debug.contains("json-nested-confirm-secret"),
+        "debug leaked nested confirmation password: {debug}"
+    );
+
+    let old: Value = app.get("/old").with_cookies_from(&response).await.assert_ok().json();
+    let old_text = old.to_string();
+    assert!(
+        old_text.contains("user@example.com"),
+        "old input kept email: {old_text}"
+    );
+    assert!(
+        !old_text.contains("json-primary-secret"),
+        "old input leaked primary password: {old_text}"
+    );
+    assert!(
+        !old_text.contains("json-nested-confirm-secret"),
+        "old input leaked nested confirmation password: {old_text}"
+    );
+}
+
+#[tokio::test]
+async fn recovered_untagged_password_too_long_does_not_corrupt_sibling_errors() {
+    use laravel::hash::Password;
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    #[expect(dead_code, reason = "only error reporting is exercised")]
+    enum Choice {
+        WithPassword { password: Password },
+        WithCode { code: String },
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    #[expect(dead_code, reason = "only error reporting is exercised")]
+    enum OtherChoice {
+        Num(u32),
+        Flag(bool),
+    }
+
+    #[derive(Deserialize)]
+    #[expect(dead_code, reason = "only error reporting is exercised")]
+    struct SiblingPayload {
+        choice: Choice,
+        other: uuid::Uuid,
+        other_enum: OtherChoice,
+    }
+
+    #[derive(Deserialize)]
+    #[expect(dead_code, reason = "only error reporting is exercised")]
+    struct FlattenedPayload {
+        #[serde(flatten)]
+        choice: Choice,
+        other: uuid::Uuid,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/sibling", |request: Request| async move {
+                    let _: SiblingPayload = request.parse()?;
+                    Ok::<_, laravel::Error>("ok")
+                });
+                route.post("/flat-sibling", |request: Request| async move {
+                    let _: FlattenedPayload = request.parse()?;
+                    Ok::<_, laravel::Error>("ok")
+                });
+            });
+        })
+        .create();
+
+    let overlong = "a".repeat(73);
+
+    // `choice` tries `WithPassword` (>72 bytes), then recovers via `WithCode`.
+    // Sibling failures on `other` and `other_enum` must report invalid, NOT password max_bytes.
+    let response = app
+        .post("/api/sibling")
+        .json(json!({
+            "choice": { "password": overlong, "code": "ok" },
+            "other": "not-a-uuid",
+            "other_enum": "not-num-or-bool"
+        }))
+        .await;
+    response.assert_status(422);
+    let body: Value = response.json();
+    assert_eq!(body["errors"]["other"], json!(["The other field is invalid."]));
+    assert_eq!(
+        body["errors"]["other_enum"],
+        json!(["The other enum field is invalid."])
+    );
+
+    // When `choice` itself fails every variant due to the overlong password, `choice` reports max_bytes.
+    let response = app
+        .post("/api/sibling")
+        .json(json!({
+            "choice": { "password": overlong },
+            "other": "550e8400-e29b-41d4-a716-446655440000",
+            "other_enum": 1
+        }))
+        .await;
+    response.assert_status(422);
+    let body: Value = response.json();
+    assert_eq!(
+        body["errors"]["choice"],
+        json!(["The choice field must not be greater than 72 bytes."])
+    );
+
+    // Top-level flattened `choice` recovering via `WithCode` must not corrupt sibling `other`'s error.
+    let response = app
+        .post("/api/flat-sibling")
+        .json(json!({
+            "password": overlong,
+            "code": "ok",
+            "other": "not-a-uuid"
+        }))
+        .await;
+    response.assert_status(422);
+    let body: Value = response.json();
+    let error_text = body["errors"].to_string();
+    assert!(
+        !error_text.contains("72 bytes"),
+        "recovered flattened enum corrupted error with 72-byte message: {error_text}"
+    );
+}
+
+#[tokio::test]
+async fn generic_maps_and_sets_preserve_canonical_value_kind_without_extra_bounds() {
+    use std::collections::{BTreeMap, HashMap, HashSet};
+    use std::path::PathBuf;
+
+    #[derive(Deserialize, Validate, PartialEq, Eq, Hash)]
+    struct Item {
+        #[validate(required)]
+        name: String,
+    }
+
+    #[derive(Deserialize, PartialEq, Eq, Hash)]
+    struct CustomKey(String);
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validation and decoding are exercised")]
+    struct GenericMap<K, V>
+    where
+        K: Eq + std::hash::Hash,
+    {
+        #[validate(min_items(2))]
+        items: HashMap<K, V>,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validation and decoding are exercised")]
+    struct GenericOrderedMap<K, V>
+    where
+        K: Ord,
+    {
+        #[validate(min_items(2))]
+        items: BTreeMap<K, V>,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validation and decoding are exercised")]
+    struct GenericScalarMap<K>
+    where
+        K: Eq + std::hash::Hash,
+    {
+        #[validate(min_items(2), each(required))]
+        items: HashMap<K, String>,
+    }
+
+    #[derive(Deserialize, Validate, PartialEq, Eq, Hash)]
+    struct UuidEntry {
+        id: uuid::Uuid,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validation and decoding are exercised")]
+    struct GenericSet<T>
+    where
+        T: Eq + std::hash::Hash,
+    {
+        #[validate(min_items(2))]
+        items: HashSet<T>,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/hash-uuid", |Valid(_): Valid<GenericMap<uuid::Uuid, Item>>| async {
+                    "ok"
+                });
+                route.post("/hash-path", |Valid(_): Valid<GenericMap<PathBuf, Item>>| async {
+                    "ok"
+                });
+                route.post("/hash-custom", |Valid(_): Valid<GenericMap<CustomKey, Item>>| async {
+                    "ok"
+                });
+                route.post(
+                    "/btree-uuid",
+                    |Valid(_): Valid<GenericOrderedMap<uuid::Uuid, Item>>| async { "ok" },
+                );
+                route.post("/scalar-uuid", |Valid(_): Valid<GenericScalarMap<uuid::Uuid>>| async {
+                    "ok"
+                });
+                route.post("/set-entry", |Valid(_): Valid<GenericSet<UuidEntry>>| async { "ok" });
+            });
+        })
+        .create();
+
+    let u1_lower = "550e8400-e29b-41d4-a716-446655440000";
+    let u1_upper = "550E8400-E29B-41D4-A716-446655440000";
+    let u2 = "660e8400-e29b-41d4-a716-446655440000";
+
+    // Colliding UUID keys are rejected across HashMap, BTreeMap, and scalar-value HashMap.
+    for path in ["/api/hash-uuid", "/api/btree-uuid"] {
+        app.post(path)
+            .json(json!({ "items": { u1_lower: { "name": "a" }, u1_upper: { "name": "b" } } }))
+            .await
+            .assert_status(422)
+            .assert_invalid(&["items"]);
+        app.post(path)
+            .json(json!({ "items": { u1_lower: { "name": "a" }, u2: { "name": "b" } } }))
+            .await
+            .assert_ok();
+    }
+
+    app.post("/api/scalar-uuid")
+        .json(json!({ "items": { u1_lower: "a", u1_upper: "b" } }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["items"]);
+    app.post("/api/scalar-uuid")
+        .json(json!({ "items": { u1_lower: "a", u2: "b" } }))
+        .await
+        .assert_ok();
+
+    // Colliding PathBuf keys are rejected on generic HashMap<PathBuf, Item>.
+    app.post("/api/hash-path")
+        .json(json!({ "items": { "a/b": { "name": "a" }, "a/./b/": { "name": "b" } } }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["items"]);
+    app.post("/api/hash-path")
+        .json(json!({ "items": { "a/b": { "name": "a" }, "a/c": { "name": "b" } } }))
+        .await
+        .assert_ok();
+
+    // Custom enum keys work with zero extra trait bounds.
+    app.post("/api/hash-custom")
+        .json(json!({ "items": { "alpha": { "name": "a" }, "beta": { "name": "b" } } }))
+        .await
+        .assert_ok();
+
+    // Generic HashSet<UuidEntry> deduplicates canonical UUIDs for `min_items(2)`.
+    app.post("/api/set-entry")
+        .json(json!({ "items": [{ "id": u1_lower }, { "id": u1_upper }] }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["items"]);
+    app.post("/api/set-entry")
+        .json(json!({ "items": [{ "id": u1_lower }, { "id": u2 }] }))
+        .await
+        .assert_ok();
+}
+
+#[tokio::test]
+async fn canonical_object_equality_respects_serde_defaults_and_sometimes_option() {
+    use std::collections::HashSet;
+
+    use laravel::validation::Sometimes;
+
+    fn default_role() -> String {
+        "member".to_owned()
+    }
+
+    #[derive(Deserialize, Validate, PartialEq, Eq, Hash)]
+    struct DefaultedItem {
+        id: u32,
+        #[serde(default)]
+        count: u32,
+        #[serde(default = "default_role")]
+        role: String,
+    }
+
+    #[derive(Deserialize, Validate, PartialEq, Eq, Hash)]
+    #[serde(default)]
+    struct StructDefaultedItem {
+        id: u32,
+        count: u32,
+    }
+
+    impl Default for StructDefaultedItem {
+        fn default() -> Self {
+            Self { id: 0, count: 7 }
+        }
+    }
+
+    #[derive(Deserialize, Validate, PartialEq, Eq)]
+    struct PatchItem {
+        #[serde(default)]
+        note: Sometimes<Option<String>>,
+        opt: Option<String>,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only canonical equality is exercised")]
+    struct DefaultEqualityPayload {
+        #[validate(min_items(2))]
+        set: HashSet<DefaultedItem>,
+        #[validate(distinct)]
+        list: Vec<DefaultedItem>,
+        first: DefaultedItem,
+        #[validate(different(first))]
+        second: DefaultedItem,
+        #[validate(min_items(2))]
+        struct_default_set: HashSet<StructDefaultedItem>,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only canonical equality is exercised")]
+    struct SometimesEqualityPayload {
+        #[validate(distinct)]
+        patches: Vec<PatchItem>,
+        a: PatchItem,
+        #[validate(different(a))]
+        b: PatchItem,
+        #[validate(same(a))]
+        c: PatchItem,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/defaults", |Valid(_): Valid<DefaultEqualityPayload>| async { "ok" });
+                route.post("/sometimes", |Valid(_): Valid<SometimesEqualityPayload>| async { "ok" });
+            });
+        })
+        .create();
+
+    // 9a: Missing `#[serde(default)]` fields equal explicit default values across `HashSet`, `distinct`, `different`.
+    app.post("/api/defaults")
+        .json(json!({
+            "set": [{ "id": 1 }, { "id": 1, "count": 0, "role": "member" }],
+            "list": [{ "id": 1 }, { "id": "1", "count": "0", "role": "member" }],
+            "first": { "id": 2 },
+            "second": { "id": 2, "count": 0, "role": "member" },
+            "struct_default_set": [{ "id": 3 }, { "id": 3, "count": 7 }]
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["set", "list", "second", "struct_default_set"]);
+
+    app.post("/api/defaults")
+        .json(json!({
+            "set": [{ "id": 1 }, { "id": 1, "count": 1, "role": "member" }],
+            "list": [{ "id": 1 }, { "id": 1, "count": 0, "role": "admin" }],
+            "first": { "id": 2 },
+            "second": { "id": 2, "count": 1, "role": "member" },
+            "struct_default_set": [{ "id": 3 }, { "id": 3, "count": 8 }]
+        }))
+        .await
+        .assert_ok();
+
+    // 9b: `Sometimes<Option<String>>` distinguishes missing (`Sometimes::Missing`) from explicit `null`
+    // (`Sometimes::Present(None)`), while plain `Option<String>` still equates missing and `null`.
+    app.post("/api/sometimes")
+        .json(json!({
+            "patches": [{}, { "note": null }],
+            "a": {},
+            "b": { "note": null },
+            "c": { "opt": null }
+        }))
+        .await
+        .assert_ok();
+
+    // Duplicate `Missing` or duplicate `Present(None)` still collide; `same(a)` fails when `c` has `note: null`.
+    app.post("/api/sometimes")
+        .json(json!({
+            "patches": [{ "note": null }, { "note": null, "opt": null }],
+            "a": {},
+            "b": { "opt": null },
+            "c": { "note": null }
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["patches", "b", "c"]);
+}

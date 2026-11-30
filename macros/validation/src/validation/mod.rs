@@ -65,6 +65,7 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
     let name = &input.ident;
     let fields_ident = format_ident!("{name}Fields");
 
+    let struct_default = serde_default_path(&input.attrs);
     let mut declarations = Vec::new();
     let mut validated_only = Vec::new();
     let mut detects_children = false;
@@ -139,7 +140,7 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             .map(|alias| quote!(.alias(#field_name, #alias)));
         let keyed = keyed.then(|| quote!(.keyed(#field_name)));
         let list = list.then(|| quote!(.__list(#field_name)));
-        let field_rules = quote!(rules.field(#field_name, #rules) #nullable #sometimes #(#aliases)* #list);
+        let field_rules = quote!(rules.field(#field_name, #rules) #nullable #sometimes #(#aliases)* #keyed #list);
         let nullable_items = item
             .is_some_and(|(nullable_item, _)| nullable_item)
             .then(|| quote!(.nullable_items(#field_name)));
@@ -156,9 +157,19 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
                 });
             }
         });
+        let field_default = serde_default_path(&field.attrs);
+        let default_value_expr = field_default_value_expr(
+            ident,
+            &field.ty,
+            &field_name,
+            sometimes_field.is_some(),
+            field_default.as_ref(),
+            struct_default.as_ref(),
+        );
         let apply_kind = quote! {
             let rules = (&#kind_of::<#ty>::NEW).apply(rules, #field_name);
             #container_schema
+            #default_value_expr
             let rules = (&#set_of::<#ty>::NEW).apply_set(rules, #field_name);
             let rules = (&#map_key_of::<#ty>::NEW).apply_map_key(rules, #field_name);
         };
@@ -180,7 +191,7 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             (Some(Children::Each(item_settings)), Some((_, item))) => {
                 let item_presentation = item_settings.presentation(&field_name);
                 add_bound(item, &input.ident, &mut input.generics);
-                quote!(let rules = #field_rules #keyed .each::<#item>(#field_name) #item_presentation #nullable_items #presentation; #apply_kind)
+                quote!(let rules = #field_rules .each::<#item>(#field_name) #item_presentation #nullable_items #presentation; #apply_kind)
             }
             (Some(Children::Values(entries, item_settings)), Some((_, item))) => {
                 let entries = ParsedRules::new(entries)?;
@@ -195,7 +206,7 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
                     quote!(let rules = (&#children::<#item>::NEW).each_schema(rules, #field_name);)
                 };
                 quote! {
-                    let rules = #field_rules #keyed .each_value(#field_name, #item_rules) #item_presentation
+                    let rules = #field_rules .each_value(#field_name, #item_rules) #item_presentation
                         #nullable_items #presentation;
                     #apply_kind
                     let rules = (&#kind_of::<#item>::NEW).apply_each_item(rules, #field_name);
@@ -548,6 +559,85 @@ fn collect_entry_references(
             }
             Entry::Custom(_, _) | Entry::Children(_, _) | Entry::Label(_) | Entry::Invalid(_) => {}
         }
+    }
+}
+
+fn field_default_value_expr(
+    ident: &syn::Ident,
+    field_ty: &Type,
+    field_name: &str,
+    is_sometimes: bool,
+    field_default: Option<&Option<syn::ExprPath>>,
+    struct_default: Option<&Option<syn::ExprPath>>,
+) -> Option<TokenStream> {
+    let convert_value = |expr: TokenStream| {
+        if is_sometimes {
+            quote! {
+                match (#expr).present() {
+                    ::core::option::Option::Some(__laravel_present) => {
+                        (&::laravel::validation::__private::DefaultInput(__laravel_present)).to_input_value_nullable()
+                    }
+                    ::core::option::Option::None => ::core::option::Option::None,
+                }
+            }
+        } else {
+            quote! {
+                (&::laravel::validation::__private::DefaultInput(&#expr)).to_input_value()
+            }
+        }
+    };
+    match (field_default, struct_default) {
+        (Some(Some(path)), _) => {
+            let convert = convert_value(quote!(__laravel_value));
+            Some(quote! {
+                let rules = ::laravel::validation::__private::set_default_value(rules, #field_name, || {
+                    #[allow(unused_imports)]
+                    use ::laravel::validation::__private::{KnownDefaultInput as _, UnknownDefaultInput as _};
+                    let __laravel_value: #field_ty = #path();
+                    #convert
+                });
+            })
+        }
+        (Some(None), _) => {
+            if option_inner(field_ty).is_some() || is_sometimes {
+                None
+            } else {
+                Some(quote! {
+                    let rules = ::laravel::validation::__private::set_default_value(rules, #field_name, || {
+                        #[allow(unused_imports)]
+                        use ::laravel::validation::__private::{KnownDefaultValue as _, UnknownDefaultValue as _};
+                        (&::laravel::validation::__private::DefaultValueOf::<#field_ty>::NEW).default_input()
+                    });
+                })
+            }
+        }
+        (None, Some(Some(path))) => {
+            let convert = convert_value(quote!(__laravel_default.#ident));
+            Some(quote! {
+                let rules = ::laravel::validation::__private::set_default_value(rules, #field_name, || {
+                    #[allow(unused_imports)]
+                    use ::laravel::validation::__private::{KnownDefaultInput as _, UnknownDefaultInput as _};
+                    let __laravel_default: Self = #path();
+                    #convert
+                });
+            })
+        }
+        (None, Some(None)) => {
+            let convert = convert_value(quote!(__laravel_default.#ident));
+            Some(quote! {
+                let rules = ::laravel::validation::__private::set_default_value(rules, #field_name, || {
+                    #[allow(unused_imports)]
+                    use ::laravel::validation::__private::{
+                        KnownDefaultInput as _, KnownStructDefault as _, UnknownDefaultInput as _,
+                        UnknownStructDefault as _,
+                    };
+                    let __laravel_default =
+                        (&::laravel::validation::__private::StructDefaultOf::<Self>::NEW).make_default()?;
+                    #convert
+                });
+            })
+        }
+        (None, None) => None,
     }
 }
 

@@ -22,7 +22,7 @@ pub enum Lenient {
 impl Lenient {
     pub(crate) fn contains(self, rules: &Rules, field: &str) -> bool {
         match self {
-            Self::All => true,
+            Self::All => rules.definition(field).is_some(),
             Self::Fields(fields) => fields.iter().any(|declared| rules.names(declared).contains(&field)),
         }
     }

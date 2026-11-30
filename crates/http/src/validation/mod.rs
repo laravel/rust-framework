@@ -617,29 +617,288 @@ pub mod __private {
     }
 
     pub trait RawKind {
-        fn apply(&self, rules: Rules, _: &'static str) -> Rules {
+        fn apply(&self, rules: Rules, name: &'static str) -> Rules;
+        fn apply_each_item(&self, rules: Rules, name: &'static str) -> Rules;
+        fn value_kind(&self) -> ValueKind;
+        fn value_schema(&self) -> Option<Schema>;
+    }
+
+    impl<T: ?Sized> RawKind for &KindOf<T> {
+        fn apply(&self, mut rules: Rules, name: &'static str) -> Rules {
+            let value_kind = value_kind_from_type::<T>();
+            let item_kind = item_kind_from_type::<T>();
+            if value_kind != ValueKind::Raw || item_kind != ValueKind::Raw {
+                let definition = rules.0.entry(name.to_owned()).or_default();
+                if value_kind != ValueKind::Raw {
+                    definition.value_kind = value_kind;
+                }
+                if item_kind != ValueKind::Raw {
+                    definition.item_kind = item_kind;
+                }
+            }
             rules
         }
 
-        fn apply_each_item(&self, rules: Rules, _: &'static str) -> Rules {
+        fn apply_each_item(&self, mut rules: Rules, name: &'static str) -> Rules {
+            let item_kind = item_kind_from_type::<T>();
+            if item_kind != ValueKind::Raw {
+                rules.0.entry(name.to_owned()).or_default().each_item_kind = item_kind;
+            }
             rules
         }
 
         fn value_kind(&self) -> ValueKind {
-            ValueKind::Raw
+            value_kind_from_type::<T>()
         }
 
         fn value_schema(&self) -> Option<Schema> {
-            None
+            let stripped = peel_type_wrappers(std::any::type_name::<T>());
+            if stripped == std::any::type_name::<crate::hash::Password>() {
+                return Some(Schema::Password);
+            }
+            let kind = value_kind_from_name(stripped);
+            (kind != ValueKind::Raw).then_some(Schema::Value(kind))
         }
     }
 
-    impl<T: ?Sized> RawKind for &KindOf<T> {}
+    fn generic_prefix(example: &str) -> Option<&str> {
+        let open = example.find('<')?;
+        Some(&example[..=open])
+    }
+
+    fn unwrap_generic<'a>(name: &'a str, example: &str) -> Option<&'a str> {
+        let prefix = generic_prefix(example)?;
+        name.strip_prefix(prefix)?.strip_suffix('>')
+    }
+
+    fn split_top_level_args(args: &str) -> Vec<&str> {
+        let mut parts = Vec::new();
+        let mut angle = 0usize;
+        let mut paren = 0usize;
+        let mut bracket = 0usize;
+        let mut start = 0usize;
+        for (index, ch) in args.char_indices() {
+            match ch {
+                '<' => angle += 1,
+                '>' => angle = angle.saturating_sub(1),
+                '(' => paren += 1,
+                ')' => paren = paren.saturating_sub(1),
+                '[' => bracket += 1,
+                ']' => bracket = bracket.saturating_sub(1),
+                ',' if angle == 0 && paren == 0 && bracket == 0 => {
+                    parts.push(args[start..index].trim());
+                    start = index + 1;
+                }
+                _ => {}
+            }
+        }
+        let tail = args[start..].trim();
+        if !tail.is_empty() {
+            parts.push(tail);
+        }
+        parts
+    }
+
+    fn peel_type_wrappers(mut name: &str) -> &str {
+        loop {
+            name = name.trim();
+            if let Some(inner) = name.strip_prefix("&mut ") {
+                name = inner;
+                continue;
+            }
+            if let Some(inner) = name.strip_prefix('&') {
+                name = inner;
+                continue;
+            }
+            if let Some(args) = unwrap_generic(name, std::any::type_name::<Option<()>>())
+                .or_else(|| unwrap_generic(name, std::any::type_name::<Box<()>>()))
+                .or_else(|| unwrap_generic(name, std::any::type_name::<Arc<()>>()))
+                .or_else(|| unwrap_generic(name, std::any::type_name::<Rc<()>>()))
+                .or_else(|| unwrap_generic(name, std::any::type_name::<Cell<()>>()))
+                .or_else(|| unwrap_generic(name, std::any::type_name::<RefCell<()>>()))
+                .or_else(|| unwrap_generic(name, std::any::type_name::<Mutex<()>>()))
+                .or_else(|| unwrap_generic(name, std::any::type_name::<RwLock<()>>()))
+                .or_else(|| unwrap_generic(name, std::any::type_name::<Wrapping<()>>()))
+                .or_else(|| unwrap_generic(name, std::any::type_name::<Saturating<()>>()))
+                .or_else(|| unwrap_generic(name, std::any::type_name::<Cow<'static, ()>>()))
+                .or_else(|| unwrap_generic(name, std::any::type_name::<super::Sometimes<()>>()))
+                && let Some(first_type) = split_top_level_args(args)
+                    .into_iter()
+                    .find(|arg| !arg.starts_with('\''))
+            {
+                name = first_type;
+                continue;
+            }
+            return name;
+        }
+    }
+
+    fn value_kind_from_name(name: &str) -> ValueKind {
+        let name = peel_type_wrappers(name);
+        if matches!(
+            name,
+            "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "u128" | "usize"
+        ) || name == std::any::type_name::<NonZeroI8>()
+            || name == std::any::type_name::<NonZeroI16>()
+            || name == std::any::type_name::<NonZeroI32>()
+            || name == std::any::type_name::<NonZeroI64>()
+            || name == std::any::type_name::<NonZeroI128>()
+            || name == std::any::type_name::<NonZeroIsize>()
+            || name == std::any::type_name::<NonZeroU8>()
+            || name == std::any::type_name::<NonZeroU16>()
+            || name == std::any::type_name::<NonZeroU32>()
+            || name == std::any::type_name::<NonZeroU64>()
+            || name == std::any::type_name::<NonZeroU128>()
+            || name == std::any::type_name::<NonZeroUsize>()
+            || name == std::any::type_name::<AtomicI8>()
+            || name == std::any::type_name::<AtomicI16>()
+            || name == std::any::type_name::<AtomicI32>()
+            || name == std::any::type_name::<AtomicIsize>()
+            || name == std::any::type_name::<AtomicU8>()
+            || name == std::any::type_name::<AtomicU16>()
+            || name == std::any::type_name::<AtomicU32>()
+            || name == std::any::type_name::<AtomicUsize>()
+            || name == std::any::type_name::<crate::numeric::Decimal>()
+        {
+            return ValueKind::Numeric;
+        }
+        #[cfg(target_has_atomic = "64")]
+        if name == std::any::type_name::<AtomicI64>() || name == std::any::type_name::<AtomicU64>() {
+            return ValueKind::Numeric;
+        }
+        if name == "f32" {
+            return ValueKind::F32;
+        }
+        if name == "f64" {
+            return ValueKind::F64;
+        }
+        if name == "bool" || name == std::any::type_name::<AtomicBool>() {
+            return ValueKind::Bool;
+        }
+        if name == std::any::type_name::<uuid::Uuid>() {
+            return ValueKind::Uuid;
+        }
+        if name == std::any::type_name::<ulid::Ulid>() {
+            return ValueKind::Ulid;
+        }
+        if name == std::any::type_name::<IpAddr>()
+            || name == std::any::type_name::<Ipv4Addr>()
+            || name == std::any::type_name::<Ipv6Addr>()
+        {
+            return ValueKind::Ip;
+        }
+        if name == std::any::type_name::<SocketAddr>()
+            || name == std::any::type_name::<SocketAddrV4>()
+            || name == std::any::type_name::<SocketAddrV6>()
+        {
+            return ValueKind::SocketAddr;
+        }
+        if name == std::any::type_name::<jiff::Timestamp>() {
+            return ValueKind::Timestamp;
+        }
+        if name == std::any::type_name::<jiff::civil::Date>() {
+            return ValueKind::Date;
+        }
+        if name == std::any::type_name::<jiff::civil::DateTime>() {
+            return ValueKind::DateTime;
+        }
+        if name == std::any::type_name::<jiff::civil::Time>() {
+            return ValueKind::Time;
+        }
+        if name == std::any::type_name::<jiff::ZonedDateTime>() {
+            return ValueKind::ZonedDateTime;
+        }
+        if name == std::any::type_name::<PathBuf>() || name == std::any::type_name::<Path>() {
+            return ValueKind::Path;
+        }
+        if name == std::any::type_name::<jiff::SignedDuration>() {
+            return ValueKind::SignedDuration;
+        }
+        if name == std::any::type_name::<std::time::Duration>()
+            || name == std::any::type_name::<crate::time::ExactDuration>()
+        {
+            return ValueKind::Duration;
+        }
+        ValueKind::Raw
+    }
+
+    /// Resolves `T`'s canonical [`ValueKind`] at monomorphization time, so unconstrained generic
+    /// type parameters keep their scalar canonicalization without extra trait bounds.
+    pub(super) fn value_kind_from_type<T: ?Sized>() -> ValueKind {
+        value_kind_from_name(std::any::type_name::<T>())
+    }
+
+    pub(super) fn map_key_kind_from_type<T: ?Sized>() -> ValueKind {
+        let name = peel_type_wrappers(std::any::type_name::<T>());
+        let args = unwrap_generic(name, std::any::type_name::<HashMap<(), ()>>())
+            .or_else(|| unwrap_generic(name, std::any::type_name::<BTreeMap<(), ()>>()))
+            .or_else(|| unwrap_generic(name, std::any::type_name::<IndexMap<(), ()>>()));
+        let Some(args) = args else {
+            return ValueKind::Raw;
+        };
+        split_top_level_args(args)
+            .first()
+            .map_or(ValueKind::Raw, |key| value_kind_from_name(key))
+    }
+
+    fn item_kind_from_type<T: ?Sized>() -> ValueKind {
+        let name = peel_type_wrappers(std::any::type_name::<T>());
+        if let Some(inner) = name.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            let mut angle = 0usize;
+            let mut paren = 0usize;
+            let mut bracket = 0usize;
+            let mut semi = None;
+            for (index, ch) in inner.char_indices() {
+                match ch {
+                    '<' => angle += 1,
+                    '>' => angle = angle.saturating_sub(1),
+                    '(' => paren += 1,
+                    ')' => paren = paren.saturating_sub(1),
+                    '[' => bracket += 1,
+                    ']' => bracket = bracket.saturating_sub(1),
+                    ';' if angle == 0 && paren == 0 && bracket == 0 => {
+                        semi = Some(index);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            let elem = semi.map_or(inner, |index| &inner[..index]);
+            return value_kind_from_name(elem);
+        }
+        if let Some(args) = unwrap_generic(name, std::any::type_name::<Vec<()>>())
+            .or_else(|| unwrap_generic(name, std::any::type_name::<VecDeque<()>>()))
+            .or_else(|| unwrap_generic(name, std::any::type_name::<LinkedList<()>>()))
+            .or_else(|| unwrap_generic(name, std::any::type_name::<BinaryHeap<()>>()))
+            .or_else(|| unwrap_generic(name, std::any::type_name::<HashSet<()>>()))
+            .or_else(|| unwrap_generic(name, std::any::type_name::<BTreeSet<()>>()))
+            .or_else(|| unwrap_generic(name, std::any::type_name::<IndexSet<()>>()))
+        {
+            return split_top_level_args(args)
+                .first()
+                .map_or(ValueKind::Raw, |item| value_kind_from_name(item));
+        }
+        if let Some(args) = unwrap_generic(name, std::any::type_name::<HashMap<(), ()>>())
+            .or_else(|| unwrap_generic(name, std::any::type_name::<BTreeMap<(), ()>>()))
+            .or_else(|| unwrap_generic(name, std::any::type_name::<IndexMap<(), ()>>()))
+        {
+            return split_top_level_args(args)
+                .get(1)
+                .map_or(ValueKind::Raw, |value| value_kind_from_name(value));
+        }
+        ValueKind::Raw
+    }
 
     /// Attaches a derive-generated structural schema for a container field whose leaf types may
     /// include non-`KnownValueKind` enums or manually validated structs.
     pub fn set_value_schema(mut rules: Rules, name: &'static str, schema: fn() -> Option<Schema>) -> Rules {
         rules.0.entry(name.to_owned()).or_default().value_schema = Some(schema);
+        rules
+    }
+
+    /// Attaches a derive-generated serde default provider for a struct field.
+    pub fn set_default_value(mut rules: Rules, name: &'static str, default_value: fn() -> Option<InputValue>) -> Rules {
+        rules.0.entry(name.to_owned()).or_default().default_value = Some(default_value);
         rules
     }
 
@@ -764,20 +1023,27 @@ pub mod __private {
     }
 
     pub trait RawMapKey {
-        fn apply_map_key(&self, rules: Rules, _: &'static str) -> Rules {
+        fn apply_map_key(&self, rules: Rules, name: &'static str) -> Rules;
+    }
+
+    impl<T: ?Sized> RawMapKey for &MapKeyOf<T> {
+        fn apply_map_key(&self, mut rules: Rules, name: &'static str) -> Rules {
+            let key_kind = map_key_kind_from_type::<T>();
+            if key_kind != ValueKind::Raw {
+                rules.0.entry(name.to_owned()).or_default().key_kind = key_kind;
+            }
             rules
         }
     }
 
-    impl<T: ?Sized> RawMapKey for &MapKeyOf<T> {}
-
-    /// Autoref helper that converts a query field's fallback default value into an [`InputValue`]
-    /// when its type implements `serde::Serialize`, and falls back to `None` otherwise.
+    /// Autoref helper that converts a field's default value into an [`InputValue`] when its type
+    /// implements `serde::Serialize`, and falls back to `None` otherwise.
     #[derive(Debug)]
     pub struct DefaultInput<'a, T: ?Sized>(pub &'a T);
 
     pub trait KnownDefaultInput {
         fn to_input_value(&self) -> Option<InputValue>;
+        fn to_input_value_nullable(&self) -> Option<InputValue>;
     }
 
     impl<T: serde::Serialize + ?Sized> KnownDefaultInput for DefaultInput<'_, T> {
@@ -787,15 +1053,80 @@ pub mod __private {
                 value => Some(InputValue::from(value)),
             }
         }
+
+        fn to_input_value_nullable(&self) -> Option<InputValue> {
+            serde_json::to_value(self.0).ok().map(InputValue::from)
+        }
     }
 
     pub trait UnknownDefaultInput {
         fn to_input_value(&self) -> Option<InputValue> {
             None
         }
+
+        fn to_input_value_nullable(&self) -> Option<InputValue> {
+            None
+        }
     }
 
     impl<T: ?Sized> UnknownDefaultInput for &DefaultInput<'_, T> {}
+
+    /// Autoref helper that materializes `T::default()` as an [`InputValue`] when `T` implements
+    /// `Default + serde::Serialize`, and falls back to `None` otherwise.
+    #[derive(Debug)]
+    pub struct DefaultValueOf<T: ?Sized>(PhantomData<fn() -> T>);
+
+    impl<T: ?Sized> DefaultValueOf<T> {
+        pub const NEW: Self = Self(PhantomData);
+    }
+
+    pub trait KnownDefaultValue {
+        fn default_input(&self) -> Option<InputValue>;
+    }
+
+    impl<T: Default + serde::Serialize> KnownDefaultValue for DefaultValueOf<T> {
+        fn default_input(&self) -> Option<InputValue> {
+            match serde_json::to_value(T::default()).ok()? {
+                serde_json::Value::Null => None,
+                value => Some(InputValue::from(value)),
+            }
+        }
+    }
+
+    pub trait UnknownDefaultValue {
+        fn default_input(&self) -> Option<InputValue> {
+            None
+        }
+    }
+
+    impl<T: ?Sized> UnknownDefaultValue for &DefaultValueOf<T> {}
+
+    /// Autoref helper that constructs `T::default()` for struct-level `#[serde(default)]` without
+    /// adding a `Default` bound to `Validate`.
+    #[derive(Debug)]
+    pub struct StructDefaultOf<T: ?Sized>(PhantomData<fn() -> T>);
+
+    impl<T: ?Sized> StructDefaultOf<T> {
+        pub const NEW: Self = Self(PhantomData);
+    }
+
+    pub trait KnownStructDefault<T> {
+        fn make_default(&self) -> Option<T>;
+    }
+
+    impl<T: Default> KnownStructDefault<T> for StructDefaultOf<T> {
+        fn make_default(&self) -> Option<T> {
+            Some(T::default())
+        }
+    }
+
+    pub trait UnknownStructDefault<T> {
+        fn make_default(&self) -> Option<T> {
+            None
+        }
+    }
+
+    impl<T> UnknownStructDefault<T> for &StructDefaultOf<T> {}
 
     /// Required bound for defaulted query fields referenced by cross-field rules, so missing
     /// `serde::Serialize` fails at compile time instead of silently dropping the default value.
@@ -1169,7 +1500,7 @@ impl<K, V: Validate, S> Validate for HashMap<K, V, S> {
     }
 
     fn __schema() -> Schema {
-        Schema::Map(ValueKind::Raw, Box::new(V::__schema()))
+        Schema::Map(__private::value_kind_from_type::<K>(), Box::new(V::__schema()))
     }
 }
 
@@ -1179,7 +1510,7 @@ impl<K, V: Validate> Validate for BTreeMap<K, V> {
     }
 
     fn __schema() -> Schema {
-        Schema::Map(ValueKind::Raw, Box::new(V::__schema()))
+        Schema::Map(__private::value_kind_from_type::<K>(), Box::new(V::__schema()))
     }
 }
 
@@ -1189,7 +1520,7 @@ impl<K, V: Validate, S> Validate for IndexMap<K, V, S> {
     }
 
     fn __schema() -> Schema {
-        Schema::Map(ValueKind::Raw, Box::new(V::__schema()))
+        Schema::Map(__private::value_kind_from_type::<K>(), Box::new(V::__schema()))
     }
 }
 
@@ -1509,6 +1840,7 @@ struct Definition {
     aliases: Vec<String>,
     children: Option<Children>,
     value_schema: Option<fn() -> Option<Schema>>,
+    default_value: Option<fn() -> Option<InputValue>>,
     each_rules: Option<Vec<Rule>>,
     list: bool,
     keyed: bool,
@@ -1627,6 +1959,9 @@ fn merge_schema(explicit: Schema, typed: Schema) -> Schema {
                 .map(|elem| merge_schema(explicit.clone_schema(), elem))
                 .collect(),
         ),
+        (Schema::List(explicit), Schema::Map(typed_key, typed)) => {
+            Schema::Map(typed_key, Box::new(merge_schema(*explicit, *typed)))
+        }
         (Schema::Map(explicit_key, explicit), Schema::Map(typed_key, typed)) => {
             let key_kind = if explicit_key == ValueKind::Raw {
                 typed_key
@@ -3437,40 +3772,111 @@ impl Validation {
 }
 
 fn with_missing_defaults(input: &InputObject, rules: &Rules, defaults: &InputObject) -> InputObject {
-    if defaults.is_empty() {
-        return input.clone();
-    }
     let mut effective = input.clone();
-    merge_missing_defaults(&mut effective, Some(rules), defaults);
+    // 1. For already-submitted top-level fields, recursively fill missing inner fields from each
+    //    nested struct's own `#[serde(default)]` attributes (never from parent defaults, and never
+    //    fabricating entries into submitted maps).
+    for (declared_name, definition) in &rules.0 {
+        let Some(existing_key) = definition
+            .names(declared_name)
+            .find(|candidate| effective.contains_key(*candidate))
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        if let Some(schema) = definition.comparison_schema()
+            && let Some(value) = effective.get_mut(&existing_key)
+        {
+            fill_schema_defaults(value, &schema);
+        }
+    }
+    // 2. For absent top-level fields, insert the query struct's own default value.
+    for (name, value) in defaults {
+        let present = rules
+            .names(name)
+            .into_iter()
+            .any(|candidate| effective.contains_key(candidate));
+        if !present && !value.is_null() {
+            effective.insert(name.clone(), value.clone());
+        }
+    }
     effective
 }
 
-fn merge_missing_defaults(effective: &mut InputObject, rules: Option<&Rules>, defaults: &InputObject) {
-    for (name, value) in defaults {
-        let submitted_key = match rules {
-            Some(rules) => rules
-                .names(name)
-                .into_iter()
-                .find(|candidate| effective.contains_key(*candidate))
-                .map(str::to_owned),
-            None => effective.contains_key(name).then(|| name.clone()),
-        };
-        match submitted_key {
-            None => {
-                if !value.is_null() {
-                    effective.insert(name.clone(), value.clone());
+fn fill_schema_defaults(value: &mut InputValue, schema: &Schema) {
+    match schema {
+        Schema::Nullable(inner) => {
+            if !value.is_null() {
+                fill_schema_defaults(value, inner);
+            }
+        }
+        Schema::And(_, inner) => fill_schema_defaults(value, inner),
+        Schema::Object(rules) => {
+            if let InputValue::Object(object) = value {
+                fill_object_defaults(object, rules);
+            }
+        }
+        Schema::List(inner) | Schema::Set(inner) => match value {
+            InputValue::Array(items) => {
+                for item in items {
+                    fill_schema_defaults(item, inner);
                 }
             }
-            Some(existing_key) => {
-                if let (Some(InputValue::Object(existing_obj)), InputValue::Object(default_obj)) =
-                    (effective.get_mut(&existing_key), value)
+            InputValue::Object(items) if items.keys().all(|key| is_list_index(key)) => {
+                for item in items.values_mut() {
+                    fill_schema_defaults(item, inner);
+                }
+            }
+            _ => {}
+        },
+        Schema::Map(_, inner) => {
+            if let InputValue::Object(items) = value {
+                for item in items.values_mut() {
+                    fill_schema_defaults(item, inner);
+                }
+            }
+        }
+        Schema::Tuple(schemas) => match value {
+            InputValue::Array(items) => {
+                for (item, elem_schema) in items.iter_mut().zip(schemas) {
+                    fill_schema_defaults(item, elem_schema);
+                }
+            }
+            InputValue::Object(items) if items.keys().all(|key| is_list_index(key)) => {
+                let mut keys: Vec<String> = items.keys().cloned().collect();
+                keys.sort_by_key(|key| key.parse::<usize>().unwrap_or(usize::MAX));
+                for (key, elem_schema) in keys.into_iter().zip(schemas) {
+                    if let Some(item) = items.get_mut(&key) {
+                        fill_schema_defaults(item, elem_schema);
+                    }
+                }
+            }
+            _ => {}
+        },
+        Schema::Values(_) | Schema::Value(_) | Schema::Password => {}
+    }
+}
+
+fn fill_object_defaults(object: &mut InputObject, rules: &Rules) {
+    for (declared_name, definition) in &rules.0 {
+        let existing_key = definition
+            .names(declared_name)
+            .find(|candidate| object.contains_key(*candidate))
+            .map(str::to_owned);
+        match existing_key {
+            Some(key) => {
+                if let Some(schema) = definition.comparison_schema()
+                    && let Some(value) = object.get_mut(&key)
                 {
-                    let child_schema = rules.and_then(|rules| rules.schema_at(name));
-                    let child_rules = child_schema.as_ref().and_then(|schema| match peel_wrappers(schema) {
-                        Schema::Object(rules) => Some(rules),
-                        _ => None,
-                    });
-                    merge_missing_defaults(existing_obj, child_rules, default_obj);
+                    fill_schema_defaults(value, &schema);
+                }
+            }
+            None => {
+                if let Some(default_fn) = definition.default_value
+                    && let Some(value) = default_fn()
+                    && (!value.is_null() || definition.sometimes)
+                {
+                    object.insert(declared_name.clone(), value);
                 }
             }
         }
@@ -3704,5 +4110,76 @@ where
         let input = request.validate().await?;
 
         Ok(Self { input, request })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+    use std::collections::{BTreeMap, HashMap, HashSet};
+    use std::hash::BuildHasherDefault;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use indexmap::IndexMap;
+
+    use super::{__private, Sometimes, ValueKind};
+
+    #[test]
+    fn monomorphized_value_kind_from_type_handles_scalars_wrappers_maps_and_custom_types() {
+        struct Custom;
+        type CustomHasher = BuildHasherDefault<std::collections::hash_map::DefaultHasher>;
+
+        assert_eq!(__private::value_kind_from_type::<uuid::Uuid>(), ValueKind::Uuid);
+        assert_eq!(__private::value_kind_from_type::<ulid::Ulid>(), ValueKind::Ulid);
+        assert_eq!(__private::value_kind_from_type::<PathBuf>(), ValueKind::Path);
+        assert_eq!(__private::value_kind_from_type::<Path>(), ValueKind::Path);
+        assert_eq!(
+            __private::value_kind_from_type::<crate::numeric::Decimal>(),
+            ValueKind::Numeric
+        );
+        assert_eq!(__private::value_kind_from_type::<Duration>(), ValueKind::Duration);
+        assert_eq!(
+            __private::value_kind_from_type::<crate::time::ExactDuration>(),
+            ValueKind::Duration
+        );
+        assert_eq!(
+            __private::value_kind_from_type::<jiff::SignedDuration>(),
+            ValueKind::SignedDuration
+        );
+        assert_eq!(
+            __private::value_kind_from_type::<Option<Box<Arc<Sometimes<uuid::Uuid>>>>>(),
+            ValueKind::Uuid
+        );
+        assert_eq!(__private::value_kind_from_type::<Cow<'_, Path>>(), ValueKind::Path);
+        assert_eq!(__private::value_kind_from_type::<&uuid::Uuid>(), ValueKind::Uuid);
+        assert_eq!(__private::value_kind_from_type::<Custom>(), ValueKind::Raw);
+        assert_eq!(__private::value_kind_from_type::<String>(), ValueKind::Raw);
+
+        assert_eq!(
+            __private::map_key_kind_from_type::<HashMap<uuid::Uuid, Custom>>(),
+            ValueKind::Uuid
+        );
+        assert_eq!(
+            __private::map_key_kind_from_type::<HashMap<uuid::Uuid, Vec<(u32, String)>, CustomHasher>>(),
+            ValueKind::Uuid
+        );
+        assert_eq!(
+            __private::map_key_kind_from_type::<Option<BTreeMap<PathBuf, Custom>>>(),
+            ValueKind::Path
+        );
+        assert_eq!(
+            __private::map_key_kind_from_type::<IndexMap<crate::numeric::Decimal, Custom>>(),
+            ValueKind::Numeric
+        );
+        assert_eq!(
+            __private::map_key_kind_from_type::<HashMap<Custom, uuid::Uuid>>(),
+            ValueKind::Raw
+        );
+        assert_eq!(
+            __private::map_key_kind_from_type::<HashSet<uuid::Uuid>>(),
+            ValueKind::Raw
+        );
     }
 }

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::{IpAddr, SocketAddr};
@@ -8,7 +9,7 @@ use indexmap::IndexMap;
 
 use super::numeric::Decimal;
 use super::presence::{parse_bool, parse_bool_str};
-use super::{Schema, ValueKind, is_list_index};
+use super::{Definition, Schema, ValueKind, is_list_index};
 use crate::http::input::{InputObject, InputValue};
 
 /// A submitted scalar normalized to the value its typed Rust field decodes into.
@@ -268,19 +269,13 @@ pub(super) fn values_equal(
             Schema::Object(rules) if !rules.0.is_empty() => {
                 if let (InputValue::Object(left_obj), InputValue::Object(right_obj)) = (left, right) {
                     return rules.0.iter().all(|(declared_name, def)| {
-                        let left_val = def
-                            .submitted_direct(declared_name, left_obj)
-                            .map(|(_, value)| value)
-                            .filter(|value| !(def.nullable && value.is_null()));
-                        let right_val = def
-                            .submitted_direct(declared_name, right_obj)
-                            .map(|(_, value)| value)
-                            .filter(|value| !(def.nullable && value.is_null()));
+                        let left_val = effective_object_field(declared_name, def, left_obj);
+                        let right_val = effective_object_field(declared_name, def, right_obj);
                         match (left_val, right_val) {
                             (None, None) => true,
                             (Some(lv), Some(rv)) => {
                                 let child_schema = def.comparison_schema();
-                                values_equal(lv, rv, def.value_kind, def.value_kind, child_schema.as_ref())
+                                values_equal(&lv, &rv, def.value_kind, def.value_kind, child_schema.as_ref())
                             }
                             _ => false,
                         }
@@ -378,16 +373,12 @@ pub(super) fn hash_value<H: Hasher>(value: &InputValue, kind: ValueKind, schema:
                 if let InputValue::Object(object) = value {
                     20_u8.hash(state);
                     for (declared_name, def) in &rules.0 {
-                        let submitted = def
-                            .submitted_direct(declared_name, object)
-                            .map(|(_, value)| value)
-                            .filter(|value| !(def.nullable && value.is_null()));
-                        match submitted {
+                        match effective_object_field(declared_name, def, object) {
                             None => 0_u8.hash(state),
                             Some(submitted) => {
                                 1_u8.hash(state);
                                 let child_schema = def.comparison_schema();
-                                hash_value(submitted, def.value_kind, child_schema.as_ref(), state);
+                                hash_value(&submitted, def.value_kind, child_schema.as_ref(), state);
                             }
                         }
                     }
@@ -460,6 +451,26 @@ pub(super) fn hash_value<H: Hasher>(value: &InputValue, kind: ValueKind, schema:
     }
 
     hash_scalar(value, kind, state);
+}
+
+/// Resolves a `Schema::Object` field to the value serde decodes it into: explicit values stay as
+/// submitted (stripping `null` only for `Option<T>`, not `Sometimes<Option<T>>`), and absent
+/// fields materialize their serde default when available.
+fn effective_object_field<'a>(
+    declared_name: &str,
+    def: &Definition,
+    object: &'a InputObject,
+) -> Option<Cow<'a, InputValue>> {
+    let strip_null = def.nullable && !def.sometimes;
+    match def.submitted_direct(declared_name, object).map(|(_, value)| value) {
+        Some(value) if strip_null && value.is_null() => None,
+        Some(value) => Some(Cow::Borrowed(value)),
+        None => def
+            .default_value
+            .and_then(|default_fn| default_fn())
+            .filter(|value| !(strip_null && value.is_null()))
+            .map(Cow::Owned),
+    }
 }
 
 fn scalar_equal(left: &InputValue, right: &InputValue, left_kind: ValueKind, right_kind: ValueKind) -> bool {

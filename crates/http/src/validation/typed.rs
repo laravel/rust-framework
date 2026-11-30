@@ -85,16 +85,22 @@ fn default_message(path: &[String], message: &Message) -> String {
     message.default_message(&key(path))
 }
 
-fn is_ulid_target<T>() -> bool {
+fn is_wrapped_target<T>(target: &str) -> bool {
     fn peel_prefix<'a>(name: &'a str, wrapper_example: &str) -> Option<&'a str> {
-        let prefix = wrapper_example.strip_suffix("()>")?;
-        name.strip_prefix(prefix)?.strip_suffix('>')
+        let open = wrapper_example.find('<')?;
+        let prefix = &wrapper_example[..=open];
+        let inner = name.strip_prefix(prefix)?.strip_suffix('>')?;
+        if let Some((_, rest)) = inner.split_once(',')
+            && inner.trim_start().starts_with('\'')
+        {
+            return Some(rest.trim());
+        }
+        Some(inner.trim())
     }
 
     let mut name = std::any::type_name::<T>();
-    let ulid_name = std::any::type_name::<ulid::Ulid>();
     loop {
-        if name == ulid_name {
+        if name == target {
             return true;
         }
         if let Some(inner) = peel_prefix(name, std::any::type_name::<std::marker::PhantomData<()>>())
@@ -116,9 +122,30 @@ fn is_ulid_target<T>() -> bool {
     }
 }
 
+fn is_ulid_target<T>() -> bool {
+    is_wrapped_target::<T>(std::any::type_name::<ulid::Ulid>())
+}
+
+fn is_decimal_target<T>() -> bool {
+    is_wrapped_target::<T>(std::any::type_name::<crate::numeric::Decimal>())
+}
+
+fn is_decimal_output<T>() -> bool {
+    std::any::type_name::<T>() == std::any::type_name::<crate::numeric::Decimal>()
+}
+
 fn check_ulid_slot(slot: Slot<'_>) -> Result<(), Failure> {
     if let Slot::Value(InputValue::String(text)) = slot
         && !super::text::ulid(text)
+    {
+        return Err(Failure::new(Kind::Invalid));
+    }
+    Ok(())
+}
+
+fn check_decimal_slot(slot: Slot<'_>) -> Result<(), Failure> {
+    if let Slot::Value(InputValue::String(text)) = slot
+        && text.contains('_')
     {
         return Err(Failure::new(Kind::Invalid));
     }
@@ -133,6 +160,9 @@ fn read<T: DeserializeOwned>(
     let (result, passwords) = read_with(slot, format, &mut |input| {
         if is_ulid_target::<T>() {
             check_ulid_slot(input.slot)?;
+        }
+        if is_decimal_target::<T>() {
+            check_decimal_slot(input.slot)?;
         }
         value = Some(T::deserialize(input)?);
         Ok(())
@@ -171,11 +201,19 @@ fn read_with<'a>(
             state: &state,
         };
 
-        let (reading, buffered_paths, buffered_too_long) = crate::hash::track_password_decoding(|| deserialize(input));
-        for path in state.password_paths.into_inner().into_iter().chain(buffered_paths) {
+        let (reading, report) = crate::hash::track_password_decoding(|| deserialize(input));
+        for path in state
+            .password_paths
+            .into_inner()
+            .into_iter()
+            .chain(report.buffered_paths.iter().cloned())
+        {
             if !path.is_empty() && !password_paths.contains(&path) {
                 password_paths.push(path);
             }
+        }
+        if !report.buffered_root_values.is_empty() {
+            collect_matching_string_paths(slot, &report.buffered_root_values, &mut password_paths);
         }
 
         let failure = match reading {
@@ -185,8 +223,15 @@ fn read_with<'a>(
                 return (result, password_paths);
             }
             Err(mut failure) => {
-                if buffered_too_long && matches!(failure.kind, Kind::Invalid) {
-                    failure.kind = Kind::PasswordTooLong;
+                if matches!(failure.kind, Kind::UntaggedMismatch) {
+                    let failure_path = failure.path.as_deref().unwrap_or(&[]);
+                    if report
+                        .buffered_too_long
+                        .iter()
+                        .any(|path| path.as_slice() == failure_path || path.starts_with(failure_path))
+                    {
+                        failure.kind = Kind::PasswordTooLong;
+                    }
                 }
                 failure
             }
@@ -231,6 +276,42 @@ fn read_with<'a>(
                 return (Err(errors), password_paths);
             }
         }
+    }
+}
+
+fn collect_matching_string_paths(slot: Slot<'_>, secrets: &[String], out: &mut Vec<Vec<String>>) {
+    fn walk_value(value: &InputValue, secrets: &[String], segments: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+        match value {
+            InputValue::String(text) => {
+                if !segments.is_empty() && secrets.iter().any(|secret| secret == text) && !out.contains(segments) {
+                    out.push(segments.clone());
+                }
+            }
+            InputValue::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    segments.push(index.to_string());
+                    walk_value(item, secrets, segments, out);
+                    segments.pop();
+                }
+            }
+            InputValue::Object(map) => walk_object(map, secrets, segments, out),
+            InputValue::Null | InputValue::Bool(_) | InputValue::Number(_) | InputValue::File(_) => {}
+        }
+    }
+
+    fn walk_object(map: &InputObject, secrets: &[String], segments: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+        for (key, value) in map {
+            segments.push(key.clone());
+            walk_value(value, secrets, segments, out);
+            segments.pop();
+        }
+    }
+
+    let mut segments = Vec::new();
+    match slot {
+        Slot::Object(map) => walk_object(map, secrets, &mut segments, out),
+        Slot::Value(value) => walk_value(value, secrets, &mut segments, out),
+        Slot::Placeholder(_) => {}
     }
 }
 
@@ -463,7 +544,13 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
                 self.mismatch(Message::rule("invalid"));
                 visitor.visit_borrowed_str("")
             }
-            InputValue::String(text) => visitor.visit_borrowed_str(text),
+            InputValue::String(text) => {
+                if is_decimal_output::<V::Value>() && text.contains('_') {
+                    Err(Failure::new(Kind::Invalid))
+                } else {
+                    visitor.visit_borrowed_str(text)
+                }
+            }
             InputValue::Array(items) => {
                 let items = items.iter().enumerate().map(|(index, item)| (index.to_string(), item));
                 return self.at(visitor.visit_seq(Items::new(&self, items)));
@@ -525,7 +612,12 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
 
     fn deserialize_str<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Failure> {
         match self.slot {
-            Slot::Value(InputValue::String(text)) => self.at(visitor.visit_borrowed_str(text)),
+            Slot::Value(InputValue::String(text)) => {
+                if is_decimal_output::<V::Value>() && text.contains('_') {
+                    return Err(Failure::new(Kind::Invalid).at(&self.path));
+                }
+                self.at(visitor.visit_borrowed_str(text))
+            }
             Slot::Placeholder(attempt) => {
                 self.serve(PLACEHOLDER_TEXT.len());
                 self.at(visitor.visit_borrowed_str(PLACEHOLDER_TEXT[attempt.min(PLACEHOLDER_TEXT.len() - 1)]))
@@ -555,6 +647,9 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
     fn deserialize_option<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Failure> {
         if is_ulid_target::<V::Value>() {
             check_ulid_slot(self.slot).map_err(|failure| failure.at(&self.path))?;
+        }
+        if is_decimal_target::<V::Value>() {
+            check_decimal_slot(self.slot).map_err(|failure| failure.at(&self.path))?;
         }
         match self.slot {
             Slot::Value(InputValue::Null) | Slot::Placeholder(_) => self.at(visitor.visit_none()),
@@ -786,8 +881,15 @@ impl<'a, I: Iterator<Item = (String, &'a InputValue)>> de::SeqAccess<'a> for Ite
             if is_ulid_target::<T>() {
                 check_ulid_slot(child.slot).map_err(|failure| failure.at(&path))?;
             }
+            if is_decimal_target::<T>() {
+                check_decimal_slot(child.slot).map_err(|failure| failure.at(&path))?;
+            }
             return crate::hash::with_password_decoding_segment(&index, || {
-                seed.deserialize(child).map(Some).map_err(|failure| failure.at(&path))
+                let result = seed.deserialize(child).map(Some).map_err(|failure| failure.at(&path));
+                if result.is_ok() {
+                    crate::hash::clear_buffered_password_too_long();
+                }
+                result
             });
         }
     }
@@ -910,6 +1012,9 @@ impl<'a> de::MapAccess<'a> for Fields<'_, 'a, '_> {
         if is_ulid_target::<K>() && !super::text::ulid(key) {
             return Err(Failure::new(Kind::Invalid).at(&path_of(self.parent, key)));
         }
+        if is_decimal_target::<K>() && key.contains('_') {
+            return Err(Failure::new(Kind::Invalid).at(&path_of(self.parent, key)));
+        }
 
         seed.deserialize(Key(key))
             .map(Some)
@@ -937,8 +1042,15 @@ impl<'a> de::MapAccess<'a> for Fields<'_, 'a, '_> {
         if is_ulid_target::<V>() {
             check_ulid_slot(child.slot).map_err(|failure| failure.at(&path))?;
         }
+        if is_decimal_target::<V>() {
+            check_decimal_slot(child.slot).map_err(|failure| failure.at(&path))?;
+        }
         crate::hash::with_password_decoding_segment(key, || {
-            seed.deserialize(child).map_err(|failure| failure.at(&path))
+            let result = seed.deserialize(child).map_err(|failure| failure.at(&path));
+            if result.is_ok() {
+                crate::hash::clear_buffered_password_too_long();
+            }
+            result
         })
     }
 }
@@ -1010,6 +1122,9 @@ impl<'a> de::Deserializer<'a> for Key<'a> {
     type Error = Failure;
 
     fn deserialize_any<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Failure> {
+        if is_decimal_output::<V::Value>() && self.0.contains('_') {
+            return Err(Failure::new(Kind::Invalid));
+        }
         visitor.visit_borrowed_str(self.0)
     }
 
@@ -1086,8 +1201,17 @@ impl<'a> de::VariantAccess<'a> for Content<'a, '_> {
         if is_ulid_target::<T>() {
             check_ulid_slot(content.slot).map_err(|failure| failure.at(&content.path))?;
         }
+        if is_decimal_target::<T>() {
+            check_decimal_slot(content.slot).map_err(|failure| failure.at(&content.path))?;
+        }
         match variant_segment {
-            Some(segment) => crate::hash::with_password_decoding_segment(segment, || seed.deserialize(content)),
+            Some(segment) => crate::hash::with_password_decoding_segment(segment, || {
+                let result = seed.deserialize(content);
+                if result.is_ok() {
+                    crate::hash::clear_buffered_password_too_long();
+                }
+                result
+            }),
             None => seed.deserialize(content),
         }
     }
@@ -1099,7 +1223,11 @@ impl<'a> de::VariantAccess<'a> for Content<'a, '_> {
         };
         match variant_segment {
             Some(segment) => crate::hash::with_password_decoding_segment(segment, || {
-                de::Deserializer::deserialize_tuple(content, len, visitor)
+                let result = de::Deserializer::deserialize_tuple(content, len, visitor);
+                if result.is_ok() {
+                    crate::hash::clear_buffered_password_too_long();
+                }
+                result
             }),
             None => de::Deserializer::deserialize_tuple(content, len, visitor),
         }
@@ -1112,7 +1240,11 @@ impl<'a> de::VariantAccess<'a> for Content<'a, '_> {
         };
         match variant_segment {
             Some(segment) => crate::hash::with_password_decoding_segment(segment, || {
-                de::Deserializer::deserialize_struct(content, "", fields, visitor)
+                let result = de::Deserializer::deserialize_struct(content, "", fields, visitor);
+                if result.is_ok() {
+                    crate::hash::clear_buffered_password_too_long();
+                }
+                result
             }),
             None => de::Deserializer::deserialize_struct(content, "", fields, visitor),
         }
@@ -1131,6 +1263,7 @@ enum Kind {
     Unknown(String),
     Selected,
     PasswordTooLong,
+    UntaggedMismatch,
     Invalid,
 }
 
@@ -1160,7 +1293,7 @@ impl Failure {
             Kind::PasswordTooLong => {
                 Message::rule("max_bytes").with("max", crate::hash::MAX_PASSWORD_BYTES.to_string())
             }
-            Kind::Invalid => Message::rule("invalid"),
+            Kind::UntaggedMismatch | Kind::Invalid => Message::rule("invalid"),
         };
 
         (path, message)
@@ -1174,7 +1307,7 @@ impl fmt::Display for Failure {
             Kind::Unknown(field) => write!(f, "unknown field `{field}`"),
             Kind::Selected => f.write_str("unknown variant"),
             Kind::PasswordTooLong => f.write_str("password too long"),
-            Kind::Invalid => f.write_str("invalid value"),
+            Kind::UntaggedMismatch | Kind::Invalid => f.write_str("invalid value"),
         }
     }
 }
@@ -1183,7 +1316,16 @@ impl std::error::Error for Failure {}
 
 impl de::Error for Failure {
     // Hide type-provided messages that may expose submitted values or developer-only details...
-    fn custom<T: fmt::Display>(_message: T) -> Self {
+    fn custom<T: fmt::Display>(message: T) -> Self {
+        if crate::hash::take_just_failed_password_too_long() {
+            return Self::new(Kind::PasswordTooLong);
+        }
+        if message
+            .to_string()
+            .starts_with("data did not match any variant of untagged enum")
+        {
+            return Self::new(Kind::UntaggedMismatch);
+        }
         Self::new(Kind::Invalid)
     }
 
@@ -1366,5 +1508,31 @@ mod tests {
         assert!(is_ulid_target::<PhantomData<Box<ulid::Ulid>>>());
         assert!(!is_ulid_target::<String>());
         assert!(!is_ulid_target::<Option<String>>());
+    }
+
+    #[test]
+    fn decimal_target_detects_wrapped_decimals() {
+        use std::borrow::Cow;
+        use std::marker::PhantomData;
+        use std::rc::Rc;
+        use std::sync::{Arc, Mutex, RwLock};
+
+        use crate::numeric::Decimal;
+
+        assert!(is_decimal_target::<Decimal>());
+        assert!(is_decimal_target::<PhantomData<Decimal>>());
+        assert!(is_decimal_target::<Option<Decimal>>());
+        assert!(is_decimal_target::<Box<Decimal>>());
+        assert!(is_decimal_target::<Arc<Decimal>>());
+        assert!(is_decimal_target::<Rc<Decimal>>());
+        assert!(is_decimal_target::<Cell<Decimal>>());
+        assert!(is_decimal_target::<RefCell<Decimal>>());
+        assert!(is_decimal_target::<Mutex<Decimal>>());
+        assert!(is_decimal_target::<RwLock<Decimal>>());
+        assert!(is_decimal_target::<Cow<'static, Decimal>>());
+        assert!(is_decimal_target::<Sometimes<Decimal>>());
+        assert!(is_decimal_target::<PhantomData<Option<Box<Decimal>>>>());
+        assert!(!is_decimal_target::<String>());
+        assert!(!is_decimal_target::<Option<String>>());
     }
 }

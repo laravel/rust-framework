@@ -212,9 +212,11 @@ pub use self::database::{DatabaseRules, Exists, Unique};
 #[doc(hidden)]
 pub mod __private {
     pub use laravel_http::validation::__private::{
-        Children, DefaultInput, FieldNav, FieldPath, KindOf, KnownDefaultInput, KnownMapKey, KnownSet, KnownValueKind,
-        MapKeyOf, NotSet, QueryDefault, RawKind, RawMapKey, SetOf, TypedKind, UnknownDefaultInput, UnvalidatedChildren,
-        ValidateFields, ValidatedChildren, serde, serialize_query_default, set_value_schema, value,
+        Children, DefaultInput, DefaultValueOf, FieldNav, FieldPath, KindOf, KnownDefaultInput, KnownDefaultValue,
+        KnownMapKey, KnownSet, KnownStructDefault, KnownValueKind, MapKeyOf, NotSet, QueryDefault, RawKind, RawMapKey,
+        SetOf, StructDefaultOf, TypedKind, UnknownDefaultInput, UnknownDefaultValue, UnknownStructDefault,
+        UnvalidatedChildren, ValidateFields, ValidatedChildren, serde, serialize_query_default, set_default_value,
+        set_value_schema, value,
     };
     pub use laravel_http::validation::{Lenient, Schema, ValueKind};
     pub use laravel_rust_validation_macros::QueryInput;

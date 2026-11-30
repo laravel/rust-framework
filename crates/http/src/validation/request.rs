@@ -30,6 +30,10 @@ impl Request {
     pub fn json<T: DeserializeOwned>(&self) -> Result<T> {
         let value = InputValue::from(self.json_body()?);
         let (decoded, passwords) = typed::deserialize_passwords(&value);
+        let passwords = match &value {
+            InputValue::Object(object) => expand_password_confirmations(object, passwords),
+            _ => passwords,
+        };
         self.hide_passwords(passwords);
         decoded.map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
     }
