@@ -2299,3 +2299,234 @@ async fn expr_starts_with_ends_with_and_contains_escape_wildcards() -> laravel::
 
     Ok(())
 }
+
+#[test]
+fn new_conditions_group_safely_in_nested_logical_expressions_across_dialects() {
+    let build = |conn: AnyConnection| {
+        conn.table("users")
+            .filter(col("tenant_id").eq(1_i64))
+            .filter(
+                col("roles").json_contains(["admin", "editor"])
+                    | col("preferences->notifications->email").is_null()
+                    | col("team_id").is_distinct_from(10_i64)
+                    | col("name").starts_with("100%")
+                    | col("preferences->theme").ends_with("_dark"),
+            )
+            .filter(!(col("name").contains("test_user") | col("roles").json_contains(["banned", "spam"])))
+            .filter(
+                (col("created_at").year().eq(2026_i64) & col("created_at").month().ge(6_i64))
+                    | (!col("team_id").is_distinct_from(20_i64) & col("preferences->languages[0]").eq("rust")),
+            )
+    };
+
+    assert_sql(
+        &build(sqlite()),
+        concat!(
+            "select * from `users` where `tenant_id` = ? and (",
+            "(exists (select 1 from json_each(`roles`) where `json_each`.`value` is ?) ",
+            "and exists (select 1 from json_each(`roles`) where `json_each`.`value` is ?)) ",
+            "or json_extract(`preferences`, '$.\"notifications\".\"email\"') is null ",
+            "or `team_id` is not ? ",
+            "or `name` like ? escape '\\' ",
+            "or json_extract(`preferences`, '$.\"theme\"') like ? escape '\\') ",
+            "and not (`name` like ? escape '\\' ",
+            "or (exists (select 1 from json_each(`roles`) where `json_each`.`value` is ?) ",
+            "and exists (select 1 from json_each(`roles`) where `json_each`.`value` is ?))) ",
+            "and ((cast(strftime('%Y', `created_at`) as integer) = ? ",
+            "and cast(strftime('%m', `created_at`) as integer) >= ?) ",
+            "or (`team_id` is ? and json_extract(`preferences`, '$.\"languages\"[0]') = ?))",
+        ),
+        &[
+            value(1_i64),
+            text("admin"),
+            text("editor"),
+            value(10_i64),
+            text("100\\%%"),
+            text("%\\_dark"),
+            text("%test\\_user%"),
+            text("banned"),
+            text("spam"),
+            value(2026_i64),
+            value(6_i64),
+            value(20_i64),
+            text("rust"),
+        ],
+    );
+
+    #[cfg(feature = "database-postgres")]
+    assert_sql(
+        &build(postgres()),
+        concat!(
+            r#"select * from "users" where "tenant_id" = $1 and ("#,
+            r#"coalesce(("roles")::jsonb @> $2, false) "#,
+            r#"or "preferences"->'notifications'->>'email' is null "#,
+            r#"or "team_id" is distinct from $3 "#,
+            r#"or "name"::text ilike $4 "#,
+            r#"or ("preferences"->>'theme')::text ilike $5) "#,
+            r#"and not ("name"::text ilike $6 "#,
+            r#"or coalesce(("roles")::jsonb @> $7, false)) "#,
+            r#"and ((extract(year from "created_at")::integer = $8 "#,
+            r#"and extract(month from "created_at")::integer >= $9) "#,
+            r#"or ("team_id" is not distinct from $10 and "preferences"->'languages'->>0 = $11))"#,
+        ),
+        &[
+            value(1_i64),
+            Value::json(json!(["admin", "editor"])),
+            value(10_i64),
+            text("100\\%%"),
+            text("%\\_dark"),
+            text("%test\\_user%"),
+            Value::json(json!(["banned", "spam"])),
+            value(2026_i64),
+            value(6_i64),
+            value(20_i64),
+            text("rust"),
+        ],
+    );
+
+    #[cfg(feature = "database-mysql")]
+    for conn in [mysql(), mariadb()] {
+        assert_sql(
+            &build(conn),
+            concat!(
+                "select * from `users` where `tenant_id` = ? and (",
+                "coalesce(json_contains(`roles`, ?), 0) ",
+                "or (json_extract(`preferences`, '$.\"notifications\".\"email\"') is null ",
+                "or json_type(json_extract(`preferences`, '$.\"notifications\".\"email\"')) = json_type('null')) ",
+                "or not (`team_id` <=> ?) ",
+                "or `name` like ? ",
+                "or json_unquote(json_extract(`preferences`, '$.\"theme\"')) collate utf8mb4_unicode_ci like ?) ",
+                "and not (`name` like ? ",
+                "or coalesce(json_contains(`roles`, ?), 0)) ",
+                "and ((year(`created_at`) = ? and month(`created_at`) >= ?) ",
+                "or (`team_id` <=> ? and json_unquote(json_extract(`preferences`, '$.\"languages\"[0]')) = ?))",
+            ),
+            &[
+                value(1_i64),
+                text(r#"["admin","editor"]"#),
+                value(10_i64),
+                text("100\\%%"),
+                text("%\\_dark"),
+                text("%test\\_user%"),
+                text(r#"["banned","spam"]"#),
+                value(2026_i64),
+                value(6_i64),
+                value(20_i64),
+                text("rust"),
+            ],
+        );
+    }
+}
+
+#[test]
+fn reversed_filter_order_and_negations_preserve_parentheses_across_dialects() {
+    let build = |conn: AnyConnection| {
+        conn.table("users")
+            .filter(!col("name").starts_with("bot_") | !col("roles").json_contains(["guest", "anon"]))
+            .filter(col("tenant_id").eq(1_i64))
+            .filter(!col("preferences->notifications->email").is_null() | !col("team_id").is_distinct_from(None::<i64>))
+    };
+
+    assert_sql(
+        &build(sqlite()),
+        concat!(
+            "select * from `users` where (`name` not like ? escape '\\' ",
+            "or not (exists (select 1 from json_each(`roles`) where `json_each`.`value` is ?) ",
+            "and exists (select 1 from json_each(`roles`) where `json_each`.`value` is ?))) ",
+            "and `tenant_id` = ? ",
+            "and (json_extract(`preferences`, '$.\"notifications\".\"email\"') is not null ",
+            "or `team_id` is null)",
+        ),
+        &[text("bot\\_%"), text("guest"), text("anon"), value(1_i64)],
+    );
+
+    #[cfg(feature = "database-postgres")]
+    assert_sql(
+        &build(postgres()),
+        concat!(
+            r#"select * from "users" where ("name"::text not ilike $1 "#,
+            r#"or not (coalesce(("roles")::jsonb @> $2, false))) "#,
+            r#"and "tenant_id" = $3 "#,
+            r#"and ("preferences"->'notifications'->>'email' is not null "#,
+            r#"or "team_id" is null)"#,
+        ),
+        &[text("bot\\_%"), Value::json(json!(["guest", "anon"])), value(1_i64)],
+    );
+
+    #[cfg(feature = "database-mysql")]
+    assert_sql(
+        &build(mysql()),
+        concat!(
+            "select * from `users` where (`name` not like ? ",
+            "or not (coalesce(json_contains(`roles`, ?), 0))) ",
+            "and `tenant_id` = ? ",
+            "and ((json_extract(`preferences`, '$.\"notifications\".\"email\"') is not null ",
+            "and json_type(json_extract(`preferences`, '$.\"notifications\".\"email\"')) <> json_type('null')) ",
+            "or `team_id` is null)",
+        ),
+        &[text("bot\\_%"), text(r#"["guest","anon"]"#), value(1_i64)],
+    );
+
+    #[cfg(feature = "database-postgres")]
+    assert_sql(
+        &postgres()
+            .table("documents")
+            .filter(col("tenant_id").eq(1_i64))
+            .filter(col("embedding").cosine_distance(&[0.1, 0.2]).le(0.3_f64) | col("title").contains("urgent")),
+        concat!(
+            r#"select * from "documents" where "tenant_id" = $1 "#,
+            r#"and (("embedding" <=> $2::vector) <= $3 or "title"::text ilike $4)"#,
+        ),
+        &[value(1_i64), text("[0.1,0.2]"), value(0.3_f64), text("%urgent%")],
+    );
+
+    #[cfg(feature = "database-mysql")]
+    assert_sql(
+        &mariadb()
+            .table("documents")
+            .filter(col("tenant_id").eq(1_i64))
+            .filter(col("embedding").cosine_distance(&[0.1, 0.2]).le(0.3_f64) | col("title").contains("urgent")),
+        concat!(
+            "select * from `documents` where `tenant_id` = ? ",
+            "and (vec_distance_cosine(`embedding`, vec_fromtext(?)) <= ? or `title` like ?)",
+        ),
+        &[value(1_i64), text("[0.1,0.2]"), value(0.3_f64), text("%urgent%")],
+    );
+}
+
+#[tokio::test]
+async fn update_and_delete_preserve_logical_grouping_with_new_conditions() {
+    let update_sql = written_sql(&sqlite(), async |conn| {
+        conn.table("users")
+            .filter(col("tenant_id").eq(1_i64))
+            .filter(col("name").starts_with("temp_") | col("roles").json_contains(["trial", "expired"]))
+            .update(values! { active: false })
+            .await
+    })
+    .await;
+    assert_eq!(
+        update_sql,
+        [concat!(
+            "update `users` set `active` = ? where `tenant_id` = ? ",
+            "and (`name` like ? escape '\\' ",
+            "or (exists (select 1 from json_each(`roles`) where `json_each`.`value` is ?) ",
+            "and exists (select 1 from json_each(`roles`) where `json_each`.`value` is ?)))",
+        )]
+    );
+
+    let delete_sql = written_sql(&sqlite(), async |conn| {
+        conn.table("users")
+            .filter(col("team_id").is_distinct_from(10_i64) | col("name").ends_with("_old"))
+            .filter(col("tenant_id").eq(1_i64))
+            .delete()
+            .await
+    })
+    .await;
+    assert_eq!(
+        delete_sql,
+        [concat!(
+            "delete from `users` where (`team_id` is not ? or `name` like ? escape '\\') ",
+            "and `tenant_id` = ?",
+        )]
+    );
+}
