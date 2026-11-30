@@ -200,7 +200,7 @@ To learn more about setting and deleting cookies, check out the cookies guide's 
 <a name="retrieving-input"></a>
 ### Retrieving input
 
-A request's body input comes from a JSON object, a URL-encoded form, or a `multipart/form-data` body. You read body input by defining a struct for the fields you expect, so your handler only sees what it asks for and query string parameters can't bleed into form or JSON bodies. When those fields need validation rules such as a maximum length, use [`Valid<T>`](#typed-validated-input). When you don't need validation rules, deserialize the body directly with `parse`. Mark the struct with `#[laravel::input]`, as you would for validated input, so Laravel knows how to read each field and which fields hold passwords:
+A request's body input comes from a JSON object, a URL-encoded form, or a `multipart/form-data` body. You read body input by defining a struct for the fields you expect, so your handler only sees what it asks for and query string parameters can't bleed into form or JSON bodies. When those fields need validation rules such as a maximum length, use [`Valid<T>`](#typed-validated-input). When you don't need validation rules, mark the struct with `#[laravel::input]` and deserialize the body directly with `parse`:
 
 ```rust
 use laravel::prelude::*;

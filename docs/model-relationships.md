@@ -1663,40 +1663,6 @@ impl CommentFactory {
 }
 ```
 
-When a form lets users choose a polymorphic owner, accept the owner's morph name and ID as form fields. A morph name is singular `snake_case` by default, such as `"post"` or `"video"`, or a custom `#[model(morph = "...")]` value. Check the name with `one_of`, turn it into a `MorphType<Imageable>` with `MorphType::parse`, and resolve the parent with `Imageable::find`:
-
-```rust
-use laravel::model::{MorphType, update};
-use laravel::prelude::*;
-
-use crate::models::{Image, Imageable};
-
-#[laravel::input]
-#[validate(anyone)]
-pub struct ImageOwner {
-    #[validate(required, one_of("post", "video"))]
-    pub imageable_type: String,
-    pub imageable_id: i64,
-}
-
-pub async fn update(
-    mut image: Image,
-    Valid(input): Valid<ImageOwner>,
-) -> laravel::Result<Redirect> {
-    let imageable_type = MorphType::<Imageable>::parse(&input.imageable_type).or_abort(422)?;
-
-    let owner = Imageable::find(imageable_type, input.imageable_id)
-        .await?
-        .or_abort(404)?;
-
-    update!(image { imageable: &owner }).await?;
-
-    Ok(Redirect::back())
-}
-```
-
-`Imageable::find` returns `None` when no matching row exists for that type and key.
-
 <a name="many-to-many-polymorphic-relationships"></a>
 ### Many-to-many polymorphic relationships
 

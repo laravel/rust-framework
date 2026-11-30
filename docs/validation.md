@@ -214,8 +214,6 @@ pub struct StorePost {
 }
 ```
 
-Besides your enums and newtypes, a field may hold text, a number, a `bool`, a `Decimal`, a date or time, a `Uuid` or `Ulid`, an IP address, a `Password`, an `UploadedFile`, a `serde_json::Value`, or a [nested struct](#nested-objects), or an `Option`, `Sometimes`, `Vec`, set, or map of those. Laravel checks every one of them against your rules, so a field of any other type, such as a tuple or an enum whose variants hold data, doesn't compile. The compiler error names the derive to add.
-
 <a name="bail"></a>
 ### Stopping on a field's first failure
 
@@ -315,7 +313,7 @@ In your template, pass the form's name to `error` to read that form's messages. 
 {% endif %}
 ```
 
-Named error bags keep errors apart, but old input is shared. If both forms call `old('email', '')`, both show the email from the failed submission. To restore each form's input separately, give the fields different names in your templates and input structs.
+Named forms separate errors, not old input, so use distinct field names when two forms on the same page both restore their values with `old`.
 
 Every named form's errors are also in `form_errors`, as in `{% for message in form_errors.login.email %}`. Inertia pages receive a named form's errors under its name, as in `errors.login.email`. JSON responses don't name the form.
 
@@ -383,7 +381,7 @@ pub async fn update(Valid(team): Valid<UpdateTeam>) -> laravel::Result<Redirect>
 
 `authorize` is required, and `rules` is optional. If you leave out `rules`, Laravel validates with the rules declared on the struct's fields. When you do write `rules`, its `rules` argument already holds the rules declared on the struct. Calling `rules.field("name", ..)` adds more rules to the `name` field rather than replacing the ones it has. So in this example, a team's name must still pass `required` and `max_length(255)` from the struct, and then the limit for the user's plan.
 
-Laravel checks the rules that `rules` adds only when every field holds a value of the right type, because `self` has no value for a field that doesn't fit. For example, if a request sends `"abc"` for a number, Laravel reports that error along with any errors from the rules declared on the struct, and checks the rules that `rules` adds once the user corrects the field.
+Laravel only calls `rules` once every field decodes into its Rust type; if a field fails to decode, Laravel reports that error alongside any errors from the rules declared on the struct.
 
 Only the struct your handler validates needs `ValidatesRequest`. A [nested struct](#nested-objects) or [list item](#validating-lists) always uses the rules declared on its own fields. For example, if the team form also takes the team's billing address, only `UpdateTeam` implements `ValidatesRequest`. Laravel checks `billing_address` with the rules on `Address`'s fields:
 
@@ -678,26 +676,26 @@ On a page with [several forms](#pages-with-several-forms), errors you add are au
 <a name="validating-outside-a-request"></a>
 ## Validating outside a request
 
-A command that imports posts from a JSON file can check each row before saving it. Derive `Validate` on a struct to declare the row's rules, then call `Rules::validate` with the JSON object:
+Sometimes you'll need to check data that didn't come from a request, such as each row of a JSON file that a console command imports. Derive `Validate` on a struct to declare the row's rules, then call `Rules::validate` with the JSON object:
 
 ```rust
 use laravel::validation::{Validate, ValidationError};
 use serde_json::{Map, Value};
 
-pub async fn validate_post(row: &Map<String, Value>) -> Result<(), ValidationError> {
-    #[derive(Validate)]
-    struct ImportedPost {
-        #[validate(required, max_length(255))]
-        title: String,
-        #[validate(required)]
-        body: String,
-    }
+#[derive(Validate)]
+struct ImportedPost {
+    #[validate(required, max_length(255))]
+    title: String,
+    #[validate(required)]
+    body: String,
+}
 
+pub async fn validate_post(row: &Map<String, Value>) -> Result<(), ValidationError> {
     ImportedPost::declared_rules().validate(row).await
 }
 ```
 
-`Rules::validate` returns `Ok(())` when the rules pass or `ValidationError::Invalid` with the field errors when they fail. It doesn't deserialize the row into the struct or flash old input. Use rules that don't need a request, so leave out checks such as `current_password`.
+`Rules::validate` returns `Ok(())` when the rules pass, or `ValidationError::Invalid` with the field errors when they fail. It only validates the JSON object and does not deserialize it into the struct.
 
 <a name="lenient-input"></a>
 ## Filters that ignore bad values
@@ -1196,12 +1194,15 @@ impl ValidatesRequest for StoreInvitation {
 }
 ```
 
-`Rule::unique` and `Rule::exists` (imported by the [prelude](prelude.md) via `laravel::validation::DatabaseRules`) return builders so you may chain options such as `ignore` and `filter`. Because a builder has a different type from other rules, combine it with other rules in a tuple rather than an array:
+`Rule::unique` and `Rule::exists` return builders so you may chain options such as `ignore` and `filter`. Because a builder has a different type from other rules, combine it with other rules in a tuple rather than an array:
 
 ```rust
 rules.field(
     "email",
-    (Rule::max_length(255), Rule::unique(Member::email).filter(Member::team_id.eq(team))),
+    (
+        Rule::max_length(255),
+        Rule::unique(Member::email).filter(Member::team_id.eq(team)),
+    ),
 )
 ```
 
@@ -1506,26 +1507,6 @@ Rules outside `each(...)` apply to the list itself, so `required` rejects an emp
 pub struct UpdateRoles {
     #[validate(required, contains("member"), doesnt_contain("owner"), distinct)]
     roles: Vec<String>,
-}
-```
-
-These rules compare the values of your own [enums](#enum-and-id-fields) by their Serde names, after decoding. So a variant sent under a Serde `alias`, such as `"administrator"` in this example, counts as `"admin"`, and `["admin", "administrator"]` fails `distinct`:
-
-```rust
-use laravel::prelude::*;
-
-#[derive(Serialize, Deserialize, Enum)]
-#[serde(rename_all = "snake_case")]
-pub enum Role {
-    Member,
-    #[serde(alias = "administrator")]
-    Admin,
-}
-
-#[laravel::input]
-pub struct UpdateRoles {
-    #[validate(required, distinct)]
-    roles: Vec<Role>,
 }
 ```
 
