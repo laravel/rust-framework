@@ -203,7 +203,7 @@ async fn a_missing_service_names_the_command_function() {
 
     result
         .assert_exit_code(1)
-        .assert_error_output_contains("injecting `integration::console_functions::send_emails` failed");
+        .assert_error_output_contains("injecting `core::console_functions::send_emails` failed");
 }
 
 #[tokio::test]

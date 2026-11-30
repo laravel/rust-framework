@@ -105,6 +105,6 @@ Keep expected results independent of the validator under test, preserve explicit
 policy differences, and avoid rebuilding exhaustive cross-products. Run:
 
 ```sh
-cargo test --test integration validation
+cargo test --test validation
 cargo test --lib validation::
 ```

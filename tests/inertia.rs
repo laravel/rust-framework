@@ -951,7 +951,7 @@ async fn live_props_listen_for_broadcast_events() {
 
     assert_eq!(
         inertia::on(&DraftSaved).unwrap_err().to_string(),
-        "the `integration::inertia::DraftSaved` event broadcasts on no channels, so a live prop can't listen for it: return its channels from `broadcast_on`, or name one with `inertia::on_channel`"
+        "the `http::inertia::DraftSaved` event broadcasts on no channels, so a live prop can't listen for it: return its channels from `broadcast_on`, or name one with `inertia::on_channel`"
     );
 }
 

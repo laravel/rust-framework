@@ -82,9 +82,7 @@ async fn failing_boot_hooks_are_named() {
     let error = app.boot().await.unwrap_err().to_string();
 
     assert!(
-        error.starts_with(
-            "booting `integration::boot::NeedsMailer` failed: there's no `integration::boot::Mailer` service"
-        ),
+        error.starts_with("booting `core::boot::NeedsMailer` failed: there's no `core::boot::Mailer` service"),
         "{error}"
     );
 }

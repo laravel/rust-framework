@@ -375,7 +375,7 @@ async fn failed_builds_are_reported_and_tried_again() {
         .header("accept", "application/json")
         .await
         .assert_internal_server_error()
-        .assert_see("building `integration::container::Database`, registered by the application, failed")
+        .assert_see("building `core::container::Database`, registered by the application, failed")
         .assert_see("database refused");
     assert_eq!(reports.load(Ordering::SeqCst), 1);
 
@@ -548,7 +548,7 @@ async fn services_that_keep_their_resolver_let_go_of_the_other_services() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "there's no `integration::container::Database` service")]
+#[should_panic(expected = "there's no `core::container::Database` service")]
 async fn the_application_names_a_missing_service() {
     app(|_| {}).resolve::<Database>().await;
 }
@@ -1016,13 +1016,11 @@ async fn missing_dependencies_fail_their_resolution() {
     let error = resolve_error::<Mailer>(&app).await.to_string();
 
     assert!(
-        error.contains(
-            "there's no `integration::container::Database` service, which `integration::container::Mailer` needs"
-        ),
+        error.contains("there's no `core::container::Database` service, which `core::container::Mailer` needs"),
         "{error}"
     );
     assert!(
-        error.contains("registered by `integration::container::NeedsDatabase`"),
+        error.contains("registered by `core::container::NeedsDatabase`"),
         "{error}"
     );
 }
@@ -1170,7 +1168,9 @@ async fn cycles_fail_their_resolution() {
     let error = resolve_error::<A>(&app).await.to_string();
 
     assert!(
-        error.contains("`integration::container::A` depends on itself: integration::container::A → integration::container::B → integration::container::A"),
+        error.contains(
+            "`core::container::A` depends on itself: core::container::A → core::container::B → core::container::A"
+        ),
         "{error}"
     );
 }
@@ -1367,10 +1367,7 @@ async fn factories_that_resolve_their_own_service_fail_without_hanging() {
     let resolved = tokio::time::timeout(Duration::from_secs(5), resolve_error::<Pool>(&app)).await;
 
     let error = resolved.expect("the cycle fails rather than hangs").to_string();
-    assert!(
-        error.contains("`integration::container::Pool` depends on itself"),
-        "{error}"
-    );
+    assert!(error.contains("`core::container::Pool` depends on itself"), "{error}");
 }
 
 #[tokio::test]
@@ -1412,7 +1409,7 @@ async fn panicking_factories_fail_every_resolution() {
         let error = resolve_error::<Pool>(&app).await.to_string();
         assert!(
             error.starts_with(
-                "building `integration::container::Pool`, registered by `integration::container::Panics`, failed: \
+                "building `core::container::Pool`, registered by `core::container::Panics`, failed: \
                  panic at tests/container.rs:"
             ),
             "{error}"
@@ -1444,7 +1441,7 @@ async fn failing_factories_fail_their_resolution_but_not_the_boot() {
 
     assert!(
         error.contains(
-            "building `integration::container::Database`, registered by `integration::container::Unreachable`, failed: connection refused"
+            "building `core::container::Database`, registered by `core::container::Unreachable`, failed: connection refused"
         ),
         "{error}"
     );
@@ -1467,7 +1464,7 @@ async fn failing_boots_fail_every_time() {
     for _ in 0..2 {
         let error = app.boot().await.expect_err("booting should fail").to_string();
         assert!(
-            error.contains("booting `integration::container::FailsToBoot` failed: the license expired"),
+            error.contains("booting `core::container::FailsToBoot` failed: the license expired"),
             "{error}"
         );
     }
@@ -1563,8 +1560,8 @@ async fn dependent_factory_failures_keep_startup_and_anyhow_context() {
     assert_eq!(
         chain,
         [
-            "building `integration::container::Pool`, registered by the application, failed",
-            "building `integration::container::Database`, registered by the application, failed",
+            "building `core::container::Pool`, registered by the application, failed",
+            "building `core::container::Database`, registered by the application, failed",
             "Connecting to the primary database",
             "connection refused",
         ]
@@ -1572,8 +1569,8 @@ async fn dependent_factory_failures_keep_startup_and_anyhow_context() {
     assert_eq!(
         first.to_string(),
         concat!(
-            "building `integration::container::Pool`, registered by the application, failed: ",
-            "building `integration::container::Database`, registered by the application, failed: ",
+            "building `core::container::Pool`, registered by the application, failed: ",
+            "building `core::container::Database`, registered by the application, failed: ",
             "Connecting to the primary database",
         )
     );
@@ -1677,10 +1674,7 @@ async fn cycles_through_listeners_a_factory_dispatches_to_fail_their_resolution(
             .expect("the cycle is found, rather than waited on forever")
             .to_string();
 
-        assert!(
-            error.contains("`integration::container::Pool` depends on itself"),
-            "{error}"
-        );
+        assert!(error.contains("`core::container::Pool` depends on itself"), "{error}");
     }
 }
 
@@ -1812,7 +1806,7 @@ async fn missing_services_are_server_errors() {
         .header("accept", "application/json")
         .await
         .assert_internal_server_error()
-        .assert_see("there's no `integration::container::Database` service");
+        .assert_see("there's no `core::container::Database` service");
 }
 
 struct Signed;

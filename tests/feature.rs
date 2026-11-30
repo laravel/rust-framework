@@ -1146,10 +1146,10 @@ async fn flags_of_another_scope_or_kind_are_server_errors() -> laravel::Result<(
         .await;
 
     let expected = [
-        "the `billing_v2` flag is checked for `integration::feature::Team`, not `integration::feature::Member`",
+        "the `billing_v2` flag is checked for `core::feature::Team`, not `core::feature::Member`",
         "the `purchase-button` flag has a rich value, so it activates with `activate_with`",
         "the `new_api` flag is a `bool`, so it activates with `activate`",
-        "the `new_api` flag is checked for `integration::feature::Member`, not `laravel::feature::Global`",
+        "the `new_api` flag is checked for `core::feature::Member`, not `laravel::feature::Global`",
     ];
     for (error, expected) in errors.into_iter().zip(expected) {
         let error = error.unwrap_err();

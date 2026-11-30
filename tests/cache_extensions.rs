@@ -343,8 +343,8 @@ async fn a_driver_needing_a_service_that_uses_its_store_fails_rather_than_hangs(
             });
         })
         .create();
-    let cycle = "`integration::cache_extensions::Warmed` depends on itself: integration::cache_extensions::Warmed \
-                 → the cache store `stub` → integration::cache_extensions::Warmed";
+    let cycle = "`core::cache_extensions::Warmed` depends on itself: core::cache_extensions::Warmed \
+                 → the cache store `stub` → core::cache_extensions::Warmed";
 
     let from_the_service = app.scope(async || laravel::resolve::<Warmed>().await.map(drop));
     let error = tokio::time::timeout(Duration::from_secs(5), from_the_service)

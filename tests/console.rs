@@ -675,19 +675,19 @@ async fn route_listings_keep_domains_and_distinguish_shortened_handlers() {
     listing
         .assert_output_contains("Domain")
         .assert_output_contains("admin.example.com")
-        .assert_output_contains("integration::alpha::users::show")
-        .assert_output_contains("integration::beta::users::show")
+        .assert_output_contains("core::alpha::users::show")
+        .assert_output_contains("core::beta::users::show")
         .assert_output_contains("Closure");
     assert!(!listing.output().contains("listing_handlers"));
     let full = app.command("route:list -vv").await;
     full.assert_successful()
-        .assert_output_contains("integration::console::listing_handlers::alpha::users::show");
+        .assert_output_contains("core::console::listing_handlers::alpha::users::show");
     let filtered = app.command("route:list --path=beta").await;
     filtered.assert_successful();
     assert!(!filtered.output().contains("Domain"));
     let json = app.command("route:list --json").await;
     json.assert_successful()
-        .assert_output_contains("integration::console::listing_handlers::alpha::users::show");
+        .assert_output_contains("core::console::listing_handlers::alpha::users::show");
     assert!(!json.output().contains("Closure"));
     let quiet = app.command("route:list -q").await;
     quiet.assert_successful();

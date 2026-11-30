@@ -359,7 +359,7 @@ async fn one_off_http_delivery_uses_connection_and_socket_metadata_and_rejects_m
 #[tokio::test]
 async fn log_and_discard_deliver_without_reverb_and_preserve_local_listeners() {
     for driver in ["log", "discard"] {
-        let (lines, _guard) = crate::logging::Lines::capture();
+        let (lines, _guard) = crate::support::Lines::capture();
         let calls = Arc::new(AtomicUsize::new(0));
         let listener_calls = Arc::clone(&calls);
         let app = Application::configure()
@@ -1105,7 +1105,7 @@ mod transactions {
         app.scope(async || {
             let connection = db::default_connection()?;
             connection
-                .query(crate::queue::database::create_table(connection.driver()))
+                .query(crate::support::queue::create_table(connection.driver()))
                 .statement()
                 .await?;
             let http = client::fake()

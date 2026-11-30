@@ -11,7 +11,7 @@ use laravel::testing::MakesHttpRequests;
 use serde_json::json;
 use tokio::sync::Notify;
 
-use crate::redis::{key, server};
+use crate::support::redis::{key, server};
 
 /// Holds `/slow` requests after they've read the session, until the test releases them.
 #[derive(Default)]

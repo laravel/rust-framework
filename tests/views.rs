@@ -58,7 +58,7 @@ const NAV: (&str, &str) = ("resources/views/users/nav.html", "<nav>Users</nav>")
 
 #[tokio::test]
 async fn each_rendered_view_is_logged_once_with_its_name() {
-    let (lines, _guard) = crate::logging::Lines::capture();
+    let (lines, _guard) = crate::support::Lines::capture();
     let root = root("logged", &[LAYOUT, INDEX, NAV]);
 
     render(&root, view("users.index", data! { users => ["Taylor"] }))
@@ -376,14 +376,14 @@ async fn linking_to_routes_explains_what_went_wrong() {
     assert!(
         ambiguous.contains(
             "`posts::show` could be the handler of more than one route: name more of its path, \
-             such as `integration::views::admin::posts::show` or `integration::views::posts::show`"
+             such as `http::views::admin::posts::show` or `http::views::posts::show`"
         ),
         "{ambiguous}"
     );
 
     let unknown = error("unknown").await;
     assert!(
-        unknown.contains("no route's handler is `users::show`: did you mean `integration::views::admin::posts::show`, `integration::views::comments::show`, `integration::views::posts::show`?"),
+        unknown.contains("no route's handler is `users::show`: did you mean `http::views::admin::posts::show`, `http::views::comments::show`, `http::views::posts::show`?"),
         "{unknown}"
     );
 

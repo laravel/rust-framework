@@ -342,7 +342,7 @@ async fn requests_expose_json_input_and_the_route() {
             "tags": ["a", "b"],
             "admin": false,
             "has_email": false,
-            "handler": "integration::http::echo",
+            "handler": "http::http::echo",
             "is_echo": true,
         }));
     app.post("/echo")
@@ -354,7 +354,7 @@ async fn requests_expose_json_input_and_the_route() {
             "tags": ["a", "b"],
             "admin": true,
             "has_email": false,
-            "handler": "integration::http::echo",
+            "handler": "http::http::echo",
             "is_echo": true,
         }));
 }
@@ -401,16 +401,16 @@ async fn redirects_to_routes() {
 }
 
 #[rstest]
-#[case::no_route("/unrouted", "`integration::http::unrouted` doesn't handle any route")]
-#[case::redirecting_to_no_route("/redirect-unrouted", "`integration::http::unrouted` doesn't handle any route")]
+#[case::no_route("/unrouted", "`http::http::unrouted` doesn't handle any route")]
+#[case::redirecting_to_no_route("/redirect-unrouted", "`http::http::unrouted` doesn't handle any route")]
 #[case::several_routes(
     "/ambiguous",
-    "`integration::http::home` handles more than one route (/, /admin/open): give each its own handler, or make the others \
+    "`http::http::home` handles more than one route (/, /admin/open): give each its own handler, or make the others \
      redirects with `route.redirect(..)`"
 )]
 #[case::missing_parameter(
     "/missing-parameter",
-    "missing parameter `user` for `integration::http::show_user` (/users/{user})"
+    "missing parameter `user` for `http::http::show_user` (/users/{user})"
 )]
 #[tokio::test]
 async fn urls_need_a_handler_of_one_route_and_its_parameters(#[case] uri: &str, #[case] message: &str) {

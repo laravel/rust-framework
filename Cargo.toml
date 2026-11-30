@@ -19,8 +19,24 @@ autotests = false
 name = "laravel"
 
 [[test]]
-name = "integration"
-path = "tests/main.rs"
+name = "core"
+path = "tests/suite_core.rs"
+
+[[test]]
+name = "database"
+path = "tests/suite_database.rs"
+
+[[test]]
+name = "http"
+path = "tests/suite_http.rs"
+
+[[test]]
+name = "queue"
+path = "tests/suite_queue.rs"
+
+[[test]]
+name = "validation"
+path = "tests/suite_validation.rs"
 
 [[test]]
 name = "panic_locations"

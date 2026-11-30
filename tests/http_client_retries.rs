@@ -262,7 +262,7 @@ async fn faked_retry_waits_count_toward_the_total_timeout() {
 
 #[tokio::test]
 async fn the_request_span_counts_its_resends() {
-    let (lines, _guard) = crate::logging::Lines::capture();
+    let (lines, _guard) = crate::support::Lines::capture();
     let app = application();
     app.scope(async || {
         let _http = client::fake().with("example.com/*", client::sequence().push(503).push(503).push("done"));

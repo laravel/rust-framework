@@ -241,7 +241,7 @@ async fn incorrect_typed_answers_fail_automatically_with_useful_diagnostics() {
     .await;
     assert!(wrong_enum.contains("Environment?"));
     assert!(wrong_enum.contains(
-        "expected value type `integration::console_choices::Environment`, received `integration::console_choices::Feature`"
+        "expected value type `core::console_choices::Environment`, received `core::console_choices::Feature`"
     ));
     for (answer, message) in [
         (Environment::Missing, "isn't an option"),
@@ -283,7 +283,7 @@ async fn incorrect_typed_answers_fail_automatically_with_useful_diagnostics() {
             .expects_multiselect("Features?", Vec::<Environment>::new()),
     )
     .await;
-    assert!(empty_wrong_type.contains("expected value type `alloc::vec::Vec<integration::console_choices::Feature>`, received `alloc::vec::Vec<integration::console_choices::Environment>`"));
+    assert!(empty_wrong_type.contains("expected value type `alloc::vec::Vec<core::console_choices::Feature>`, received `alloc::vec::Vec<core::console_choices::Environment>`"));
     let wrong_number = failure(
         app()
             .command("typed-setup")

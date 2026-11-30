@@ -511,13 +511,13 @@ async fn domains_and_optional_parameters_work_together_with_links_and_redirects(
         );
         assert_eq!(
             laravel::url::route(page, ()).unwrap_err().to_string(),
-            "missing parameter `account` for `integration::routing::page` ({account}.example.com/posts/{page?})"
+            "missing parameter `account` for `http::routing::page` ({account}.example.com/posts/{page?})"
         );
         assert_eq!(
             laravel::url::route(page, [("account", "evil.com")])
                 .unwrap_err()
                 .to_string(),
-            "parameter `account` for `integration::routing::page` ({account}.example.com/posts/{page?}) can't be \
+            "parameter `account` for `http::routing::page` ({account}.example.com/posts/{page?}) can't be \
              filled: `evil.com` isn't a single host label"
         );
     })
@@ -559,7 +559,7 @@ async fn optional_routes_generate_unambiguous_urls() {
             laravel::url::route(archive, (None::<u16>, Some(10)))
                 .unwrap_err()
                 .to_string(),
-            "parameter `month` for `integration::routing::archive` (/archive/{year?}/{month?}) \
+            "parameter `month` for `http::routing::archive` (/archive/{year?}/{month?}) \
              can't be filled while `year` before it is left out"
         );
     })
@@ -580,11 +580,11 @@ async fn urls_given_more_parameters_than_the_route_has_fail() {
     app.scope(async || {
         assert_eq!(
             laravel::url::route(comment, (1, 2)).unwrap_err().to_string(),
-            "unused parameter `2` for `integration::routing::comment` (/comments/{comment})"
+            "unused parameter `2` for `http::routing::comment` (/comments/{comment})"
         );
         assert_eq!(
             laravel::url::route(page, ("acme", 2, 3)).unwrap_err().to_string(),
-            "unused parameter `3` for `integration::routing::page` ({account}.example.com/posts/{page?})"
+            "unused parameter `3` for `http::routing::page` ({account}.example.com/posts/{page?})"
         );
         assert!(laravel::url::signed_route(comment, (1, 2)).is_err());
     })
@@ -600,7 +600,7 @@ async fn empty_values_dont_fill_required_parameters() {
     app.scope(async || {
         assert_eq!(
             laravel::url::route(comment, "").unwrap_err().to_string(),
-            "missing parameter `comment` for `integration::routing::comment` (/comments/{comment})"
+            "missing parameter `comment` for `http::routing::comment` (/comments/{comment})"
         );
     })
     .await;

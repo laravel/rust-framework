@@ -547,7 +547,7 @@ async fn invalid_schemas_fail_the_render_in_debug_mode() {
 
 #[tokio::test]
 async fn invalid_schemas_are_left_out_outside_debug_mode() {
-    let (lines, _guard) = crate::logging::Lines::capture();
+    let (lines, _guard) = crate::support::Lines::capture();
     let (_root, builder) = configure("schema", false);
     let app = builder
         .with_routing(|routing, _| {

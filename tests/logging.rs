@@ -1,5 +1,4 @@
-use std::io;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::Arc;
 
 use laravel::Application;
 use laravel::config::Env;
@@ -8,85 +7,10 @@ use laravel::http::{Request, RequestId};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
 use serde_json::Value;
-use tracing::Dispatch;
-use tracing_subscriber::fmt::MakeWriter;
 
-use crate::support;
+use crate::support::{self, TempDir};
 
-use support::TempDir;
-
-#[derive(Clone, Default)]
-pub(crate) struct Lines(Arc<Mutex<Vec<u8>>>);
-
-impl Lines {
-    pub(crate) fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
-        // With one live thread-local subscriber, tracing decides whether a log line is enabled on whichever thread...
-        // reaches it first, so a test thread without one caches the kernel's request line as disabled...
-        // A second subscriber, registered for the whole run, prevents that caching...
-        static REGISTERED: LazyLock<Dispatch> = LazyLock::new(|| {
-            let dispatch = Dispatch::new(tracing::subscriber::NoSubscriber::default());
-            drop(tracing::dispatcher::set_default(&dispatch));
-            dispatch
-        });
-        LazyLock::force(&REGISTERED);
-
-        let lines = Self::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .json()
-            .with_current_span(true)
-            .with_writer(lines.clone())
-            .finish();
-
-        (lines, tracing::subscriber::set_default(subscriber))
-    }
-
-    pub(crate) fn json(&self) -> Vec<Value> {
-        let bytes = self.0.lock().unwrap();
-        String::from_utf8_lossy(&bytes)
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect()
-    }
-
-    pub(crate) fn find(&self, message: &str) -> Value {
-        self.json()
-            .into_iter()
-            .find(|line| {
-                line["fields"]["message"]
-                    .as_str()
-                    .is_some_and(|line| line.starts_with(message))
-            })
-            .unwrap_or_else(|| panic!("no line says `{message}`: {:#?}", self.json()))
-    }
-
-    /// The line of the first reported error.
-    pub(crate) fn report(&self) -> Value {
-        self.json()
-            .into_iter()
-            .find(|line| line["target"] == "laravel::errors")
-            .unwrap_or_else(|| panic!("no error was reported: {:#?}", self.json()))
-    }
-}
-
-impl io::Write for Lines {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> MakeWriter<'a> for Lines {
-    type Writer = Self;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
-}
+pub(crate) use support::Lines;
 
 fn app(env: Env) -> Application {
     Application::configure()

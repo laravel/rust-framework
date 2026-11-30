@@ -14,10 +14,7 @@ use laravel::testing::MakesHttpRequests;
 use laravel::time::ToSpan;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
-/// The server for tests marked `#[ignore]`, such as `redis://127.0.0.1:6379`. They use databases 13 to 15.
-pub(crate) fn server() -> String {
-    std::env::var("LARAVEL_TEST_REDIS_URL").expect("LARAVEL_TEST_REDIS_URL points to a disposable Redis server")
-}
+pub(crate) use crate::support::redis::{key, server};
 
 fn manager(connections: impl IntoIterator<Item = (&'static str, ConnectionConfig)>) -> RedisManager {
     let mut config = Redis::default();
@@ -27,13 +24,6 @@ fn manager(connections: impl IntoIterator<Item = (&'static str, ConnectionConfig
     }
 
     RedisManager::new(&config)
-}
-
-pub(crate) fn key(name: &str) -> String {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let nanos = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
-
-    format!("laravel-test:{name}:{nanos}:{}", NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
 #[test]

@@ -14,7 +14,7 @@ use laravel::testing::{MakesConsoleRequests, TestCommandResult};
 use laravel::time::{Timestamp, ToSpan};
 
 use crate::queue::Records;
-use crate::redis::{key, server};
+use crate::support::redis::{key, server};
 
 #[derive(Queueable)]
 struct Flaky {

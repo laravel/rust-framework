@@ -76,10 +76,7 @@ fn configure() -> laravel::foundation::ApplicationBuilder {
 
 #[tokio::test]
 async fn queued_listeners_push_their_event_with_their_options() {
-    assert_eq!(
-        Queued::<send_receipt>::NAME,
-        "integration::queue_listeners::send_receipt"
-    );
+    assert_eq!(Queued::<send_receipt>::NAME, "queue::queue_listeners::send_receipt");
     assert_eq!(Queued::<RewardGiftCard>::NAME, "orders.gift-card");
     assert_eq!(Queued::<send_receipt>::options().tries, Some(3));
 
@@ -306,7 +303,7 @@ async fn workers_run_queued_listeners_with_their_hooks() {
     app.command("queue:work --queue=emails --stop-when-empty")
         .await
         .assert_successful()
-        .assert_error_output_contains("integration::queue_listeners::send_receipt  ");
+        .assert_error_output_contains("queue::queue_listeners::send_receipt  ");
     assert_eq!(records.all(), ["receipt for 9 on database/emails as attempt 1"]);
 }
 

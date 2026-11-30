@@ -433,14 +433,14 @@ async fn the_fake_records_the_first_job_with_the_rest_of_its_chain() {
                 catch_unwind(AssertUnwindSafe(|| {
                     fake.assert_chained::<(Step, Publish)>();
                 })),
-                "expected job `integration::queue_chains::Step` to be pushed with the chain \
-                 [\"integration::queue_chains::Publish\"]",
+                "expected job `queue::queue_chains::Step` to be pushed with the chain \
+                 [\"queue::queue_chains::Publish\"]",
             ),
             (
                 catch_unwind(AssertUnwindSafe(|| {
                     fake.assert_pushed_without_chain::<Publish>();
                 })),
-                "expected job `integration::queue_chains::Publish` to be pushed without a chain",
+                "expected job `queue::queue_chains::Publish` to be pushed without a chain",
             ),
         ] {
             let panic = wrong.unwrap_err();
@@ -465,7 +465,7 @@ async fn the_fake_records_the_first_job_with_the_rest_of_its_chain() {
     assert!(
         error
             .to_string()
-            .starts_with("the job `integration::queue_chains::Unencodable` couldn't be encoded"),
+            .starts_with("the job `queue::queue_chains::Unencodable` couldn't be encoded"),
         "{error}"
     );
 }
@@ -493,8 +493,8 @@ async fn a_test_attempt_lists_the_jobs_it_added_without_running_them() {
         .downcast::<String>()
         .map_or_else(|_| String::new(), |message| *message);
     assert!(
-        message.contains("expected job `integration::queue_chains::Step` to chain")
-            && message.contains("integration::queue_chains::Publish"),
+        message.contains("expected job `queue::queue_chains::Step` to chain")
+            && message.contains("queue::queue_chains::Publish"),
         "{message}"
     );
 

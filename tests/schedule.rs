@@ -50,7 +50,7 @@ fn coordinated(store: laravel::cache::MemoryStore) -> ApplicationBuilder {
 
 #[tokio::test]
 async fn each_task_runs_in_a_span_inside_the_commands() {
-    let (lines, _guard) = crate::logging::Lines::capture();
+    let (lines, _guard) = crate::support::Lines::capture();
     let app = configure()
         .with_schedule(|schedule, _| {
             schedule
@@ -1252,7 +1252,7 @@ async fn closures_are_listed_by_where_theyre_scheduled_and_functions_by_their_pa
     let listing = app.command("schedule:list --json").await;
     let listing: serde_json::Value = serde_json::from_str(listing.output()).unwrap();
 
-    assert_eq!(listing[0]["command"], "integration::schedule::prune");
+    assert_eq!(listing[0]["command"], "queue::schedule::prune");
     assert_eq!(listing[1]["command"], format!("Closure at: tests/schedule.rs:{line}"));
 }
 

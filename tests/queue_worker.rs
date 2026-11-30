@@ -369,7 +369,7 @@ fn row(queue: &str, attempts: i64, available_in: i64) -> Row {
 }
 
 async fn worker_contract(app: &Application) {
-    let flaky = "integration::queue_worker::Flaky";
+    let flaky = "queue::queue_worker::Flaky";
     let first = dispatch(app, Flaky { id: 1, failures: 2 }).await;
     let second = dispatch(app, Flaky { id: 2, failures: 5 }).await;
 
@@ -651,13 +651,7 @@ mod sqlite {
             "Processing jobs from `database:high`, `database:low`. Press Ctrl+C to stop.",
         );
         assert_eq!(records(&app).await, ["high 1", "high 2", "low 1"]);
-        assert_eq!(
-            result
-                .error_output()
-                .matches("integration::queue_worker::Note  ")
-                .count(),
-            3
-        );
+        assert_eq!(result.error_output().matches("queue::queue_worker::Note  ").count(), 3);
         assert_eq!(rows(&app).await, [row("low", 0, 0)]);
     }
 
@@ -684,7 +678,7 @@ mod sqlite {
         let app = application(url).await;
         dispatch(&app, Transcode).await;
 
-        let (lines, _guard) = crate::logging::Lines::capture();
+        let (lines, _guard) = crate::support::Lines::capture();
         work(&app, "").await.assert_successful();
         assert_eq!(
             reported(&app).await,
@@ -707,7 +701,7 @@ mod sqlite {
             retries,
             [(
                 json!("The job failed and will be retried: the codec is missing"),
-                json!("integration::queue_worker::Transcode"),
+                json!("queue::queue_worker::Transcode"),
                 json!(1),
                 json!(0),
             )]
@@ -726,7 +720,7 @@ mod sqlite {
         let (_duration, error) = after.split_once('\n').expect(output);
         assert_eq!(
             before,
-            "Processing jobs from `database:default`. Press Ctrl+C to stop.\nintegration::queue_worker::Reject"
+            "Processing jobs from `database:default`. Press Ctrl+C to stop.\nqueue::queue_worker::Reject"
         );
         assert_eq!(error, "payload  rejected\n");
     }
@@ -815,7 +809,7 @@ mod sqlite {
         work(&app, "").await.assert_error_output_contains(" failed  ");
         let failures = failed(&app).await;
         assert_eq!(failures.len(), 1);
-        let error = "`integration::queue_worker::ChargeCard` has run out of its `retry_for`, so it won't be retried: \
+        let error = "`queue::queue_worker::ChargeCard` has run out of its `retry_for`, so it won't be retried: \
                      the payment gateway is down";
         assert_eq!(failures[0].error, error);
         assert_eq!(reported(&app).await, [format!("{error} with step None")]);

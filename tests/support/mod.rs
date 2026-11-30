@@ -1,4 +1,9 @@
-#![allow(dead_code, reason = "each test file uses what it needs")]
+#![allow(
+    dead_code,
+    unused_macros,
+    unused_imports,
+    reason = "each test file uses what it needs"
+)]
 
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -219,3 +224,175 @@ macro_rules! on_each_database {
 }
 #[cfg(feature = "database-sqlite")]
 pub(crate) use on_each_database;
+
+#[derive(Clone, Default)]
+pub struct Lines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl Lines {
+    pub fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+        // With one live thread-local subscriber, tracing decides whether a log line is enabled on whichever thread...
+        // reaches it first, so a test thread without one caches the kernel's request line as disabled...
+        // A second subscriber, registered for the whole run, prevents that caching...
+        static REGISTERED: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
+            let dispatch = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+            drop(tracing::dispatcher::set_default(&dispatch));
+            dispatch
+        });
+        std::sync::LazyLock::force(&REGISTERED);
+
+        let lines = Self::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .json()
+            .with_current_span(true)
+            .with_writer(lines.clone())
+            .finish();
+
+        (lines, tracing::subscriber::set_default(subscriber))
+    }
+
+    pub fn json(&self) -> Vec<serde_json::Value> {
+        let bytes = self.0.lock().unwrap();
+        String::from_utf8_lossy(&bytes)
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    pub fn find(&self, message: &str) -> serde_json::Value {
+        self.json()
+            .into_iter()
+            .find(|line| {
+                line["fields"]["message"]
+                    .as_str()
+                    .is_some_and(|line| line.starts_with(message))
+            })
+            .unwrap_or_else(|| panic!("no line says `{message}`: {:#?}", self.json()))
+    }
+
+    /// The line of the first reported error.
+    pub fn report(&self) -> serde_json::Value {
+        self.json()
+            .into_iter()
+            .find(|line| line["target"] == "laravel::errors")
+            .unwrap_or_else(|| panic!("no error was reported: {:#?}", self.json()))
+    }
+}
+
+impl std::io::Write for Lines {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Lines {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+#[cfg(feature = "redis")]
+pub mod redis {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// The server for tests marked `#[ignore]`, such as `redis://127.0.0.1:6379`. They use databases 13 to 15.
+    pub fn server() -> String {
+        std::env::var("LARAVEL_TEST_REDIS_URL").expect("LARAVEL_TEST_REDIS_URL points to a disposable Redis server")
+    }
+
+    pub fn key(name: &str) -> String {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let nanos = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+
+        format!("laravel-test:{name}:{nanos}:{}", NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+#[cfg(feature = "database")]
+pub mod queue {
+    use laravel::db::Driver;
+
+    pub fn create_table(driver: Driver) -> &'static str {
+        match driver {
+            Driver::Postgres => {
+                "CREATE TABLE jobs (
+                    id BIGSERIAL PRIMARY KEY,
+                    queue VARCHAR(255) NOT NULL,
+                    payload TEXT NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    reserved_at TIMESTAMP(6),
+                    available_at TIMESTAMP(6) NOT NULL,
+                    created_at TIMESTAMP(6) NOT NULL
+                )"
+            }
+            Driver::MySql | Driver::MariaDb => {
+                "CREATE TABLE jobs (
+                    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                    queue VARCHAR(255) NOT NULL,
+                    payload LONGTEXT NOT NULL,
+                    attempts INT NOT NULL DEFAULT 0,
+                    reserved_at DATETIME(6) NULL,
+                    available_at DATETIME(6) NOT NULL,
+                    created_at DATETIME(6) NOT NULL,
+                    INDEX jobs_queue_index (queue)
+                )"
+            }
+            _ => {
+                "CREATE TABLE jobs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    queue VARCHAR(255) NOT NULL,
+                    payload TEXT NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    reserved_at TIMESTAMP(6),
+                    available_at TIMESTAMP(6) NOT NULL,
+                    created_at TIMESTAMP(6) NOT NULL
+                )"
+            }
+        }
+    }
+
+    pub fn create_failed_table(driver: Driver) -> &'static str {
+        match driver {
+            Driver::Postgres => {
+                "CREATE TABLE failed_jobs (
+                    id BIGSERIAL PRIMARY KEY,
+                    job_id VARCHAR(36) NOT NULL UNIQUE,
+                    connection VARCHAR(255) NOT NULL,
+                    queue VARCHAR(255) NOT NULL,
+                    payload TEXT NOT NULL,
+                    error TEXT NOT NULL,
+                    failed_at TIMESTAMP(6) NOT NULL
+                )"
+            }
+            Driver::MySql | Driver::MariaDb => {
+                "CREATE TABLE failed_jobs (
+                    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                    job_id VARCHAR(36) NOT NULL UNIQUE,
+                    connection VARCHAR(255) NOT NULL,
+                    queue VARCHAR(255) NOT NULL,
+                    payload LONGTEXT NOT NULL,
+                    error LONGTEXT NOT NULL,
+                    failed_at DATETIME(6) NOT NULL
+                )"
+            }
+            _ => {
+                "CREATE TABLE failed_jobs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    job_id VARCHAR(36) NOT NULL UNIQUE,
+                    connection VARCHAR(255) NOT NULL,
+                    queue VARCHAR(255) NOT NULL,
+                    payload TEXT NOT NULL,
+                    error TEXT NOT NULL,
+                    failed_at TIMESTAMP(6) NOT NULL
+                )"
+            }
+        }
+    }
+}

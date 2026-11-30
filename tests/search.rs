@@ -686,7 +686,7 @@ mod queued {
     use laravel::time::{Timestamp, ToSpan};
 
     use super::*;
-    use crate::queue::database::{create_failed_table, create_table};
+    use crate::support::queue::{create_failed_table, create_table};
 
     async fn application(directory: &crate::support::TempDir, prefix: &'static str) -> Application {
         application_with(
