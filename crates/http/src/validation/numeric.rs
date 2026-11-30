@@ -4,8 +4,8 @@ use std::fmt;
 
 use num_bigint::BigUint;
 
-use super::Field;
 use super::messages::{Message, display_value};
+use super::{Field, ValueKind};
 use crate::http::input::InputValue;
 
 /// A bound or divisor for the numeric rules, converted from a Rust integer or float.
@@ -62,20 +62,53 @@ impl Decimal {
         }
     }
 
+    pub(super) fn from_value_for_kind(value: Option<&InputValue>, kind: ValueKind) -> Option<Self> {
+        match kind {
+            ValueKind::F32 => parse_f32(value?).and_then(|number| Self::parse(&number.to_string())),
+            ValueKind::F64 => parse_f64(value?).and_then(|number| Self::parse(&number.to_string())),
+            _ => Self::from_value(value),
+        }
+    }
+
+    pub(super) fn parse_for_kind(text: &str, kind: ValueKind) -> Option<Self> {
+        match kind {
+            ValueKind::F32 => parse_f32_str(text).and_then(|number| Self::parse(&number.to_string())),
+            ValueKind::F64 => parse_f64_str(text).and_then(|number| Self::parse(&number.to_string())),
+            _ => Self::parse(text),
+        }
+    }
+
     pub(crate) fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
-        if !text.parse::<f64>().ok()?.is_finite() {
+        if text.is_empty() {
             return None;
         }
         let negative = text.starts_with('-');
         let text = text.strip_prefix(['+', '-']).unwrap_or(text);
         let (mantissa, exponent) = match text.split_once(['e', 'E']) {
-            Some((mantissa, exponent)) => (mantissa, exponent.parse::<i64>().ok()?),
+            Some((mantissa, exponent)) => (mantissa, parse_exponent(exponent)?),
             None => (text, 0),
         };
-        let fractional = mantissa.split_once('.').map_or(0, |(_, fraction)| fraction.len());
-        let digits = mantissa.replace('.', "");
-        let digits = digits.trim_start_matches('0');
+        let (integer, fraction) = match mantissa.split_once('.') {
+            Some((integer, fraction)) => {
+                if fraction.contains('.') {
+                    return None;
+                }
+                (integer, fraction)
+            }
+            None => (mantissa, ""),
+        };
+        if (integer.is_empty() && fraction.is_empty())
+            || !integer.bytes().all(|byte| byte.is_ascii_digit())
+            || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        let fractional = fraction.len();
+        let mut combined = String::with_capacity(integer.len() + fraction.len());
+        combined.push_str(integer);
+        combined.push_str(fraction);
+        let digits = combined.trim_start_matches('0');
         let magnitude = if digits.is_empty() {
             0
         } else {
@@ -132,6 +165,38 @@ impl Decimal {
     }
 }
 
+fn parse_exponent(text: &str) -> Option<i64> {
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    if unsigned.is_empty() || !unsigned.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<i64>().ok()
+}
+
+fn parse_f64_str(text: &str) -> Option<f64> {
+    text.trim().parse::<f64>().ok().filter(|number| number.is_finite())
+}
+
+fn parse_f64(value: &InputValue) -> Option<f64> {
+    match value {
+        InputValue::Number(number) => number.as_f64().filter(|number| number.is_finite()),
+        InputValue::String(text) => parse_f64_str(text),
+        _ => None,
+    }
+}
+
+fn parse_f32_str(text: &str) -> Option<f32> {
+    #[expect(clippy::cast_possible_truncation, reason = "matches `typed.rs` f32 decoding")]
+    let value = parse_f64_str(text)? as f32;
+    value.is_finite().then_some(value)
+}
+
+fn parse_f32(value: &InputValue) -> Option<f32> {
+    #[expect(clippy::cast_possible_truncation, reason = "matches `typed.rs` f32 decoding")]
+    let value = parse_f64(value)? as f32;
+    value.is_finite().then_some(value)
+}
+
 pub(super) fn same_number(left: &serde_json::Number, right: &serde_json::Number) -> bool {
     if left.is_f64() != right.is_f64() {
         return false;
@@ -167,7 +232,7 @@ pub(super) fn decimal(field: &Field<'_>, min: usize, max: Option<usize>) -> Opti
 }
 
 pub(super) fn multiple_of(field: &Field<'_>, divisor: &Number) -> Option<Message> {
-    let valid = Decimal::from_value(field.value)
+    let valid = Decimal::from_value_for_kind(field.value, field.value_kind)
         .zip(divisor.decimal.as_ref())
         .is_some_and(|(value, divisor)| value.multiple_of(divisor));
     (!valid).then(|| Message::rule("multiple_of").with("value", divisor.to_string()))
@@ -203,7 +268,7 @@ pub(super) fn compare(
 ) -> Option<Message> {
     numeric(field, |value| {
         let reference = field.get(other);
-        let number = Decimal::from_value(reference);
+        let number = Decimal::from_value_for_kind(reference, field.other_value_kind(other));
         let order = number.as_ref().map(|other| value.compare(other));
         (!order.is_some_and(expected)).then(|| {
             let label = field.other_label(other);
@@ -218,7 +283,15 @@ pub(super) fn compare(
 }
 
 fn numeric(field: &Field<'_>, check: impl FnOnce(Decimal) -> Option<Message>) -> Option<Message> {
-    Decimal::from_value(field.value).map_or_else(|| Some(Message::rule("numeric").implied_by_type()), check)
+    match Decimal::from_value_for_kind(field.value, field.value_kind) {
+        Some(value) => check(value),
+        None if matches!(field.value_kind, ValueKind::F32 | ValueKind::F64)
+            && Decimal::from_value(field.value).is_some() =>
+        {
+            Some(Message::rule("finite").implied_by_type())
+        }
+        None => Some(Message::rule("numeric").implied_by_type()),
+    }
 }
 
 fn at_least(value: &Decimal, bound: &Number) -> bool {

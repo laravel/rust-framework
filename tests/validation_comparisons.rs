@@ -124,18 +124,33 @@ async fn comparisons_accept_json_and_forms_and_keep_nullable_entries() {
     response.assert_ok();
     assert_eq!(response.json()["samples"], json!([null, 6.0]));
 
-    let response = app
-        .post("/api/ranges")
+    // An f64 field that rounds down to `minimum` fails `gt(minimum)`, while the next representable f64 passes...
+    app.post("/api/ranges")
         .form([
             ("low", "9007199254740992"),
             ("maximum", "9007199254740993"),
             ("above", "9007199254740992.000000000000000001"),
             ("samples[7]", "9007199254740994"),
         ])
+        .await
+        .assert_status(422)
+        .assert_json_path(
+            "errors",
+            json!({"above": ["The above field must be greater than 9007199254740992."]}),
+        );
+
+    let response = app
+        .post("/api/ranges")
+        .form([
+            ("low", "9007199254740992"),
+            ("maximum", "9007199254740993"),
+            ("above", "9007199254740994"),
+            ("samples[7]", "9007199254740994"),
+        ])
         .await;
     response.assert_ok();
     assert_eq!(response.json()["minimum"], json!(9007199254740992_u64));
-    assert_eq!(response.json()["above"], json!(9007199254740992.0));
+    assert_eq!(response.json()["above"], json!(9007199254740994.0));
 }
 
 #[tokio::test]

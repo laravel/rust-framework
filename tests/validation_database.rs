@@ -6,7 +6,7 @@ use laravel::http::{Json, Request};
 use laravel::model::model;
 use laravel::routing::Params;
 use laravel::testing::prelude::*;
-use laravel::validation::{DatabaseRules, Rule, Rules, Valid, Validate, ValidationError};
+use laravel::validation::{DatabaseRules, Rule, Rules, Valid, Validate, ValidatesRequest, ValidationError};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -134,17 +134,42 @@ struct JoinTeam {
 }
 
 #[derive(Deserialize, Validate)]
-#[validate(anyone)]
 struct Invitation {
     #[validate(required, email)]
     email: String,
 }
 
+impl ValidatesRequest for Invitation {
+    async fn authorize(_: &Request) -> laravel::Result<bool> {
+        Ok(true)
+    }
+
+    async fn rules(request: &Request, rules: Rules) -> laravel::Result<Rules> {
+        let team: i64 = request.route("team").unwrap_or_default().parse().unwrap_or_default();
+
+        Ok(rules.field(
+            "email",
+            [Rule::unique_in::<String>("users", "email").filter(col("team_id").eq(team))],
+        ))
+    }
+}
+
 #[derive(Deserialize, Validate)]
-#[validate(anyone)]
 struct RenameTeam {
     #[validate(required, max_length(10))]
     name: String,
+}
+
+impl ValidatesRequest for RenameTeam {
+    async fn authorize(_: &Request) -> laravel::Result<bool> {
+        Ok(true)
+    }
+
+    async fn rules(request: &Request, rules: Rules) -> laravel::Result<Rules> {
+        let team: i64 = request.route("team").unwrap_or_default().parse().unwrap_or_default();
+
+        Ok(rules.field("name", [Rule::unique_in::<String>("teams", "name").ignore(team)]))
+    }
 }
 
 async fn register(Valid(registration): Valid<Registration>) -> Json<Value> {
@@ -159,25 +184,12 @@ async fn join_team(Valid(form): Valid<JoinTeam>) -> String {
     form.team_id.to_string()
 }
 
-async fn invite(Params(team): Params<i64>, request: Request) -> laravel::Result<String> {
-    let form: Invitation = request
-        .validate_with(|rules| {
-            rules.field(
-                "email",
-                [Rule::unique_in::<String>("users", "email").filter(col("team_id").eq(team))],
-            )
-        })
-        .await?;
-
-    Ok(format!("{team}: {}", form.email))
+async fn invite(Params(team): Params<i64>, Valid(form): Valid<Invitation>) -> String {
+    format!("{team}: {}", form.email)
 }
 
-async fn rename_team(Params(team): Params<i64>, request: Request) -> laravel::Result<String> {
-    let form: RenameTeam = request
-        .validate_with(|rules| rules.field("name", [Rule::unique_in::<String>("teams", "name").ignore(team)]))
-        .await?;
-
-    Ok(form.name)
+async fn rename_team(Valid(form): Valid<RenameTeam>) -> String {
+    form.name
 }
 
 fn application(connection: ConnectionConfig) -> Application {
@@ -484,6 +496,21 @@ async fn database_rules_look_up_submitted_values_as_the_fields_type() -> laravel
     };
     let error = app.scope(async || rules.validate(&input).await).await.unwrap_err();
     assert_eq!(error.invalid().errors()["name"], ["The name has already been taken."]);
+
+    // Unparseable values must never silently pass `exists_in::<T>`, even without struct decoding...
+    let exists_rules = Rules::new().field("team_id", [Rule::exists_in::<i64>("teams", "id")]);
+    let bad_id = serde_json::from_value(json!({ "team_id": "not-an-int" }))?;
+    let error = app
+        .scope(async || exists_rules.validate(&bad_id).await)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.invalid().errors()["team_id"],
+        ["The team id field must be an integer."]
+    );
+
+    let good_id = serde_json::from_value(json!({ "team_id": "2" }))?;
+    app.scope(async || exists_rules.validate(&good_id).await).await?;
 
     Ok(())
 }

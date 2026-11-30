@@ -3,7 +3,7 @@ use serde::de::DeserializeOwned;
 
 use super::invalid_input::submitted_form;
 use super::messages::Message;
-use super::{InvalidInput, QueryInput, Rules, ValidatesRequest, Validation, ValidationError, typed};
+use super::{InvalidInput, QueryInput, ValidatesRequest, Validation, ValidationError, typed};
 use crate::error::{Error, Result};
 use crate::http::Request;
 use crate::http::input::{InputObject, InputValue};
@@ -66,44 +66,6 @@ impl Request {
     pub fn validate<T: DeserializeOwned + ValidatesRequest>(
         &self,
     ) -> impl std::future::Future<Output = Result<T, ValidationError>> + Send + '_ {
-        self.validate_with(|rules| rules)
-    }
-
-    /// Decodes and validates input with the rules declared on `T`, plus rules that the handler
-    /// adds.
-    ///
-    /// Use this when a rule needs a value that only the handler has, such as the ID of the record
-    /// being updated. The closure receives `T`'s rules and returns the rules to validate with. Added
-    /// rules run after the field's declared rules.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`validate`](Self::validate), with the same responses.
-    ///
-    /// ```no_run
-    /// # #[cfg(feature = "database")]
-    /// # async fn update(request: laravel::http::Request, team_id: i64) -> laravel::Result<()> {
-    /// use laravel::validation::{DatabaseRules, Rule, Validate};
-    ///
-    /// #[derive(serde::Deserialize, Validate)]
-    /// #[validate(anyone)]
-    /// struct UpdateTeam {
-    ///     #[validate(required, max_length(255))]
-    ///     name: String,
-    /// }
-    ///
-    /// let team: UpdateTeam = request
-    ///     .validate_with(|rules| {
-    ///         rules.field("name", [Rule::unique_in::<String>("teams", "name").ignore(team_id)])
-    ///     })
-    ///     .await?;
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn validate_with<'a, T: DeserializeOwned + ValidatesRequest>(
-        &'a self,
-        rules: impl FnOnce(Rules) -> Rules + Send + 'a,
-    ) -> impl std::future::Future<Output = Result<T, ValidationError>> + Send + 'a {
         let input = self.input_tree();
         async move {
             if !T::authorize(self).await.map_err(ValidationError::Failed)? {
@@ -112,11 +74,9 @@ impl Request {
                     "This action is unauthorized.",
                 )));
             }
-            let rules = rules(
-                T::rules(self, T::declared_rules())
-                    .await
-                    .map_err(ValidationError::Failed)?,
-            );
+            let rules = T::rules(self, T::declared_rules())
+                .await
+                .map_err(ValidationError::Failed)?;
             self.hide_passwords(rules.password_paths(input));
             let mut validation = rules
                 .validate_input(input, Some(self))
@@ -196,8 +156,9 @@ impl Request {
     pub async fn query<T: DeserializeOwned + QueryInput>(&self) -> Result<T> {
         let input = self.query_input();
         let rules = T::declared_rules();
+        let defaults = T::__defaults();
         rules
-            .decode_query(&input, Some(self), T::__lenient(), |input, message| {
+            .decode_query(&input, Some(self), T::__lenient(), &defaults, |input, message| {
                 typed::deserialize_input_with::<T>(input, message)
             })
             .await?

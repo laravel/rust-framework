@@ -14,7 +14,6 @@
     - [Authorizing the request](#authorizing-the-request)
     - [Adding rules from the request](#adding-rules-from-the-request)
 - [Validating in a handler](#validating-in-a-handler)
-    - [Adding rules in the handler](#adding-rules-in-the-handler)
     - [Adding errors after validation](#adding-errors-after-validation)
 - [Filters that ignore bad values](#lenient-input)
 - [Available rules](#rules)
@@ -505,43 +504,6 @@ pub async fn store(request: Request) -> laravel::Result<Response> {
 ```
 
 `ValidationError::Invalid` holds the field errors. `ValidationError::Failed` holds an error that stopped validation, such as a database outage in a [`unique` rule](#database-records). Return it with `?` so that your error handler reports it.
-
-<a name="adding-rules-in-the-handler"></a>
-### Adding rules in the handler
-
-Sometimes a rule needs a value that only the handler has, such as the ID of a record the handler loaded. `request.validate_with` runs the type's rules plus the rules you add in its closure:
-
-```rust
-use laravel::prelude::*;
-use laravel::validation::Rule;
-
-use crate::models::Team;
-
-#[laravel::input]
-#[validate(anyone)]
-pub struct RenameTeam {
-    #[validate(required, max_length(255))]
-    name: String,
-}
-
-pub async fn rename(Params(team): Params<i64>, request: Request) -> laravel::Result<Redirect> {
-    let form: RenameTeam = request
-        .validate_with(|rules| rules.field("name", [Rule::unique(Team::name).ignore(team)]))
-        .await?;
-
-    // Rename the team...
-
-    Ok(Redirect::back())
-}
-```
-
-The closure receives the type's rules and returns them. `field` adds to the field's rules, so `required` and `max_length` run first. Before it validates, `validate_with` also runs the type's `authorize` function. If validation fails, Laravel redirects a browser back to the form with the errors and the user's input, and gives an API client a `422` JSON response that lists the errors.
-
-`Rule::unique` and `Rule::exists` (imported by the [prelude](prelude.md) via `laravel::validation::DatabaseRules`) return builders so you may chain options such as `ignore` and `filter`. Because a builder has a different type from other rules, combine it with other rules in a tuple rather than an array:
-
-```rust
-rules.field("name", (Rule::max_length(100), Rule::unique(Team::name).ignore(team)))
-```
 
 <a name="adding-errors-after-validation"></a>
 ### Adding errors after validation
@@ -1048,7 +1010,7 @@ pub async fn update(
 
 The rule finds the team as a `team: Team` handler argument would, so it also works for a team route that uses a slug.
 
-`ignore = user` reads the user from the session, so it needs a route with a session or a [request guard](authentication.md). When the ID comes from somewhere else, add the rule with `Rule::unique(..).ignore(id)` in a [`rules` function](#adding-rules-from-the-request), or with [`validate_with`](#adding-rules-in-the-handler).
+`ignore = user` reads the user from the session, so it needs a route with a session or a [request guard](authentication.md). When the ID comes from somewhere else, add the rule with `Rule::unique(..).ignore(id)` in a [`rules` function](#adding-rules-from-the-request), or check the record in your handler and return an error with [`invalid!`](#adding-errors-after-validation).
 
 <a name="filtering-rows"></a>
 #### Filtering rows
@@ -1100,36 +1062,42 @@ pub async fn store(
 
 A label from another project fails with "The selected label_ids.0 is invalid."
 
-When a condition needs a value from the handler, or a route parameter that isn't a model, add the rule with `validate_with`. Here, an invitation's email must be unique within the team in the route, not across all teams:
+When a condition needs a route parameter that isn't a model, add the rule in your [`rules` function](#adding-rules-from-the-request). For example, if an invitation's email address must be unique within the team named in the route, read the route parameter and filter `Rule::unique` with it:
 
 ```rust
 use laravel::prelude::*;
-use laravel::validation::Rule;
+use laravel::validation::{Rule, Rules, ValidatesRequest};
 
 use crate::models::Member;
 
 #[laravel::input]
-#[validate(anyone)]
 pub struct StoreInvitation {
     #[validate(required, email)]
     email: String,
 }
 
-// POST /teams/{team}/invitations
-pub async fn store(Params(team): Params<i64>, request: Request) -> laravel::Result<Redirect> {
-    let invitation: StoreInvitation = request
-        .validate_with(|rules| {
-            rules.field(
-                "email",
-                [Rule::unique(Member::email).filter(Member::team_id.eq(team))],
-            )
-        })
-        .await?;
+impl ValidatesRequest for StoreInvitation {
+    async fn authorize(request: &Request) -> laravel::Result<bool> {
+        Ok(request.authenticated().await?)
+    }
 
-    // Send the invitation...
+    async fn rules(request: &Request, rules: Rules) -> laravel::Result<Rules> {
+        let Some(team) = request.route("team").and_then(|id| id.parse::<i64>().ok()) else {
+            return Err(laravel::abort(404));
+        };
 
-    Ok(Redirect::back())
+        Ok(rules.field(
+            "email",
+            [Rule::unique(Member::email).filter(Member::team_id.eq(team))],
+        ))
+    }
 }
+```
+
+`Rule::unique` and `Rule::exists` (imported by the [prelude](prelude.md) via `laravel::validation::DatabaseRules`) return builders so you may chain options such as `ignore` and `filter`. Because a builder has a different type from other rules, combine it with other rules in a tuple rather than an array:
+
+```rust
+rules.field("name", (Rule::max_length(100), Rule::unique(Team::name).ignore(team)))
 ```
 
 <a name="passwords"></a>

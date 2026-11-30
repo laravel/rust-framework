@@ -99,11 +99,9 @@ async fn catalog_rules_and_default_messages_match_classic() {
             Ok(()) => json!({}),
             Err(error) => serde_json::to_value(error.invalid()).unwrap(),
         };
-        if errors != fixture["errors"] {
-            failures.push(format!(
-                "{}: actual {} expected {}",
-                fixture["name"], errors, fixture["errors"]
-            ));
+        let expected = fixture.get("expected_errors").unwrap_or(&fixture["errors"]);
+        if errors != *expected {
+            failures.push(format!("{}: actual {} expected {}", fixture["name"], errors, expected));
         }
     }
     assert!(

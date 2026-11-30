@@ -73,6 +73,7 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
         let sometimes_field = sometimes_inner(&field.ty);
         let (nullable, ty) = optional(sometimes_field.unwrap_or(&field.ty));
         let keyed = collection_item(ty).is_some_and(|(keyed, _)| keyed);
+        let list = collection_item(ty).is_some_and(|(keyed, _)| !keyed);
         let item = collection_item(ty).map(|(_, item)| optional(item));
         let target = Target {
             scope: Scope::Field,
@@ -137,17 +138,39 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             .iter()
             .map(|alias| quote!(.alias(#field_name, #alias)));
         let keyed = keyed.then(|| quote!(.keyed(#field_name)));
-        let field_rules = quote!(rules.field(#field_name, #rules) #nullable #sometimes #(#aliases)*);
+        let list = list.then(|| quote!(.__list(#field_name)));
+        let field_rules = quote!(rules.field(#field_name, #rules) #nullable #sometimes #(#aliases)* #list);
         let nullable_items = item
             .is_some_and(|(nullable_item, _)| nullable_item)
             .then(|| quote!(.nullable_items(#field_name)));
         let kind_of = quote!(::laravel::validation::__private::KindOf);
-        let apply_kind = quote!(let rules = (&#kind_of::<#ty>::NEW).apply(rules, #field_name););
+        let set_of = quote!(::laravel::validation::__private::SetOf);
+        let map_key_of = quote!(::laravel::validation::__private::MapKeyOf);
+        let apply_kind = quote! {
+            let rules = (&#kind_of::<#ty>::NEW).apply(rules, #field_name);
+            let rules = (&#set_of::<#ty>::NEW).apply_set(rules, #field_name);
+            let rules = (&#map_key_of::<#ty>::NEW).apply_map_key(rules, #field_name);
+        };
+        let tuple_schema = (!depends_on_type_generics(ty, &input.generics))
+            .then(|| tuple_schema_expr(ty))
+            .flatten();
         declarations.push(match (parsed.children, item) {
             // Generic fields require `Validate` directly so they can never silently skip child rules or aliases...
             (None, _) if depends_on_type_generics(ty, &input.generics) => {
                 add_bound(ty, &input.ident, &mut input.generics);
                 quote!(let rules = #field_rules .nested::<#ty>(#field_name) #presentation; #apply_kind)
+            }
+            (None, _) if tuple_schema.is_some() => {
+                let expr = tuple_schema.expect("checked is_some");
+                quote! {
+                    let rules = #field_rules #presentation .__schema(#field_name, || {
+                        use ::laravel::validation::__private::{
+                            RawKind as _, TypedKind as _, UnvalidatedChildren as _, ValidatedChildren as _,
+                        };
+                        #expr
+                    });
+                    #apply_kind
+                }
             }
             (None, _) => {
                 detects_children = true;
@@ -170,6 +193,15 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
                 let item_schema = if depends_on_type_generics(item, &input.generics) {
                     add_bound(item, &input.ident, &mut input.generics);
                     quote!(let rules = rules.each::<#item>(#field_name);)
+                } else if let Some(expr) = tuple_schema {
+                    quote! {
+                        let rules = rules.__schema(#field_name, || {
+                            use ::laravel::validation::__private::{
+                                RawKind as _, TypedKind as _, UnvalidatedChildren as _, ValidatedChildren as _,
+                            };
+                            #expr
+                        });
+                    }
                 } else {
                     detects_children = true;
                     let children = quote!(::laravel::validation::__private::Children);
@@ -235,7 +267,9 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
     });
     let kind_detection = (!declarations.is_empty()).then(|| {
         quote!(
-            use ::laravel::validation::__private::{TypedKind as _, RawKind as _};
+            use ::laravel::validation::__private::{
+                KnownMapKey as _, KnownSet as _, NotSet as _, RawKind as _, RawMapKey as _, TypedKind as _,
+            };
         )
     });
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
@@ -280,7 +314,8 @@ pub(crate) fn expand_query(mut input: DeriveInput) -> syn::Result<TokenStream> {
         ));
     };
 
-    let lenient = if serde_default(&input.attrs) {
+    let struct_has_default = serde_default(&input.attrs);
+    let lenient = if struct_has_default {
         quote!(::laravel::validation::__private::Lenient::All)
     } else {
         let mut lenient_fields = Vec::new();
@@ -311,21 +346,242 @@ pub(crate) fn expand_query(mut input: DeriveInput) -> syn::Result<TokenStream> {
         quote!(::laravel::validation::__private::Lenient::Fields(&[#(#lenient_fields),*]))
     };
 
+    let mut default_entries = Vec::new();
+    let mut needs_struct_default = false;
+    let mut default_bounds: Vec<Type> = Vec::new();
+    for field in &fields.named {
+        let names_field = names(&field.attrs)?;
+        if names_field.skip {
+            continue;
+        }
+        let ident = field.ident.as_ref().expect("named field");
+        let original = ident.to_string().trim_start_matches("r#").to_owned();
+        let field_name = match names_field.rename {
+            Some(name) => name,
+            None => rename(&original, container.rename_all.as_ref())?,
+        };
+        let field_ty = &field.ty;
+        match serde_default_path(&field.attrs) {
+            Some(Some(path)) => {
+                default_entries.push(quote! {
+                    let __laravel_value: #field_ty = #path();
+                    if let ::core::option::Option::Some(__laravel_input) =
+                        (&::laravel::validation::__private::DefaultInput(&__laravel_value)).to_input_value()
+                    {
+                        __laravel_defaults.insert(::std::string::String::from(#field_name), __laravel_input);
+                    }
+                });
+            }
+            Some(None) => {
+                if option_inner(field_ty).is_some() || sometimes_inner(field_ty).is_some() {
+                    continue;
+                }
+                if depends_on_type_generics(field_ty, &input.generics) {
+                    default_bounds.push(field_ty.clone());
+                }
+                default_entries.push(quote! {
+                    let __laravel_value: #field_ty = ::core::default::Default::default();
+                    if let ::core::option::Option::Some(__laravel_input) =
+                        (&::laravel::validation::__private::DefaultInput(&__laravel_value)).to_input_value()
+                    {
+                        __laravel_defaults.insert(::std::string::String::from(#field_name), __laravel_input);
+                    }
+                });
+            }
+            None if struct_has_default => {
+                if option_inner(field_ty).is_some() || sometimes_inner(field_ty).is_some() {
+                    continue;
+                }
+                needs_struct_default = true;
+                default_entries.push(quote! {
+                    if let ::core::option::Option::Some(__laravel_input) =
+                        (&::laravel::validation::__private::DefaultInput(&__laravel_struct_default.#ident))
+                            .to_input_value()
+                    {
+                        __laravel_defaults.insert(::std::string::String::from(#field_name), __laravel_input);
+                    }
+                });
+            }
+            None => {}
+        }
+    }
+
     let name = &input.ident;
     if input.generics.type_params().next().is_some() {
-        input
-            .generics
-            .make_where_clause()
+        let where_clause = input.generics.make_where_clause();
+        where_clause
             .predicates
             .push(syn::parse_quote!(Self: ::laravel::validation::Validate));
+        if needs_struct_default {
+            where_clause
+                .predicates
+                .push(syn::parse_quote!(Self: ::core::default::Default));
+        }
+        for bound_ty in default_bounds {
+            where_clause
+                .predicates
+                .push(syn::parse_quote!(#bound_ty: ::core::default::Default));
+        }
     }
+    let defaults_method = (!default_entries.is_empty()).then(|| {
+        let struct_default_init = needs_struct_default
+            .then(|| quote!(let __laravel_struct_default = <Self as ::core::default::Default>::default();));
+        quote! {
+            fn __defaults() -> ::laravel::validation::InputObject {
+                use ::laravel::validation::__private::{KnownDefaultInput as _, UnknownDefaultInput as _};
+                let mut __laravel_defaults = ::laravel::validation::InputObject::new();
+                #struct_default_init
+                #(#default_entries)*
+                __laravel_defaults
+            }
+        }
+    });
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
     Ok(quote! {
         impl #impl_generics ::laravel::http::QueryInput for #name #ty_generics #where_clause {
             fn __lenient() -> ::laravel::validation::__private::Lenient {
                 #lenient
             }
+
+            #defaults_method
         }
+    })
+}
+
+/// Parses `#[serde(default)]` (`Some(None)`) or `#[serde(default = "path")]` (`Some(Some(path))`).
+fn serde_default_path(attrs: &[syn::Attribute]) -> Option<Option<syn::ExprPath>> {
+    let mut found = None;
+    for attr in attrs.iter().filter(|attr| attr.path().is_ident("serde")) {
+        let Ok(metas) =
+            attr.parse_args_with(syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
+        else {
+            continue;
+        };
+        for meta in metas {
+            if !meta.path().is_ident("default") {
+                continue;
+            }
+            match meta {
+                syn::Meta::Path(_) => found = Some(None),
+                syn::Meta::NameValue(syn::MetaNameValue {
+                    value:
+                        syn::Expr::Lit(syn::ExprLit {
+                            lit: syn::Lit::Str(path),
+                            ..
+                        }),
+                    ..
+                }) => {
+                    if let Ok(path) = path.parse::<syn::ExprPath>() {
+                        found = Some(Some(path));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+/// Builds a `Schema` expression when `ty` is or wraps a tuple type, so heterogeneous tuples such
+/// as `(String, Password)` validate and scrub every element without requiring all elements to
+/// implement `Validate`.
+fn tuple_schema_expr(ty: &Type) -> Option<TokenStream> {
+    if let Type::Tuple(tuple) = ty {
+        if tuple.elems.is_empty() {
+            return None;
+        }
+        let elements = tuple.elems.iter().map(|elem| {
+            tuple_schema_expr(elem).unwrap_or_else(|| {
+                quote! {
+                    (&::laravel::validation::__private::Children::<#elem>::NEW)
+                        .element_schema()
+                        .unwrap_or_else(|| {
+                            ::laravel::validation::__private::Schema::Value(
+                                (&::laravel::validation::__private::KindOf::<#elem>::NEW).value_kind(),
+                            )
+                        })
+                }
+            })
+        });
+        return Some(quote!(::laravel::validation::__private::Schema::Tuple(
+            ::std::vec![#(#elements),*]
+        )));
+    }
+    if let Type::Array(array) = ty {
+        let inner = tuple_schema_expr(&array.elem)?;
+        return Some(quote!(::laravel::validation::__private::Schema::List(::std::boxed::Box::new(#inner))));
+    }
+    if let Type::Slice(slice) = ty {
+        let inner = tuple_schema_expr(&slice.elem)?;
+        return Some(quote!(::laravel::validation::__private::Schema::List(::std::boxed::Box::new(#inner))));
+    }
+    if let Some(inner) = option_inner(ty) {
+        let inner = tuple_schema_expr(inner)?;
+        return Some(quote!(::laravel::validation::__private::Schema::nullable(#inner)));
+    }
+    for transparent in [
+        "Box",
+        "Arc",
+        "Rc",
+        "Cell",
+        "RefCell",
+        "Mutex",
+        "RwLock",
+        "Wrapping",
+        "Saturating",
+        "Sometimes",
+    ] {
+        if let Some(inner) = type_argument(ty, transparent) {
+            return tuple_schema_expr(inner);
+        }
+    }
+    if let Some(inner) = cow_inner(ty) {
+        return tuple_schema_expr(inner);
+    }
+    for list in ["Vec", "VecDeque", "LinkedList", "BinaryHeap"] {
+        if let Some(inner) = type_argument(ty, list) {
+            let inner = tuple_schema_expr(inner)?;
+            return Some(quote!(::laravel::validation::__private::Schema::List(::std::boxed::Box::new(#inner))));
+        }
+    }
+    for set in ["HashSet", "BTreeSet", "IndexSet"] {
+        if let Some(inner) = type_argument(ty, set) {
+            let inner = tuple_schema_expr(inner)?;
+            return Some(quote!(::laravel::validation::__private::Schema::Set(::std::boxed::Box::new(#inner))));
+        }
+    }
+    let syn::Type::Path(path) = ty else { return None };
+    let segment = path.path.segments.last()?;
+    if ["HashMap", "BTreeMap", "IndexMap"]
+        .iter()
+        .any(|map| segment.ident == map)
+        && let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments
+        && let (Some(syn::GenericArgument::Type(key)), Some(syn::GenericArgument::Type(value))) =
+            (arguments.args.first(), arguments.args.iter().nth(1))
+    {
+        let inner = tuple_schema_expr(value)?;
+        return Some(quote! {
+            ::laravel::validation::__private::Schema::Map(
+                (&::laravel::validation::__private::KindOf::<#key>::NEW).value_kind(),
+                ::std::boxed::Box::new(#inner),
+            )
+        });
+    }
+    None
+}
+
+fn cow_inner(ty: &Type) -> Option<&Type> {
+    let Type::Path(path) = ty else { return None };
+    let segment = path.path.segments.last()?;
+    if segment.ident != "Cow" {
+        return None;
+    }
+    let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+        return None;
+    };
+    arguments.args.iter().find_map(|arg| match arg {
+        syn::GenericArgument::Type(inner) => Some(inner),
+        _ => None,
     })
 }
 
@@ -367,6 +623,9 @@ pub(super) fn collection_item(ty: &Type) -> Option<(bool, &Type)> {
         if let Some(Type::Slice(slice)) = type_argument(ty, wrapper) {
             return Some((false, &slice.elem));
         }
+    }
+    if let Some(Type::Slice(slice)) = cow_inner(ty) {
+        return Some((false, &slice.elem));
     }
     for list in [
         "Vec",

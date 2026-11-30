@@ -62,7 +62,7 @@ struct Lookup {
     filters: Vec<Condition>,
     /// The conditions that read route parameters, built for each request.
     route_filters: Vec<RouteCondition>,
-    bind: fn(&InputValue) -> Option<db::Value<'static>>,
+    bind: fn(&InputValue) -> Result<db::Value<'static>, Message>,
     /// Where the application declared the rule, which its errors point to.
     declared: &'static Location<'static>,
     message: Option<String>,
@@ -231,7 +231,7 @@ impl Unique {
     }
 
     async fn taken(&self, field: &Field<'_>) -> crate::Result<Option<Message>> {
-        let Some(value) = self.lookup.value(field) else {
+        let Some(Ok(value)) = self.lookup.value(field) else {
             return Ok(None);
         };
         let named = self.ignore_column.as_deref();
@@ -300,8 +300,10 @@ impl Exists {
     }
 
     async fn missing(&self, field: &Field<'_>) -> crate::Result<Option<Message>> {
-        let Some(value) = self.0.value(field) else {
-            return Ok(None);
+        let value = match self.0.value(field) {
+            Some(Ok(value)) => value,
+            Some(Err(message)) => return Ok(Some(message)),
+            None => return Ok(Some(Message::rule("exists"))),
         };
 
         let filters = self.0.route_filters(field, "exists").await?;
@@ -324,14 +326,14 @@ impl Lookup {
             connection,
             filters: Vec::new(),
             route_filters: Vec::new(),
-            bind: |value| crate::validation::typed::deserialize::<T>(value).ok().map(Into::into),
+            bind: |value| crate::validation::typed::deserialize_value::<T>(value).map(Into::into),
             declared: Location::caller(),
             message: None,
         }
     }
 
-    fn value(&self, field: &Field<'_>) -> Option<db::Value<'static>> {
-        field.value.and_then(self.bind)
+    fn value(&self, field: &Field<'_>) -> Option<Result<db::Value<'static>, Message>> {
+        field.value.map(self.bind)
     }
 
     /// The conditions of the filters that read route parameters, for this request.
@@ -500,7 +502,8 @@ pub trait DatabaseRules {
 
     /// Requires a value that some row of the model's table has in `column`, such as the ID of a
     /// category that exists. The rule queries the model's connection and decodes the value as the
-    /// column's type, as for [`Rule::unique`](DatabaseRules::unique).
+    /// column's type. If the value doesn't decode as that type, the rule fails with the type error
+    /// without querying the database.
     ///
     /// The constructor returns the [`Exists`] builder, which can filter the rows the rule accepts.
     /// To list the rule with other rules, pass the rules as a tuple.

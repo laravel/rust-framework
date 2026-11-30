@@ -44,6 +44,17 @@ pub fn deserialize<T: DeserializeOwned>(value: &InputValue) -> Result<T, Invalid
     read(Slot::Value(value), &default_message)
 }
 
+pub fn deserialize_value<T: DeserializeOwned>(value: &InputValue) -> Result<T, Message> {
+    let first = RefCell::new(None);
+    let format = |path: &[String], message: &Message| {
+        if first.borrow().is_none() {
+            *first.borrow_mut() = Some(message.clone());
+        }
+        default_message(path, message)
+    };
+    read(Slot::Value(value), &format).map_err(|_| first.into_inner().unwrap_or_else(|| Message::rule("invalid")))
+}
+
 pub fn deserialize_input_with<T: DeserializeOwned>(
     input: &InputObject,
     format: &dyn Fn(&[String], &Message) -> String,
@@ -785,10 +796,31 @@ impl<'a> de::Deserializer<'a> for LeftOut {
 
 struct Key<'a>(&'a str);
 
+/// Whether `key` is a canonical base-10 integer spelling (no leading `+`, no `-0`, no leading zeros).
+fn is_canonical_integer_key(key: &str, signed: bool) -> bool {
+    let digits = match key.as_bytes() {
+        [b'-', rest @ ..] if signed => {
+            if !matches!(rest, [b'1'..=b'9', ..]) {
+                return false;
+            }
+            rest
+        }
+        bytes => bytes,
+    };
+    match digits {
+        [b'0'] => true,
+        [b'1'..=b'9', rest @ ..] => rest.iter().all(u8::is_ascii_digit),
+        _ => false,
+    }
+}
+
 macro_rules! key_integer {
-    ($($method:ident => $kind:ty, $visit:ident;)*) => {
+    ($($method:ident => $kind:ty, $visit:ident, $signed:expr;)*) => {
         $(
             fn $method<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Failure> {
+                if !is_canonical_integer_key(self.0, $signed) {
+                    return Err(Failure::new(Kind::Invalid));
+                }
                 match self.0.parse::<$kind>() {
                     Ok(value) => visitor.$visit(value),
                     Err(_) => Err(Failure::new(Kind::Invalid)),
@@ -806,19 +838,21 @@ impl<'a> de::Deserializer<'a> for Key<'a> {
     }
 
     key_integer! {
-        deserialize_i8 => i8, visit_i8;
-        deserialize_i16 => i16, visit_i16;
-        deserialize_i32 => i32, visit_i32;
-        deserialize_i64 => i64, visit_i64;
-        deserialize_u8 => u8, visit_u8;
-        deserialize_u16 => u16, visit_u16;
-        deserialize_u32 => u32, visit_u32;
-        deserialize_u64 => u64, visit_u64;
+        deserialize_i8 => i8, visit_i8, true;
+        deserialize_i16 => i16, visit_i16, true;
+        deserialize_i32 => i32, visit_i32, true;
+        deserialize_i64 => i64, visit_i64, true;
+        deserialize_i128 => i128, visit_i128, true;
+        deserialize_u8 => u8, visit_u8, false;
+        deserialize_u16 => u16, visit_u16, false;
+        deserialize_u32 => u32, visit_u32, false;
+        deserialize_u64 => u64, visit_u64, false;
+        deserialize_u128 => u128, visit_u128, false;
     }
 
     serde::forward_to_deserialize_any! {
         <W: Visitor<'a>>
-        bool i128 u128 f32 f64 char str string bytes byte_buf option unit unit_struct newtype_struct seq tuple
+        bool f32 f64 char str string bytes byte_buf option unit unit_struct newtype_struct seq tuple
         tuple_struct map struct enum identifier ignored_any
     }
 }
@@ -844,7 +878,14 @@ impl<'a> de::VariantAccess<'a> for Content<'a, '_> {
     type Error = Failure;
 
     fn unit_variant(self) -> Result<(), Failure> {
-        Ok(())
+        match self.0 {
+            None
+            | Some(Input {
+                slot: Slot::Placeholder(_),
+                ..
+            }) => Ok(()),
+            Some(_) => Err(Failure::new(Kind::Invalid)),
+        }
     }
 
     fn newtype_variant_seed<T: DeserializeSeed<'a>>(self, seed: T) -> Result<T::Value, Failure> {

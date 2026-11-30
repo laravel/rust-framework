@@ -6,9 +6,8 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use regex::Regex;
 use serde::Deserialize;
 
+use super::canonical;
 use super::messages::{Message, float_text};
-use super::numeric::Decimal;
-use super::presence::{parse_bool, parse_bool_str};
 use super::{Field, ValueKind};
 use crate::http::input::InputValue;
 
@@ -127,10 +126,12 @@ pub(super) fn different(field: &Field<'_>, other: &str) -> Option<Message> {
 }
 
 fn same_as_other(field: &Field<'_>, other: &str) -> bool {
-    equal_for_kind(
+    canonical::values_equal(
         field.value.unwrap_or(&InputValue::Null),
         field.get(other).unwrap_or(&InputValue::Null),
         field.value_kind,
+        field.other_value_kind(other),
+        field.schema,
     )
 }
 
@@ -138,7 +139,9 @@ pub(super) fn confirmed(field: &Field<'_>) -> Option<Message> {
     let confirmation = field.confirmation().unwrap_or(&InputValue::Null);
     field
         .value
-        .is_none_or(|value| !equal_for_kind(value, confirmation, field.value_kind))
+        .is_none_or(|value| {
+            !canonical::values_equal(value, confirmation, field.value_kind, field.value_kind, field.schema)
+        })
         .then(|| Message::rule("confirmed"))
 }
 
@@ -207,20 +210,12 @@ fn choice(field: &Field<'_>, values: &[String]) -> bool {
     let Some(value) = field.value else {
         return false;
     };
-    match field.value_kind {
-        ValueKind::Numeric => {
-            if let Some(actual) = Decimal::from_value(Some(value)) {
-                return values
-                    .iter()
-                    .any(|expected| Decimal::parse(expected).as_ref() == Some(&actual));
-            }
-        }
-        ValueKind::Bool => {
-            if let Some(actual) = parse_bool(value) {
-                return values.iter().any(|expected| parse_bool_str(expected) == Some(actual));
-            }
-        }
-        ValueKind::Raw => {}
+    if field.value_kind != ValueKind::Raw
+        && let Some(actual) = canonical::parse_value(value, field.value_kind)
+    {
+        return values
+            .iter()
+            .any(|expected| canonical::parse_str(expected, field.value_kind).as_ref() == Some(&actual));
     }
     scalar_text(value).is_some_and(|text| values.iter().any(|v| *v == text))
 }
@@ -308,37 +303,4 @@ pub(super) fn mac_address(s: &str) -> bool {
             b.is_ascii_hexdigit()
         }
     })
-}
-
-fn equal_for_kind(left: &InputValue, right: &InputValue, kind: ValueKind) -> bool {
-    match kind {
-        ValueKind::Numeric => match (Decimal::from_value(Some(left)), Decimal::from_value(Some(right))) {
-            (Some(left), Some(right)) => left == right,
-            (None, None) => strict_equal(left, right),
-            _ => false,
-        },
-        ValueKind::Bool => match (parse_bool(left), parse_bool(right)) {
-            (Some(left), Some(right)) => left == right,
-            (None, None) => strict_equal(left, right),
-            _ => false,
-        },
-        ValueKind::Raw => strict_equal(left, right),
-    }
-}
-
-fn strict_equal(left: &InputValue, right: &InputValue) -> bool {
-    match (left, right) {
-        (InputValue::Number(left), InputValue::Number(right)) => super::numeric::same_number(left, right),
-        (InputValue::Object(left), InputValue::Object(right)) => {
-            left.len() == right.len()
-                && left
-                    .iter()
-                    .zip(right)
-                    .all(|((lk, lv), (rk, rv))| lk == rk && strict_equal(lv, rv))
-        }
-        (InputValue::Array(left), InputValue::Array(right)) => {
-            left.len() == right.len() && left.iter().zip(right).all(|(l, r)| strict_equal(l, r))
-        }
-        _ => left == right,
-    }
 }

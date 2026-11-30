@@ -971,8 +971,7 @@ impl Rule {
     /// Requires the logged-in user's password, such as on a form that changes it. Guests fail.
     ///
     /// The rule checks the session guard's user, so it reads the request. Validate input with this
-    /// rule through [`Valid`](super::Valid), [`Request::validate`](crate::http::Request::validate),
-    /// or [`Request::validate_with`](crate::http::Request::validate_with).
+    /// rule through [`Valid`](super::Valid) or [`Request::validate`](crate::http::Request::validate).
     ///
     /// ```
     /// use laravel::validation::{Rule, Rules};
@@ -1376,6 +1375,11 @@ impl Rule {
             self.kind,
             Kind::Password | Kind::StrongPassword(_) | Kind::CurrentPassword
         )
+    }
+
+    /// Whether this rule enforces [`MAX_PASSWORD_BYTES`](crate::hash::MAX_PASSWORD_BYTES).
+    pub(super) const fn checks_password_length(&self) -> bool {
+        matches!(self.kind, Kind::Password)
     }
 
     /// The messages of the field's failures: one for most rules, and one per missed requirement for

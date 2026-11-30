@@ -167,20 +167,25 @@ pub(super) fn filled(submitted: Option<&InputValue>) -> bool {
 fn condition_matches(actual: &InputValue, expected: &Value, other_kind: ValueKind) -> bool {
     match expected {
         Value::Bool(expected) => parse_bool(actual) == Some(*expected),
-        Value::Number(expected) => Decimal::parse(&expected.to_string())
-            .is_some_and(|expected| Decimal::from_value(Some(actual)).as_ref() == Some(&expected)),
+        Value::Number(expected) => {
+            if other_kind == ValueKind::Bool
+                && let Some(flag) = expected.as_i64().and_then(|number| match number {
+                    0 => Some(false),
+                    1 => Some(true),
+                    _ => None,
+                })
+            {
+                return parse_bool(actual) == Some(flag);
+            }
+            Decimal::parse_for_kind(&expected.to_string(), other_kind).is_some_and(|expected| {
+                Decimal::from_value_for_kind(Some(actual), other_kind).as_ref() == Some(&expected)
+            })
+        }
         Value::Null => actual.is_null(),
-        Value::String(expected) => match other_kind {
-            ValueKind::Numeric => Decimal::parse(expected).map_or_else(
-                || actual.as_str() == Some(expected.as_str()),
-                |expected| Decimal::from_value(Some(actual)).as_ref() == Some(&expected),
-            ),
-            ValueKind::Bool => parse_bool_str(expected).map_or_else(
-                || actual.as_str() == Some(expected.as_str()),
-                |expected| parse_bool(actual) == Some(expected),
-            ),
-            ValueKind::Raw => actual.as_str() == Some(expected.as_str()),
-        },
+        Value::String(expected) => super::canonical::parse_str(expected, other_kind).map_or_else(
+            || actual.as_str() == Some(expected.as_str()),
+            |expected| super::canonical::parse_value(actual, other_kind).as_ref() == Some(&expected),
+        ),
         _ => actual == &InputValue::from(expected.clone()),
     }
 }

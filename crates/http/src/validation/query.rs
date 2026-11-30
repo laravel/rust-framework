@@ -5,7 +5,7 @@ use axum::extract::FromRequestParts;
 use http::request::Parts;
 use serde::de::DeserializeOwned;
 
-use super::{Rules, Validate};
+use super::{InputObject, Rules, Validate};
 use crate::http::Request;
 
 /// Which top-level fields of a [`QueryInput`] have a fallback value (`Option`, `Sometimes`,
@@ -46,6 +46,13 @@ pub trait QueryInput: Validate {
     #[doc(hidden)]
     fn __lenient() -> Lenient {
         Lenient::Fields(&[])
+    }
+
+    /// Fallback values of defaulted fields, materialized for cross-field rules when those fields
+    /// are omitted or stripped.
+    #[doc(hidden)]
+    fn __defaults() -> InputObject {
+        InputObject::new()
     }
 }
 
