@@ -309,6 +309,11 @@ fn read_with(
                 if report.buffered_empty_seen {
                     probe_empty_passwords(slot, deserialize, &mut password_paths);
                 }
+                // A field read again as a placeholder was never decoded from its input, so
+                // buffered passwords inside it (behind a bad enum tag, say) are still unseen...
+                if !failed.is_empty() {
+                    probe_failed_passwords(slot, deserialize, &mut password_paths);
+                }
                 return (
                     true,
                     state.errors.into_inner(),
@@ -702,6 +707,12 @@ enum ProbeEvent {
         unexpected: ProbeUnexpected,
         expected: ProbeExpected,
     },
+    /// An enum tag naming no variant, or a tag the probe patched in for a missing one.
+    UnknownVariant {
+        path: Vec<String>,
+        variant: String,
+        expected: &'static [&'static str],
+    },
 }
 
 thread_local! {
@@ -946,7 +957,7 @@ fn probe_failed_passwords(
     let mut next_id = 0;
     let mut runs = 0;
 
-    while let Some((candidate, sentinels)) = queue.pop_front() {
+    while let Some((mut candidate, sentinels)) = queue.pop_front() {
         if runs >= MAX_PASSWORD_PROBES {
             break;
         }
@@ -968,11 +979,36 @@ fn probe_failed_passwords(
                 ..
             } => 0,
             ProbeEvent::InvalidType { .. } => 1,
-            ProbeEvent::Missing { .. } => 2,
+            ProbeEvent::Missing { .. } | ProbeEvent::UnknownVariant { .. } => 2,
         });
 
         for event in events {
             if !tried_events.insert(event.clone()) {
+                continue;
+            }
+            // Try each variant, so a bad or missing tag still reaches the variants' passwords...
+            if let ProbeEvent::UnknownVariant {
+                path,
+                variant,
+                expected,
+            } = &event
+            {
+                match find_variant(&mut candidate, path, variant) {
+                    Some(VariantAt::Tag(tag_path)) => {
+                        for name in expected.iter().take(MAX_PASSWORD_PROBES) {
+                            let mut next_candidate = candidate.clone();
+                            if let Some(mut tag) = next_candidate.value_at_mut(&tag_path)
+                                && let SlotMut::Value(tag) = &mut tag
+                            {
+                                **tag = InputValue::String((*name).to_owned());
+                                queue.push_back((next_candidate, sentinels.clone()));
+                            }
+                        }
+                    }
+                    // Nothing decodes the content under an unknown key, so hide all of it...
+                    Some(VariantAt::Key(content_path)) => out.push(content_path),
+                    None => {}
+                }
                 continue;
             }
             let mut next_candidate = candidate.clone();
@@ -982,6 +1018,26 @@ fn probe_failed_passwords(
             }
         }
     }
+}
+
+enum VariantAt {
+    /// The path of a tag value, for internally and adjacently tagged enums.
+    Tag(Vec<String>),
+    /// The path of the content under a tag key, for externally tagged enums.
+    Key(Vec<String>),
+}
+
+/// Finds an unknown enum tag in the object at `path` or the nearest parent that holds it.
+fn find_variant(slot: &mut OwnedSlot, path: &[String], variant: &str) -> Option<VariantAt> {
+    (0..=path.len()).rev().find_map(|len| {
+        let mut target = slot.value_at_mut(&path[..len])?;
+        let object = target.as_object_mut()?;
+        let at = |key: &str| path[..len].iter().cloned().chain([key.to_owned()]).collect();
+        if let Some((key, _)) = object.iter().find(|(_, value)| value.as_str() == Some(variant)) {
+            return Some(VariantAt::Tag(at(key)));
+        }
+        object.contains_key(variant).then(|| VariantAt::Key(at(variant)))
+    })
 }
 
 fn apply_probe_patch(
@@ -1007,6 +1063,7 @@ fn apply_probe_patch(
             object.insert((*field).to_owned(), InputValue::String(sentinel));
             true
         }
+        ProbeEvent::UnknownVariant { .. } => false,
         ProbeEvent::InvalidType {
             path,
             unexpected,
@@ -2170,7 +2227,12 @@ impl de::Error for Failure {
         Self::new(Kind::Unknown(field.to_owned()))
     }
 
-    fn unknown_variant(_variant: &str, _expected: &'static [&'static str]) -> Self {
+    fn unknown_variant(variant: &str, expected: &'static [&'static str]) -> Self {
+        record_probe_event(ProbeEvent::UnknownVariant {
+            path: crate::hash::current_password_decoding_path(),
+            variant: variant.to_owned(),
+            expected,
+        });
         Self::new(Kind::Selected)
     }
 }

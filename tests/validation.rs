@@ -7585,4 +7585,102 @@ mod decode_first_projection {
         assert_eq!(errors(&body), ["maps", "sets"]);
         assert!(started.elapsed().as_secs() < 10, "took {:?}", started.elapsed());
     }
+
+    #[derive(Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    enum Internal {
+        Login {
+            #[expect(dead_code, reason = "only scrubbing runs")]
+            secret: laravel::hash::Password,
+        },
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum External {
+        Login {
+            #[expect(dead_code, reason = "only scrubbing runs")]
+            secret: laravel::hash::Password,
+        },
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Untagged {
+        Login {
+            #[expect(dead_code, reason = "only scrubbing runs")]
+            attempts: u32,
+            #[expect(dead_code, reason = "only scrubbing runs")]
+            secret: laravel::hash::Password,
+        },
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    struct Login {
+        #[validate(email)]
+        email: String,
+        internal: Option<Internal>,
+        external: Option<External>,
+        untagged: Option<Untagged>,
+    }
+
+    #[tokio::test]
+    async fn nested_enums_that_fail_to_decode_still_scrub_their_passwords() {
+        use std::sync::{Arc, Mutex};
+
+        let debug = Arc::new(Mutex::new(String::new()));
+        let captured = debug.clone();
+        let app = Application::configure()
+            .replace_env(Env::default())
+            .with_config(|config, _| {
+                config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+                config.session.driver = Driver::Memory;
+            })
+            .with_routing(move |routing, _| {
+                routing.web(move |route: &mut Router| {
+                    route.post("/login", move |request: Request| {
+                        let captured = captured.clone();
+                        async move {
+                            let result = request.validate::<Login>().await;
+                            captured.lock().unwrap().push_str(&format!("{request:?}"));
+                            result?;
+                            Ok::<_, laravel::Error>("ok")
+                        }
+                    });
+                    route.get("/old", |request: Request| async move {
+                        Ok::<_, laravel::Error>(Json(request.session()?.get::<Value>("_old_input")))
+                    });
+                });
+            })
+            .create();
+
+        for (form, secret) in [
+            (
+                vec![("internal[kind]", "bogus"), ("internal[secret]", "internal-bad-tag")],
+                "internal-bad-tag",
+            ),
+            (vec![("internal[secret]", "internal-no-tag")], "internal-no-tag"),
+            (
+                vec![("external[bogus][secret]", "external-bad-key")],
+                "external-bad-key",
+            ),
+            (
+                vec![("untagged[attempts]", "x"), ("untagged[secret]", "untagged-no-match")],
+                "untagged-no-match",
+            ),
+        ] {
+            let mut form = form;
+            form.push(("email", "not-an-email"));
+            let response = app.post("/login").header("referer", "/form").form(&form).await;
+            response.assert_status(302);
+            let old: Value = app.get("/old").with_cookies_from(&response).await.assert_ok().json();
+            assert_eq!(old["email"], "not-an-email");
+            assert!(!old.to_string().contains(secret), "old input leaked `{secret}`: {old}");
+            assert!(
+                !debug.lock().unwrap().contains(secret),
+                "Request::Debug leaked `{secret}`"
+            );
+        }
+    }
 }
