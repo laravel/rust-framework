@@ -346,7 +346,7 @@ impl ValidatesRequest for RenameTeam {
         Ok(user.is_some_and(|user| user.email == "taylor@example.com"))
     }
 
-    async fn rules(request: &Request, rules: Rules) -> laravel::Result<Rules> {
+    async fn rules(&self, request: &Request, rules: Rules) -> laravel::Result<Rules> {
         let slug = request.route("team").unwrap_or_default().to_owned();
 
         Ok(rules.field("name", [Rule::not_one_of([slug])]))

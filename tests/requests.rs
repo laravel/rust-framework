@@ -75,7 +75,6 @@ async fn the_query_string_ignores_the_body() {
 async fn required_query_parameters_that_dont_fit_their_type_are_bad_requests() {
     #[laravel::query]
     #[derive(Debug)]
-    #[expect(dead_code, reason = "only deserialized")]
     struct Search {
         status: Status,
         page: u32,
@@ -103,7 +102,6 @@ async fn unsigned_input_uses_the_types_full_range() {
     #[laravel::query]
     #[derive(Debug)]
     struct Unsigned64 {
-        #[expect(dead_code, reason = "only deserialized")]
         value: u64,
     }
 
@@ -118,7 +116,6 @@ async fn floats_that_overflow_the_requested_type_are_bad_requests() {
     #[laravel::query]
     #[derive(Debug)]
     struct Float32 {
-        #[expect(dead_code, reason = "only deserialized")]
         value: f32,
     }
     #[laravel::query]

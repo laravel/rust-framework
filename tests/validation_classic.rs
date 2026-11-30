@@ -33,7 +33,6 @@ struct Members {
 }
 
 #[derive(Debug, Deserialize, Validate)]
-#[expect(dead_code, reason = "only validation is exercised")]
 struct Collection {
     #[validate(distinct, each(required))]
     values: Vec<String>,
@@ -41,7 +40,6 @@ struct Collection {
 
 #[derive(Debug, Deserialize, Validate)]
 #[validate(anyone)]
-#[expect(dead_code, reason = "only validation is exercised")]
 struct Collections {
     #[validate(each)]
     groups: Vec<Collection>,

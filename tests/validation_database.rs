@@ -105,10 +105,8 @@ struct Registration {
     #[validate(each(exists("tags", "id")))]
     tag_ids: Vec<i64>,
     #[validate(exists("users", "id"))]
-    #[expect(dead_code, reason = "only validated")]
     owner_id: Option<u64>,
     #[validate(exists("teams", "slug"))]
-    #[expect(dead_code, reason = "only validated")]
     team_slug: Option<String>,
 }
 
@@ -144,7 +142,7 @@ impl ValidatesRequest for Invitation {
         Ok(true)
     }
 
-    async fn rules(request: &Request, rules: Rules) -> laravel::Result<Rules> {
+    async fn rules(&self, request: &Request, rules: Rules) -> laravel::Result<Rules> {
         let team: i64 = request.route("team").unwrap_or_default().parse().unwrap_or_default();
 
         Ok(rules.field(
@@ -165,7 +163,7 @@ impl ValidatesRequest for RenameTeam {
         Ok(true)
     }
 
-    async fn rules(request: &Request, rules: Rules) -> laravel::Result<Rules> {
+    async fn rules(&self, request: &Request, rules: Rules) -> laravel::Result<Rules> {
         let team: i64 = request.route("team").unwrap_or_default().parse().unwrap_or_default();
 
         Ok(rules.field("name", [Rule::unique_in::<String>("teams", "name").ignore(team)]))
@@ -592,9 +590,8 @@ async fn misconfigured_database_rules_fail_validation_instead_of_rejecting_input
     Ok(())
 }
 
-const MISSING_TABLE_RULE: u32 = line!() + 4;
+const MISSING_TABLE_RULE: u32 = line!() + 3;
 #[derive(Deserialize, Validate)]
-#[expect(dead_code, reason = "only validated")]
 struct MissingTable {
     #[validate(exists("missing_table", "email"))]
     email: String,
@@ -606,7 +603,6 @@ struct Region {
 }
 
 #[derive(Deserialize, Validate)]
-#[expect(dead_code, reason = "only validated")]
 struct Office {
     #[validate(required, exists(Region::id))]
     region_id: i64,

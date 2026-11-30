@@ -249,7 +249,6 @@ async fn references_resolve_aliases_in_each_sparse_entry_and_use_labels() {
 }
 
 #[derive(Deserialize, Validate)]
-#[expect(dead_code, reason = "compile coverage for every built-in attribute and message name")]
 struct Catalog {
     other: Option<Value>,
     #[validate(filled.message("Custom :attribute."))]

@@ -1368,6 +1368,10 @@ impl Rule {
         matches!(self.kind, Kind::Bail)
     }
 
+    pub(super) const fn is_confirmed(&self) -> bool {
+        matches!(self.kind, Kind::Confirmed)
+    }
+
     /// Whether this rule marks the field's input as a password, so `Debug` redacts it and a
     /// redirect doesn't flash it as old input.
     pub(super) const fn is_password(&self) -> bool {
@@ -1377,18 +1381,10 @@ impl Rule {
         )
     }
 
-    /// Whether this rule enforces [`MAX_PASSWORD_BYTES`](crate::hash::MAX_PASSWORD_BYTES).
-    pub(super) const fn checks_password_length(&self) -> bool {
-        matches!(self.kind, Kind::Password)
-    }
-
-    /// Whether this rule validates a 128-bit ULID string.
-    pub(super) fn checks_ulid(&self) -> bool {
-        match &self.kind {
-            Kind::Ulid => true,
-            Kind::FromType(inner) => matches!(&**inner, Kind::Ulid),
-            _ => false,
-        }
+    /// Whether this rule checks a type or format prerequisite (used to produce format-specific
+    /// messages such as `uuid`, `ip`, `date`, or `image` when decoding fails on that field).
+    pub(super) fn is_format_or_type_rule(&self) -> bool {
+        self.kind.is_format_or_type_rule()
     }
 
     /// The messages of the field's failures: one for most rules, and one per missed requirement for
@@ -1425,10 +1421,6 @@ impl Rule {
 
     pub(super) fn stops_on_failure(&self) -> bool {
         !matches!(self.kind, Kind::Custom(_)) && ValidationRule::implicit(self)
-    }
-
-    pub(super) fn collect_referenced_fields(&self, field_name: &str, out: &mut std::collections::HashSet<String>) {
-        self.kind.collect_referenced_fields(field_name, out);
     }
 }
 
@@ -1491,10 +1483,32 @@ impl From<regex::Regex> for Rule {
 }
 
 impl Kind {
+    fn is_format_or_type_rule(&self) -> bool {
+        match self {
+            Self::FromType(inner) => inner.is_format_or_type_rule(),
+            Self::String
+            | Self::StringType
+            | Self::Password
+            | Self::Uuid(_)
+            | Self::Ulid
+            | Self::Ip
+            | Self::Ipv4
+            | Self::Ipv6
+            | Self::Date
+            | Self::DateTime
+            | Self::List
+            | Self::File
+            | Self::Image
+            | Self::Mimes(_)
+            | Self::Extensions(_) => true,
+            _ => false,
+        }
+    }
+
     async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
         use super::presence::{
-            accepted, all_empty, all_filled, all_present, any_empty, any_filled, any_present, declined, empty, filled,
-            missing, present,
+            accepted, all_empty, all_filled, all_present, any_empty, any_filled, any_present, declined,
+            decoded_accepted, decoded_declined, empty, filled, missing, present,
         };
         use super::{collections, dates, files, numeric, presence, text};
         let failure = match self {
@@ -1516,35 +1530,35 @@ impl Kind {
             Self::Accepted => presence::expect(field, "accepted", accepted),
             Self::Declined => presence::expect(field, "declined", declined),
             Self::Prohibits(others) => presence::prohibits(field, others),
-            Self::RequiredIf(other, value) => presence::required_if(field, other, value),
-            Self::AcceptedIf(other, value) => presence::if_equals(field, "accepted_if", other, value, accepted),
-            Self::DeclinedIf(other, value) => presence::if_equals(field, "declined_if", other, value, declined),
-            Self::PresentIf(other, value) => presence::if_equals(field, "present_if", other, value, present),
-            Self::MissingIf(other, value) => presence::if_equals(field, "missing_if", other, value, missing),
-            Self::ProhibitedIf(other, value) => presence::if_equals(field, "prohibited_if", other, value, empty),
+            Self::RequiredIf(other, value) => presence::required_if(field, other, value)?,
+            Self::AcceptedIf(other, value) => presence::if_equals(field, "accepted_if", other, value, accepted)?,
+            Self::DeclinedIf(other, value) => presence::if_equals(field, "declined_if", other, value, declined)?,
+            Self::PresentIf(other, value) => presence::if_equals(field, "present_if", other, value, present)?,
+            Self::MissingIf(other, value) => presence::if_equals(field, "missing_if", other, value, missing)?,
+            Self::ProhibitedIf(other, value) => presence::if_equals(field, "prohibited_if", other, value, empty)?,
             Self::RequiredUnless(other, value) => {
-                presence::unless_equals(field, "required_unless", "values", other, value, filled)
+                presence::unless_equals(field, "required_unless", "values", other, value, filled)?
             }
             Self::PresentUnless(other, value) => {
-                presence::unless_equals(field, "present_unless", "value", other, value, present)
+                presence::unless_equals(field, "present_unless", "value", other, value, present)?
             }
             Self::MissingUnless(other, value) => {
-                presence::unless_equals(field, "missing_unless", "value", other, value, missing)
+                presence::unless_equals(field, "missing_unless", "value", other, value, missing)?
             }
             Self::ProhibitedUnless(other, value) => {
-                presence::unless_equals(field, "prohibited_unless", "values", other, value, empty)
+                presence::unless_equals(field, "prohibited_unless", "values", other, value, empty)?
             }
             Self::RequiredIfAccepted(other) => {
-                presence::when_other(field, "required_if_accepted", other, accepted, filled)
+                presence::when_other(field, "required_if_accepted", other, decoded_accepted, filled)
             }
             Self::RequiredIfDeclined(other) => {
-                presence::when_other(field, "required_if_declined", other, declined, filled)
+                presence::when_other(field, "required_if_declined", other, decoded_declined, filled)
             }
             Self::ProhibitedIfAccepted(other) => {
-                presence::when_other(field, "prohibited_if_accepted", other, accepted, empty)
+                presence::when_other(field, "prohibited_if_accepted", other, decoded_accepted, empty)
             }
             Self::ProhibitedIfDeclined(other) => {
-                presence::when_other(field, "prohibited_if_declined", other, declined, empty)
+                presence::when_other(field, "prohibited_if_declined", other, decoded_declined, empty)
             }
             Self::RequiredWith(others) => presence::with_others(field, "required_with", others, any_filled, filled),
             Self::RequiredWithAll(others) => {
@@ -1565,7 +1579,7 @@ impl Kind {
                 presence::with_others(field, "missing_with_all", others, all_present, missing)
             }
 
-            Self::String => (!field.value.is_some_and(InputValue::is_string)).then(|| Message::rule("string")),
+            Self::String => (!field.decoded.is_string_like()).then(|| Message::rule("string")),
             Self::StringType => text::string_type(field).map(Message::implied_by_type),
             Self::Password => text::string_type(field)
                 .or_else(|| text::password(field))
@@ -1595,15 +1609,15 @@ impl Kind {
             Self::DigitsBetween(min, max) => text::digits_between(field, *min, *max),
             Self::MinDigits(min) => text::min_digits(field, *min),
             Self::MaxDigits(max) => text::max_digits(field, *max),
-            Self::OneOf(values) => text::one_of(field, values),
-            Self::NotOneOf(values) => text::not_one_of(field, values),
+            Self::OneOf(values) => text::one_of(field, values)?,
+            Self::NotOneOf(values) => text::not_one_of(field, values)?,
             Self::StartsWith(values) => text::prefix(field, "starts_with", values, true),
             Self::DoesntStartWith(values) => text::prefix(field, "doesnt_start_with", values, false),
             Self::EndsWith(values) => text::suffix(field, "ends_with", values, true),
             Self::DoesntEndWith(values) => text::suffix(field, "doesnt_end_with", values, false),
-            Self::Same(other) => text::same(field, other),
-            Self::Different(other) => text::different(field, other),
-            Self::Confirmed => text::confirmed(field),
+            Self::Same(other) => text::same(field, other)?,
+            Self::Different(other) => text::different(field, other)?,
+            Self::Confirmed => text::confirmed(field)?,
             // Erase auth and database futures so callers don't inherit their type depth...
             Self::CurrentPassword => super::passwords::current_password(field).boxed().await?,
             Self::StrongPassword(rule) => super::passwords::strength(field, *rule)
@@ -1643,8 +1657,8 @@ impl Kind {
             Self::List => collections::list(field),
             Self::AllowedKeys(keys) => collections::allowed_keys(field, keys),
             Self::RequiredKeys(keys) => collections::required_keys(field, keys),
-            Self::Contains(values) => collections::contains(field, values),
-            Self::DoesntContain(values) => collections::doesnt_contain(field, values),
+            Self::Contains(values) => collections::contains(field, values)?,
+            Self::DoesntContain(values) => collections::doesnt_contain(field, values)?,
             Self::Distinct => collections::distinct(field),
 
             Self::File => files::file(field),
@@ -1769,127 +1783,6 @@ impl Kind {
             | Self::MinKilobytes(_)
             | Self::MaxKilobytes(_)
             | Self::Database(_) => false,
-        }
-    }
-
-    fn collect_referenced_fields(&self, field_name: &str, out: &mut std::collections::HashSet<String>) {
-        match self {
-            Self::FromType(inner) => inner.collect_referenced_fields(field_name, out),
-            Self::Confirmed => {
-                out.insert(format!("{field_name}_confirmation"));
-            }
-            Self::Prohibits(fields)
-            | Self::RequiredWith(fields)
-            | Self::RequiredWithAll(fields)
-            | Self::RequiredWithout(fields)
-            | Self::RequiredWithoutAll(fields)
-            | Self::PresentWith(fields)
-            | Self::PresentWithAll(fields)
-            | Self::MissingWith(fields)
-            | Self::MissingWithAll(fields) => {
-                out.extend(fields.iter().cloned());
-            }
-            Self::RequiredIf(other, _)
-            | Self::AcceptedIf(other, _)
-            | Self::DeclinedIf(other, _)
-            | Self::PresentIf(other, _)
-            | Self::MissingIf(other, _)
-            | Self::ProhibitedIf(other, _)
-            | Self::RequiredUnless(other, _)
-            | Self::PresentUnless(other, _)
-            | Self::MissingUnless(other, _)
-            | Self::ProhibitedUnless(other, _)
-            | Self::RequiredIfAccepted(other)
-            | Self::RequiredIfDeclined(other)
-            | Self::ProhibitedIfAccepted(other)
-            | Self::ProhibitedIfDeclined(other)
-            | Self::Same(other)
-            | Self::Different(other)
-            | Self::Gt(other)
-            | Self::Gte(other)
-            | Self::Lt(other)
-            | Self::Lte(other)
-            | Self::DateEquals(other)
-            | Self::After(other)
-            | Self::AfterOrEqual(other)
-            | Self::Before(other)
-            | Self::BeforeOrEqual(other) => {
-                out.insert(other.clone());
-            }
-            Self::Bail
-            | Self::Custom(_)
-            | Self::Required
-            | Self::Filled
-            | Self::Present
-            | Self::Missing
-            | Self::Prohibited
-            | Self::Accepted
-            | Self::Declined
-            | Self::String
-            | Self::StringType
-            | Self::Password
-            | Self::MinLength(_)
-            | Self::MaxLength(_)
-            | Self::Ascii
-            | Self::Alpha
-            | Self::AlphaNum
-            | Self::AlphaDash
-            | Self::Lowercase
-            | Self::Uppercase
-            | Self::Email
-            | Self::UrlSchemes(_)
-            | Self::HexColor
-            | Self::Ip
-            | Self::Ipv4
-            | Self::Ipv6
-            | Self::MacAddress
-            | Self::Json
-            | Self::Uuid(_)
-            | Self::Ulid
-            | Self::Regex(_)
-            | Self::NotRegex(_)
-            | Self::Base64
-            | Self::Digits(_)
-            | Self::DigitsBetween(..)
-            | Self::MinDigits(_)
-            | Self::MaxDigits(_)
-            | Self::OneOf(_)
-            | Self::NotOneOf(_)
-            | Self::StartsWith(_)
-            | Self::DoesntStartWith(_)
-            | Self::EndsWith(_)
-            | Self::DoesntEndWith(_)
-            | Self::CurrentPassword
-            | Self::StrongPassword(_)
-            | Self::Database(_)
-            | Self::MinValue(_)
-            | Self::MaxValue(_)
-            | Self::Between { .. }
-            | Self::Decimal(_)
-            | Self::DecimalBetween(..)
-            | Self::MultipleOf(_)
-            | Self::Date
-            | Self::DateTime
-            | Self::Timezone
-            | Self::DateFormat(_)
-            | Self::AfterToday
-            | Self::TodayOrAfter
-            | Self::BeforeToday
-            | Self::TodayOrBefore
-            | Self::MinItems(_)
-            | Self::MaxItems(_)
-            | Self::List
-            | Self::AllowedKeys(_)
-            | Self::RequiredKeys(_)
-            | Self::Contains(_)
-            | Self::DoesntContain(_)
-            | Self::Distinct
-            | Self::File
-            | Self::Image
-            | Self::Mimes(_)
-            | Self::Extensions(_)
-            | Self::MinKilobytes(_)
-            | Self::MaxKilobytes(_) => {}
         }
     }
 }

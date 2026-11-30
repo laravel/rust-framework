@@ -374,7 +374,6 @@ async fn rule_semantics_and_messages_match_classic_fixtures() {
 #[derive(Debug, Deserialize, Validate)]
 #[validate(anyone)]
 #[serde(rename_all = "camelCase")]
-#[expect(dead_code, reason = "only decoding is exercised")]
 struct Renamed {
     #[validate(required, max_length(2))]
     first_name: String,
@@ -780,7 +779,6 @@ async fn inertia_pages_receive_a_forms_errors_under_its_name() {
 
 #[derive(Debug, Deserialize, Validate)]
 #[validate(anyone)]
-#[expect(dead_code, reason = "only validated")]
 struct ChangePassword {
     #[validate(required, max_length(5))]
     name: String,
@@ -796,14 +794,12 @@ struct ChangePassword {
 }
 
 #[derive(Debug, Deserialize, Validate)]
-#[expect(dead_code, reason = "only validated")]
 struct Vault {
     label: String,
     secret: laravel::hash::Password,
 }
 
 #[derive(Debug, Deserialize, Validate)]
-#[expect(dead_code, reason = "only validated")]
 struct Key {
     secret: laravel::hash::Password,
 }
@@ -928,7 +924,6 @@ impl laravel::auth::UserProvider for NoUsers {
 
 #[derive(Debug, Deserialize, Validate)]
 #[validate(anyone)]
-#[expect(dead_code, reason = "only validated")]
 struct ConfirmSecret {
     #[validate(required, max_length(5))]
     name: String,
@@ -989,7 +984,6 @@ async fn current_password_alias_and_orphaned_confirmation_fields_are_never_flash
 
 #[derive(Debug, Deserialize, Validate)]
 #[validate(anyone)]
-#[expect(dead_code, reason = "only validated")]
 struct NewPost {
     #[validate(required)]
     author: Author,
@@ -1005,7 +999,6 @@ struct Author {
 }
 
 #[derive(Debug, Deserialize, Validate)]
-#[expect(dead_code, reason = "only validated")]
 struct Tag {
     #[validate(max_length(3))]
     name: String,
@@ -1048,13 +1041,11 @@ async fn fields_of_validated_types_apply_their_rules_without_an_attribute() {
 }
 
 #[derive(Validate)]
-#[expect(dead_code, reason = "only validated")]
 struct Wrapper<T> {
     value: T,
 }
 
 #[derive(Validate)]
-#[expect(dead_code, reason = "only validated")]
 struct Bounded<T: Validate> {
     value: T,
 }
@@ -1288,7 +1279,6 @@ pub(crate) async fn errors(rules: impl Borrow<Rules>, input: impl Borrow<Value>)
 
 #[derive(Deserialize, Validate)]
 #[validate(anyone)]
-#[expect(dead_code, reason = "the test checks only the declared rules")]
 struct TypedFormats {
     address: std::net::IpAddr,
     v4: Option<std::net::Ipv4Addr>,
@@ -1335,7 +1325,6 @@ async fn typed_fields_check_their_format_without_a_rule() {
 
 #[derive(Clone, Deserialize, Validate)]
 #[serde(rename_all = "camelCase")]
-#[expect(dead_code, reason = "the test checks only the declared rules")]
 struct ShippingAddress {
     #[serde(alias = "country")]
     country_code: String,
@@ -1346,7 +1335,6 @@ struct ShippingAddress {
 #[derive(Deserialize, Validate)]
 #[validate(anyone)]
 #[serde(rename_all = "camelCase")]
-#[expect(dead_code, reason = "the test checks only the declared rules")]
 struct CheckoutForm {
     #[serde(alias = "shipping")]
     shipping_address: ShippingAddress,
@@ -1392,7 +1380,6 @@ mod nested_private_fields {
 
     #[derive(Deserialize, Validate)]
     #[serde(rename_all = "camelCase")]
-    #[expect(dead_code, reason = "only derived rules are exercised")]
     pub struct InnerAddress {
         #[serde(alias = "country")]
         country_code: String,
@@ -1400,7 +1387,6 @@ mod nested_private_fields {
 
     #[derive(Deserialize, Validate)]
     #[serde(rename_all = "camelCase")]
-    #[expect(dead_code, reason = "only derived rules are exercised")]
     pub struct Wrapper<T: Validate> {
         inner: Option<Box<Sometimes<T>>>,
     }
@@ -1410,7 +1396,6 @@ mod nested_private_fields {
 async fn typed_field_paths_step_through_private_nested_wrappers_and_support_per_rule_messages() {
     #[derive(Deserialize, Validate)]
     #[serde(rename_all = "camelCase")]
-    #[expect(dead_code, reason = "only derived rules are exercised")]
     struct Order {
         shipping: nested_private_fields::Wrapper<nested_private_fields::InnerAddress>,
         #[validate(
@@ -1475,7 +1460,6 @@ async fn nested_conditions_use_the_same_fields_as_decoding() {
 
 #[derive(Deserialize, Validate)]
 #[validate(anyone)]
-#[expect(dead_code, reason = "the test checks only the validation errors")]
 struct Tickets {
     #[validate(invalid = "Enter a whole number of tickets.")]
     quantity: u32,
@@ -1528,7 +1512,6 @@ fn app_with_tickets() -> Application {
 
 #[derive(Debug, Deserialize, Validate)]
 #[validate(anyone)]
-#[expect(dead_code, reason = "only validated")]
 struct Register {
     #[validate(required, password, confirmed)]
     password: laravel::hash::Password,
@@ -1601,7 +1584,6 @@ async fn passwords_meet_the_applications_defaults_or_the_fields_own_requirements
 #[tokio::test]
 async fn dotted_map_keys_keep_cross_field_rules_and_confirmation_within_their_entry() {
     #[derive(Debug, Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validated")]
     struct ScopedLine {
         kind: String,
         #[validate(prohibited_if(kind, "free"))]
@@ -1616,7 +1598,6 @@ async fn dotted_map_keys_keep_cross_field_rules_and_confirmation_within_their_en
 
     #[derive(Debug, Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validated")]
     struct ScopedOrder {
         lines: std::collections::BTreeMap<String, ScopedLine>,
     }
@@ -1682,7 +1663,6 @@ async fn dotted_map_keys_keep_cross_field_rules_and_confirmation_within_their_en
 #[tokio::test]
 async fn dotted_map_keys_and_nested_containers_scrub_passwords_from_old_input_and_debug() {
     #[derive(Debug, Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validated")]
     struct Account {
         label: String,
         pin: laravel::hash::Password,
@@ -1690,7 +1670,6 @@ async fn dotted_map_keys_and_nested_containers_scrub_passwords_from_old_input_an
 
     #[derive(Debug, Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validated")]
     struct Vaults {
         #[validate(max_length(3))]
         name: String,
@@ -1784,7 +1763,6 @@ async fn dotted_map_keys_and_nested_containers_scrub_passwords_from_old_input_an
 #[tokio::test]
 async fn nested_containers_and_type_aliases_run_child_rules() {
     #[derive(Debug, Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validated")]
     struct LineItem {
         #[validate(required, min_length(3))]
         sku: String,
@@ -1794,7 +1772,6 @@ async fn nested_containers_and_type_aliases_run_child_rules() {
 
     #[derive(Debug, Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validated")]
     struct NestedShipment {
         groups: Vec<Vec<LineItem>>,
         buckets: std::collections::BTreeMap<String, Vec<Option<LineItem>>>,
@@ -1834,7 +1811,6 @@ async fn nested_containers_and_type_aliases_run_child_rules() {
 #[tokio::test]
 async fn middleware_validation_persists_hidden_passwords_through_into_http() {
     #[derive(Debug, Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validated")]
     struct InnerSecret {
         label: String,
         pin: laravel::hash::Password,
@@ -1842,7 +1818,6 @@ async fn middleware_validation_persists_hidden_passwords_through_into_http() {
 
     #[derive(Debug, Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validated")]
     struct MiddlewareSecret {
         accounts: std::collections::BTreeMap<String, InnerSecret>,
     }
@@ -1901,7 +1876,6 @@ async fn runtime_dotted_rules_and_confirmations_honor_aliases_and_ignore_literal
         #[serde(alias = "shipping")]
         shipping_address: ShippingAddress,
         #[validate(required_if(shipping_address.country_code, "US"))]
-        #[expect(dead_code, reason = "only validation is exercised")]
         phone_number: Option<String>,
     }
 
@@ -1910,7 +1884,7 @@ async fn runtime_dotted_rules_and_confirmations_honor_aliases_and_ignore_literal
             Ok(true)
         }
 
-        async fn rules(_: &Request, rules: Rules) -> laravel::Result<Rules> {
+        async fn rules(&self, _: &Request, rules: Rules) -> laravel::Result<Rules> {
             Ok(rules.field("shippingAddress.countryCode", [Rule::not_one_of(["US"])]))
         }
     }
@@ -1974,7 +1948,6 @@ async fn runtime_dotted_rules_and_confirmations_honor_aliases_and_ignore_literal
 #[tokio::test]
 async fn submitted_at_resolves_nested_aliases_through_lists_and_maps_and_rejects_noncanonical_indices() {
     #[derive(Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct MultiShipment {
         items: Vec<ShippingAddress>,
         destinations: std::collections::BTreeMap<String, ShippingAddress>,
@@ -1987,7 +1960,7 @@ async fn submitted_at_resolves_nested_aliases_through_lists_and_maps_and_rejects
             Ok(true)
         }
 
-        async fn rules(_: &Request, rules: Rules) -> laravel::Result<Rules> {
+        async fn rules(&self, _: &Request, rules: Rules) -> laravel::Result<Rules> {
             Ok(rules
                 .field("items_note", [Rule::required_if("items.0.countryCode", "US")])
                 .field(
@@ -2050,14 +2023,12 @@ async fn submitted_at_resolves_nested_aliases_through_lists_and_maps_and_rejects
 #[tokio::test]
 async fn unbounded_generic_wrappers_validate_inner_rules_and_nested_aliases() {
     #[derive(Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct UnboundedWrapper<T> {
         inner: T,
     }
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct WrappedOrder {
         shipping: UnboundedWrapper<ShippingAddress>,
         #[validate(required_if(shipping.inner.country_code, "US"))]
@@ -2088,7 +2059,6 @@ async fn unbounded_generic_wrappers_validate_inner_rules_and_nested_aliases() {
 #[tokio::test]
 async fn each_item_rules_compose_with_validate_structs_and_scrub_passwords() {
     #[derive(Debug, Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct SecretLine {
         #[validate(required, max_length(5))]
         sku: String,
@@ -2097,7 +2067,6 @@ async fn each_item_rules_compose_with_validate_structs_and_scrub_passwords() {
 
     #[derive(Debug, Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct SecretOrder {
         #[validate(each(required))]
         items: Vec<Option<SecretLine>>,
@@ -2106,7 +2075,6 @@ async fn each_item_rules_compose_with_validate_structs_and_scrub_passwords() {
     }
 
     #[derive(Debug, Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct PlainOrder {
         items: Vec<Option<SecretLine>>,
     }
@@ -2116,7 +2084,7 @@ async fn each_item_rules_compose_with_validate_structs_and_scrub_passwords() {
             Ok(true)
         }
 
-        async fn rules(_: &Request, rules: Rules) -> laravel::Result<Rules> {
+        async fn rules(&self, _: &Request, rules: Rules) -> laravel::Result<Rules> {
             Ok(rules.each_value("items", [Rule::required()]))
         }
     }
@@ -2192,7 +2160,6 @@ async fn standard_containers_validate_inner_types_and_scrub_passwords() {
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct ContainerForm {
         fixed: [Item; 2],
         deque: VecDeque<Item>,
@@ -2207,10 +2174,6 @@ async fn standard_containers_validate_inner_types_and_scrub_passwords() {
     }
 
     #[derive(Validate)]
-    #[expect(
-        dead_code,
-        reason = "Arc/Rc Deserialize requires serde's rc feature; test Validate directly"
-    )]
     struct SmartPointerHolder {
         arc: Arc<Item>,
         rc: Rc<Item>,
@@ -2295,7 +2258,6 @@ async fn standard_containers_validate_inner_types_and_scrub_passwords() {
 async fn boolean_decoding_and_accepted_declined_rules_never_disagree() {
     #[derive(Debug, Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct ShippingToggle {
         express: bool,
         #[validate(required_if_accepted(express))]
@@ -2354,7 +2316,6 @@ async fn typed_coercion_cannot_bypass_comparison_choice_distinct_or_membership_r
 
     #[derive(Debug, Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct CoercionGuard {
         from_id: AccountId,
         #[validate(different(from_id))]
@@ -2647,7 +2608,6 @@ async fn unit_enum_rejects_object_wrapping_type_confusion() {
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct Payload {
         #[validate(not_one_of("Admin"))]
         role: Role,
@@ -2695,7 +2655,6 @@ async fn aliased_and_wrapped_passwords_enforce_72_byte_limit_even_with_password_
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct PasswordForm {
         #[validate(password)]
         aliased: Option<Secret>,
@@ -2740,7 +2699,6 @@ async fn tuples_cow_slices_and_interior_mutability_wrappers_validate_and_scrub_p
     use std::sync::{Mutex, RwLock};
 
     #[derive(Clone, Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct SecretItem {
         #[validate(required, min_length(3))]
         code: String,
@@ -2748,7 +2706,6 @@ async fn tuples_cow_slices_and_interior_mutability_wrappers_validate_and_scrub_p
     }
 
     #[derive(Clone, Copy, Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct CopyItem {
         #[validate(min_value(10))]
         level: u32,
@@ -2756,7 +2713,6 @@ async fn tuples_cow_slices_and_interior_mutability_wrappers_validate_and_scrub_p
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct WrappedSecrets {
         hetero_tuple: (String, SecretItem),
         homo_tuple: (SecretItem, laravel::hash::Password),
@@ -2896,7 +2852,6 @@ async fn query_lenient_defaults_enforce_cross_field_rules_after_stripping() {
 #[tokio::test]
 async fn different_and_same_ignore_object_key_order_on_nested_structs() {
     #[derive(Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct StreetAddress {
         #[validate(required)]
         city: String,
@@ -2906,7 +2861,6 @@ async fn different_and_same_ignore_object_key_order_on_nested_structs() {
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct Shipment {
         billing: StreetAddress,
         #[validate(different(billing))]
@@ -2949,7 +2903,6 @@ async fn different_and_same_ignore_object_key_order_on_nested_structs() {
 async fn canonical_form_parity_holds_for_uuid_ulid_ip_and_timestamp() {
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct CanonicalForm {
         id_a: uuid::Uuid,
         #[validate(different(id_a), not_one_of("550e8400-e29b-41d4-a716-446655440000"))]
@@ -3019,7 +2972,6 @@ async fn canonical_form_parity_holds_for_uuid_ulid_ip_and_timestamp() {
 async fn floats_validate_decoded_ieee_values_and_bigdecimal_keeps_precision_above_f64_max() {
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct NumericParity {
         zero64: f64,
         one64: f64,
@@ -3091,7 +3043,6 @@ async fn map_key_canonicalization_collisions_and_set_deduplication_are_enforced(
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct CollectionGuards {
         #[validate(min_items(2))]
         by_u32: HashMap<u32, String>,
@@ -3133,7 +3084,7 @@ async fn map_key_canonicalization_collisions_and_set_deduplication_are_enforced(
         }))
         .await
         .assert_status(422)
-        .assert_invalid(&["by_u32", "by_i32", "by_uuid", "by_ip", "tags", "ids"]);
+        .assert_invalid(&["by_u32", "by_i32.-0", "by_uuid", "by_ip", "tags", "ids"]);
 
     app.post("/api/cols")
         .json(json!({
@@ -3157,7 +3108,6 @@ async fn map_key_canonicalization_collisions_and_set_deduplication_are_enforced(
 #[tokio::test]
 async fn sparse_numeric_object_keys_cannot_bypass_index_targeted_rules() {
     #[derive(Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct IndexedOrder {
         items: Vec<String>,
         approval: Option<String>,
@@ -3168,7 +3118,7 @@ async fn sparse_numeric_object_keys_cannot_bypass_index_targeted_rules() {
             Ok(true)
         }
 
-        async fn rules(_: &Request, rules: Rules) -> laravel::Result<Rules> {
+        async fn rules(&self, _: &Request, rules: Rules) -> laravel::Result<Rules> {
             Ok(rules
                 .field("items.0", [Rule::not_one_of(["admin"])])
                 .field("approval", [Rule::required_if("items.0", "vip")]))
@@ -3205,7 +3155,6 @@ async fn sparse_numeric_object_keys_cannot_bypass_index_targeted_rules() {
 #[tokio::test]
 async fn aliased_nested_structs_and_collections_scrub_passwords_under_every_alias() {
     #[derive(Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct Creds {
         #[validate(required, min_length(5))]
         label: String,
@@ -3215,7 +3164,6 @@ async fn aliased_nested_structs_and_collections_scrub_passwords_under_every_alia
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct AliasedSecrets {
         #[serde(alias = "creds")]
         credentials: Creds,
@@ -3261,7 +3209,6 @@ async fn recursive_schema_aware_equality_and_hashing_cover_nested_containers_str
     use std::sync::atomic::{AtomicBool, AtomicU32};
 
     #[derive(Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct InnerRow {
         #[serde(alias = "item_id")]
         id: u32,
@@ -3270,7 +3217,6 @@ async fn recursive_schema_aware_equality_and_hashing_cover_nested_containers_str
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct RecursiveParity {
         #[validate(distinct)]
         matrix: Vec<Vec<u32>>,
@@ -3356,7 +3302,6 @@ async fn recursive_schema_aware_equality_and_hashing_cover_nested_containers_str
 #[tokio::test]
 async fn double_wrapped_option_items_still_run_implicit_each_rules_on_null() {
     #[derive(Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct Entry {
         #[validate(required)]
         name: String,
@@ -3364,7 +3309,6 @@ async fn double_wrapped_option_items_still_run_implicit_each_rules_on_null() {
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct DoubleNullable {
         #[validate(each(required))]
         strings: Vec<Option<Option<String>>>,
@@ -3397,7 +3341,6 @@ async fn double_wrapped_option_items_still_run_implicit_each_rules_on_null() {
 async fn condition_matches_numeric_zero_and_one_against_bool_fields() {
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct FlagConditions {
         flag: bool,
         #[validate(required_if(flag, 1))]
@@ -3449,7 +3392,6 @@ async fn tuples_tuple_structs_and_fixed_arrays_reject_trailing_elements() {
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation and decoding are exercised")]
     struct FixedShapes {
         pair: (String, u32),
         coords: Coords,
@@ -3520,7 +3462,6 @@ async fn nested_maps_sets_tuples_and_enum_collections_preserve_canonical_schemas
     }
 
     #[derive(Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct Member {
         #[validate(required)]
         #[serde(alias = "n")]
@@ -3529,7 +3470,6 @@ async fn nested_maps_sets_tuples_and_enum_collections_preserve_canonical_schemas
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct DeepSchemas {
         #[validate(distinct)]
         uuid_maps: Vec<HashMap<uuid::Uuid, String>>,
@@ -3636,26 +3576,22 @@ async fn password_scrubbing_covers_mismatched_shapes_type_aliased_tuples_cycles_
     type CredPair = (String, Password);
 
     #[derive(Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validation and scrubbing are exercised")]
     struct Account {
         secret: Password,
     }
 
     #[derive(Deserialize, Validate)]
-    #[expect(dead_code, reason = "only recursion cycle safety is exercised")]
     struct CycleNode {
         next: Option<Box<CycleNode>>,
     }
 
     #[derive(Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validation and scrubbing are exercised")]
     struct Profile {
         #[serde(alias = "pass")]
         secret: String,
     }
 
     #[derive(Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validation and scrubbing are exercised")]
     struct ScrubbingInput {
         #[validate(required)]
         label: String,
@@ -3673,7 +3609,7 @@ async fn password_scrubbing_covers_mismatched_shapes_type_aliased_tuples_cycles_
             Ok(true)
         }
 
-        async fn rules(_: &Request, rules: Rules) -> laravel::Result<Rules> {
+        async fn rules(&self, _: &Request, rules: Rules) -> laravel::Result<Rules> {
             Ok(rules.field("profile.secret", [Rule::password()]))
         }
     }
@@ -3880,7 +3816,6 @@ async fn canonical_form_parity_covers_socket_addrs_civil_datetime_time_and_zoned
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct ExtendedCanonical {
         addr_a: SocketAddr,
         #[validate(different(addr_a))]
@@ -3947,7 +3882,6 @@ async fn conditional_presence_rules_compare_array_and_object_expectations_canoni
     use std::collections::HashSet;
 
     #[derive(Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct Filter {
         #[serde(alias = "c")]
         code: u32,
@@ -3955,7 +3889,6 @@ async fn conditional_presence_rules_compare_array_and_object_expectations_canoni
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct CompositeConditions {
         ids: Vec<u32>,
         #[validate(required_if(ids, [1, 2]))]
@@ -4005,7 +3938,6 @@ async fn conditional_presence_rules_compare_array_and_object_expectations_canoni
 async fn text_rules_on_typed_numeric_fields_validate_canonical_decoded_text() {
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct NumericText {
         #[validate(doesnt_start_with("9"))]
         account_id: u64,
@@ -4058,7 +3990,6 @@ async fn runtime_dotted_rules_inherit_nested_comparison_and_collection_schemas()
     use std::collections::HashSet;
 
     #[derive(Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct UserCreds {
         #[serde(alias = "u")]
         username: String,
@@ -4066,7 +3997,6 @@ async fn runtime_dotted_rules_inherit_nested_comparison_and_collection_schemas()
     }
 
     #[derive(Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct RuntimeDotted {
         items: Vec<UserCreds>,
         groups: Vec<HashSet<u32>>,
@@ -4077,7 +4007,7 @@ async fn runtime_dotted_rules_inherit_nested_comparison_and_collection_schemas()
             Ok(true)
         }
 
-        async fn rules(_: &Request, rules: Rules) -> laravel::Result<Rules> {
+        async fn rules(&self, _: &Request, rules: Rules) -> laravel::Result<Rules> {
             Ok(rules
                 .field("items.0", [Rule::different("items.1")])
                 .field("groups.0", [Rule::min_items(2)]))
@@ -4123,7 +4053,6 @@ async fn wrapped_and_keyed_ulids_reject_values_exceeding_128_bits() {
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct UlidContainers {
         ids: Vec<ulid::Ulid>,
         wrapped: Option<Box<ulid::Ulid>>,
@@ -4181,7 +4110,6 @@ async fn confirmed_containers_and_nested_structs_with_passwords_scrub_confirmati
     use laravel::hash::Password;
 
     #[derive(Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validation and scrubbing are exercised")]
     struct Creds {
         username: String,
         secret: Password,
@@ -4189,7 +4117,6 @@ async fn confirmed_containers_and_nested_structs_with_passwords_scrub_confirmati
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation and scrubbing are exercised")]
     struct ConfirmedContainers {
         #[validate(required)]
         label: String,
@@ -4290,7 +4217,6 @@ async fn each_value_on_tuple_preserves_tuple_schema_passwords_and_max_bytes() {
     use laravel::hash::Password;
 
     #[derive(Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validation and scrubbing are exercised")]
     struct TupleEach {
         #[validate(required)]
         label: String,
@@ -4303,7 +4229,7 @@ async fn each_value_on_tuple_preserves_tuple_schema_passwords_and_max_bytes() {
             Ok(true)
         }
 
-        async fn rules(_: &Request, rules: Rules) -> laravel::Result<Rules> {
+        async fn rules(&self, _: &Request, rules: Rules) -> laravel::Result<Rules> {
             Ok(rules
                 .each_value("creds", [Rule::required()])
                 .each_value("opt_creds", [Rule::min_length(3)]))
@@ -4392,7 +4318,6 @@ async fn request_validate_hides_declared_passwords_before_authorize_and_rules_fa
     use laravel::hash::Password;
 
     #[derive(Deserialize, Validate)]
-    #[expect(dead_code, reason = "only early redaction is exercised")]
     struct DeniedForm {
         secret_phrase: Password,
     }
@@ -4413,7 +4338,6 @@ async fn request_validate_hides_declared_passwords_before_authorize_and_rules_fa
     }
 
     #[derive(Deserialize, Validate)]
-    #[expect(dead_code, reason = "only early redaction is exercised")]
     struct BrokenRulesForm {
         passcode: Password,
     }
@@ -4423,7 +4347,7 @@ async fn request_validate_hides_declared_passwords_before_authorize_and_rules_fa
             Ok(true)
         }
 
-        async fn rules(_: &Request, _: Rules) -> laravel::Result<Rules> {
+        async fn rules(&self, _: &Request, _: Rules) -> laravel::Result<Rules> {
             Err(laravel::Error::msg("rules lookup failed"))
         }
     }
@@ -4528,7 +4452,6 @@ async fn opaque_type_aliases_newtypes_and_enums_containing_password_scrub_and_en
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation and scrubbing are exercised")]
     struct OpaquePasswords {
         #[validate(required)]
         label: String,
@@ -4653,7 +4576,6 @@ async fn peel_wrappers_preserves_set_deduplication_and_map_key_kind_under_and() 
     use std::collections::{HashMap, HashSet};
 
     #[derive(Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct WrappedCollections {
         #[validate(each(min_items(2)))]
         sets: Vec<HashSet<u32>>,
@@ -4670,7 +4592,7 @@ async fn peel_wrappers_preserves_set_deduplication_and_map_key_kind_under_and() 
             Ok(true)
         }
 
-        async fn rules(_: &Request, rules: Rules) -> laravel::Result<Rules> {
+        async fn rules(&self, _: &Request, rules: Rules) -> laravel::Result<Rules> {
             Ok(rules.field("dotted_sets.0", [Rule::min_items(2)]))
         }
     }
@@ -4718,7 +4640,6 @@ async fn tuple_fields_enforce_canonical_distinct_contains_and_doesnt_contain() {
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct TupleRules {
         #[validate(distinct)]
         nums: (u32, u32),
@@ -4857,7 +4778,6 @@ async fn generic_structs_preserve_nested_map_key_kinds_and_set_schemas() {
     use std::collections::HashMap;
 
     #[derive(Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct Member {
         #[validate(required)]
         name: String,
@@ -4865,7 +4785,6 @@ async fn generic_structs_preserve_nested_map_key_kinds_and_set_schemas() {
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct Matrix<T> {
         grid: Vec<HashMap<uuid::Uuid, T>>,
         #[validate(each(min_items(2)))]
@@ -4984,7 +4903,6 @@ async fn canonical_form_parity_holds_for_pathbuf_signed_duration_and_duration() 
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only canonical parity is exercised")]
     struct CanonicalExtra {
         #[validate(min_items(2))]
         path_set: HashSet<PathBuf>,
@@ -5143,7 +5061,6 @@ async fn decimal_rejects_underscore_spellings_across_rules_sets_maps_and_conditi
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation and decoding are exercised")]
     struct DecimalPayload {
         #[validate(not_one_of("1000"))]
         amount: Decimal,
@@ -5394,7 +5311,6 @@ async fn runtime_each_value_on_map_without_derive_each_preserves_map_and_tuple_s
     use std::collections::HashMap;
 
     #[derive(Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validation and decoding are exercised")]
     struct LineItem {
         #[validate(required, min_length(3))]
         sku: String,
@@ -5403,7 +5319,6 @@ async fn runtime_each_value_on_map_without_derive_each_preserves_map_and_tuple_s
     type AliasedMap = HashMap<u32, (LineItem, String)>;
 
     #[derive(Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validation and decoding are exercised")]
     struct RuntimeMapRules {
         items: HashMap<u32, (LineItem, String)>,
         labels: HashMap<String, String>,
@@ -5415,7 +5330,7 @@ async fn runtime_each_value_on_map_without_derive_each_preserves_map_and_tuple_s
             Ok(true)
         }
 
-        async fn rules(_: &Request, rules: Rules) -> laravel::Result<Rules> {
+        async fn rules(&self, _: &Request, rules: Rules) -> laravel::Result<Rules> {
             Ok(rules
                 .each_value("items", [Rule::required()])
                 .each_value("labels", [Rule::required(), Rule::max_length(5)])
@@ -5441,9 +5356,9 @@ async fn runtime_each_value_on_map_without_derive_each_preserves_map_and_tuple_s
         }))
         .await
         .assert_status(422)
-        .assert_invalid(&["items.1.0.sku", "labels.home", "aliased"]);
+        .assert_invalid(&["items.1.0.sku", "labels.home", "aliased.01"]);
 
-    // Colliding keys on direct `items` are also rejected.
+    // Non-canonical numeric keys on direct `items` are also rejected.
     app.post("/api/runtime-maps")
         .json(json!({
             "items": { "1": [{ "sku": "abc" }, "a"], "01": [{ "sku": "def" }, "b"] },
@@ -5452,7 +5367,7 @@ async fn runtime_each_value_on_map_without_derive_each_preserves_map_and_tuple_s
         }))
         .await
         .assert_status(422)
-        .assert_invalid(&["items"]);
+        .assert_invalid(&["items.01"]);
 
     // Valid maps pass both runtime `each_value` and nested tuple/struct rules.
     app.post("/api/runtime-maps")
@@ -5885,7 +5800,6 @@ async fn generic_maps_and_sets_preserve_canonical_value_kind_without_extra_bound
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation and decoding are exercised")]
     struct GenericMap<K, V>
     where
         K: Eq + std::hash::Hash,
@@ -5896,7 +5810,6 @@ async fn generic_maps_and_sets_preserve_canonical_value_kind_without_extra_bound
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation and decoding are exercised")]
     struct GenericOrderedMap<K, V>
     where
         K: Ord,
@@ -5907,7 +5820,6 @@ async fn generic_maps_and_sets_preserve_canonical_value_kind_without_extra_bound
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation and decoding are exercised")]
     struct GenericScalarMap<K>
     where
         K: Eq + std::hash::Hash,
@@ -5923,7 +5835,6 @@ async fn generic_maps_and_sets_preserve_canonical_value_kind_without_extra_bound
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation and decoding are exercised")]
     struct GenericSet<T>
     where
         T: Eq + std::hash::Hash,
@@ -6054,7 +5965,6 @@ async fn canonical_object_equality_respects_serde_defaults_and_sometimes_option(
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only canonical equality is exercised")]
     struct DefaultEqualityPayload {
         #[validate(min_items(2))]
         set: HashSet<DefaultedItem>,
@@ -6069,7 +5979,6 @@ async fn canonical_object_equality_respects_serde_defaults_and_sometimes_option(
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only canonical equality is exercised")]
     struct SometimesEqualityPayload {
         #[validate(distinct)]
         patches: Vec<PatchItem>,
@@ -6178,7 +6087,6 @@ async fn decimal_extreme_exponents_and_malformed_spellings_return_422_without_ab
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation and decoding are exercised")]
     struct HardenedDecimalPayload {
         #[validate(not_one_of("1000"))]
         amount: Decimal,
@@ -6301,7 +6209,6 @@ async fn serde_buffered_password_failure_paths_scrub_old_input_and_request_debug
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only password scrubbing is exercised")]
     struct SignupFlatten {
         email: String,
         account: AccountWithFlatten,
@@ -6316,7 +6223,6 @@ async fn serde_buffered_password_failure_paths_scrub_old_input_and_request_debug
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only password scrubbing is exercised")]
     struct TaggedWrapper {
         email: String,
         auth: TaggedAuth,
@@ -6332,7 +6238,6 @@ async fn serde_buffered_password_failure_paths_scrub_old_input_and_request_debug
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only password scrubbing is exercised")]
     struct UntaggedWrapper {
         email: String,
         auth: UntaggedAuth,
@@ -6656,7 +6561,6 @@ async fn type_aliases_holding_non_known_value_kind_leaves_preserve_structural_sc
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation schemas and password scrubbing are exercised")]
     struct AliasPayload {
         nested: NestedUuidMap,
         pair: RolePair,
@@ -6773,7 +6677,6 @@ async fn query_top_level_sometimes_option_preserves_present_none_vs_missing() {
     }
 
     #[laravel::query]
-    #[expect(dead_code, reason = "only query validation is exercised")]
     struct PresentNoneQuery {
         #[serde(default = "present_none")]
         #[validate(present)]
@@ -6830,7 +6733,6 @@ async fn query_top_level_sometimes_option_preserves_present_none_vs_missing() {
     // When `blocked` is submitted (lenient Option), `trigger` (default `Sometimes::Present(None)`)
     // causes `missing_with(trigger)` to strip `blocked` back to None instead of letting it pass!
     #[laravel::query]
-    #[expect(dead_code, reason = "only query validation is exercised")]
     struct RequiredBlockedQuery {
         #[serde(default = "present_none")]
         trigger: Sometimes<Option<String>>,
@@ -6872,7 +6774,6 @@ async fn query_nested_unserializable_default_cannot_bypass_cross_field_rules() {
     struct NonSerExtra(#[expect(dead_code, reason = "only deserialized")] String);
 
     #[derive(Deserialize, Validate)]
-    #[expect(dead_code, reason = "only query validation is exercised")]
     struct InnerWithRule {
         #[serde(default)]
         scope: NonSerScope,
@@ -6881,13 +6782,11 @@ async fn query_nested_unserializable_default_cannot_bypass_cross_field_rules() {
     }
 
     #[laravel::query]
-    #[expect(dead_code, reason = "only query validation is exercised")]
     struct SearchWithInnerRule {
         inner: InnerWithRule,
     }
 
     #[derive(Deserialize, Validate)]
-    #[expect(dead_code, reason = "only query validation is exercised")]
     struct InnerUnreferenced {
         #[serde(default)]
         extra: NonSerExtra,
@@ -6895,7 +6794,6 @@ async fn query_nested_unserializable_default_cannot_bypass_cross_field_rules() {
     }
 
     #[laravel::query]
-    #[expect(dead_code, reason = "only query validation is exercised")]
     struct SearchUnreferenced {
         inner: InnerUnreferenced,
     }
@@ -6956,7 +6854,6 @@ async fn recovered_untagged_password_too_long_inside_tagged_parent_does_not_pois
 
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only typed decoding error attribution is exercised")]
     struct ActionForm {
         action: Action,
     }
@@ -7026,4 +6923,516 @@ async fn recovered_untagged_password_too_long_inside_tagged_parent_does_not_pois
         response.json()["errors"],
         json!({ "action": ["The action field must not be greater than 72 bytes."] })
     );
+}
+
+#[tokio::test]
+async fn spoofed_serde_json_private_number_maps_are_rejected_across_direct_and_buffered_paths() {
+    use laravel::numeric::Decimal;
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    struct DirectDecimal {
+        #[validate(min_value(10))]
+        amount: Decimal,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    struct DirectJsonNumber {
+        amount: serde_json::Number,
+    }
+
+    #[derive(Deserialize)]
+    struct AmountInner {
+        amount: Decimal,
+    }
+
+    #[derive(Deserialize)]
+    struct FlattenedDecimal {
+        #[serde(flatten)]
+        inner: AmountInner,
+    }
+
+    impl Validate for FlattenedDecimal {
+        fn declared_rules() -> Rules {
+            Rules::new()
+        }
+    }
+
+    impl laravel::validation::ValidatesRequest for FlattenedDecimal {
+        async fn authorize(_: &Request) -> laravel::Result<bool> {
+            Ok(true)
+        }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(tag = "kind")]
+    enum TaggedDecimal {
+        Pay { amount: Decimal },
+    }
+
+    impl Validate for TaggedDecimal {
+        fn declared_rules() -> Rules {
+            Rules::new()
+        }
+    }
+
+    impl laravel::validation::ValidatesRequest for TaggedDecimal {
+        async fn authorize(_: &Request) -> laravel::Result<bool> {
+            Ok(true)
+        }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum UntaggedDecimal {
+        Pay { amount: Decimal },
+    }
+
+    impl Validate for UntaggedDecimal {
+        fn declared_rules() -> Rules {
+            Rules::new()
+        }
+    }
+
+    impl laravel::validation::ValidatesRequest for UntaggedDecimal {
+        async fn authorize(_: &Request) -> laravel::Result<bool> {
+            Ok(true)
+        }
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/direct", |Valid(d): Valid<DirectDecimal>| async move {
+                    d.amount.to_string()
+                });
+                route.post("/number", |Valid(d): Valid<DirectJsonNumber>| async move {
+                    d.amount.to_string()
+                });
+                route.post("/flat", |Valid(d): Valid<FlattenedDecimal>| async move {
+                    d.inner.amount.to_string()
+                });
+                route.post("/tagged", |Valid(d): Valid<TaggedDecimal>| async move {
+                    let TaggedDecimal::Pay { amount } = d;
+                    amount.to_string()
+                });
+                route.post("/untagged", |Valid(d): Valid<UntaggedDecimal>| async move {
+                    let UntaggedDecimal::Pay { amount } = d;
+                    amount.to_string()
+                });
+            });
+        })
+        .create();
+
+    let raw_spoof = r#"{"amount":{"$serde_json::private::Number":"19.99"}}"#;
+    let escaped_spoof = r#"{"amount":{"\u0024serde_json::private::Number":"19.99"}}"#;
+    let tagged_spoof = r#"{"kind":"Pay","amount":{"$serde_json::private::Number":"19.99"}}"#;
+    let tagged_escaped = r#"{"kind":"Pay","amount":{"\u0024serde_json::private::Number":"19.99"}}"#;
+
+    for (endpoint, body) in [
+        ("/api/direct", raw_spoof),
+        ("/api/direct", escaped_spoof),
+        ("/api/number", raw_spoof),
+        ("/api/number", escaped_spoof),
+        ("/api/flat", raw_spoof),
+        ("/api/flat", escaped_spoof),
+        ("/api/tagged", tagged_spoof),
+        ("/api/tagged", tagged_escaped),
+        ("/api/untagged", raw_spoof),
+        ("/api/untagged", escaped_spoof),
+    ] {
+        app.post(endpoint)
+            .header("content-type", "application/json")
+            .body(body)
+            .await
+            .assert_status(422);
+    }
+
+    // Form-encoded spoof must also be rejected.
+    app.post("/api/direct")
+        .form([("amount[$serde_json::private::Number]", "19.99")])
+        .await
+        .assert_status(422);
+
+    // Genuine decimal JSON values still succeed.
+    app.post("/api/direct")
+        .json(json!({ "amount": "19.99" }))
+        .await
+        .assert_ok();
+    app.post("/api/direct")
+        .json(json!({ "amount": 19.99 }))
+        .await
+        .assert_ok();
+}
+
+#[tokio::test]
+async fn missing_or_null_password_fields_still_scrub_confirmation_from_old_input_and_debug() {
+    use std::sync::{Arc, Mutex};
+
+    use laravel::hash::Password;
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    struct NestedSecrets {
+        secret: Password,
+        opt_secret: Option<Password>,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    struct ConfirmSecretsForm {
+        #[validate(required)]
+        label: String,
+        #[validate(confirmed)]
+        secret: Password,
+        #[validate(confirmed)]
+        opt_secret: Option<Password>,
+        nested: NestedSecrets,
+    }
+
+    let debug_output = Arc::new(Mutex::new(String::new()));
+    let captured = debug_output.clone();
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = Driver::Memory;
+        })
+        .with_routing(|routing, _| {
+            routing.web(move |route: &mut Router| {
+                route.post("/secrets", move |request: Request| {
+                    let captured = captured.clone();
+                    async move {
+                        let result = request.validate::<ConfirmSecretsForm>().await;
+                        *captured.lock().unwrap() = format!("{request:?}");
+                        result?;
+                        Ok::<_, laravel::Error>("ok")
+                    }
+                });
+                route.get("/old", |request: Request| async move {
+                    let session = request.session()?;
+                    Ok::<_, laravel::Error>(Json(session.get::<Value>("_old_input").unwrap_or(Value::Null)))
+                });
+            });
+        })
+        .create();
+
+    // Primary `secret` is missing, `opt_secret` is null/empty, and nested `secret` is missing:
+    // none of their `*_confirmation` values may leak to `_old_input` or `Request::Debug`.
+    let response = app
+        .post("/secrets")
+        .header("referer", "/form")
+        .form([
+            ("label", ""),
+            ("secret_confirmation", "LEAK_MISSING_PRIMARY"),
+            ("opt_secret", ""),
+            ("opt_secret_confirmation", "LEAK_NULL_OPT"),
+            ("nested[secret_confirmation]", "LEAK_NESTED_MISSING"),
+            ("nested[opt_secret_confirmation]", "LEAK_NESTED_OPT"),
+        ])
+        .await;
+    response.assert_status(302);
+
+    let old_input = app.get("/old").with_cookies_from(&response).await.json().to_string();
+    let debug = debug_output.lock().unwrap().clone();
+
+    for secret in [
+        "LEAK_MISSING_PRIMARY",
+        "LEAK_NULL_OPT",
+        "LEAK_NESTED_MISSING",
+        "LEAK_NESTED_OPT",
+    ] {
+        assert!(!old_input.contains(secret), "old input leaked {secret}: {old_input}");
+        assert!(!debug.contains(secret), "Debug output leaked {secret}: {debug}");
+    }
+}
+
+#[tokio::test]
+async fn unserializable_serde_defaults_compare_canonically_in_sets_lists_and_different() {
+    use std::collections::HashSet;
+
+    #[derive(Deserialize, Default, PartialEq, Eq, Hash)]
+    #[serde(rename_all = "snake_case")]
+    enum UnserializableRole {
+        #[default]
+        Guest,
+        Admin,
+    }
+
+    #[derive(Deserialize, Validate, PartialEq, Eq, Hash)]
+    struct DefaultedMember {
+        id: u32,
+        #[serde(default)]
+        role: UnserializableRole,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    struct DefaultedCollections {
+        #[validate(min_items(2))]
+        set: HashSet<DefaultedMember>,
+        #[validate(distinct)]
+        list: Vec<DefaultedMember>,
+        primary: DefaultedMember,
+        #[validate(different(primary))]
+        secondary: DefaultedMember,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/defaulted", |Valid(_): Valid<DefaultedCollections>| async { "ok" });
+            });
+        })
+        .create();
+
+    app.post("/api/defaulted")
+        .json(json!({
+            "set": [{ "id": 1 }, { "id": 1, "role": "guest" }],
+            "list": [{ "id": 1 }, { "id": 1, "role": "guest" }],
+            "primary": { "id": 7 },
+            "secondary": { "id": 7, "role": "guest" }
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["set", "list", "secondary"]);
+
+    app.post("/api/defaulted")
+        .json(json!({
+            "set": [{ "id": 1 }, { "id": 1, "role": "admin" }],
+            "list": [{ "id": 1 }, { "id": 1, "role": "admin" }],
+            "primary": { "id": 7 },
+            "secondary": { "id": 7, "role": "admin" }
+        }))
+        .await
+        .assert_ok();
+}
+
+#[tokio::test]
+async fn mixed_validated_and_plain_enum_tuples_behind_type_aliases_run_child_rules() {
+    use std::collections::HashMap;
+    use uuid::Uuid;
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum PlainStatus {
+        Draft,
+        Published,
+    }
+
+    #[derive(Deserialize, Validate)]
+    struct LineItem {
+        #[validate(required, min_length(3))]
+        sku: String,
+    }
+
+    type TaggedLine = (LineItem, PlainStatus);
+    type TaggedLineMap = HashMap<Uuid, TaggedLine>;
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    struct MixedTupleForm {
+        direct: TaggedLine,
+        list: Vec<TaggedLine>,
+        by_id: TaggedLineMap,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/mixed-tuple", |Valid(_): Valid<MixedTupleForm>| async { "ok" });
+            });
+        })
+        .create();
+
+    let id = "550e8400-e29b-41d4-a716-446655440000";
+    let id_upper = "550E8400-E29B-41D4-A716-446655440000";
+
+    app.post("/api/mixed-tuple")
+        .json(json!({
+            "direct": [{ "sku": "ab" }, "draft"],
+            "list": [[{ "sku": "ok1" }, "published"], [{ "sku": "x" }, "draft"]],
+            "by_id": {
+                id: [{ "sku": "abc" }, "draft"],
+                id_upper: [{ "sku": "def" }, "published"]
+            }
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["direct.0.sku", "list.1.0.sku", "by_id"]);
+
+    app.post("/api/mixed-tuple")
+        .json(json!({
+            "direct": [{ "sku": "abc" }, "draft"],
+            "list": [[{ "sku": "ok1" }, "published"]],
+            "by_id": { id: [{ "sku": "abc" }, "draft"] }
+        }))
+        .await
+        .assert_ok();
+}
+
+#[tokio::test]
+async fn query_non_serialize_defaults_enforce_self_and_cross_field_rules_without_serialize_bound() {
+    use laravel::http::Query;
+
+    #[derive(Deserialize, Default, PartialEq, Eq)]
+    #[serde(rename_all = "snake_case")]
+    enum NonSerMode {
+        #[default]
+        Public,
+        Private,
+    }
+
+    #[laravel::query]
+    struct StrictDefaultQuery {
+        #[default]
+        #[validate(one_of("private"))]
+        mode: NonSerMode,
+    }
+
+    #[laravel::query]
+    struct CrossFieldNonSerQuery {
+        #[default]
+        mode: NonSerMode,
+        #[validate(prohibited_if(mode, "public"))]
+        secret_filter: Option<String>,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.get("/strict-default", |Query(_): Query<StrictDefaultQuery>| async { "ok" });
+                route.get("/cross-default", |Query(q): Query<CrossFieldNonSerQuery>| async move {
+                    format!("{:?}", q.secret_filter)
+                });
+            });
+        })
+        .create();
+
+    // Unsubmitted non-Serialize default fails its own `one_of("private")` rule with 400 (no Serialize bound!).
+    app.get("/api/strict-default")
+        .await
+        .assert_status(400)
+        .assert_invalid(&["mode"]);
+    app.get("/api/strict-default?mode=private").await.assert_ok();
+
+    // Cross-field `prohibited_if(mode, "public")` reads the decoded non-Serialize default `NonSerMode::Public`.
+    // Because `secret_filter` is `Option<String>` (lenient), failing `prohibited_if` strips it back to `None`.
+    let resp = app.get("/api/cross-default?secret_filter=admin").await;
+    resp.assert_ok();
+    assert_eq!(resp.text(), "None");
+    let resp = app.get("/api/cross-default?mode=private&secret_filter=admin").await;
+    resp.assert_ok();
+    assert_eq!(resp.text(), "Some(\"admin\")");
+}
+
+#[tokio::test]
+async fn wrapping_ulids_and_decimals_enforce_overflow_and_grammar() {
+    use std::num::Wrapping;
+
+    use laravel::numeric::Decimal;
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    struct WrappedTargets {
+        wrapped: Wrapping<ulid::Ulid>,
+        opt_wrapped: Option<Wrapping<ulid::Ulid>>,
+        amount: Wrapping<Decimal>,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/wrapped-ulids", |Valid(_): Valid<WrappedTargets>| async { "ok" });
+            });
+        })
+        .create();
+
+    let overflow = "80000000000000000000000000";
+    let valid = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+
+    app.post("/api/wrapped-ulids")
+        .json(json!({
+            "wrapped": overflow,
+            "opt_wrapped": overflow,
+            "amount": "1_000.00"
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["wrapped", "opt_wrapped", "amount"]);
+
+    app.post("/api/wrapped-ulids")
+        .json(json!({ "wrapped": valid, "opt_wrapped": valid, "amount": "1000.00" }))
+        .await
+        .assert_ok();
+}
+
+#[tokio::test]
+async fn validates_request_rules_can_inspect_decoded_self_fields() {
+    #[derive(Deserialize, Validate)]
+    struct WebhookInput {
+        #[validate(required, one_of("http", "queue"))]
+        kind: String,
+        #[validate(required)]
+        target: String,
+        port: Option<u16>,
+    }
+
+    impl laravel::validation::ValidatesRequest for WebhookInput {
+        async fn authorize(_: &Request) -> laravel::Result<bool> {
+            Ok(true)
+        }
+
+        async fn rules(&self, _: &Request, rules: Rules) -> laravel::Result<Rules> {
+            if self.kind == "http" {
+                Ok(rules
+                    .field("target", [Rule::url(["https"])])
+                    .field("port", [Rule::required(), Rule::min_value(1)]))
+            } else {
+                Ok(rules.field("target", [Rule::alpha_dash()]))
+            }
+        }
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/webhooks", |Valid(w): Valid<WebhookInput>| async move { w.target });
+            });
+        })
+        .create();
+
+    app.post("/api/webhooks")
+        .json(json!({ "kind": "http", "target": "http://insecure.example.com" }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["target", "port"]);
+
+    let resp = app
+        .post("/api/webhooks")
+        .json(json!({ "kind": "http", "target": "https://hooks.example.com", "port": 443 }))
+        .await;
+    resp.assert_ok();
+    assert_eq!(resp.text(), "https://hooks.example.com");
+
+    app.post("/api/webhooks")
+        .json(json!({ "kind": "queue", "target": "not a queue!" }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["target"]);
+
+    let resp = app
+        .post("/api/webhooks")
+        .json(json!({ "kind": "queue", "target": "billing-events" }))
+        .await;
+    resp.assert_ok();
+    assert_eq!(resp.text(), "billing-events");
 }

@@ -1,26 +1,31 @@
 use serde_json::Value;
 
+use super::decoded::Decoded;
 use super::messages::{Message, display_value};
-use super::numeric::Decimal;
-use super::{Field, Schema, ValueKind, blank};
+use super::{Field, blank};
 use crate::http::input::InputValue;
 
 pub(super) fn filled_when_present(field: &Field<'_>) -> Option<Message> {
-    expect(field, "filled", |submitted| missing(submitted) || filled(submitted))
+    (!field.is_present() || field.is_filled())
+        .then_some(())
+        .is_none()
+        .then(|| Message::rule("filled"))
 }
 
 pub(super) fn prohibits(field: &Field<'_>, others: &[String]) -> Option<Message> {
-    (filled(field.value) && any_filled(field, others))
+    (field.is_filled() && any_filled(field, others))
         .then(|| Message::rule("prohibits").with("other", labels(field, others)))
 }
 
-pub(super) fn expect(field: &Field<'_>, rule: &'static str, valid: fn(Option<&InputValue>) -> bool) -> Option<Message> {
-    (!valid(field.value)).then(|| Message::rule(rule))
+pub(super) fn expect(field: &Field<'_>, rule: &'static str, valid: fn(&Field<'_>) -> bool) -> Option<Message> {
+    (!valid(field)).then(|| Message::rule(rule))
 }
 
-pub(super) fn required_if(field: &Field<'_>, other: &str, value: &Value) -> Option<Message> {
-    let valid = filled(field.value) || field.get(other).is_none();
-    equals_failure(field, "required_if", other, value, valid)
+pub(super) fn required_if(field: &Field<'_>, other: &str, value: &Value) -> crate::Result<Option<Message>> {
+    if field.is_filled() || !field.other_is_present(other) {
+        return Ok(None);
+    }
+    equals_failure(field, "required_if", other, value, false)
 }
 
 pub(super) fn if_equals(
@@ -28,19 +33,25 @@ pub(super) fn if_equals(
     rule: &'static str,
     other: &str,
     value: &Value,
-    valid: fn(Option<&InputValue>) -> bool,
-) -> Option<Message> {
-    equals_failure(field, rule, other, value, valid(field.value))
+    valid: fn(&Field<'_>) -> bool,
+) -> crate::Result<Option<Message>> {
+    equals_failure(field, rule, other, value, valid(field))
 }
 
-fn equals_failure(field: &Field<'_>, rule: &'static str, other: &str, value: &Value, valid: bool) -> Option<Message> {
-    let actual = field.get(other).unwrap_or(&InputValue::Null);
-    let other_schema = field.other_schema(other);
-    (condition_matches(actual, value, field.other_value_kind(other), other_schema.as_ref()) && !valid).then(|| {
+fn equals_failure(
+    field: &Field<'_>,
+    rule: &'static str,
+    other: &str,
+    value: &Value,
+    valid: bool,
+) -> crate::Result<Option<Message>> {
+    let actual = field.other_decoded(other);
+    let matches = actual.matches_condition(value)?;
+    Ok((matches && !valid).then(|| {
         Message::rule(rule)
             .with("other", field.other_label(other))
-            .with("value", display_value(actual))
-    })
+            .with("value", actual.display_for_message(field.get(other)))
+    }))
 }
 
 pub(super) fn unless_equals(
@@ -49,26 +60,27 @@ pub(super) fn unless_equals(
     parameter: &'static str,
     other: &str,
     value: &Value,
-    valid: fn(Option<&InputValue>) -> bool,
-) -> Option<Message> {
-    let actual = field.get(other).unwrap_or(&InputValue::Null);
-    let other_schema = field.other_schema(other);
-    (!condition_matches(actual, value, field.other_value_kind(other), other_schema.as_ref()) && !valid(field.value))
-        .then(|| {
-            Message::rule(rule)
-                .with("other", field.other_label(other))
-                .with(parameter, display_value(&InputValue::from(value.clone())))
-        })
+    valid: fn(&Field<'_>) -> bool,
+) -> crate::Result<Option<Message>> {
+    let actual = field.other_decoded(other);
+    let matches = actual.matches_condition(value)?;
+    Ok((!matches && !valid(field)).then(|| {
+        Message::rule(rule)
+            .with("other", field.other_label(other))
+            .with(parameter, display_value(&InputValue::from(value.clone())))
+    }))
 }
 
 pub(super) fn when_other(
     field: &Field<'_>,
     rule: &'static str,
     other: &str,
-    active: fn(Option<&InputValue>) -> bool,
-    valid: fn(Option<&InputValue>) -> bool,
+    active: fn(&Decoded<'_>, bool) -> bool,
+    valid: fn(&Field<'_>) -> bool,
 ) -> Option<Message> {
-    (active(field.get(other)) && !valid(field.value))
+    let other_present = field.other_is_present(other);
+    let other_decoded = field.other_decoded(other);
+    (active(&other_decoded, other_present) && !valid(field))
         .then(|| Message::rule(rule).with("other", field.other_label(other)))
 }
 
@@ -77,17 +89,17 @@ pub(super) fn with_others(
     rule: &'static str,
     others: &[String],
     active: fn(&Field<'_>, &[String]) -> bool,
-    valid: fn(Option<&InputValue>) -> bool,
+    valid: fn(&Field<'_>) -> bool,
 ) -> Option<Message> {
-    (active(field, others) && !valid(field.value)).then(|| Message::rule(rule).with("values", labels(field, others)))
+    (active(field, others) && !valid(field)).then(|| Message::rule(rule).with("values", labels(field, others)))
 }
 
 pub(super) fn any_filled(field: &Field<'_>, others: &[String]) -> bool {
-    others.iter().any(|other| filled(field.get(other)))
+    others.iter().any(|other| field.other_is_filled(other))
 }
 
 pub(super) fn all_filled(field: &Field<'_>, others: &[String]) -> bool {
-    others.iter().all(|other| filled(field.get(other)))
+    others.iter().all(|other| field.other_is_filled(other))
 }
 
 pub(super) fn any_empty(field: &Field<'_>, others: &[String]) -> bool {
@@ -99,23 +111,43 @@ pub(super) fn all_empty(field: &Field<'_>, others: &[String]) -> bool {
 }
 
 pub(super) fn any_present(field: &Field<'_>, others: &[String]) -> bool {
-    others.iter().any(|other| present(field.get(other)))
+    others.iter().any(|other| field.other_is_present(other))
 }
 
 pub(super) fn all_present(field: &Field<'_>, others: &[String]) -> bool {
-    others.iter().all(|other| present(field.get(other)))
+    others.iter().all(|other| field.other_is_present(other))
 }
 
-pub(super) fn present(submitted: Option<&InputValue>) -> bool {
-    submitted.is_some()
+pub(super) fn present(field: &Field<'_>) -> bool {
+    field.is_present()
 }
 
-pub(super) fn missing(submitted: Option<&InputValue>) -> bool {
-    !present(submitted)
+pub(super) fn missing(field: &Field<'_>) -> bool {
+    !field.is_present()
 }
 
-pub(super) fn empty(submitted: Option<&InputValue>) -> bool {
-    !filled(submitted)
+pub(super) fn filled(field: &Field<'_>) -> bool {
+    field.is_filled()
+}
+
+pub(super) fn empty(field: &Field<'_>) -> bool {
+    !field.is_filled()
+}
+
+pub(super) fn accepted(field: &Field<'_>) -> bool {
+    decoded_accepted(field.decoded, field.is_present())
+}
+
+pub(super) fn declined(field: &Field<'_>) -> bool {
+    decoded_declined(field.decoded, field.is_present())
+}
+
+pub(super) fn decoded_accepted(decoded: &Decoded<'_>, present: bool) -> bool {
+    present && decoded.as_bool() == Some(true)
+}
+
+pub(super) fn decoded_declined(decoded: &Decoded<'_>, present: bool) -> bool {
+    present && decoded.as_bool() == Some(false)
 }
 
 fn labels(field: &Field<'_>, others: &[String]) -> String {
@@ -149,54 +181,12 @@ pub(super) fn parse_bool_str(text: &str) -> Option<bool> {
     }
 }
 
-pub(super) fn accepted(submitted: Option<&InputValue>) -> bool {
-    submitted.and_then(parse_bool) == Some(true)
-}
-
-pub(super) fn declined(submitted: Option<&InputValue>) -> bool {
-    submitted.and_then(parse_bool) == Some(false)
-}
-
-pub(super) fn filled(submitted: Option<&InputValue>) -> bool {
+pub(super) fn raw_filled(submitted: Option<&InputValue>) -> bool {
     match submitted {
         None | Some(InputValue::Null) => false,
         Some(InputValue::String(value)) => !blank(value),
         Some(InputValue::Array(value)) => !value.is_empty(),
         Some(InputValue::Object(value)) => !value.is_empty(),
         Some(_) => true,
-    }
-}
-
-fn condition_matches(
-    actual: &InputValue,
-    expected: &Value,
-    other_kind: ValueKind,
-    other_schema: Option<&Schema>,
-) -> bool {
-    match expected {
-        Value::Bool(expected) => parse_bool(actual) == Some(*expected),
-        Value::Number(expected) => {
-            if other_kind == ValueKind::Bool
-                && let Some(flag) = expected.as_i64().and_then(|number| match number {
-                    0 => Some(false),
-                    1 => Some(true),
-                    _ => None,
-                })
-            {
-                return parse_bool(actual) == Some(flag);
-            }
-            Decimal::parse_for_kind(&expected.to_string(), other_kind).is_some_and(|expected| {
-                Decimal::from_value_for_kind(Some(actual), other_kind).as_ref() == Some(&expected)
-            })
-        }
-        Value::Null => actual.is_null(),
-        Value::String(expected) => super::canonical::parse_str(expected, other_kind).map_or_else(
-            || actual.as_str() == Some(expected.as_str()),
-            |expected| super::canonical::parse_value(actual, other_kind).as_ref() == Some(&expected),
-        ),
-        Value::Array(_) | Value::Object(_) => {
-            let expected = InputValue::from(expected.clone());
-            super::canonical::values_equal(actual, &expected, other_kind, other_kind, other_schema)
-        }
     }
 }

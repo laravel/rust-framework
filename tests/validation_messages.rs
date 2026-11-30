@@ -210,7 +210,6 @@ async fn customized_errors_are_flashed_without_changing_keys_or_old_input() {
 async fn decoding_messages_use_metadata_but_parse_keeps_its_defaults() {
     #[derive(Debug, Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct Decode {
         #[validate(required.message("Supply your :attribute."), label = "account number")]
         number: u32,
@@ -293,7 +292,6 @@ async fn labels_and_parameters_are_literal_and_custom_errors_keep_their_wording(
 #[tokio::test]
 async fn parent_and_entry_required_overrides_do_not_leak_or_change_nullable_behavior() {
     #[derive(Validate)]
-    #[expect(dead_code, reason = "only rules are exercised")]
     struct Tags {
         #[validate(
             required.message("Choose tags."),
@@ -424,7 +422,6 @@ async fn inferred_decoder_failures_use_invalid_and_required_messages_on_replay()
     }
     #[derive(Debug, Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validation is exercised")]
     struct Decode {
         #[validate(invalid = "One character, please.")]
         letter: char,
@@ -806,7 +803,6 @@ async fn custom_item_messages_preserve_literals_and_rule_identity() {
 #[derive(Deserialize, Validate)]
 struct Login {
     #[validate(required, invalid = "Use at most :max bytes.")]
-    #[expect(dead_code, reason = "only the derived rules are under test")]
     password: laravel::hash::Password,
 }
 

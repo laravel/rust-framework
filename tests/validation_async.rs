@@ -279,7 +279,6 @@ async fn bail_applies_before_its_position_and_only_stops_its_own_field() {
 
 #[derive(Debug, Deserialize, Validate)]
 #[validate(anyone)]
-#[expect(dead_code, reason = "only validation is exercised")]
 struct BailLists {
     tenant: String,
     #[validate(max_items(1), bail)]

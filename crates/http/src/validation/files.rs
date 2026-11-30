@@ -1,4 +1,5 @@
 use super::Field;
+use super::decoded::Decoded;
 use super::messages::Message;
 use crate::http::UploadedFile;
 use crate::http::input::InputValue;
@@ -61,15 +62,37 @@ pub(super) fn max_kilobytes(field: &Field<'_>, max: usize) -> Option<Message> {
     every(field, failure, |file| file.size() <= kilobytes(max))
 }
 
+fn decoded_file<'a>(item: &'a Decoded<'a>) -> Option<&'a UploadedFile> {
+    match item {
+        Decoded::File(file) => Some(file),
+        Decoded::Raw(InputValue::File(file)) => Some(file),
+        _ => None,
+    }
+}
+
 /// Whether the field holds an uploaded file, or a non-empty list/map of uploaded files, and every
 /// file passes.
 fn every(field: &Field<'_>, failure: Message, valid: impl Fn(&UploadedFile) -> bool) -> Option<Message> {
-    let passes = match field.value {
-        Some(InputValue::File(file)) => valid(file),
-        Some(InputValue::Array(items)) => {
+    let passes = match field.decoded {
+        Decoded::File(file) => valid(file),
+        Decoded::List(items) | Decoded::Tuple(items) => {
+            !items.is_empty() && items.iter().all(|item| decoded_file(item).is_some_and(&valid))
+        }
+        Decoded::Set(set) => {
+            !set.items.is_empty() && set.items.iter().all(|item| decoded_file(item).is_some_and(&valid))
+        }
+        Decoded::Map(map) => {
+            !map.entries.is_empty()
+                && map
+                    .entries
+                    .iter()
+                    .all(|(_, _, item)| decoded_file(item).is_some_and(&valid))
+        }
+        Decoded::Raw(InputValue::File(file)) => valid(file),
+        Decoded::Raw(InputValue::Array(items)) => {
             !items.is_empty() && items.iter().all(|item| item.as_file().is_some_and(&valid))
         }
-        Some(InputValue::Object(items)) => {
+        Decoded::Raw(InputValue::Object(items)) => {
             !items.is_empty() && items.values().all(|item| item.as_file().is_some_and(&valid))
         }
         _ => false,

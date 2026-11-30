@@ -908,7 +908,6 @@ async fn custom_rules_and_dotted_map_keys_inspect_uploaded_files_through_input_v
 
     #[derive(Debug, serde::Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validated")]
     struct CustomUploads {
         #[validate(required, NamedPng)]
         avatar: UploadedFile,

@@ -318,7 +318,7 @@ impl ValidatesRequest for UpdateTeam {
         Ok(admin)
     }
 
-    async fn rules(request: &Request, rules: Rules) -> laravel::Result<Rules> {
+    async fn rules(&self, request: &Request, rules: Rules) -> laravel::Result<Rules> {
         let premium = request
             .user::<User>()
             .await?
@@ -400,7 +400,7 @@ impl ValidatesRequest for UpdateProfile {
         Ok(request.authenticated().await?)
     }
 
-    async fn rules(request: &Request, rules: Rules) -> laravel::Result<Rules> {
+    async fn rules(&self, request: &Request, rules: Rules) -> laravel::Result<Rules> {
         // Add rules that depend on the request...
 
         Ok(rules)
@@ -450,7 +450,7 @@ impl ValidatesRequest for StoreOrder {
         Ok(request.authenticated().await?)
     }
 
-    async fn rules(request: &Request, rules: Rules) -> laravel::Result<Rules> {
+    async fn rules(&self, request: &Request, rules: Rules) -> laravel::Result<Rules> {
         let product: Product = request.model("product").await?;
 
         Ok(rules.field("quantity", [Rule::max_value(product.stock)]))
@@ -459,6 +459,35 @@ impl ValidatesRequest for StoreOrder {
 ```
 
 If no product has the ID in the URL, the request gets a `404`. Laravel finds the product once per request, so your handler may also take a `product: Product` argument without another query.
+
+Because Laravel decodes the input into your struct before calling `rules`, you may also inspect fields on `self` when choosing which rules to add. For example, a webhook form might require an HTTPS URL for HTTP webhooks and an identifier for queue webhooks:
+
+```rust
+use laravel::prelude::*;
+use laravel::validation::{Rule, Rules, ValidatesRequest};
+
+#[laravel::input]
+pub struct StoreWebhook {
+    #[validate(required, one_of("http", "queue"))]
+    kind: String,
+    #[validate(required)]
+    target: String,
+}
+
+impl ValidatesRequest for StoreWebhook {
+    async fn authorize(request: &Request) -> laravel::Result<bool> {
+        Ok(request.authenticated().await?)
+    }
+
+    async fn rules(&self, _request: &Request, rules: Rules) -> laravel::Result<Rules> {
+        if self.kind == "http" {
+            Ok(rules.field("target", [Rule::url(["https"])]))
+        } else {
+            Ok(rules.field("target", [Rule::alpha_dash()]))
+        }
+    }
+}
+```
 
 <a name="validating-in-a-handler"></a>
 ## Validating in a handler
@@ -1081,7 +1110,7 @@ impl ValidatesRequest for StoreInvitation {
         Ok(request.authenticated().await?)
     }
 
-    async fn rules(request: &Request, rules: Rules) -> laravel::Result<Rules> {
+    async fn rules(&self, request: &Request, rules: Rules) -> laravel::Result<Rules> {
         let Some(team) = request.route("team").and_then(|id| id.parse::<i64>().ok()) else {
             return Err(laravel::abort(404));
         };

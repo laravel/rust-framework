@@ -335,7 +335,12 @@ impl Lookup {
     }
 
     fn value(&self, field: &Field<'_>) -> Option<Result<db::Value<'static>, Message>> {
-        field.value.map(self.bind)
+        if let Some(raw) = field.value {
+            return Some((self.bind)(raw));
+        }
+        laravel_http::validation::__private::decoded_input_value(field)
+            .as_ref()
+            .map(self.bind)
     }
 
     /// The conditions of the filters that read route parameters, for this request.

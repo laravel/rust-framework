@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
+use std::num::{Saturating, Wrapping};
 
 use indexmap::IndexMap;
 use serde::de::{self, DeserializeOwned, DeserializeSeed, Visitor};
@@ -10,7 +11,44 @@ use super::messages::Message;
 use super::{InvalidInput, Sometimes};
 use crate::http::input::{InputObject, InputValue};
 
+const MAX_ERRORS: usize = 1000;
 const MAX_READINGS: usize = 256;
+
+/// Why a field failed typed decoding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecodeFailure {
+    /// The field was missing or `null` for a non-optional type.
+    MissingOrNull,
+    /// The submitted value couldn't decode into the field's Rust type.
+    TypeMismatch,
+}
+
+/// One decoding failure recorded before presentation (`label` / `invalid`) is applied.
+#[derive(Clone, Debug)]
+pub struct DecodeError {
+    pub path: Vec<String>,
+    pub message: Message,
+    pub kind: DecodeFailure,
+}
+
+impl DecodeError {
+    pub fn key(&self) -> String {
+        key(&self.path)
+    }
+}
+
+/// The result of decoding request or query input before running validation rules.
+#[derive(Debug)]
+pub struct DecodeOutcome<T> {
+    /// The decoded `T`, including when sibling fields failed and were recovered via placeholders.
+    pub value: Option<T>,
+    /// Unformatted decode errors in discovery order.
+    pub errors: Vec<DecodeError>,
+    /// Dotted paths that failed decoding, so rules skip placeholder values at those paths.
+    pub failed_paths: HashMap<String, DecodeFailure>,
+    /// Input-tree paths where `Password` was encountered during decoding.
+    pub passwords: Vec<Vec<String>>,
+}
 
 /// The most values read, over every reading. Each reading reads the input
 /// again, so a large input missing many fields would otherwise be read
@@ -56,30 +94,51 @@ pub fn deserialize_passwords<T: DeserializeOwned>(value: &InputValue) -> (Result
 }
 
 pub fn deserialize_value<T: DeserializeOwned>(value: &InputValue) -> Result<T, Message> {
-    let first = RefCell::new(None);
-    let format = |path: &[String], message: &Message| {
-        if first.borrow().is_none() {
-            *first.borrow_mut() = Some(message.clone());
+    let outcome = decode_slot::<T>(Slot::Value(value));
+    if outcome.errors.is_empty()
+        && let Some(value) = outcome.value
+    {
+        return Ok(value);
+    }
+    Err(outcome
+        .errors
+        .into_iter()
+        .next()
+        .map_or_else(|| Message::rule("invalid"), |error| error.message))
+}
+
+pub fn deserialize_value_with_passwords<T: DeserializeOwned>(
+    value: &InputValue,
+) -> (Result<T, Message>, Vec<Vec<String>>) {
+    let outcome = decode_slot::<T>(Slot::Value(value));
+    let passwords = outcome.passwords;
+    if outcome.errors.is_empty()
+        && let Some(value) = outcome.value
+    {
+        return (Ok(value), passwords);
+    }
+    let error = outcome
+        .errors
+        .into_iter()
+        .next()
+        .map_or_else(|| Message::rule("invalid"), |error| error.message);
+    (Err(error), passwords)
+}
+
+pub fn decode_for_validation<T: DeserializeOwned>(input: &InputObject) -> DecodeOutcome<T> {
+    decode_slot(Slot::Object(input))
+}
+
+pub fn deserialize_key<K: DeserializeOwned>(key: &str) -> Result<K, Failure> {
+    crate::numeric::without_private_number_map(|| {
+        if is_ulid_target::<K>() && !super::text::ulid(key) {
+            return Err(Failure::new(Kind::Invalid));
         }
-        default_message(path, message)
-    };
-    read(Slot::Value(value), &format)
-        .0
-        .map_err(|_| first.into_inner().unwrap_or_else(|| Message::rule("invalid")))
-}
-
-pub fn deserialize_input_with<T: DeserializeOwned>(
-    input: &InputObject,
-    format: &dyn Fn(&[String], &Message) -> String,
-) -> Result<T, InvalidInput> {
-    read(Slot::Object(input), format).0
-}
-
-pub fn deserialize_input_with_passwords<T: DeserializeOwned>(
-    input: &InputObject,
-    format: &dyn Fn(&[String], &Message) -> String,
-) -> (Result<T, InvalidInput>, Vec<Vec<String>>) {
-    read(Slot::Object(input), format)
+        if is_decimal_target::<K>() && crate::numeric::validate_decimal_text(key).is_err() {
+            return Err(Failure::new(Kind::Invalid));
+        }
+        K::deserialize(Key(key))
+    })
 }
 
 fn default_message(path: &[String], message: &Message) -> String {
@@ -113,6 +172,8 @@ fn is_wrapped_target<T>(target: &str) -> bool {
             .or_else(|| peel_prefix(name, std::any::type_name::<RefCell<()>>()))
             .or_else(|| peel_prefix(name, std::any::type_name::<std::sync::Mutex<()>>()))
             .or_else(|| peel_prefix(name, std::any::type_name::<std::sync::RwLock<()>>()))
+            .or_else(|| peel_prefix(name, std::any::type_name::<Wrapping<()>>()))
+            .or_else(|| peel_prefix(name, std::any::type_name::<Saturating<()>>()))
             .or_else(|| peel_prefix(name, std::any::type_name::<std::borrow::Cow<'static, ()>>()))
             .or_else(|| peel_prefix(name, std::any::type_name::<Sometimes<()>>()))
         {
@@ -130,6 +191,10 @@ fn is_ulid_target<T>() -> bool {
 fn is_decimal_target<T>() -> bool {
     is_wrapped_target::<T>(std::any::type_name::<crate::numeric::Decimal>())
         || is_wrapped_target::<T>(crate::numeric::bigdecimal_type_name())
+}
+
+fn is_password_target<T>() -> bool {
+    is_wrapped_target::<T>(std::any::type_name::<crate::hash::Password>())
 }
 
 fn is_decimal_output<T>() -> bool {
@@ -162,33 +227,56 @@ fn read<T: DeserializeOwned>(
     slot: Slot<'_>,
     format: &dyn Fn(&[String], &Message) -> String,
 ) -> (Result<T, InvalidInput>, Vec<Vec<String>>) {
+    let outcome = decode_slot::<T>(slot);
+    if outcome.errors.is_empty()
+        && let Some(value) = outcome.value
+    {
+        return (Ok(value), outcome.passwords);
+    }
+    let mut invalid = InvalidInput::new();
+    for error in outcome.errors {
+        if invalid.is_full() {
+            break;
+        }
+        let field = key(&error.path);
+        invalid.add(field, format(&error.path, &error.message));
+    }
+    (Err(invalid), outcome.passwords)
+}
+
+fn decode_slot<T: DeserializeOwned>(slot: Slot<'_>) -> DecodeOutcome<T> {
     let mut value = None;
-    let (result, passwords) = read_with(slot, format, &mut |input, probe| {
-        if is_ulid_target::<T>() {
-            check_ulid_slot(input.slot)?;
-        }
-        if is_decimal_target::<T>() {
-            check_decimal_slot(input.slot)?;
-        }
-        let decoded = T::deserialize(input)?;
-        if !probe {
-            value = Some(decoded);
-        }
-        Ok(())
+    let (completed, errors, failed_paths, passwords) = crate::numeric::without_private_number_map(|| {
+        read_with(slot, &mut |input, probe| {
+            if is_ulid_target::<T>() {
+                check_ulid_slot(input.slot)?;
+            }
+            if is_decimal_target::<T>() {
+                check_decimal_slot(input.slot)?;
+            }
+            let decoded = T::deserialize(input)?;
+            if !probe {
+                value = Some(decoded);
+            }
+            Ok(())
+        })
     });
 
-    let result =
-        result.map(|()| value.unwrap_or_else(|| unreachable!("a reading that succeeds deserialized the value")));
-    (result, passwords)
+    DecodeOutcome {
+        value: completed
+            .then(|| value.unwrap_or_else(|| unreachable!("a reading that succeeds deserialized the value"))),
+        errors,
+        failed_paths,
+        passwords,
+    }
 }
 
 /// Read the input with `deserialize` until a reading succeeds or a failure can't be worked around.
 /// It names no type to read, so it compiles once for every type.
 fn read_with(
     slot: Slot<'_>,
-    format: &dyn Fn(&[String], &Message) -> String,
     deserialize: &mut dyn for<'a, 's> FnMut(Input<'a, 's>, bool) -> Result<(), Failure>,
-) -> (Result<(), InvalidInput>, Vec<Vec<String>>) {
+) -> (bool, Vec<DecodeError>, HashMap<String, DecodeFailure>, Vec<Vec<String>>) {
     let mut failed: IndexMap<Vec<String>, Failed> = IndexMap::new();
     let mut password_paths: Vec<Vec<String>> = Vec::new();
     let values_read = Cell::new(0);
@@ -196,11 +284,12 @@ fn read_with(
 
     loop {
         let state = State {
-            errors: RefCell::new(InvalidInput::new()),
+            errors: RefCell::new(Vec::new()),
+            error_fields: RefCell::new(HashSet::new()),
+            failed_paths: RefCell::new(HashMap::new()),
             served: RefCell::new(None),
             password_paths: RefCell::new(Vec::new()),
             failed: &failed,
-            format,
             values_read: &values_read,
         };
         let input = Input {
@@ -218,11 +307,14 @@ fn read_with(
         let failure = match reading {
             Ok(()) => {
                 if report.buffered_empty_seen {
-                    probe_empty_passwords(slot, format, deserialize, &mut password_paths);
+                    probe_empty_passwords(slot, deserialize, &mut password_paths);
                 }
-                let errors = state.errors.into_inner();
-                let result = if errors.is_empty() { Ok(()) } else { Err(errors) };
-                return (result, password_paths);
+                return (
+                    true,
+                    state.errors.into_inner(),
+                    state.failed_paths.into_inner(),
+                    password_paths,
+                );
             }
             Err(mut failure) => {
                 if let Kind::UntaggedMismatch(ref enum_name) = failure.kind {
@@ -240,7 +332,6 @@ fn read_with(
                             enum_name,
                             &matching_too_long,
                             &failed,
-                            format,
                             deserialize,
                         )
                     {
@@ -253,7 +344,10 @@ fn read_with(
 
         let served = state.served.into_inner();
         let mut errors = state.errors.into_inner();
-        let (path, message) = failure.resolve();
+        let error_fields = state.error_fields.into_inner();
+        let mut failed_paths = state.failed_paths.into_inner();
+        let skip_immediately = matches!(failure.kind, Kind::Duplicate);
+        let (path, message, kind) = failure.resolve();
         let under_skipped = failed
             .iter()
             .any(|(failed, entry)| entry.skip && path.starts_with(failed));
@@ -262,12 +356,17 @@ fn read_with(
 
         match failed.get_mut(&path) {
             None if can_read_again => {
+                let (message, kind) = errors
+                    .iter()
+                    .find(|error| error.path == path)
+                    .map_or((message, kind), |error| (error.message.clone(), error.kind));
                 failed.insert(
                     path,
                     Failed {
                         message,
+                        kind,
                         attempt: 0,
-                        skip: false,
+                        skip: skip_immediately,
                     },
                 );
             }
@@ -282,13 +381,15 @@ fn read_with(
                 }
             }
             entry => {
-                let message = entry.map_or(message, |entry| entry.message.clone());
-                let reported = (0..=path.len()).any(|len| errors.errors().contains_key(&key(&path[..len])));
-                if !reported && !errors.is_full() {
-                    errors.add(key(&path), format(&path, &message));
+                let (message, kind) = entry.map_or((message, kind), |entry| (entry.message.clone(), entry.kind));
+                let reported = (0..=path.len()).any(|len| error_fields.contains(&key(&path[..len])));
+                if !reported && error_fields.len() < MAX_ERRORS {
+                    let field_key = key(&path);
+                    failed_paths.entry(field_key).or_insert(kind);
+                    errors.push(DecodeError { path, message, kind });
                 }
-                probe_failed_passwords(slot, format, deserialize, &mut password_paths);
-                return (Err(errors), password_paths);
+                probe_failed_passwords(slot, deserialize, &mut password_paths);
+                return (false, errors, failed_paths, password_paths);
             }
         }
     }
@@ -503,7 +604,6 @@ fn reprobe_password_too_long(
     enum_name: &str,
     too_long_values: &[&str],
     failed: &IndexMap<Vec<String>, Failed>,
-    format: &dyn Fn(&[String], &Message) -> String,
     deserialize: &mut dyn for<'a, 's> FnMut(Input<'a, 's>, bool) -> Result<(), Failure>,
 ) -> bool {
     fn shorten_value(value: &mut InputValue, targets: &[&str]) -> bool {
@@ -542,11 +642,12 @@ fn reprobe_password_too_long(
 
     let values_read = Cell::new(0);
     let state = State {
-        errors: RefCell::new(InvalidInput::new()),
+        errors: RefCell::new(Vec::new()),
+        error_fields: RefCell::new(HashSet::new()),
+        failed_paths: RefCell::new(HashMap::new()),
         served: RefCell::new(None),
         password_paths: RefCell::new(Vec::new()),
         failed,
-        format,
         values_read: &values_read,
     };
     let input = Input {
@@ -724,18 +825,18 @@ fn dummy_value_for(
 fn run_password_probe(
     candidate: &OwnedSlot,
     sentinels: &IndexMap<String, Vec<String>>,
-    format: &dyn Fn(&[String], &Message) -> String,
     deserialize: &mut dyn for<'a, 's> FnMut(Input<'a, 's>, bool) -> Result<(), Failure>,
     out: &mut Vec<Vec<String>>,
 ) -> (bool, Vec<ProbeEvent>) {
     let empty_failed = IndexMap::new();
     let values_read = Cell::new(0);
     let state = State {
-        errors: RefCell::new(InvalidInput::new()),
+        errors: RefCell::new(Vec::new()),
+        error_fields: RefCell::new(HashSet::new()),
+        failed_paths: RefCell::new(HashMap::new()),
         served: RefCell::new(None),
         password_paths: RefCell::new(Vec::new()),
         failed: &empty_failed,
-        format,
         values_read: &values_read,
     };
     let input = Input {
@@ -755,7 +856,6 @@ fn run_password_probe(
 /// buffered `Password` fields submitted as `""` are located accurately for confirmation scrubbing.
 fn probe_empty_passwords(
     slot: Slot<'_>,
-    format: &dyn Fn(&[String], &Message) -> String,
     deserialize: &mut dyn for<'a, 's> FnMut(Input<'a, 's>, bool) -> Result<(), Failure>,
     out: &mut Vec<Vec<String>>,
 ) {
@@ -768,7 +868,7 @@ fn probe_empty_passwords(
     let mut sentinels = IndexMap::new();
     let mut next_id = 0;
     if replace_empty_strings(&mut cloned, &mut sentinels, &mut next_id) {
-        run_password_probe(&cloned, &sentinels, format, deserialize, out);
+        run_password_probe(&cloned, &sentinels, deserialize, out);
     }
 }
 
@@ -830,7 +930,6 @@ fn replace_empty_strings(
 /// scrubbed from old input and `Request::Debug`.
 fn probe_failed_passwords(
     slot: Slot<'_>,
-    format: &dyn Fn(&[String], &Message) -> String,
     deserialize: &mut dyn for<'a, 's> FnMut(Input<'a, 's>, bool) -> Result<(), Failure>,
     out: &mut Vec<Vec<String>>,
 ) {
@@ -852,13 +951,13 @@ fn probe_failed_passwords(
             break;
         }
         runs += 1;
-        let (empty_seen, mut events) = run_password_probe(&candidate, &sentinels, format, deserialize, out);
+        let (empty_seen, mut events) = run_password_probe(&candidate, &sentinels, deserialize, out);
         if empty_seen && runs < MAX_PASSWORD_PROBES {
             let mut empty_candidate = candidate.clone();
             let mut empty_sentinels = sentinels.clone();
             if replace_empty_strings(&mut empty_candidate, &mut empty_sentinels, &mut next_id) {
                 runs += 1;
-                run_password_probe(&empty_candidate, &empty_sentinels, format, deserialize, out);
+                run_password_probe(&empty_candidate, &empty_sentinels, deserialize, out);
             }
         }
 
@@ -960,6 +1059,7 @@ fn apply_probe_patch(
 
 struct Failed {
     message: Message,
+    kind: DecodeFailure,
     /// Which placeholder the next reading offers in place of the value...
     attempt: usize,
     /// Whether the next reading leaves the value out, once no placeholder decodes...
@@ -967,23 +1067,31 @@ struct Failed {
 }
 
 struct State<'f> {
-    errors: RefCell<InvalidInput>,
+    errors: RefCell<Vec<DecodeError>>,
+    error_fields: RefCell<HashSet<String>>,
+    failed_paths: RefCell<HashMap<String, DecodeFailure>>,
     /// The last placeholder a type read, by its path, and how many values it can offer...
     served: RefCell<Option<(Vec<String>, usize)>>,
     /// Input-tree paths where `Password` was deserialized during this reading...
     password_paths: RefCell<Vec<Vec<String>>>,
     failed: &'f IndexMap<Vec<String>, Failed>,
-    format: &'f dyn Fn(&[String], &Message) -> String,
     values_read: &'f Cell<usize>,
 }
 
 impl State<'_> {
-    fn record(&self, path: &[String], message: &Message) {
-        if self.errors.borrow().is_full() {
+    fn record(&self, path: &[String], message: &Message, kind: DecodeFailure) {
+        let field = key(path);
+        self.failed_paths.borrow_mut().entry(field.clone()).or_insert(kind);
+        let mut fields = self.error_fields.borrow_mut();
+        if !fields.contains(&field) && fields.len() >= MAX_ERRORS {
             return;
         }
-        let message = (self.format)(path, message);
-        self.errors.borrow_mut().add(key(path), message);
+        fields.insert(field);
+        self.errors.borrow_mut().push(DecodeError {
+            path: path.to_vec(),
+            message: message.clone(),
+            kind,
+        });
     }
 
     fn record_password(&self, path: &[String]) {
@@ -1046,11 +1154,11 @@ impl<'a> Input<'a, '_> {
     }
 
     fn mismatch(&self, message: Message) {
-        let message = match self.slot {
-            Slot::Value(InputValue::Null) => Message::rule("required"),
-            _ => message,
+        let (message, kind) = match self.slot {
+            Slot::Value(InputValue::Null) => (Message::rule("required"), DecodeFailure::MissingOrNull),
+            _ => (message, DecodeFailure::TypeMismatch),
         };
-        self.state.record(&self.path, &message);
+        self.state.record(&self.path, &message, kind);
     }
 
     fn placeholder(self) -> Self {
@@ -1154,9 +1262,26 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
     type Error = Failure;
 
     fn deserialize_any<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Failure> {
+        let output = std::any::type_name::<V::Value>();
+        let reject_object_for_number = |map: &InputObject| -> Result<(), Failure> {
+            // Untrusted maps must never spoof `serde_json::private::Number` for Decimal, Number, or Value...
+            if is_decimal_output::<V::Value>()
+                || output == std::any::type_name::<serde_json::Number>()
+                || (output == std::any::type_name::<Value>()
+                    && map.keys().next().map(String::as_str) == Some("$serde_json::private::Number"))
+            {
+                return Err(Failure::new(Kind::Invalid).at(&self.path));
+            }
+            Ok(())
+        };
+
         let value = match self.slot {
             Slot::Value(value) => value,
-            Slot::Object(map) => return self.at(visitor.visit_map(Fields::new(&self, map, &[]))),
+            Slot::Object(map) => {
+                reject_object_for_number(map)?;
+                let last_key = Cell::new(None);
+                return self.at(visitor.visit_map(Fields::new(&self, map, &[], &last_key)));
+            }
             Slot::Placeholder(_) => return self.at(visitor.visit_unit()),
         };
 
@@ -1165,7 +1290,6 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
             InputValue::Bool(value) => visitor.visit_bool(*value),
             InputValue::Number(number) => {
                 // Decimal's deserialize_any has no exact-number hint, so keep its text out of the float visitor...
-                let output = std::any::type_name::<V::Value>();
                 if is_decimal_output::<V::Value>() {
                     if crate::numeric::validate_decimal_text(number.as_str()).is_err() {
                         Err(Failure::new(Kind::Invalid))
@@ -1202,7 +1326,11 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
                 let items = items.iter().enumerate().map(|(index, item)| (index.to_string(), item));
                 return self.at(visitor.visit_seq(Items::new(&self, items)));
             }
-            InputValue::Object(map) => return self.at(visitor.visit_map(Fields::new(&self, map, &[]))),
+            InputValue::Object(map) => {
+                reject_object_for_number(map)?;
+                let last_key = Cell::new(None);
+                return self.at(visitor.visit_map(Fields::new(&self, map, &[], &last_key)));
+            }
         };
         self.at(result)
     }
@@ -1292,6 +1420,13 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
     }
 
     fn deserialize_option<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Failure> {
+        if is_password_target::<V::Value>() {
+            if let Some(ancestor) = self.mismatched_ancestor {
+                self.state.record_password(&self.input_path[..ancestor]);
+            } else {
+                self.state.record_password(&self.input_path);
+            }
+        }
         if is_ulid_target::<V::Value>() {
             check_ulid_slot(self.slot).map_err(|failure| failure.at(&self.path))?;
         }
@@ -1322,13 +1457,14 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
                     .at(crate::http::upload::with_decoding_file(file.clone(), || {
                         visitor.visit_unit()
                     })),
+                Slot::Value(InputValue::Null) => Err(Failure::new(Kind::Required).at(&self.path)),
                 _ => Err(Failure::new(Kind::Invalid).at(&self.path)),
             };
         }
         if name == crate::hash::PASSWORD_NEWTYPE {
             if let Some(ancestor) = self.mismatched_ancestor {
                 self.state.record_password(&self.input_path[..ancestor]);
-            } else if !matches!(self.slot, Slot::Placeholder(_)) {
+            } else {
                 self.state.record_password(&self.input_path);
             }
             if let Slot::Value(InputValue::String(text)) = self.slot
@@ -1415,13 +1551,28 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
     ) -> Result<V::Value, Failure> {
         match self.slot {
             Slot::Value(InputValue::Object(map)) | Slot::Object(map) => {
-                self.at(visitor.visit_map(Fields::new(&self, map, fields)))
+                let last_key = Cell::new(None);
+                match visitor.visit_map(Fields::new(&self, map, fields, &last_key)) {
+                    Ok(value) => Ok(value),
+                    Err(failure) if matches!(failure.kind, Kind::Duplicate) => {
+                        let path = match last_key.get() {
+                            Some(key) => path_of(&self, key),
+                            None => self.path.clone(),
+                        };
+                        Err(failure.at(&path))
+                    }
+                    Err(failure) => Err(failure.at(&self.path)),
+                }
             }
-            Slot::Placeholder(_) => self.at(visitor.visit_map(Fields::placeholder(&self, fields))),
+            Slot::Placeholder(_) => {
+                let last_key = Cell::new(None);
+                self.at(visitor.visit_map(Fields::placeholder(&self, fields, &last_key)))
+            }
             Slot::Value(_) => {
                 self.mismatch(Message::rule("array").implied_by_type());
                 let placeholder = self.placeholder();
-                placeholder.at(visitor.visit_map(Fields::placeholder(&placeholder, fields)))
+                let last_key = Cell::new(None);
+                placeholder.at(visitor.visit_map(Fields::placeholder(&placeholder, fields, &last_key)))
             }
         }
     }
@@ -1513,7 +1664,7 @@ impl<'a, I: Iterator<Item = (String, &'a InputValue)>> de::SeqAccess<'a> for Ite
             let child = self.parent.child(&index, Slot::Value(item));
             let child = match self.parent.state.failed(&child.path) {
                 Some(failed) => {
-                    self.parent.state.record(&child.path, &failed.message);
+                    self.parent.state.record(&child.path, &failed.message, failed.kind);
                     if failed.skip {
                         continue;
                     }
@@ -1576,6 +1727,7 @@ struct Fields<'p, 'a, 's> {
     declared: std::slice::Iter<'static, &'static str>,
     source: Source<'a>,
     value: Option<(&'a str, Slot<'a>)>,
+    last_key: &'p Cell<Option<&'a str>>,
 }
 
 /// What a [`Fields`] reads: a map, with its entries still to read, or a placeholder, which offers
@@ -1586,23 +1738,34 @@ enum Source<'a> {
 }
 
 impl<'p, 'a, 's> Fields<'p, 'a, 's> {
-    fn new(parent: &'p Input<'a, 's>, map: &'a InputObject, fields: &'static [&'static str]) -> Self {
+    fn new(
+        parent: &'p Input<'a, 's>,
+        map: &'a InputObject,
+        fields: &'static [&'static str],
+        last_key: &'p Cell<Option<&'a str>>,
+    ) -> Self {
         Self {
             parent,
             fields,
             declared: fields.iter(),
             source: Source::Map(map, map.iter()),
             value: None,
+            last_key,
         }
     }
 
-    fn placeholder(parent: &'p Input<'a, 's>, fields: &'static [&'static str]) -> Self {
+    fn placeholder(
+        parent: &'p Input<'a, 's>,
+        fields: &'static [&'static str],
+        last_key: &'p Cell<Option<&'a str>>,
+    ) -> Self {
         Self {
             parent,
             fields,
             declared: fields.iter(),
             source: Source::Placeholder,
             value: None,
+            last_key,
         }
     }
 
@@ -1649,11 +1812,12 @@ impl<'a> de::MapAccess<'a> for Fields<'_, 'a, '_> {
                     if let Some(failed) = self.parent.state.failed(&path)
                         && !matches!(self.parent.slot, Slot::Placeholder(_))
                     {
-                        self.parent.state.record(&path, &failed.message);
+                        self.parent.state.record(&path, &failed.message, failed.kind);
                     }
                 }
             }
         };
+        self.last_key.set(Some(key));
         self.value = Some((key, slot));
 
         if is_ulid_target::<K>() && !super::text::ulid(key) {
@@ -1683,7 +1847,7 @@ impl<'a> de::MapAccess<'a> for Fields<'_, 'a, '_> {
         if let Some(failed) = self.parent.state.failed(&child.path)
             && !matches!(self.parent.slot, Slot::Placeholder(_))
         {
-            self.parent.state.record(&child.path, &failed.message);
+            self.parent.state.record(&child.path, &failed.message, failed.kind);
         }
         let path = child.path.clone();
         if is_ulid_target::<V>() {
@@ -1907,10 +2071,12 @@ pub struct Failure {
 #[derive(Debug)]
 enum Kind {
     Missing(&'static str),
+    Required,
     Unknown(String),
     Selected,
     PasswordTooLong,
     UntaggedMismatch(String),
+    Duplicate,
     Invalid,
 }
 
@@ -1924,26 +2090,30 @@ impl Failure {
         self
     }
 
-    fn resolve(self) -> (Vec<String>, Message) {
+    fn resolve(self) -> (Vec<String>, Message, DecodeFailure) {
         let mut path = self.path.unwrap_or_default();
 
-        let message = match self.kind {
+        let (message, kind) = match self.kind {
             Kind::Missing(field) => {
                 path.push(field.to_owned());
-                Message::rule("required")
+                (Message::rule("required"), DecodeFailure::MissingOrNull)
             }
+            Kind::Required => (Message::rule("required"), DecodeFailure::MissingOrNull),
             Kind::Unknown(field) => {
                 path.push(field);
-                Message::rule("prohibited")
+                (Message::rule("prohibited"), DecodeFailure::TypeMismatch)
             }
-            Kind::Selected => Message::rule("selected").implied_by_type(),
-            Kind::PasswordTooLong => {
-                Message::rule("max_bytes").with("max", crate::hash::MAX_PASSWORD_BYTES.to_string())
+            Kind::Selected => (Message::rule("selected").implied_by_type(), DecodeFailure::TypeMismatch),
+            Kind::PasswordTooLong => (
+                Message::rule("max_bytes").with("max", crate::hash::MAX_PASSWORD_BYTES.to_string()),
+                DecodeFailure::TypeMismatch,
+            ),
+            Kind::UntaggedMismatch(_) | Kind::Duplicate | Kind::Invalid => {
+                (Message::rule("invalid"), DecodeFailure::TypeMismatch)
             }
-            Kind::UntaggedMismatch(_) | Kind::Invalid => Message::rule("invalid"),
         };
 
-        (path, message)
+        (path, message, kind)
     }
 }
 
@@ -1951,10 +2121,11 @@ impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.kind {
             Kind::Missing(field) => write!(f, "missing field `{field}`"),
+            Kind::Required => f.write_str("required value"),
             Kind::Unknown(field) => write!(f, "unknown field `{field}`"),
             Kind::Selected => f.write_str("unknown variant"),
             Kind::PasswordTooLong => f.write_str("password too long"),
-            Kind::UntaggedMismatch(_) | Kind::Invalid => f.write_str("invalid value"),
+            Kind::UntaggedMismatch(_) | Kind::Duplicate | Kind::Invalid => f.write_str("invalid value"),
         }
     }
 }
@@ -1989,6 +2160,10 @@ impl de::Error for Failure {
             field,
         });
         Self::new(Kind::Missing(field))
+    }
+
+    fn duplicate_field(_field: &'static str) -> Self {
+        Self::new(Kind::Duplicate)
     }
 
     fn unknown_field(field: &str, _expected: &'static [&'static str]) -> Self {

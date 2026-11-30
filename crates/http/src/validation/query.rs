@@ -5,7 +5,7 @@ use axum::extract::FromRequestParts;
 use http::request::Parts;
 use serde::de::DeserializeOwned;
 
-use super::{InputObject, Rules, Validate};
+use super::{Rules, Validate};
 use crate::http::Request;
 
 /// Which top-level fields of a [`QueryInput`] have a fallback value (`Option`, `Sometimes`,
@@ -36,56 +36,6 @@ impl Lenient {
 /// `#[default = expr]`, or `#[serde(default)]`) are lenient: missing, blank, or invalid values
 /// fall back to `None`, `Missing`, or their default. Fields without a fallback are required and
 /// fail with `400 Bad Request` when missing or invalid.
-///
-/// A defaulted field that a cross-field rule references must implement `serde::Serialize` so
-/// validation can materialize its fallback value:
-///
-/// ```compile_fail
-/// use serde::Deserialize;
-///
-/// #[derive(Deserialize, Default)]
-/// enum Scope {
-///     #[default]
-///     Public,
-///     Private,
-/// }
-///
-/// #[laravel::query]
-/// struct Search {
-///     #[default]
-///     scope: Scope,
-///     #[validate(prohibited_if(scope, "public"))]
-///     secret: Option<String>,
-/// }
-/// ```
-///
-/// The same requirement applies when a cross-field rule references a nested struct's defaulted
-/// field:
-///
-/// ```compile_fail
-/// use laravel::validation::Validate;
-/// use serde::Deserialize;
-///
-/// #[derive(Deserialize, Default)]
-/// enum Scope {
-///     #[default]
-///     Public,
-///     Private,
-/// }
-///
-/// #[derive(Deserialize, Validate)]
-/// struct Inner {
-///     #[serde(default)]
-///     scope: Scope,
-/// }
-///
-/// #[laravel::query]
-/// struct Search {
-///     inner: Inner,
-///     #[validate(prohibited_if(inner.scope, "public"))]
-///     secret: Option<String>,
-/// }
-/// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be read from a query string",
     label = "`{Self}` doesn't implement `QueryInput`",
@@ -96,13 +46,6 @@ pub trait QueryInput: Validate {
     #[doc(hidden)]
     fn __lenient() -> Lenient {
         Lenient::Fields(&[])
-    }
-
-    /// Fallback values of defaulted fields, materialized for cross-field rules when those fields
-    /// are omitted or stripped.
-    #[doc(hidden)]
-    fn __defaults() -> InputObject {
-        InputObject::new()
     }
 }
 
@@ -151,7 +94,7 @@ impl<T: QueryInput> DerefMut for Query<T> {
 impl<S, T> FromRequestParts<S> for Query<T>
 where
     S: Send + Sync,
-    T: DeserializeOwned + QueryInput,
+    T: DeserializeOwned + QueryInput + Send,
 {
     type Rejection = crate::Error;
 

@@ -118,7 +118,7 @@ async fn list_rules_collect_custom_builtin_and_decoding_errors() {
             "items.2.quantity": ["The items.2.quantity field is required."],
             "tags.1": ["The tags.1 field must be a slug."],
             "tags.2": ["The tags.2 field is required."],
-            "tags.3": ["The tags.3 field must be a string.", "The tags.3 field must be a slug."],
+            "tags.3": ["The tags.3 field must be a string."],
             "reference": ["The reference field must start with order-."]
         }}));
 }
@@ -215,7 +215,6 @@ async fn nullable_lists_and_entries_preserve_required_semantics() {
 }
 
 #[derive(Debug, Deserialize, Validate)]
-#[expect(dead_code, reason = "only validation is exercised")]
 struct Node {
     #[validate(required, max_length(2))]
     name: String,
@@ -225,7 +224,6 @@ struct Node {
 }
 
 #[derive(Debug, Deserialize, Validate)]
-#[expect(dead_code, reason = "only validation is exercised")]
 struct Batch<T> {
     #[validate]
     entries: Vec<T>,
@@ -311,7 +309,6 @@ impl ValidationRule for MatchesRoot {
 }
 
 #[derive(Debug, Deserialize, Validate)]
-#[expect(dead_code, reason = "only validation is exercised")]
 struct MatchingItem {
     #[serde(rename = "display", alias = "label")]
     #[validate(MatchesRoot)]
@@ -320,7 +317,6 @@ struct MatchingItem {
 
 #[derive(Debug, Deserialize, Validate)]
 #[validate(anyone)]
-#[expect(dead_code, reason = "only validation is exercised")]
 struct MatchingBatch {
     #[validate(each)]
     items: Vec<MatchingItem>,

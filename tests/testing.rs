@@ -1266,14 +1266,12 @@ async fn redirects_back_go_to_the_page_the_request_came_from() {
 }
 
 #[derive(serde::Deserialize, laravel::validation::Validate)]
-#[expect(dead_code, reason = "only validated")]
 #[validate(anyone)]
 struct ChangePassword {
     account: Account,
 }
 
 #[derive(serde::Deserialize, laravel::validation::Validate)]
-#[expect(dead_code, reason = "only validated")]
 struct Account {
     #[validate(required)]
     name: String,

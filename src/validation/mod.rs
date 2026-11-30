@@ -39,17 +39,18 @@
 //! # Input
 //!
 //! [`Valid`] reads the query string and the request body, after input middleware such as
-//! `TrimStrings` and `ConvertEmptyStringsToNull` have run. Rules check the submitted values before
-//! serde defaults fill in missing fields, so `accepted` on a `#[serde(default)]` checkbox fails when
-//! the box is unchecked. The errors list decoding errors and rule errors together, so a bad type in
-//! one field doesn't hide a rule error in another. Validation stops once 1,000 fields have failed,
-//! so the errors for a very long list of bad items name only the first items.
+//! `TrimStrings` and `ConvertEmptyStringsToNull` have run. Input decodes into your struct first,
+//! and rules then validate the decoded values. Presence rules such as `required` and `accepted`
+//! still check whether a field was submitted, so `accepted` on a `#[serde(default)]` checkbox
+//! fails when the box is unchecked. The errors list decoding errors and rule errors together, so a
+//! bad type in one field doesn't hide a rule error in another. Validation stops once 1,000 fields
+//! have failed, so the errors for a very long list of bad items name only the first items.
 //!
 //! The derive supports named structs and serde's `rename`, `rename_all`, `alias`, `default`, and
-//! `skip` attributes. It recognizes `String`, `Option`, `Vec`, [`Sometimes`], and
-//! [`Password`](crate::hash::Password) fields by the type name written in the struct. A field that
-//! uses a type alias, `flatten`, or `deserialize_with` needs a manual [`Validate`] implementation.
-//! Field names can't contain dots, because a dot means nesting in a rule path.
+//! `skip` attributes. It applies child rules through nested structs, wrappers, lists, sets, maps,
+//! tuples, and type aliases. A field that uses `flatten` or `deserialize_with` needs a manual
+//! [`Validate`] implementation. Field names can't contain dots, because a dot means nesting in a
+//! rule path.
 //!
 //! Serde buffers the input for `untagged` enums and `flatten` fields, and the buffering may convert
 //! numbers through floating point before a [`Decimal`](crate::numeric::Decimal) field sees them.
@@ -144,7 +145,9 @@ pub use laravel_http::validation::{
 /// `required` or `uuid(7)`, keep their own messages. For lists and maps, chain `.label("...")` and
 /// `.invalid("...")` onto `each(...)`.
 ///
-/// When a field has both a rule error and a decoding error, the rule error is reported.
+/// When a field fails decoding, implicit rules (such as `required`) and format rules (such as
+/// `uuid`, `ip`, `date`, or `file`) supply field-specific messages while value and custom rules
+/// skip the failed field.
 ///
 /// A bare `#[validate]` requires the field's type to implement `Validate`, such as a field whose
 /// type is a generic type parameter:
@@ -212,13 +215,12 @@ pub use self::database::{DatabaseRules, Exists, Unique};
 #[doc(hidden)]
 pub mod __private {
     pub use laravel_http::validation::__private::{
-        Children, DefaultInput, DefaultValue, DefaultValueOf, FieldNav, FieldPath, KindOf, KnownDefaultInput,
-        KnownDefaultValue, KnownMapKey, KnownSet, KnownStructDefault, KnownValueKind, MapKeyOf, NotSet, QueryDefault,
-        QueryDefaultCheck, RawKind, RawMapKey, SetOf, StructDefaultOf, TypedKind, UnknownDefaultInput,
-        UnknownDefaultValue, UnknownStructDefault, UnvalidatedChildren, ValidateFields, ValidatedChildren, serde,
-        serialize_query_default, serialize_query_default_nullable, set_default_value, set_value_schema, value,
+        Children, ConfirmOf, ConfirmTier0, ConfirmTier1, ConfirmTier2, Decoded, DecodedStructBuilder, FieldNav,
+        FieldPath, Project, ProjectContext, ProjectOf, ProjectTier0, ProjectTier1, ProjectTier2, ProjectTier3,
+        ProjectTier4, ProjectTier5, ProjectTier6, ProjectTier7, ProjectTier8, ProjectTier9, UnvalidatedChildren,
+        ValidateFields, ValidatedChildren, field_path, project_validated, serde, submitted_field_raw, value,
     };
-    pub use laravel_http::validation::{Lenient, Schema, ValueKind};
+    pub use laravel_http::validation::{Lenient, Schema};
     pub use laravel_rust_validation_macros::QueryInput;
 
     #[cfg(feature = "database")]

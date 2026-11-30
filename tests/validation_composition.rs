@@ -160,7 +160,6 @@ async fn collection_boundaries_and_empty_lists_are_checked_without_required() {
 }
 
 #[derive(Debug, Deserialize, Validate)]
-#[expect(dead_code, reason = "only validation is exercised")]
 struct Generic<T> {
     #[validate]
     value: T,
@@ -173,7 +172,6 @@ impl<T: laravel::validation::Validate> laravel::validation::ValidatesRequest for
 }
 
 #[derive(Debug, Deserialize, Validate)]
-#[expect(dead_code, reason = "only validation is exercised")]
 struct Recursive {
     #[validate(required)]
     name: String,
@@ -278,7 +276,6 @@ async fn bare_validation_combines_child_rules_with_parent_rules_aliases_and_null
 
 #[derive(Debug, Deserialize, Validate)]
 #[validate(anyone)]
-#[expect(dead_code, reason = "only validation is exercised")]
 struct RequiredNested {
     #[validate(required, nested)]
     address: Option<Address>,
@@ -363,7 +360,6 @@ impl ValidationRule for SameAsSibling {
     }
 }
 #[derive(Debug, Deserialize, Validate)]
-#[expect(dead_code, reason = "only validation is exercised")]
 struct Siblings {
     #[validate(SameAsSibling)]
     actual: String,
@@ -371,7 +367,6 @@ struct Siblings {
 
 #[derive(Debug, Deserialize, Validate)]
 #[validate(anyone)]
-#[expect(dead_code, reason = "only validation is exercised")]
 struct Scoped {
     #[validate(nested)]
     object: Siblings,

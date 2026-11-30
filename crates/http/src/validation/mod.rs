@@ -4,9 +4,10 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, LinkedList, VecDeque};
 use std::future::Future;
+use std::hash::{BuildHasher, Hash};
 use std::num::{Saturating, Wrapping};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock};
 
 use axum::body::Body;
 use axum::extract::FromRequest;
@@ -29,8 +30,8 @@ pub use validation_error::ValidationError;
 mod addresses;
 #[doc(hidden)]
 pub use addresses::valid_email;
-mod canonical;
 mod collections;
+pub(crate) mod decoded;
 mod passwords;
 pub use laravel_core::validation::Sometimes;
 pub use passwords::PasswordRule;
@@ -61,42 +62,28 @@ pub use rules::{Rule, RuleValue};
 mod rule_error;
 pub use rule_error::RuleError;
 
-/// How a typed field's submitted values decode, so comparison and membership rules match the
-/// values the handler receives rather than raw JSON or form spellings.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ValueKind {
-    #[default]
-    Raw,
-    Numeric,
-    F32,
-    F64,
-    Bool,
-    Uuid,
-    Ulid,
-    Ip,
-    SocketAddr,
-    Timestamp,
-    Date,
-    DateTime,
-    Time,
-    ZonedDateTime,
-    Path,
-    SignedDuration,
-    Duration,
-}
+use decoded::{ConfirmOps, Decoded, DecodedRef, ProjectContext, ValidationMode};
+use typed::{DecodeError, DecodeFailure};
 
+static EMPTY_OBJECT: LazyLock<InputObject> = LazyLock::new(InputObject::new);
+static MISSING_DECODED: Decoded<'static> = Decoded::Missing;
+static NULL_DECODED: Decoded<'static> = Decoded::Null;
+static DEFAULT_PRESENTATION: Presentation = Presentation {
+    label: None,
+    invalid: None,
+};
+
+/// Structural shape of a [`Validate`] type, used for standalone [`Rules::validate`], field labels,
+/// and early password redaction before [`ValidatesRequest::authorize`] runs.
 #[doc(hidden)]
 #[derive(Debug)]
 pub enum Schema {
     /// A struct with named fields and their validation rules.
     Object(Rules),
-    /// A list whose every item matches the inner schema.
+    /// A list or set whose items match the inner schema.
     List(Box<Self>),
-    /// A set whose distinct items match the inner schema.
-    Set(Box<Self>),
-    /// A map whose keys normalize by `ValueKind` and whose every entry value matches the inner schema.
-    Map(ValueKind, Box<Self>),
+    /// A map whose entry values match the inner schema.
+    Map(Box<Self>),
     /// A tuple whose positional elements match their corresponding schemas.
     Tuple(Vec<Self>),
     /// A nullable wrapper (`Option<T>`) around an inner schema.
@@ -105,8 +92,6 @@ pub enum Schema {
     And(Vec<Rule>, Box<Self>),
     /// Leaf value rules (such as from `each(rule, ...)` or `Rules::each_value`).
     Values(Vec<Rule>),
-    /// A typed leaf carrying only its canonical [`ValueKind`] for equality and hashing.
-    Value(ValueKind),
     /// A [`Password`](crate::hash::Password) leaf, scrubbed from old input and limited to 72 bytes.
     Password,
 }
@@ -124,41 +109,71 @@ impl Schema {
 
 #[doc(hidden)]
 pub mod __private {
-    //! How the derive applies a field type's own rules when the type implements `Validate`, and
-    //! detects typed numeric/boolean fields for comparison and membership parity. The derive calls
-    //! `(&Children::<T>::NEW).schema(..)` and `(&KindOf::<T>::NEW).apply(..)`: method lookup tries
-    //! `T` before `&T`, so the specialized impl wins when it exists and the fallback leaves the
-    //! rules unchanged for any other type...
+    //! Derive support for `#[derive(Validate)]` and `#[laravel::query]`: recursive `Validate`
+    //! child discovery, live decoded-value projection, typed `confirmed` checking, and compile-time
+    //! field path navigation.
 
     use std::borrow::Cow;
     use std::cell::{Cell, RefCell};
-    use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, LinkedList, VecDeque};
-    use std::ffi::{OsStr, OsString};
     use std::marker::PhantomData;
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
-    use std::num::{
-        NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroIsize, NonZeroU8, NonZeroU16, NonZeroU32,
-        NonZeroU64, NonZeroU128, NonZeroUsize, Saturating, Wrapping,
-    };
-    use std::path::{Path, PathBuf};
+    use std::num::{Saturating, Wrapping};
     use std::rc::Rc;
-    use std::sync::atomic::{
-        AtomicBool, AtomicI8, AtomicI16, AtomicI32, AtomicIsize, AtomicU8, AtomicU16, AtomicU32, AtomicUsize,
-    };
-    #[cfg(target_has_atomic = "64")]
-    use std::sync::atomic::{AtomicI64, AtomicU64};
     use std::sync::{Arc, Mutex, RwLock};
 
-    use indexmap::{IndexMap, IndexSet};
-
-    use super::{InputValue, Rules, Schema, Validate, ValueKind};
+    use super::{InputObject, InputValue, Rules, Schema, Validate};
 
     /// The serde crate that `#[laravel::input]` derives `Deserialize` from.
     pub use serde;
 
+    pub use super::decoded::{
+        ConfirmOf, ConfirmTier0, ConfirmTier1, ConfirmTier2, Decoded, DecodedStructBuilder, Project, ProjectContext,
+        ProjectOf, ProjectTier0, ProjectTier1, ProjectTier2, ProjectTier3, ProjectTier4, ProjectTier5, ProjectTier6,
+        ProjectTier7, ProjectTier8, ProjectTier9, project_validated,
+    };
+
     /// A `contains(..)` argument, as JSON...
     pub fn value(value: impl Into<super::RuleValue>) -> serde_json::Value {
         value.into().into_json()
+    }
+
+    /// Looks up a field's raw submitted value by its primary name or any serde alias.
+    pub fn submitted_field_raw<'a>(object: Option<&'a InputObject>, names: &[&str]) -> Option<&'a InputValue> {
+        let object = object?;
+        names.iter().find_map(|name| object.get(*name))
+    }
+
+    /// Converts a decoded field value back to an [`InputValue`] for database rule binding when a
+    /// `#[laravel::query]` field was populated from a serde default.
+    pub fn decoded_input_value(field: &super::Field<'_>) -> Option<InputValue> {
+        match field.decoded {
+            Decoded::Missing | Decoded::Null => None,
+            Decoded::Bool(b) => Some(InputValue::Bool(*b)),
+            Decoded::Int(n) => Some(InputValue::String(n.to_string())),
+            Decoded::UInt(n) => Some(InputValue::String(n.to_string())),
+            Decoded::F32(n) => Some(InputValue::String(n.to_string())),
+            Decoded::F64(n) => Some(InputValue::String(n.to_string())),
+            Decoded::Decimal(d) => Some(InputValue::String(d.to_string())),
+            Decoded::String(s) => Some(InputValue::String(s.clone())),
+            Decoded::Uuid(u) => Some(InputValue::String(u.to_string())),
+            Decoded::Ulid(u) => Some(InputValue::String(u.to_string())),
+            Decoded::Ip(ip) => Some(InputValue::String(ip.to_string())),
+            Decoded::SocketAddr(a) => Some(InputValue::String(a.to_string())),
+            Decoded::Timestamp(t) => Some(InputValue::String(t.to_string())),
+            Decoded::Date(d) => Some(InputValue::String(d.to_string())),
+            Decoded::DateTime(dt) => Some(InputValue::String(dt.to_string())),
+            Decoded::Time(t) => Some(InputValue::String(t.to_string())),
+            Decoded::ZonedDateTime(z) => Some(InputValue::String(z.to_string())),
+            Decoded::SignedDuration(d) => Some(InputValue::String(d.to_string())),
+            Decoded::Path(p) => p.to_str().map(|s| InputValue::String(s.to_owned())),
+            Decoded::Json(v) => Some(InputValue::from(v.clone())),
+            Decoded::Raw(raw) => Some((*raw).clone()),
+            _ => None,
+        }
+    }
+
+    /// Formats a child dotted path segment for projection.
+    pub fn field_path(prefix: &str, name: &str) -> String {
+        super::child_path(prefix, name)
     }
 
     #[derive(Debug)]
@@ -204,1099 +219,6 @@ pub mod __private {
         fn each_schema(&self, rules: Rules, _: &'static str) -> Rules {
             rules
         }
-    }
-
-    #[derive(Debug)]
-    pub struct KindOf<T: ?Sized>(PhantomData<fn() -> T>);
-
-    impl<T: ?Sized> KindOf<T> {
-        pub const NEW: Self = Self(PhantomData);
-    }
-
-    pub trait KnownValueKind {
-        const VALUE: ValueKind;
-        const ITEM: ValueKind = ValueKind::Raw;
-
-        fn value_schema() -> Option<Schema> {
-            Some(Schema::Value(Self::VALUE))
-        }
-    }
-
-    macro_rules! numeric_kind {
-        ($($kind:ty),+ $(,)?) => {
-            $(
-                impl KnownValueKind for $kind {
-                    const VALUE: ValueKind = ValueKind::Numeric;
-                }
-            )+
-        };
-    }
-
-    numeric_kind!(
-        i8,
-        i16,
-        i32,
-        i64,
-        i128,
-        isize,
-        u8,
-        u16,
-        u32,
-        u64,
-        u128,
-        usize,
-        NonZeroI8,
-        NonZeroI16,
-        NonZeroI32,
-        NonZeroI64,
-        NonZeroI128,
-        NonZeroIsize,
-        NonZeroU8,
-        NonZeroU16,
-        NonZeroU32,
-        NonZeroU64,
-        NonZeroU128,
-        NonZeroUsize,
-        AtomicI8,
-        AtomicI16,
-        AtomicI32,
-        AtomicIsize,
-        AtomicU8,
-        AtomicU16,
-        AtomicU32,
-        AtomicUsize,
-        crate::numeric::Decimal,
-    );
-
-    #[cfg(target_has_atomic = "64")]
-    numeric_kind!(AtomicI64, AtomicU64);
-
-    impl KnownValueKind for f32 {
-        const VALUE: ValueKind = ValueKind::F32;
-    }
-
-    impl KnownValueKind for f64 {
-        const VALUE: ValueKind = ValueKind::F64;
-    }
-
-    impl KnownValueKind for bool {
-        const VALUE: ValueKind = ValueKind::Bool;
-    }
-
-    impl KnownValueKind for AtomicBool {
-        const VALUE: ValueKind = ValueKind::Bool;
-    }
-
-    impl KnownValueKind for uuid::Uuid {
-        const VALUE: ValueKind = ValueKind::Uuid;
-    }
-
-    impl KnownValueKind for ulid::Ulid {
-        const VALUE: ValueKind = ValueKind::Ulid;
-    }
-
-    impl KnownValueKind for IpAddr {
-        const VALUE: ValueKind = ValueKind::Ip;
-    }
-
-    impl KnownValueKind for Ipv4Addr {
-        const VALUE: ValueKind = ValueKind::Ip;
-    }
-
-    impl KnownValueKind for Ipv6Addr {
-        const VALUE: ValueKind = ValueKind::Ip;
-    }
-
-    impl KnownValueKind for SocketAddr {
-        const VALUE: ValueKind = ValueKind::SocketAddr;
-    }
-
-    impl KnownValueKind for SocketAddrV4 {
-        const VALUE: ValueKind = ValueKind::SocketAddr;
-    }
-
-    impl KnownValueKind for SocketAddrV6 {
-        const VALUE: ValueKind = ValueKind::SocketAddr;
-    }
-
-    impl KnownValueKind for jiff::Timestamp {
-        const VALUE: ValueKind = ValueKind::Timestamp;
-    }
-
-    impl KnownValueKind for jiff::civil::Date {
-        const VALUE: ValueKind = ValueKind::Date;
-    }
-
-    impl KnownValueKind for jiff::civil::DateTime {
-        const VALUE: ValueKind = ValueKind::DateTime;
-    }
-
-    impl KnownValueKind for jiff::civil::Time {
-        const VALUE: ValueKind = ValueKind::Time;
-    }
-
-    impl KnownValueKind for jiff::ZonedDateTime {
-        const VALUE: ValueKind = ValueKind::ZonedDateTime;
-    }
-
-    impl KnownValueKind for PathBuf {
-        const VALUE: ValueKind = ValueKind::Path;
-    }
-
-    impl KnownValueKind for Path {
-        const VALUE: ValueKind = ValueKind::Path;
-    }
-
-    impl KnownValueKind for jiff::SignedDuration {
-        const VALUE: ValueKind = ValueKind::SignedDuration;
-    }
-
-    impl KnownValueKind for std::time::Duration {
-        const VALUE: ValueKind = ValueKind::Duration;
-    }
-
-    impl KnownValueKind for crate::time::ExactDuration {
-        const VALUE: ValueKind = ValueKind::Duration;
-    }
-
-    macro_rules! raw_kind {
-        ($($kind:ty),+ $(,)?) => {
-            $(
-                impl KnownValueKind for $kind {
-                    const VALUE: ValueKind = ValueKind::Raw;
-                }
-            )+
-        };
-    }
-
-    raw_kind!(
-        String,
-        str,
-        char,
-        OsString,
-        OsStr,
-        serde_json::Value,
-        crate::http::UploadedFile,
-        (),
-    );
-
-    impl KnownValueKind for crate::hash::Password {
-        const VALUE: ValueKind = ValueKind::Raw;
-
-        fn value_schema() -> Option<Schema> {
-            Some(Schema::Password)
-        }
-    }
-
-    impl<T: KnownValueKind> KnownValueKind for Option<T> {
-        const VALUE: ValueKind = T::VALUE;
-        const ITEM: ValueKind = T::ITEM;
-
-        fn value_schema() -> Option<Schema> {
-            T::value_schema().map(Schema::nullable)
-        }
-    }
-
-    macro_rules! wrapper_value_kind {
-        ($($wrapper:ident),+ $(,)?) => {
-            $(
-                impl<T: KnownValueKind + ?Sized> KnownValueKind for $wrapper<T> {
-                    const VALUE: ValueKind = T::VALUE;
-                    const ITEM: ValueKind = T::ITEM;
-
-                    fn value_schema() -> Option<Schema> {
-                        T::value_schema()
-                    }
-                }
-            )+
-        };
-    }
-
-    wrapper_value_kind!(Box, Arc, Rc, Cell, RefCell, Mutex, RwLock);
-
-    impl<T: KnownValueKind> KnownValueKind for Wrapping<T> {
-        const VALUE: ValueKind = T::VALUE;
-        const ITEM: ValueKind = T::ITEM;
-
-        fn value_schema() -> Option<Schema> {
-            T::value_schema()
-        }
-    }
-
-    impl<T: KnownValueKind> KnownValueKind for Saturating<T> {
-        const VALUE: ValueKind = T::VALUE;
-        const ITEM: ValueKind = T::ITEM;
-
-        fn value_schema() -> Option<Schema> {
-            T::value_schema()
-        }
-    }
-
-    impl<T: KnownValueKind + ToOwned + ?Sized> KnownValueKind for Cow<'_, T> {
-        const VALUE: ValueKind = T::VALUE;
-        const ITEM: ValueKind = T::ITEM;
-
-        fn value_schema() -> Option<Schema> {
-            T::value_schema()
-        }
-    }
-
-    impl<T: KnownValueKind> KnownValueKind for super::Sometimes<T> {
-        const VALUE: ValueKind = T::VALUE;
-        const ITEM: ValueKind = T::ITEM;
-
-        fn value_schema() -> Option<Schema> {
-            T::value_schema()
-        }
-    }
-
-    impl<T: KnownValueKind> KnownValueKind for [T] {
-        const VALUE: ValueKind = ValueKind::Raw;
-        const ITEM: ValueKind = T::VALUE;
-
-        fn value_schema() -> Option<Schema> {
-            T::value_schema().map(|inner| Schema::List(Box::new(inner)))
-        }
-    }
-
-    impl<T: KnownValueKind, const N: usize> KnownValueKind for [T; N] {
-        const VALUE: ValueKind = ValueKind::Raw;
-        const ITEM: ValueKind = T::VALUE;
-
-        fn value_schema() -> Option<Schema> {
-            T::value_schema().map(|inner| Schema::List(Box::new(inner)))
-        }
-    }
-
-    impl<T: KnownValueKind> KnownValueKind for Vec<T> {
-        const VALUE: ValueKind = ValueKind::Raw;
-        const ITEM: ValueKind = T::VALUE;
-
-        fn value_schema() -> Option<Schema> {
-            T::value_schema().map(|inner| Schema::List(Box::new(inner)))
-        }
-    }
-
-    impl<T: KnownValueKind> KnownValueKind for VecDeque<T> {
-        const VALUE: ValueKind = ValueKind::Raw;
-        const ITEM: ValueKind = T::VALUE;
-
-        fn value_schema() -> Option<Schema> {
-            T::value_schema().map(|inner| Schema::List(Box::new(inner)))
-        }
-    }
-
-    impl<T: KnownValueKind> KnownValueKind for LinkedList<T> {
-        const VALUE: ValueKind = ValueKind::Raw;
-        const ITEM: ValueKind = T::VALUE;
-
-        fn value_schema() -> Option<Schema> {
-            T::value_schema().map(|inner| Schema::List(Box::new(inner)))
-        }
-    }
-
-    impl<T: KnownValueKind, S> KnownValueKind for HashSet<T, S> {
-        const VALUE: ValueKind = ValueKind::Raw;
-        const ITEM: ValueKind = T::VALUE;
-
-        fn value_schema() -> Option<Schema> {
-            T::value_schema().map(|inner| Schema::Set(Box::new(inner)))
-        }
-    }
-
-    impl<T: KnownValueKind> KnownValueKind for BTreeSet<T> {
-        const VALUE: ValueKind = ValueKind::Raw;
-        const ITEM: ValueKind = T::VALUE;
-
-        fn value_schema() -> Option<Schema> {
-            T::value_schema().map(|inner| Schema::Set(Box::new(inner)))
-        }
-    }
-
-    impl<T: KnownValueKind, S> KnownValueKind for IndexSet<T, S> {
-        const VALUE: ValueKind = ValueKind::Raw;
-        const ITEM: ValueKind = T::VALUE;
-
-        fn value_schema() -> Option<Schema> {
-            T::value_schema().map(|inner| Schema::Set(Box::new(inner)))
-        }
-    }
-
-    impl<T: KnownValueKind> KnownValueKind for BinaryHeap<T> {
-        const VALUE: ValueKind = ValueKind::Raw;
-        const ITEM: ValueKind = T::VALUE;
-
-        fn value_schema() -> Option<Schema> {
-            T::value_schema().map(|inner| Schema::List(Box::new(inner)))
-        }
-    }
-
-    impl<K: KnownValueKind, V: KnownValueKind, S> KnownValueKind for HashMap<K, V, S> {
-        const VALUE: ValueKind = ValueKind::Raw;
-        const ITEM: ValueKind = V::VALUE;
-
-        fn value_schema() -> Option<Schema> {
-            V::value_schema().map(|inner| Schema::Map(K::VALUE, Box::new(inner)))
-        }
-    }
-
-    impl<K: KnownValueKind, V: KnownValueKind> KnownValueKind for BTreeMap<K, V> {
-        const VALUE: ValueKind = ValueKind::Raw;
-        const ITEM: ValueKind = V::VALUE;
-
-        fn value_schema() -> Option<Schema> {
-            V::value_schema().map(|inner| Schema::Map(K::VALUE, Box::new(inner)))
-        }
-    }
-
-    impl<K: KnownValueKind, V: KnownValueKind, S> KnownValueKind for IndexMap<K, V, S> {
-        const VALUE: ValueKind = ValueKind::Raw;
-        const ITEM: ValueKind = V::VALUE;
-
-        fn value_schema() -> Option<Schema> {
-            V::value_schema().map(|inner| Schema::Map(K::VALUE, Box::new(inner)))
-        }
-    }
-
-    macro_rules! tuple_value_kind {
-        ($($element:ident),+ $(,)?) => {
-            impl<$($element: KnownValueKind),+> KnownValueKind for ($($element,)+) {
-                const VALUE: ValueKind = ValueKind::Raw;
-
-                fn value_schema() -> Option<Schema> {
-                    Some(Schema::Tuple(vec![
-                        $($element::value_schema().unwrap_or(Schema::Value($element::VALUE))),+
-                    ]))
-                }
-            }
-        };
-    }
-
-    tuple_value_kind!(T0);
-    tuple_value_kind!(T0, T1);
-    tuple_value_kind!(T0, T1, T2);
-    tuple_value_kind!(T0, T1, T2, T3);
-    tuple_value_kind!(T0, T1, T2, T3, T4);
-    tuple_value_kind!(T0, T1, T2, T3, T4, T5);
-    tuple_value_kind!(T0, T1, T2, T3, T4, T5, T6);
-    tuple_value_kind!(T0, T1, T2, T3, T4, T5, T6, T7);
-    tuple_value_kind!(T0, T1, T2, T3, T4, T5, T6, T7, T8);
-    tuple_value_kind!(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9);
-    tuple_value_kind!(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10);
-    tuple_value_kind!(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11);
-
-    pub trait TypedKind {
-        fn apply(&self, rules: Rules, name: &'static str) -> Rules;
-        fn apply_each_item(&self, rules: Rules, name: &'static str) -> Rules;
-        fn value_kind(&self) -> ValueKind;
-        fn value_schema(&self) -> Option<Schema>;
-    }
-
-    impl<T: KnownValueKind + ?Sized> TypedKind for KindOf<T> {
-        fn apply(&self, mut rules: Rules, name: &'static str) -> Rules {
-            let definition = rules.0.entry(name.to_owned()).or_default();
-            definition.value_kind = T::VALUE;
-            definition.item_kind = T::ITEM;
-            definition.value_schema = Some(T::value_schema);
-            rules
-        }
-
-        fn apply_each_item(&self, mut rules: Rules, name: &'static str) -> Rules {
-            let definition = rules.0.entry(name.to_owned()).or_default();
-            definition.each_item_kind = T::ITEM;
-            rules
-        }
-
-        fn value_kind(&self) -> ValueKind {
-            T::VALUE
-        }
-
-        fn value_schema(&self) -> Option<Schema> {
-            T::value_schema()
-        }
-    }
-
-    pub trait RawKind {
-        fn apply(&self, rules: Rules, name: &'static str) -> Rules;
-        fn apply_each_item(&self, rules: Rules, name: &'static str) -> Rules;
-        fn value_kind(&self) -> ValueKind;
-        fn value_schema(&self) -> Option<Schema>;
-    }
-
-    impl<T: ?Sized> RawKind for &KindOf<T> {
-        fn apply(&self, mut rules: Rules, name: &'static str) -> Rules {
-            let value_kind = value_kind_from_type::<T>();
-            let item_kind = item_kind_from_type::<T>();
-            let has_schema = schema_from_type_name(std::any::type_name::<T>()).is_some();
-            if value_kind != ValueKind::Raw || item_kind != ValueKind::Raw || has_schema {
-                let definition = rules.0.entry(name.to_owned()).or_default();
-                if value_kind != ValueKind::Raw {
-                    definition.value_kind = value_kind;
-                }
-                if item_kind != ValueKind::Raw {
-                    definition.item_kind = item_kind;
-                }
-                if has_schema && definition.value_schema.is_none() {
-                    definition.value_schema = Some(schema_for_type::<T>);
-                }
-            }
-            rules
-        }
-
-        fn apply_each_item(&self, mut rules: Rules, name: &'static str) -> Rules {
-            let item_kind = item_kind_from_type::<T>();
-            if item_kind != ValueKind::Raw {
-                rules.0.entry(name.to_owned()).or_default().each_item_kind = item_kind;
-            }
-            rules
-        }
-
-        fn value_kind(&self) -> ValueKind {
-            value_kind_from_type::<T>()
-        }
-
-        fn value_schema(&self) -> Option<Schema> {
-            schema_for_type::<T>()
-        }
-    }
-
-    fn schema_for_type<T: ?Sized>() -> Option<Schema> {
-        schema_from_type_name(std::any::type_name::<T>())
-    }
-
-    fn slice_or_array_elem(name: &str) -> Option<&str> {
-        let inner = name.strip_prefix('[')?.strip_suffix(']')?;
-        let mut angle = 0usize;
-        let mut paren = 0usize;
-        let mut bracket = 0usize;
-        for (index, ch) in inner.char_indices() {
-            match ch {
-                '<' => angle += 1,
-                '>' => angle = angle.saturating_sub(1),
-                '(' => paren += 1,
-                ')' => paren = paren.saturating_sub(1),
-                '[' => bracket += 1,
-                ']' => bracket = bracket.saturating_sub(1),
-                ';' if angle == 0 && paren == 0 && bracket == 0 => {
-                    return Some(inner[..index].trim());
-                }
-                _ => {}
-            }
-        }
-        Some(inner.trim())
-    }
-
-    fn leaf_or_schema_from_type_name(name: &str) -> Schema {
-        schema_from_type_name(name).unwrap_or(Schema::Value(ValueKind::Raw))
-    }
-
-    /// Reconstructs nested structural schemas (`Map`, `Set`, `List`, `Tuple`, `Nullable`,
-    /// `Password`, and typed leaves) from `std::any::type_name::<T>()`, so type aliases over
-    /// containers holding plain user enums keep their full validation and comparison semantics.
-    pub(super) fn schema_from_type_name(name: &str) -> Option<Schema> {
-        let mut name = name.trim();
-        loop {
-            if let Some(inner) = name.strip_prefix("&mut ") {
-                name = inner.trim();
-                continue;
-            }
-            if let Some(inner) = name.strip_prefix('&') {
-                name = inner.trim();
-                continue;
-            }
-            if let Some(args) = unwrap_generic(name, std::any::type_name::<Option<()>>()) {
-                return schema_from_type_name(args).map(Schema::nullable);
-            }
-            if let Some(args) = unwrap_generic(name, std::any::type_name::<Box<()>>())
-                .or_else(|| unwrap_generic(name, std::any::type_name::<Arc<()>>()))
-                .or_else(|| unwrap_generic(name, std::any::type_name::<Rc<()>>()))
-                .or_else(|| unwrap_generic(name, std::any::type_name::<Cell<()>>()))
-                .or_else(|| unwrap_generic(name, std::any::type_name::<RefCell<()>>()))
-                .or_else(|| unwrap_generic(name, std::any::type_name::<Mutex<()>>()))
-                .or_else(|| unwrap_generic(name, std::any::type_name::<RwLock<()>>()))
-                .or_else(|| unwrap_generic(name, std::any::type_name::<Wrapping<()>>()))
-                .or_else(|| unwrap_generic(name, std::any::type_name::<Saturating<()>>()))
-                .or_else(|| unwrap_generic(name, std::any::type_name::<Cow<'static, ()>>()))
-                .or_else(|| unwrap_generic(name, std::any::type_name::<super::Sometimes<()>>()))
-                && let Some(first_type) = split_top_level_args(args)
-                    .into_iter()
-                    .find(|arg| !arg.starts_with('\''))
-            {
-                name = first_type;
-                continue;
-            }
-            break;
-        }
-
-        if let Some(elem) = slice_or_array_elem(name) {
-            return Some(Schema::List(Box::new(leaf_or_schema_from_type_name(elem))));
-        }
-
-        if let Some(inner) = name.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
-            let parts = split_top_level_args(inner);
-            if !parts.is_empty() {
-                return Some(Schema::Tuple(
-                    parts.into_iter().map(leaf_or_schema_from_type_name).collect(),
-                ));
-            }
-            return None;
-        }
-
-        if let Some(args) = unwrap_generic(name, std::any::type_name::<Vec<()>>())
-            .or_else(|| unwrap_generic(name, std::any::type_name::<VecDeque<()>>()))
-            .or_else(|| unwrap_generic(name, std::any::type_name::<LinkedList<()>>()))
-            .or_else(|| unwrap_generic(name, std::any::type_name::<BinaryHeap<()>>()))
-            && let Some(elem) = split_top_level_args(args).first()
-        {
-            return Some(Schema::List(Box::new(leaf_or_schema_from_type_name(elem))));
-        }
-
-        if let Some(args) = unwrap_generic(name, std::any::type_name::<HashSet<()>>())
-            .or_else(|| unwrap_generic(name, std::any::type_name::<BTreeSet<()>>()))
-            .or_else(|| unwrap_generic(name, std::any::type_name::<IndexSet<()>>()))
-            && let Some(elem) = split_top_level_args(args).first()
-        {
-            return Some(Schema::Set(Box::new(leaf_or_schema_from_type_name(elem))));
-        }
-
-        if let Some(args) = unwrap_generic(name, std::any::type_name::<HashMap<(), ()>>())
-            .or_else(|| unwrap_generic(name, std::any::type_name::<BTreeMap<(), ()>>()))
-            .or_else(|| unwrap_generic(name, std::any::type_name::<IndexMap<(), ()>>()))
-        {
-            let parts = split_top_level_args(args);
-            if let (Some(key), Some(value)) = (parts.first(), parts.get(1)) {
-                return Some(Schema::Map(
-                    value_kind_from_name(key),
-                    Box::new(leaf_or_schema_from_type_name(value)),
-                ));
-            }
-        }
-
-        if name == std::any::type_name::<crate::hash::Password>() {
-            return Some(Schema::Password);
-        }
-
-        let kind = value_kind_from_name(name);
-        (kind != ValueKind::Raw).then_some(Schema::Value(kind))
-    }
-
-    fn generic_prefix(example: &str) -> Option<&str> {
-        let open = example.find('<')?;
-        Some(&example[..=open])
-    }
-
-    fn unwrap_generic<'a>(name: &'a str, example: &str) -> Option<&'a str> {
-        let prefix = generic_prefix(example)?;
-        name.strip_prefix(prefix)?.strip_suffix('>')
-    }
-
-    fn split_top_level_args(args: &str) -> Vec<&str> {
-        let mut parts = Vec::new();
-        let mut angle = 0usize;
-        let mut paren = 0usize;
-        let mut bracket = 0usize;
-        let mut start = 0usize;
-        for (index, ch) in args.char_indices() {
-            match ch {
-                '<' => angle += 1,
-                '>' => angle = angle.saturating_sub(1),
-                '(' => paren += 1,
-                ')' => paren = paren.saturating_sub(1),
-                '[' => bracket += 1,
-                ']' => bracket = bracket.saturating_sub(1),
-                ',' if angle == 0 && paren == 0 && bracket == 0 => {
-                    parts.push(args[start..index].trim());
-                    start = index + 1;
-                }
-                _ => {}
-            }
-        }
-        let tail = args[start..].trim();
-        if !tail.is_empty() {
-            parts.push(tail);
-        }
-        parts
-    }
-
-    fn peel_type_wrappers(mut name: &str) -> &str {
-        loop {
-            name = name.trim();
-            if let Some(inner) = name.strip_prefix("&mut ") {
-                name = inner;
-                continue;
-            }
-            if let Some(inner) = name.strip_prefix('&') {
-                name = inner;
-                continue;
-            }
-            if let Some(args) = unwrap_generic(name, std::any::type_name::<Option<()>>())
-                .or_else(|| unwrap_generic(name, std::any::type_name::<Box<()>>()))
-                .or_else(|| unwrap_generic(name, std::any::type_name::<Arc<()>>()))
-                .or_else(|| unwrap_generic(name, std::any::type_name::<Rc<()>>()))
-                .or_else(|| unwrap_generic(name, std::any::type_name::<Cell<()>>()))
-                .or_else(|| unwrap_generic(name, std::any::type_name::<RefCell<()>>()))
-                .or_else(|| unwrap_generic(name, std::any::type_name::<Mutex<()>>()))
-                .or_else(|| unwrap_generic(name, std::any::type_name::<RwLock<()>>()))
-                .or_else(|| unwrap_generic(name, std::any::type_name::<Wrapping<()>>()))
-                .or_else(|| unwrap_generic(name, std::any::type_name::<Saturating<()>>()))
-                .or_else(|| unwrap_generic(name, std::any::type_name::<Cow<'static, ()>>()))
-                .or_else(|| unwrap_generic(name, std::any::type_name::<super::Sometimes<()>>()))
-                && let Some(first_type) = split_top_level_args(args)
-                    .into_iter()
-                    .find(|arg| !arg.starts_with('\''))
-            {
-                name = first_type;
-                continue;
-            }
-            return name;
-        }
-    }
-
-    fn value_kind_from_name(name: &str) -> ValueKind {
-        let name = peel_type_wrappers(name);
-        if matches!(
-            name,
-            "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "u128" | "usize"
-        ) || name == std::any::type_name::<NonZeroI8>()
-            || name == std::any::type_name::<NonZeroI16>()
-            || name == std::any::type_name::<NonZeroI32>()
-            || name == std::any::type_name::<NonZeroI64>()
-            || name == std::any::type_name::<NonZeroI128>()
-            || name == std::any::type_name::<NonZeroIsize>()
-            || name == std::any::type_name::<NonZeroU8>()
-            || name == std::any::type_name::<NonZeroU16>()
-            || name == std::any::type_name::<NonZeroU32>()
-            || name == std::any::type_name::<NonZeroU64>()
-            || name == std::any::type_name::<NonZeroU128>()
-            || name == std::any::type_name::<NonZeroUsize>()
-            || name == std::any::type_name::<AtomicI8>()
-            || name == std::any::type_name::<AtomicI16>()
-            || name == std::any::type_name::<AtomicI32>()
-            || name == std::any::type_name::<AtomicIsize>()
-            || name == std::any::type_name::<AtomicU8>()
-            || name == std::any::type_name::<AtomicU16>()
-            || name == std::any::type_name::<AtomicU32>()
-            || name == std::any::type_name::<AtomicUsize>()
-            || name == std::any::type_name::<crate::numeric::Decimal>()
-            || name == crate::numeric::bigdecimal_type_name()
-        {
-            return ValueKind::Numeric;
-        }
-        #[cfg(target_has_atomic = "64")]
-        if name == std::any::type_name::<AtomicI64>() || name == std::any::type_name::<AtomicU64>() {
-            return ValueKind::Numeric;
-        }
-        if name == "f32" {
-            return ValueKind::F32;
-        }
-        if name == "f64" {
-            return ValueKind::F64;
-        }
-        if name == "bool" || name == std::any::type_name::<AtomicBool>() {
-            return ValueKind::Bool;
-        }
-        if name == std::any::type_name::<uuid::Uuid>() {
-            return ValueKind::Uuid;
-        }
-        if name == std::any::type_name::<ulid::Ulid>() {
-            return ValueKind::Ulid;
-        }
-        if name == std::any::type_name::<IpAddr>()
-            || name == std::any::type_name::<Ipv4Addr>()
-            || name == std::any::type_name::<Ipv6Addr>()
-        {
-            return ValueKind::Ip;
-        }
-        if name == std::any::type_name::<SocketAddr>()
-            || name == std::any::type_name::<SocketAddrV4>()
-            || name == std::any::type_name::<SocketAddrV6>()
-        {
-            return ValueKind::SocketAddr;
-        }
-        if name == std::any::type_name::<jiff::Timestamp>() {
-            return ValueKind::Timestamp;
-        }
-        if name == std::any::type_name::<jiff::civil::Date>() {
-            return ValueKind::Date;
-        }
-        if name == std::any::type_name::<jiff::civil::DateTime>() {
-            return ValueKind::DateTime;
-        }
-        if name == std::any::type_name::<jiff::civil::Time>() {
-            return ValueKind::Time;
-        }
-        if name == std::any::type_name::<jiff::ZonedDateTime>() {
-            return ValueKind::ZonedDateTime;
-        }
-        if name == std::any::type_name::<PathBuf>() || name == std::any::type_name::<Path>() {
-            return ValueKind::Path;
-        }
-        if name == std::any::type_name::<jiff::SignedDuration>() {
-            return ValueKind::SignedDuration;
-        }
-        if name == std::any::type_name::<std::time::Duration>()
-            || name == std::any::type_name::<crate::time::ExactDuration>()
-        {
-            return ValueKind::Duration;
-        }
-        ValueKind::Raw
-    }
-
-    /// Resolves `T`'s canonical [`ValueKind`] at monomorphization time, so unconstrained generic
-    /// type parameters keep their scalar canonicalization without extra trait bounds.
-    pub(super) fn value_kind_from_type<T: ?Sized>() -> ValueKind {
-        value_kind_from_name(std::any::type_name::<T>())
-    }
-
-    pub(super) fn map_key_kind_from_type<T: ?Sized>() -> ValueKind {
-        let name = peel_type_wrappers(std::any::type_name::<T>());
-        let args = unwrap_generic(name, std::any::type_name::<HashMap<(), ()>>())
-            .or_else(|| unwrap_generic(name, std::any::type_name::<BTreeMap<(), ()>>()))
-            .or_else(|| unwrap_generic(name, std::any::type_name::<IndexMap<(), ()>>()));
-        let Some(args) = args else {
-            return ValueKind::Raw;
-        };
-        split_top_level_args(args)
-            .first()
-            .map_or(ValueKind::Raw, |key| value_kind_from_name(key))
-    }
-
-    fn item_kind_from_type<T: ?Sized>() -> ValueKind {
-        let name = peel_type_wrappers(std::any::type_name::<T>());
-        if let Some(elem) = slice_or_array_elem(name) {
-            return value_kind_from_name(elem);
-        }
-        if let Some(args) = unwrap_generic(name, std::any::type_name::<Vec<()>>())
-            .or_else(|| unwrap_generic(name, std::any::type_name::<VecDeque<()>>()))
-            .or_else(|| unwrap_generic(name, std::any::type_name::<LinkedList<()>>()))
-            .or_else(|| unwrap_generic(name, std::any::type_name::<BinaryHeap<()>>()))
-            .or_else(|| unwrap_generic(name, std::any::type_name::<HashSet<()>>()))
-            .or_else(|| unwrap_generic(name, std::any::type_name::<BTreeSet<()>>()))
-            .or_else(|| unwrap_generic(name, std::any::type_name::<IndexSet<()>>()))
-        {
-            return split_top_level_args(args)
-                .first()
-                .map_or(ValueKind::Raw, |item| value_kind_from_name(item));
-        }
-        if let Some(args) = unwrap_generic(name, std::any::type_name::<HashMap<(), ()>>())
-            .or_else(|| unwrap_generic(name, std::any::type_name::<BTreeMap<(), ()>>()))
-            .or_else(|| unwrap_generic(name, std::any::type_name::<IndexMap<(), ()>>()))
-        {
-            return split_top_level_args(args)
-                .get(1)
-                .map_or(ValueKind::Raw, |value| value_kind_from_name(value));
-        }
-        ValueKind::Raw
-    }
-
-    /// Attaches a derive-generated structural schema for a container field whose leaf types may
-    /// include non-`KnownValueKind` enums or manually validated structs.
-    pub fn set_value_schema(mut rules: Rules, name: &'static str, schema: fn() -> Option<Schema>) -> Rules {
-        rules.0.entry(name.to_owned()).or_default().value_schema = Some(schema);
-        rules
-    }
-
-    /// The outcome of materializing a field's serde default for validation.
-    #[derive(Clone, Debug)]
-    pub enum DefaultValue {
-        /// A serialized default value (including `InputValue::Null` for `Sometimes::Present(None)`).
-        Value(InputValue),
-        /// An intentionally absent default (`Option::None` or `Sometimes::Missing`).
-        Absent,
-        /// A serde default whose type doesn't implement `serde::Serialize` or failed to serialize.
-        Unserializable,
-    }
-
-    impl DefaultValue {
-        pub(super) fn into_option(self) -> Option<InputValue> {
-            match self {
-                Self::Value(value) => Some(value),
-                Self::Absent | Self::Unserializable => None,
-            }
-        }
-    }
-
-    /// Attaches a derive-generated serde default provider for a struct field.
-    pub fn set_default_value(mut rules: Rules, name: &'static str, default_value: fn() -> DefaultValue) -> Rules {
-        rules.0.entry(name.to_owned()).or_default().default_value = Some(default_value);
-        rules
-    }
-
-    /// Autoref detector for deduplicating set collections (`HashSet`, `BTreeSet`, `IndexSet`),
-    /// without requiring the element type to implement `KnownValueKind`.
-    #[derive(Debug)]
-    pub struct SetOf<T: ?Sized>(PhantomData<fn() -> T>);
-
-    impl<T: ?Sized> SetOf<T> {
-        pub const NEW: Self = Self(PhantomData);
-    }
-
-    pub trait SetCollection {}
-
-    impl<T, S> SetCollection for HashSet<T, S> {}
-    impl<T> SetCollection for BTreeSet<T> {}
-    impl<T, S> SetCollection for IndexSet<T, S> {}
-    impl<T: SetCollection> SetCollection for Option<T> {}
-    impl<T: SetCollection + ?Sized> SetCollection for Box<T> {}
-    impl<T: SetCollection + ?Sized> SetCollection for Arc<T> {}
-    impl<T: SetCollection + ?Sized> SetCollection for Rc<T> {}
-    impl<T: SetCollection + ToOwned + ?Sized> SetCollection for Cow<'_, T> {}
-    impl<T: SetCollection> SetCollection for super::Sometimes<T> {}
-    impl<T: SetCollection + ?Sized> SetCollection for Cell<T> {}
-    impl<T: SetCollection + ?Sized> SetCollection for RefCell<T> {}
-    impl<T: SetCollection + ?Sized> SetCollection for Mutex<T> {}
-    impl<T: SetCollection + ?Sized> SetCollection for RwLock<T> {}
-
-    pub trait KnownSet {
-        fn apply_set(&self, rules: Rules, name: &'static str) -> Rules;
-    }
-
-    impl<T: SetCollection + ?Sized> KnownSet for SetOf<T> {
-        fn apply_set(&self, mut rules: Rules, name: &'static str) -> Rules {
-            rules.0.entry(name.to_owned()).or_default().deduplicates = true;
-            rules
-        }
-    }
-
-    pub trait NotSet {
-        fn apply_set(&self, rules: Rules, _: &'static str) -> Rules {
-            rules
-        }
-    }
-
-    impl<T: ?Sized> NotSet for &SetOf<T> {}
-
-    /// Autoref detector for typed map keys (`HashMap<K, V>`, `BTreeMap<K, V>`, `IndexMap<K, V>`),
-    /// without requiring the value type `V` to implement `KnownValueKind`.
-    #[derive(Debug)]
-    pub struct MapKeyOf<T: ?Sized>(PhantomData<fn() -> T>);
-
-    impl<T: ?Sized> MapKeyOf<T> {
-        pub const NEW: Self = Self(PhantomData);
-    }
-
-    pub trait TypedMapKey {
-        const KEY: ValueKind;
-    }
-
-    impl<K: KnownValueKind, V, S> TypedMapKey for HashMap<K, V, S> {
-        const KEY: ValueKind = K::VALUE;
-    }
-
-    impl<K: KnownValueKind, V> TypedMapKey for BTreeMap<K, V> {
-        const KEY: ValueKind = K::VALUE;
-    }
-
-    impl<K: KnownValueKind, V, S> TypedMapKey for IndexMap<K, V, S> {
-        const KEY: ValueKind = K::VALUE;
-    }
-
-    impl<T: TypedMapKey> TypedMapKey for Option<T> {
-        const KEY: ValueKind = T::KEY;
-    }
-
-    impl<T: TypedMapKey + ?Sized> TypedMapKey for Box<T> {
-        const KEY: ValueKind = T::KEY;
-    }
-
-    impl<T: TypedMapKey + ?Sized> TypedMapKey for Arc<T> {
-        const KEY: ValueKind = T::KEY;
-    }
-
-    impl<T: TypedMapKey + ?Sized> TypedMapKey for Rc<T> {
-        const KEY: ValueKind = T::KEY;
-    }
-
-    impl<T: TypedMapKey + ToOwned + ?Sized> TypedMapKey for Cow<'_, T> {
-        const KEY: ValueKind = T::KEY;
-    }
-
-    impl<T: TypedMapKey> TypedMapKey for super::Sometimes<T> {
-        const KEY: ValueKind = T::KEY;
-    }
-
-    impl<T: TypedMapKey + ?Sized> TypedMapKey for Cell<T> {
-        const KEY: ValueKind = T::KEY;
-    }
-
-    impl<T: TypedMapKey + ?Sized> TypedMapKey for RefCell<T> {
-        const KEY: ValueKind = T::KEY;
-    }
-
-    impl<T: TypedMapKey + ?Sized> TypedMapKey for Mutex<T> {
-        const KEY: ValueKind = T::KEY;
-    }
-
-    impl<T: TypedMapKey + ?Sized> TypedMapKey for RwLock<T> {
-        const KEY: ValueKind = T::KEY;
-    }
-
-    pub trait KnownMapKey {
-        fn apply_map_key(&self, rules: Rules, name: &'static str) -> Rules;
-    }
-
-    impl<T: TypedMapKey + ?Sized> KnownMapKey for MapKeyOf<T> {
-        fn apply_map_key(&self, mut rules: Rules, name: &'static str) -> Rules {
-            rules.0.entry(name.to_owned()).or_default().key_kind = T::KEY;
-            rules
-        }
-    }
-
-    pub trait RawMapKey {
-        fn apply_map_key(&self, rules: Rules, name: &'static str) -> Rules;
-    }
-
-    impl<T: ?Sized> RawMapKey for &MapKeyOf<T> {
-        fn apply_map_key(&self, mut rules: Rules, name: &'static str) -> Rules {
-            let key_kind = map_key_kind_from_type::<T>();
-            if key_kind != ValueKind::Raw {
-                rules.0.entry(name.to_owned()).or_default().key_kind = key_kind;
-            }
-            rules
-        }
-    }
-
-    /// Autoref helper that converts a field's default value into a [`DefaultValue`] when its type
-    /// implements `serde::Serialize`, and reports [`DefaultValue::Unserializable`] otherwise.
-    #[derive(Debug)]
-    pub struct DefaultInput<'a, T: ?Sized>(pub &'a T);
-
-    pub trait KnownDefaultInput {
-        fn to_input_value(&self) -> Option<InputValue>;
-        fn to_input_value_nullable(&self) -> Option<InputValue>;
-        fn to_default_value(&self) -> DefaultValue;
-        fn to_default_value_nullable(&self) -> DefaultValue;
-    }
-
-    impl<T: serde::Serialize + ?Sized> KnownDefaultInput for DefaultInput<'_, T> {
-        fn to_input_value(&self) -> Option<InputValue> {
-            self.to_default_value().into_option()
-        }
-
-        fn to_input_value_nullable(&self) -> Option<InputValue> {
-            self.to_default_value_nullable().into_option()
-        }
-
-        fn to_default_value(&self) -> DefaultValue {
-            match serde_json::to_value(self.0) {
-                Ok(serde_json::Value::Null) => DefaultValue::Absent,
-                Ok(value) => DefaultValue::Value(InputValue::from(value)),
-                Err(_) => DefaultValue::Unserializable,
-            }
-        }
-
-        fn to_default_value_nullable(&self) -> DefaultValue {
-            match serde_json::to_value(self.0) {
-                Ok(value) => DefaultValue::Value(InputValue::from(value)),
-                Err(_) => DefaultValue::Unserializable,
-            }
-        }
-    }
-
-    pub trait UnknownDefaultInput {
-        fn to_input_value(&self) -> Option<InputValue> {
-            None
-        }
-
-        fn to_input_value_nullable(&self) -> Option<InputValue> {
-            None
-        }
-
-        fn to_default_value(&self) -> DefaultValue {
-            DefaultValue::Unserializable
-        }
-
-        fn to_default_value_nullable(&self) -> DefaultValue {
-            DefaultValue::Unserializable
-        }
-    }
-
-    impl<T: ?Sized> UnknownDefaultInput for &DefaultInput<'_, T> {}
-
-    /// Autoref helper that materializes `T::default()` as a [`DefaultValue`] when `T` implements
-    /// `Default + serde::Serialize`, and reports [`DefaultValue::Unserializable`] otherwise.
-    #[derive(Debug)]
-    pub struct DefaultValueOf<T: ?Sized>(PhantomData<fn() -> T>);
-
-    impl<T: ?Sized> DefaultValueOf<T> {
-        pub const NEW: Self = Self(PhantomData);
-    }
-
-    pub trait KnownDefaultValue {
-        fn default_input(&self) -> DefaultValue;
-    }
-
-    impl<T: Default + serde::Serialize> KnownDefaultValue for DefaultValueOf<T> {
-        fn default_input(&self) -> DefaultValue {
-            match serde_json::to_value(T::default()) {
-                Ok(serde_json::Value::Null) => DefaultValue::Absent,
-                Ok(value) => DefaultValue::Value(InputValue::from(value)),
-                Err(_) => DefaultValue::Unserializable,
-            }
-        }
-    }
-
-    pub trait UnknownDefaultValue {
-        fn default_input(&self) -> DefaultValue {
-            DefaultValue::Unserializable
-        }
-    }
-
-    impl<T: ?Sized> UnknownDefaultValue for &DefaultValueOf<T> {}
-
-    /// Autoref helper that constructs `T::default()` for struct-level `#[serde(default)]` without
-    /// adding a `Default` bound to `Validate`.
-    #[derive(Debug)]
-    pub struct StructDefaultOf<T: ?Sized>(PhantomData<fn() -> T>);
-
-    impl<T: ?Sized> StructDefaultOf<T> {
-        pub const NEW: Self = Self(PhantomData);
-    }
-
-    pub trait KnownStructDefault<T> {
-        fn make_default(&self) -> Option<T>;
-    }
-
-    impl<T: Default> KnownStructDefault<T> for StructDefaultOf<T> {
-        fn make_default(&self) -> Option<T> {
-            Some(T::default())
-        }
-    }
-
-    pub trait UnknownStructDefault<T> {
-        fn make_default(&self) -> Option<T> {
-            None
-        }
-    }
-
-    impl<T> UnknownStructDefault<T> for &StructDefaultOf<T> {}
-
-    /// Required bound for defaulted query fields referenced by cross-field rules, so missing
-    /// `serde::Serialize` fails at compile time instead of silently dropping the default value.
-    #[diagnostic::on_unimplemented(
-        message = "query field default of type `{Self}` must implement `serde::Serialize` when referenced by a cross-field validation rule",
-        label = "`{Self}` does not implement `serde::Serialize`",
-        note = "derive `serde::Serialize` on `{Self}` so `#[laravel::query]` can validate cross-field rules against its default value"
-    )]
-    pub trait QueryDefault: serde::Serialize {}
-
-    impl<T: serde::Serialize + ?Sized> QueryDefault for T {}
-
-    /// Parametric wrapper over [`QueryDefault`] so generated field navigators only enforce
-    /// `serde::Serialize` when a `#[laravel::query]` cross-field rule references the defaulted field.
-    pub trait QueryDefaultCheck<T: ?Sized> {}
-
-    impl<T: QueryDefault + ?Sized> QueryDefaultCheck<T> for () {}
-
-    pub fn serialize_query_default<T: QueryDefault + ?Sized>(value: &T) -> Option<InputValue> {
-        match serde_json::to_value(value).ok()? {
-            serde_json::Value::Null => None,
-            value => Some(InputValue::from(value)),
-        }
-    }
-
-    pub fn serialize_query_default_nullable<T: QueryDefault + ?Sized>(value: &T) -> Option<InputValue> {
-        serde_json::to_value(value).ok().map(InputValue::from)
     }
 
     /// Collects serde-resolved input segments while walking a struct's typed field navigator.
@@ -1441,11 +363,10 @@ pub mod __private {
     }
 }
 
-/// The rules an input type declares, which run on the submitted values before decoding.
+/// The rules an input type declares, validated against the decoded value.
 ///
 /// Derive this trait, or implement it by hand for rules or field paths that the derive can't
-/// express. Rules see the submitted values, not serde defaults. To validate a request with the
-/// type, also implement [`ValidatesRequest`].
+/// express. To validate a request with the type, also implement [`ValidatesRequest`].
 #[diagnostic::on_unimplemented(
     message = "`{Self}` doesn't declare validation rules",
     label = "`{Self}` doesn't implement `Validate`",
@@ -1464,16 +385,28 @@ pub trait Validate {
         "default"
     }
 
-    /// The recursive validation schema of this type. Structs validate as `Schema::Object`, while
-    /// container types (`Vec`, `Option`, `Box`, `Sometimes`, `HashMap`, `BTreeMap`, `IndexMap`)
-    /// use their inner type's schema.
+    /// The recursive validation schema of this type, used for standalone `Rules::validate`, labels,
+    /// and early password path discovery.
     #[doc(hidden)]
     fn __schema() -> Schema {
         Schema::Object(Self::declared_rules())
     }
+
+    /// Projects a decoded value into a live [`Decoded`] tree for Decode-First rule evaluation.
+    #[doc(hidden)]
+    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, _path: &str, _ctx: &ProjectContext) -> Decoded<'a> {
+        raw.map_or(Decoded::Missing, Decoded::Raw)
+    }
+
+    /// Projects the root request or query struct against the root [`InputObject`].
+    #[doc(hidden)]
+    fn __project_root<'a>(&'a self, input: &'a InputObject, ctx: &ProjectContext) -> Decoded<'a> {
+        let _ = (input, ctx);
+        Decoded::Missing
+    }
 }
 
-macro_rules! wrapper_validate {
+macro_rules! transparent_validate {
     ($($wrapper:ident),+ $(,)?) => {
         $(
             impl<T: Validate + ?Sized> Validate for $wrapper<T> {
@@ -1488,12 +421,94 @@ macro_rules! wrapper_validate {
                 fn __schema() -> Schema {
                     T::__schema()
                 }
+
+                fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+                    (**self).__project(raw, path, ctx)
+                }
             }
         )+
     };
 }
 
-wrapper_validate!(Box, Arc, Rc, Cell, RefCell, Mutex, RwLock);
+transparent_validate!(Box, Arc, Rc);
+
+impl<T: Validate + Copy> Validate for Cell<T> {
+    fn declared_rules() -> Rules {
+        T::declared_rules()
+    }
+
+    fn form() -> &'static str {
+        T::form()
+    }
+
+    fn __schema() -> Schema {
+        T::__schema()
+    }
+
+    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        self.get().__project(raw, path, ctx).into_static()
+    }
+}
+
+impl<T: Validate + ?Sized> Validate for RefCell<T> {
+    fn declared_rules() -> Rules {
+        T::declared_rules()
+    }
+
+    fn form() -> &'static str {
+        T::form()
+    }
+
+    fn __schema() -> Schema {
+        T::__schema()
+    }
+
+    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        self.borrow().__project(raw, path, ctx).into_static()
+    }
+}
+
+impl<T: Validate + ?Sized> Validate for Mutex<T> {
+    fn declared_rules() -> Rules {
+        T::declared_rules()
+    }
+
+    fn form() -> &'static str {
+        T::form()
+    }
+
+    fn __schema() -> Schema {
+        T::__schema()
+    }
+
+    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        self.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .__project(raw, path, ctx)
+            .into_static()
+    }
+}
+
+impl<T: Validate + ?Sized> Validate for RwLock<T> {
+    fn declared_rules() -> Rules {
+        T::declared_rules()
+    }
+
+    fn form() -> &'static str {
+        T::form()
+    }
+
+    fn __schema() -> Schema {
+        T::__schema()
+    }
+
+    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        self.read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .__project(raw, path, ctx)
+            .into_static()
+    }
+}
 
 impl<T: Validate> Validate for Wrapping<T> {
     fn declared_rules() -> Rules {
@@ -1506,6 +521,10 @@ impl<T: Validate> Validate for Wrapping<T> {
 
     fn __schema() -> Schema {
         T::__schema()
+    }
+
+    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        self.0.__project(raw, path, ctx)
     }
 }
 
@@ -1521,6 +540,10 @@ impl<T: Validate> Validate for Saturating<T> {
     fn __schema() -> Schema {
         T::__schema()
     }
+
+    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        self.0.__project(raw, path, ctx)
+    }
 }
 
 impl<T: Validate + ToOwned + ?Sized> Validate for Cow<'_, T> {
@@ -1535,6 +558,10 @@ impl<T: Validate + ToOwned + ?Sized> Validate for Cow<'_, T> {
     fn __schema() -> Schema {
         T::__schema()
     }
+
+    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        self.as_ref().__project(raw, path, ctx)
+    }
 }
 
 impl<T: Validate> Validate for Option<T> {
@@ -1544,6 +571,13 @@ impl<T: Validate> Validate for Option<T> {
 
     fn __schema() -> Schema {
         Schema::nullable(T::__schema())
+    }
+
+    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        match self {
+            Some(inner) => inner.__project(raw, path, ctx),
+            None => Decoded::Null,
+        }
     }
 }
 
@@ -1555,6 +589,13 @@ impl<T: Validate> Validate for Sometimes<T> {
     fn __schema() -> Schema {
         T::__schema()
     }
+
+    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        match self {
+            Self::Present(inner) => inner.__project(raw, path, ctx),
+            Self::Missing => Decoded::Missing,
+        }
+    }
 }
 
 impl<T: Validate> Validate for [T] {
@@ -1564,6 +605,10 @@ impl<T: Validate> Validate for [T] {
 
     fn __schema() -> Schema {
         Schema::List(Box::new(T::__schema()))
+    }
+
+    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        decoded::project_seq(self.iter(), raw, path, |item, r, p| item.__project(r, p, ctx))
     }
 }
 
@@ -1575,6 +620,10 @@ impl<T: Validate, const N: usize> Validate for [T; N] {
     fn __schema() -> Schema {
         Schema::List(Box::new(T::__schema()))
     }
+
+    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        decoded::project_seq(self.iter(), raw, path, |item, r, p| item.__project(r, p, ctx))
+    }
 }
 
 impl<T: Validate> Validate for Vec<T> {
@@ -1584,6 +633,10 @@ impl<T: Validate> Validate for Vec<T> {
 
     fn __schema() -> Schema {
         Schema::List(Box::new(T::__schema()))
+    }
+
+    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        decoded::project_seq(self.iter(), raw, path, |item, r, p| item.__project(r, p, ctx))
     }
 }
 
@@ -1595,6 +648,10 @@ impl<T: Validate> Validate for VecDeque<T> {
     fn __schema() -> Schema {
         Schema::List(Box::new(T::__schema()))
     }
+
+    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        decoded::project_seq(self.iter(), raw, path, |item, r, p| item.__project(r, p, ctx))
+    }
 }
 
 impl<T: Validate> Validate for LinkedList<T> {
@@ -1605,6 +662,10 @@ impl<T: Validate> Validate for LinkedList<T> {
     fn __schema() -> Schema {
         Schema::List(Box::new(T::__schema()))
     }
+
+    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        decoded::project_seq(self.iter(), raw, path, |item, r, p| item.__project(r, p, ctx))
+    }
 }
 
 impl<T: Validate, S> Validate for HashSet<T, S> {
@@ -1613,7 +674,11 @@ impl<T: Validate, S> Validate for HashSet<T, S> {
     }
 
     fn __schema() -> Schema {
-        Schema::Set(Box::new(T::__schema()))
+        Schema::List(Box::new(T::__schema()))
+    }
+
+    fn __project<'a>(&'a self, _: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        decoded::project_set(self.len(), self.iter(), path, |item, p| item.__project(None, p, ctx))
     }
 }
 
@@ -1623,7 +688,11 @@ impl<T: Validate> Validate for BTreeSet<T> {
     }
 
     fn __schema() -> Schema {
-        Schema::Set(Box::new(T::__schema()))
+        Schema::List(Box::new(T::__schema()))
+    }
+
+    fn __project<'a>(&'a self, _: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        decoded::project_set(self.len(), self.iter(), path, |item, p| item.__project(None, p, ctx))
     }
 }
 
@@ -1633,7 +702,11 @@ impl<T: Validate, S> Validate for IndexSet<T, S> {
     }
 
     fn __schema() -> Schema {
-        Schema::Set(Box::new(T::__schema()))
+        Schema::List(Box::new(T::__schema()))
+    }
+
+    fn __project<'a>(&'a self, _: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        decoded::project_set(self.len(), self.iter(), path, |item, p| item.__project(None, p, ctx))
     }
 }
 
@@ -1645,40 +718,56 @@ impl<T: Validate> Validate for BinaryHeap<T> {
     fn __schema() -> Schema {
         Schema::List(Box::new(T::__schema()))
     }
+
+    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        decoded::project_seq(self.iter(), raw, path, |item, r, p| item.__project(r, p, ctx))
+    }
 }
 
-impl<K, V: Validate, S> Validate for HashMap<K, V, S> {
+impl<K: DeserializeOwned + Eq + Hash + Sync + 'static, V: Validate, S: BuildHasher> Validate for HashMap<K, V, S> {
     fn declared_rules() -> Rules {
         Rules::new()
     }
 
     fn __schema() -> Schema {
-        Schema::Map(__private::value_kind_from_type::<K>(), Box::new(V::__schema()))
+        Schema::Map(Box::new(V::__schema()))
+    }
+
+    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        decoded::project_hash_map(self, raw, path, ctx, |v, r, p| v.__project(r, p, ctx))
     }
 }
 
-impl<K, V: Validate> Validate for BTreeMap<K, V> {
+impl<K: DeserializeOwned + Ord + Sync + 'static, V: Validate> Validate for BTreeMap<K, V> {
     fn declared_rules() -> Rules {
         Rules::new()
     }
 
     fn __schema() -> Schema {
-        Schema::Map(__private::value_kind_from_type::<K>(), Box::new(V::__schema()))
+        Schema::Map(Box::new(V::__schema()))
+    }
+
+    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        decoded::project_btree_map(self, raw, path, ctx, |v, r, p| v.__project(r, p, ctx))
     }
 }
 
-impl<K, V: Validate, S> Validate for IndexMap<K, V, S> {
+impl<K: DeserializeOwned + Eq + Hash + Sync + 'static, V: Validate, S: BuildHasher> Validate for IndexMap<K, V, S> {
     fn declared_rules() -> Rules {
         Rules::new()
     }
 
     fn __schema() -> Schema {
-        Schema::Map(__private::value_kind_from_type::<K>(), Box::new(V::__schema()))
+        Schema::Map(Box::new(V::__schema()))
+    }
+
+    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        decoded::project_index_map(self, raw, path, ctx, |v, r, p| v.__project(r, p, ctx))
     }
 }
 
 macro_rules! tuple_validate {
-    ($($element:ident),+ $(,)?) => {
+    ($(($idx:tt, $element:ident)),+ $(,)?) => {
         impl<$($element: Validate),+> Validate for ($($element,)+) {
             fn declared_rules() -> Rules {
                 Rules::new()
@@ -1687,22 +776,82 @@ macro_rules! tuple_validate {
             fn __schema() -> Schema {
                 Schema::Tuple(vec![$($element::__schema()),+])
             }
+
+            fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+                let raw_entries = raw.and_then(sorted_list_entries);
+                let mut items = Vec::new();
+                $(
+                    let (entry_key, entry_raw) = match raw_entries.as_ref().and_then(|entries| entries.get($idx)) {
+                        Some((k, v)) => (Cow::Borrowed(k.as_str()), Some(*v)),
+                        None => (Cow::Owned($idx.to_string()), None),
+                    };
+                    let entry_path = child_path(path, &entry_key);
+                    items.push(self.$idx.__project(entry_raw, &entry_path, ctx));
+                )+
+                Decoded::Tuple(items)
+            }
         }
     };
 }
 
-tuple_validate!(T0);
-tuple_validate!(T0, T1);
-tuple_validate!(T0, T1, T2);
-tuple_validate!(T0, T1, T2, T3);
-tuple_validate!(T0, T1, T2, T3, T4);
-tuple_validate!(T0, T1, T2, T3, T4, T5);
-tuple_validate!(T0, T1, T2, T3, T4, T5, T6);
-tuple_validate!(T0, T1, T2, T3, T4, T5, T6, T7);
-tuple_validate!(T0, T1, T2, T3, T4, T5, T6, T7, T8);
-tuple_validate!(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9);
-tuple_validate!(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10);
-tuple_validate!(T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11);
+tuple_validate!((0, T0));
+tuple_validate!((0, T0), (1, T1));
+tuple_validate!((0, T0), (1, T1), (2, T2));
+tuple_validate!((0, T0), (1, T1), (2, T2), (3, T3));
+tuple_validate!((0, T0), (1, T1), (2, T2), (3, T3), (4, T4));
+tuple_validate!((0, T0), (1, T1), (2, T2), (3, T3), (4, T4), (5, T5));
+tuple_validate!((0, T0), (1, T1), (2, T2), (3, T3), (4, T4), (5, T5), (6, T6));
+tuple_validate!((0, T0), (1, T1), (2, T2), (3, T3), (4, T4), (5, T5), (6, T6), (7, T7));
+tuple_validate!(
+    (0, T0),
+    (1, T1),
+    (2, T2),
+    (3, T3),
+    (4, T4),
+    (5, T5),
+    (6, T6),
+    (7, T7),
+    (8, T8)
+);
+tuple_validate!(
+    (0, T0),
+    (1, T1),
+    (2, T2),
+    (3, T3),
+    (4, T4),
+    (5, T5),
+    (6, T6),
+    (7, T7),
+    (8, T8),
+    (9, T9)
+);
+tuple_validate!(
+    (0, T0),
+    (1, T1),
+    (2, T2),
+    (3, T3),
+    (4, T4),
+    (5, T5),
+    (6, T6),
+    (7, T7),
+    (8, T8),
+    (9, T9),
+    (10, T10)
+);
+tuple_validate!(
+    (0, T0),
+    (1, T1),
+    (2, T2),
+    (3, T3),
+    (4, T4),
+    (5, T5),
+    (6, T6),
+    (7, T7),
+    (8, T8),
+    (9, T9),
+    (10, T10),
+    (11, T11)
+);
 
 impl Validate for crate::hash::Password {
     fn declared_rules() -> Rules {
@@ -1711,6 +860,10 @@ impl Validate for crate::hash::Password {
 
     fn __schema() -> Schema {
         Schema::Password
+    }
+
+    fn __project<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
+        Decoded::String(self.as_str().to_owned())
     }
 }
 
@@ -1727,8 +880,8 @@ impl Validate for crate::hash::Password {
 ///   [policy](crate::auth::policy) method with the records that the route parameters name.
 ///
 /// [`authorize`](Self::authorize) runs first, and when it returns `false`, the request fails with a
-/// `403`. Then [`rules`](Self::rules) receives the declared rules and returns the rules to validate
-/// with.
+/// `403`. Then the request decodes into `Self`, and [`rules`](Self::rules) receives `&self` and the
+/// declared rules and returns the rules to validate with.
 ///
 /// ```no_run
 /// use laravel::http::Request;
@@ -1745,7 +898,7 @@ impl Validate for crate::hash::Password {
 ///         Ok(request.bearer_token().is_some())
 ///     }
 ///
-///     async fn rules(request: &Request, rules: Rules) -> laravel::Result<Rules> {
+///     async fn rules(&self, request: &Request, rules: Rules) -> laravel::Result<Rules> {
 ///         let reserved = request.route("team").unwrap_or_default().to_owned();
 ///
 ///         Ok(rules.field("name", [laravel::validation::Rule::not_one_of([reserved])]))
@@ -1775,22 +928,22 @@ impl Validate for crate::hash::Password {
     note = "implement `ValidatesRequest` for `{Self}` with `async fn authorize(request: &Request) -> laravel::Result<bool>`, or add `#[validate(authorize(PostPolicy::update))]` to check a policy, or `#[validate(authenticated)]` to let any logged-in user submit it, or `#[validate(anyone)]` to let anyone submit it"
 )]
 pub trait ValidatesRequest: Validate {
-    /// Returns whether the request may submit this input. It runs before validation.
+    /// Returns whether the request may submit this input. It runs before decoding and validation.
     ///
     /// # Errors
     ///
     /// Returns an error when the check can't run, such as when the user can't be loaded.
     fn authorize(request: &Request) -> impl Future<Output = crate::Result<bool>> + Send;
 
-    /// Returns the rules to validate the request with, given the declared rules. The default
+    /// Returns the rules to validate the decoded input with, given the declared rules. The default
     /// implementation returns the declared rules unchanged.
     ///
     /// # Errors
     ///
     /// Returns an error when the rules can't be built, such as when a database lookup fails.
-    fn rules(request: &Request, rules: Rules) -> impl Future<Output = crate::Result<Rules>> + Send {
-        let _ = request;
-        async { Ok(rules) }
+    fn rules(&self, request: &Request, rules: Rules) -> impl Future<Output = crate::Result<Rules>> + Send {
+        let _ = (self, request);
+        std::future::ready(Ok(rules))
     }
 }
 
@@ -1798,7 +951,7 @@ pub trait ValidatesRequest: Validate {
 ///
 /// A field inside a list uses its submitted keys in its path, such as `users.2.name`. `input` holds
 /// the whole input, so a rule can compare the field with other fields.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Field<'a> {
     /// The field's dotted path, such as `address.city`.
     pub name: &'a str,
@@ -1806,6 +959,10 @@ pub struct Field<'a> {
     pub value: Option<&'a InputValue>,
     /// The complete input, including fields outside the current list or map entry.
     pub input: &'a InputObject,
+    /// The live decoded value for this field, or `Decoded::Raw` / `Decoded::Missing` in untyped mode.
+    pub(super) decoded: &'a Decoded<'a>,
+    /// The enclosing decoded struct for sibling lookups, when available.
+    decoded_object: Option<&'a Decoded<'a>>,
     /// The object declaring this rule (same as `input` at the root), so sibling lookups never
     /// split ancestor map keys on `.`.
     object: &'a InputObject,
@@ -1813,22 +970,28 @@ pub struct Field<'a> {
     key: Option<&'a str>,
     /// The dotted path of `object`, empty at the root.
     scope: &'a str,
+    /// Path segments of `object`, so confirmation redaction never splits map keys containing `.`.
+    parent_segments: &'a [String],
     rules: &'a Rules,
     presentation: &'a Presentation,
-    request: Option<&'a Request>,
+    pub(super) request: Option<&'a Request>,
     message_override: Option<&'a str>,
     /// Whether the rule being checked is one the field's type implies, as for a `Uuid` field.
     from_type: bool,
-    /// How this field's scalar values decode.
-    value_kind: ValueKind,
-    /// How this collection field's item values decode.
-    item_kind: ValueKind,
-    /// How this map field's keys decode, when the field is a typed map.
-    key_kind: ValueKind,
-    /// Whether this collection deduplicates submitted entries (`HashSet`, `BTreeSet`, `IndexSet`).
-    deduplicates: bool,
-    /// The field's recursive schema for equality, hashing, and collection checks.
-    schema: Option<&'a Schema>,
+    mode: ValidationMode,
+    is_option: bool,
+    pub(super) confirm: Option<&'a dyn ConfirmOps>,
+    failed_paths: &'a HashMap<String, DecodeFailure>,
+}
+
+impl std::fmt::Debug for Field<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Field")
+            .field("name", &self.name)
+            .field("value", &self.value)
+            .field("input", &self.input)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> Field<'a> {
@@ -1902,12 +1065,86 @@ impl<'a> Field<'a> {
         self.key.and_then(|key| self.get(&format!("{key}_confirmation")))
     }
 
-    pub(super) fn other_value_kind(&self, name: &str) -> ValueKind {
-        self.rules.kinds_at(name).0
+    pub(super) fn confirmation_segments(&self) -> Option<Vec<String>> {
+        let key = self.key?;
+        let mut segments = self.parent_segments.to_vec();
+        segments.push(format!("{key}_confirmation"));
+        Some(segments)
     }
 
-    pub(super) fn other_schema(&self, name: &str) -> Option<Schema> {
-        self.rules.schema_at(name)
+    pub(super) fn is_present(&self) -> bool {
+        match self.mode {
+            ValidationMode::Request => self.value.is_some(),
+            ValidationMode::Query => {
+                self.value.is_some() || (!self.decoded.is_missing() && !(self.is_option && self.decoded.is_null()))
+            }
+        }
+    }
+
+    pub(super) fn is_filled(&self) -> bool {
+        if !self.is_present() {
+            return false;
+        }
+        if let Some(raw) = self.value
+            && matches!(self.decoded, Decoded::Struct(_))
+        {
+            return presence::raw_filled(Some(raw));
+        }
+        self.decoded.is_filled()
+    }
+
+    fn other_failed(&self, name: &str) -> bool {
+        let qualified = self.qualify(name);
+        if self.failed_paths.contains_key(&qualified) {
+            return true;
+        }
+        if let Some((submitted_name, _)) = self.rules.resolve_submitted(self.object, name) {
+            let submitted_qualified = self.qualify(&submitted_name);
+            if self.failed_paths.contains_key(&submitted_qualified) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(super) fn other_decoded(&self, name: &str) -> DecodedRef<'a> {
+        if !self.other_failed(name)
+            && let Some(decoded_obj) = self.decoded_object
+            && let Some((decoded, _, _)) = decoded_obj.get_path(name, self.rules)
+        {
+            return DecodedRef::Borrowed(decoded);
+        }
+        match self.get(name) {
+            Some(raw) => DecodedRef::Owned(Decoded::Raw(raw)),
+            None => DecodedRef::Owned(Decoded::Missing),
+        }
+    }
+
+    pub(super) fn other_is_present(&self, name: &str) -> bool {
+        if self.get(name).is_some() {
+            return true;
+        }
+        if self.mode == ValidationMode::Query
+            && !self.other_failed(name)
+            && let Some(decoded_obj) = self.decoded_object
+            && let Some((decoded, _, is_option)) = decoded_obj.get_path(name, self.rules)
+        {
+            return !decoded.is_missing() && !(is_option && decoded.is_null());
+        }
+        false
+    }
+
+    pub(super) fn other_is_filled(&self, name: &str) -> bool {
+        if !self.other_is_present(name) {
+            return false;
+        }
+        let decoded = self.other_decoded(name);
+        if let Some(raw) = self.get(name)
+            && matches!(&*decoded, Decoded::Struct(_))
+        {
+            return presence::raw_filled(Some(raw));
+        }
+        decoded.is_filled()
     }
 
     fn qualify(&self, name: &str) -> String {
@@ -1992,19 +1229,12 @@ struct Definition {
     sometimes: bool,
     aliases: Vec<String>,
     children: Option<Children>,
-    value_schema: Option<fn() -> Option<Schema>>,
-    default_value: Option<fn() -> __private::DefaultValue>,
     each_rules: Option<Vec<Rule>>,
     list: bool,
     keyed: bool,
-    deduplicates: bool,
     nullable_items: bool,
     presentation: Presentation,
     item_presentation: Presentation,
-    value_kind: ValueKind,
-    item_kind: ValueKind,
-    each_item_kind: ValueKind,
-    key_kind: ValueKind,
 }
 
 impl Definition {
@@ -2026,7 +1256,7 @@ impl Definition {
         self.nullable_items || self.item_presentation.label.is_some() || self.item_presentation.invalid.is_some()
     }
 
-    fn explicit_schema(&self) -> Option<Schema> {
+    fn resolved_schema(&self) -> Option<Schema> {
         let wrap_collection = |inner: Schema| {
             let inner = if self.nullable_items {
                 Schema::nullable(inner)
@@ -2034,9 +1264,7 @@ impl Definition {
                 inner
             };
             if self.keyed {
-                Schema::Map(self.key_kind, Box::new(inner))
-            } else if self.deduplicates {
-                Schema::Set(Box::new(inner))
+                Schema::Map(Box::new(inner))
             } else {
                 Schema::List(Box::new(inner))
             }
@@ -2047,41 +1275,13 @@ impl Definition {
             (None, Some(rules)) => wrap_collection(Schema::Values(rules.clone())),
             (Some(Children::EachTyped(schema)), None) => wrap_collection(schema()),
             (Some(Children::EachTyped(schema)), Some(rules)) => {
-                let inner = attach_to_item(schema(), rules.clone());
-                wrap_collection(inner)
+                wrap_collection(attach_to_item(schema(), rules.clone()))
             }
             (Some(Children::Schema(schema)), None) => schema(),
             (Some(Children::Schema(schema)), Some(rules)) => attach_item_rules(schema(), rules.clone()),
         };
 
-        Some(attach_map_key_kind(schema, self.key_kind))
-    }
-
-    fn resolved_schema(&self) -> Option<Schema> {
-        let explicit = self.explicit_schema();
-        let typed = self.value_schema.and_then(|schema| schema());
-        let combined = match (explicit, typed) {
-            (Some(explicit), Some(typed)) => merge_schema(explicit, typed),
-            (Some(explicit), None) => explicit,
-            (None, Some(typed)) if typed.needs_validation() => typed,
-            (None, _) => return None,
-        };
-        Some(attach_map_key_kind(combined, self.key_kind))
-    }
-
-    /// The recursive schema used for value equality, hashing, and collection comparisons: merges the
-    /// validation schema with the type's structural [`KnownValueKind`] schema so nested map keys,
-    /// sets, lists, and tuples keep their full semantics at every depth.
-    fn comparison_schema(&self) -> Option<Schema> {
-        let explicit = self.explicit_schema();
-        let typed = self.value_schema.and_then(|schema| schema());
-        let combined = match (explicit, typed) {
-            (Some(explicit), Some(typed)) => merge_schema(explicit, typed),
-            (Some(explicit), None) => explicit,
-            (None, Some(typed)) => typed,
-            (None, None) => return None,
-        };
-        Some(attach_map_key_kind(combined, self.key_kind))
+        Some(schema)
     }
 
     fn is_collection_schema(&self) -> bool {
@@ -2094,46 +1294,6 @@ impl Definition {
     }
 }
 
-fn merge_schema(explicit: Schema, typed: Schema) -> Schema {
-    match (explicit, typed) {
-        (Schema::Nullable(explicit), Schema::Nullable(typed)) => Schema::nullable(merge_schema(*explicit, *typed)),
-        (Schema::Nullable(explicit), typed) => Schema::nullable(merge_schema(*explicit, typed)),
-        (explicit, Schema::Nullable(typed)) => Schema::nullable(merge_schema(explicit, *typed)),
-        (Schema::And(rules, explicit), typed) => Schema::And(rules, Box::new(merge_schema(*explicit, typed))),
-        (explicit, Schema::And(rules, typed)) => Schema::And(rules, Box::new(merge_schema(explicit, *typed))),
-        (Schema::Values(rules), typed) => attach_to_item(typed, rules),
-        (Schema::List(explicit), Schema::List(typed)) => Schema::List(Box::new(merge_schema(*explicit, *typed))),
-        (Schema::Set(explicit) | Schema::List(explicit), Schema::Set(typed)) => {
-            Schema::Set(Box::new(merge_schema(*explicit, *typed)))
-        }
-        (Schema::List(explicit), Schema::Tuple(typed)) => Schema::Tuple(
-            typed
-                .into_iter()
-                .map(|elem| merge_schema(explicit.clone_schema(), elem))
-                .collect(),
-        ),
-        (Schema::List(explicit), Schema::Map(typed_key, typed)) => {
-            Schema::Map(typed_key, Box::new(merge_schema(*explicit, *typed)))
-        }
-        (Schema::Map(explicit_key, explicit), Schema::Map(typed_key, typed)) => {
-            let key_kind = if explicit_key == ValueKind::Raw {
-                typed_key
-            } else {
-                explicit_key
-            };
-            Schema::Map(key_kind, Box::new(merge_schema(*explicit, *typed)))
-        }
-        (Schema::Tuple(explicit), Schema::Tuple(typed)) if explicit.len() == typed.len() => Schema::Tuple(
-            explicit
-                .into_iter()
-                .zip(typed)
-                .map(|(explicit, typed)| merge_schema(explicit, typed))
-                .collect(),
-        ),
-        (explicit, _) => explicit,
-    }
-}
-
 fn peel_nullable(mut schema: &Schema) -> &Schema {
     while let Schema::Nullable(inner) = schema {
         schema = inner;
@@ -2141,7 +1301,7 @@ fn peel_nullable(mut schema: &Schema) -> &Schema {
     schema
 }
 
-pub(super) fn peel_wrappers(mut schema: &Schema) -> &Schema {
+fn peel_wrappers(mut schema: &Schema) -> &Schema {
     loop {
         match schema {
             Schema::Nullable(inner) | Schema::And(_, inner) => schema = inner,
@@ -2150,24 +1310,11 @@ pub(super) fn peel_wrappers(mut schema: &Schema) -> &Schema {
     }
 }
 
-fn attach_map_key_kind(schema: Schema, key_kind: ValueKind) -> Schema {
-    if key_kind == ValueKind::Raw {
-        return schema;
-    }
-    match schema {
-        Schema::Nullable(inner) => Schema::nullable(attach_map_key_kind(*inner, key_kind)),
-        Schema::And(rules, inner) => Schema::And(rules, Box::new(attach_map_key_kind(*inner, key_kind))),
-        Schema::Map(ValueKind::Raw, inner) => Schema::Map(key_kind, inner),
-        other => other,
-    }
-}
-
 fn attach_item_rules(schema: Schema, rules: Vec<Rule>) -> Schema {
     match schema {
         Schema::Nullable(inner) => Schema::nullable(attach_item_rules(*inner, rules)),
         Schema::List(inner) => Schema::List(Box::new(attach_to_item(*inner, rules))),
-        Schema::Set(inner) => Schema::Set(Box::new(attach_to_item(*inner, rules))),
-        Schema::Map(key_kind, inner) => Schema::Map(key_kind, Box::new(attach_to_item(*inner, rules))),
+        Schema::Map(inner) => Schema::Map(Box::new(attach_to_item(*inner, rules))),
         Schema::Tuple(elements) => Schema::Tuple(
             elements
                 .into_iter()
@@ -2533,166 +1680,277 @@ impl Rules {
     /// [`ValidationError::Failed`] with a `500`.
     pub async fn validate(&self, input: &Map<String, Value>) -> Result<(), ValidationError> {
         let input = crate::http::input::from_json_map(input.clone());
-        self.validate_input(&input, None)
+        let empty_failures = HashMap::new();
+        let validation = self
+            .validate_decoded(
+                &Decoded::Missing,
+                &input,
+                &empty_failures,
+                None,
+                ValidationMode::Request,
+            )
             .await
-            .map_err(ValidationError::Failed)?
-            .finish(Ok(()))
-            .map_err(ValidationError::Invalid)
+            .map_err(ValidationError::Failed)?;
+        if validation.errors.is_empty() {
+            Ok(())
+        } else {
+            Err(ValidationError::Invalid(validation.errors))
+        }
     }
 
-    pub(crate) async fn validate_input(
+    pub(crate) async fn validate_decoded(
         &self,
+        decoded: &Decoded<'_>,
         input: &InputObject,
+        failed_paths: &HashMap<String, DecodeFailure>,
         request: Option<&Request>,
+        mode: ValidationMode,
     ) -> crate::Result<Validation> {
         let mut validation = Validation::default();
-        self.validate_object(input, "", input, request, &mut validation).await?;
+        let ctx = ValidateContext {
+            input,
+            failed_paths,
+            request,
+            mode,
+        };
+        let root_struct = matches!(decoded, Decoded::Struct(_)).then_some(decoded);
+        self.validate_decoded_object(root_struct, input, "", &[], &ctx, &mut validation)
+            .await?;
         Ok(validation)
     }
 
-    async fn validate_object(
-        &self,
-        object: &InputObject,
-        prefix: &str,
-        input: &InputObject,
-        request: Option<&Request>,
-        validation: &mut Validation,
-    ) -> crate::Result<()> {
-        for (declared_name, definition) in &self.0 {
-            if validation.errors.is_full() {
-                return Ok(());
-            }
-            if definition.has_item_settings() && !definition.is_collection_schema() {
-                return Err(crate::error::fail(format!(
-                    "the `{declared_name}` field has list entry settings but no `each` or `each_value` rules"
-                )));
-            }
+    pub(crate) fn has_confirmed(&self) -> bool {
+        let mut visited = HashSet::new();
+        self.has_confirmed_inner(&mut visited)
+    }
 
-            let (name, value) = self.submitted_for(declared_name, definition, object);
-            let name = name.as_ref();
-            let path = child_path(prefix, name);
-            if name != declared_name {
-                validation
-                    .submitted_paths
-                    .insert(child_path(prefix, declared_name), path.clone());
-            }
-            validation.remember_presentation(&path, &definition.presentation);
-
-            let (value_kind, item_kind) = if declared_name.contains('.')
-                && definition.value_kind == ValueKind::Raw
-                && definition.item_kind == ValueKind::Raw
+    fn has_confirmed_inner(&self, visited: &mut HashSet<usize>) -> bool {
+        for definition in self.0.values() {
+            if definition.rules.iter().any(Rule::is_confirmed)
+                || definition
+                    .each_rules
+                    .as_ref()
+                    .is_some_and(|rules| rules.iter().any(Rule::is_confirmed))
             {
-                self.kinds_at(declared_name)
-            } else {
-                (definition.value_kind, definition.item_kind)
-            };
-            let comparison_schema = definition.comparison_schema().or_else(|| {
-                declared_name
-                    .contains('.')
-                    .then(|| self.schema_at(declared_name))
-                    .flatten()
-            });
-            let (key_kind, deduplicates) = match comparison_schema.as_ref().map(peel_wrappers) {
-                Some(Schema::Map(schema_key_kind, _)) if definition.key_kind == ValueKind::Raw => {
-                    (*schema_key_kind, definition.deduplicates)
+                return true;
+            }
+            if let Some(Children::Schema(f) | Children::EachTyped(f)) = &definition.children
+                && visited.insert(*f as usize)
+                && f().has_confirmed_inner(visited)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn validate_decoded_object<'a>(
+        &'a self,
+        decoded_object: Option<&'a Decoded<'a>>,
+        object: &'a InputObject,
+        prefix: &'a str,
+        parent_segments: &'a [String],
+        ctx: &'a ValidateContext<'a>,
+        validation: &'a mut Validation,
+    ) -> std::pin::Pin<Box<dyn Future<Output = crate::Result<()>> + Send + 'a>> {
+        Box::pin(async move {
+            for (declared_name, definition) in &self.0 {
+                if validation.errors.is_full() {
+                    return Ok(());
                 }
-                Some(Schema::Set(_)) => (definition.key_kind, true),
-                _ => (definition.key_kind, definition.deduplicates),
-            };
+                if definition.has_item_settings() && !definition.is_collection_schema() {
+                    return Err(crate::error::fail(format!(
+                        "the `{declared_name}` field has list entry settings but no `each` or `each_value` rules"
+                    )));
+                }
 
-            let field = Field {
-                name: &path,
-                value,
-                input,
-                object,
-                key: Some(name),
-                scope: prefix,
-                rules: self,
-                presentation: &definition.presentation,
-                request,
-                message_override: None,
-                from_type: false,
-                value_kind,
-                item_kind,
-                key_kind,
-                deduplicates,
-                schema: comparison_schema.as_ref(),
-            };
-            if value.is_none() && definition.sometimes {
-                continue;
-            }
-            if !validate_rules(&definition.rules, definition.nullable, &field, validation).await? {
-                continue;
-            }
-            let Some(value) = value else { continue };
-            if value.is_null() && definition.nullable {
-                continue;
-            }
+                let (name, raw_value) = self.submitted_for(declared_name, definition, object);
+                let name = name.as_ref();
+                let path = child_path(prefix, name);
+                let declared_path = child_path(prefix, declared_name);
+                if name != declared_name {
+                    validation.submitted_paths.insert(declared_path.clone(), path.clone());
+                }
+                validation.remember_presentation(&path, &definition.presentation);
 
-            if key_kind != ValueKind::Raw
-                && let InputValue::Object(map) = value
-            {
-                if key_kind == ValueKind::Ulid {
-                    for map_key in map.keys() {
-                        if !text::ulid(map_key) {
-                            let entry_path = format!("{path}.{map_key}");
-                            add_error(
-                                &mut validation.errors,
-                                &entry_path,
-                                Message::rule("ulid").implied_by_type().render(
-                                    &entry_path,
-                                    &Presentation::default(),
-                                    None,
-                                ),
-                            );
+                let (decoded_ref, is_option, confirm) =
+                    lookup_decoded_field(decoded_object, declared_name, self, raw_value);
+
+                let decode_failure = ctx
+                    .failed_paths
+                    .get(&path)
+                    .or_else(|| {
+                        (name != declared_name)
+                            .then(|| ctx.failed_paths.get(&declared_path))
+                            .flatten()
+                    })
+                    .copied();
+
+                match decode_failure {
+                    Some(DecodeFailure::MissingOrNull) => {
+                        let missing_or_null = if raw_value.is_some() {
+                            &NULL_DECODED
+                        } else {
+                            &MISSING_DECODED
+                        };
+                        let field = Field {
+                            name: &path,
+                            value: raw_value,
+                            input: ctx.input,
+                            decoded: missing_or_null,
+                            decoded_object,
+                            object,
+                            key: Some(name),
+                            scope: prefix,
+                            parent_segments,
+                            rules: self,
+                            presentation: &definition.presentation,
+                            request: ctx.request,
+                            message_override: None,
+                            from_type: false,
+                            mode: ctx.mode,
+                            is_option,
+                            confirm: None,
+                            failed_paths: ctx.failed_paths,
+                        };
+                        if definition.sometimes && !field.is_present() {
+                            continue;
                         }
+                        validate_matching_rules(
+                            &definition.rules,
+                            definition.nullable,
+                            &field,
+                            validation,
+                            Rule::implicit,
+                        )
+                        .await?;
+                        continue;
                     }
+                    Some(DecodeFailure::TypeMismatch) => {
+                        let raw_decoded = raw_value.map_or(Decoded::Missing, Decoded::Raw);
+                        let field = Field {
+                            name: &path,
+                            value: raw_value,
+                            input: ctx.input,
+                            decoded: &raw_decoded,
+                            decoded_object,
+                            object,
+                            key: Some(name),
+                            scope: prefix,
+                            parent_segments,
+                            rules: self,
+                            presentation: &definition.presentation,
+                            request: ctx.request,
+                            message_override: None,
+                            from_type: false,
+                            mode: ctx.mode,
+                            is_option,
+                            confirm: None,
+                            failed_paths: ctx.failed_paths,
+                        };
+                        validate_matching_rules(
+                            &definition.rules,
+                            definition.nullable,
+                            &field,
+                            validation,
+                            Rule::is_format_or_type_rule,
+                        )
+                        .await?;
+                        continue;
+                    }
+                    None => {}
                 }
-                if !validation.errors.errors().contains_key(&path) && canonical::has_colliding_keys(map, key_kind) {
-                    add_error(
-                        &mut validation.errors,
-                        &path,
-                        Message::rule("invalid").render(&path, &definition.presentation, None),
-                    );
+
+                let field = Field {
+                    name: &path,
+                    value: raw_value,
+                    input: ctx.input,
+                    decoded: &decoded_ref,
+                    decoded_object,
+                    object,
+                    key: Some(name),
+                    scope: prefix,
+                    parent_segments,
+                    rules: self,
+                    presentation: &definition.presentation,
+                    request: ctx.request,
+                    message_override: None,
+                    from_type: false,
+                    mode: ctx.mode,
+                    is_option,
+                    confirm,
+                    failed_paths: ctx.failed_paths,
+                };
+                if definition.sometimes && !field.is_present() {
                     continue;
                 }
-            }
+                if !validate_rules(&definition.rules, definition.nullable, &field, validation).await? {
+                    continue;
+                }
+                if !field.is_present() {
+                    continue;
+                }
+                if decoded_ref.is_null() && definition.nullable {
+                    continue;
+                }
 
-            let Some(schema) = definition.resolved_schema() else {
-                continue;
-            };
-            // Direct `Password` and `Ulid` fields already ran their implied checks in `definition.rules`.
-            if (matches!(peel_nullable(&schema), Schema::Password)
-                && definition.rules.iter().any(Rule::checks_password_length))
-                || (matches!(peel_nullable(&schema), Schema::Value(ValueKind::Ulid))
-                    && definition.rules.iter().any(Rule::checks_ulid))
-            {
-                continue;
-            }
+                let mut child_segments = parent_segments.to_vec();
+                child_segments.push(name.to_owned());
 
-            let context = SchemaContext {
-                object,
-                scope: prefix,
-                rules: self,
-                input,
-                request,
-            };
-            schema
-                .validate_value(
-                    value,
+                // Dotted runtime rules already ran against the resolved child value; don't re-walk
+                // the child struct/container a second time if it's already owned by its parent field.
+                if declared_name.contains('.')
+                    && matches!(
+                        &*decoded_ref,
+                        Decoded::Struct(_) | Decoded::List(_) | Decoded::Set(_) | Decoded::Map(_) | Decoded::Tuple(_)
+                    )
+                {
+                    if let Some(each_rules) = definition.each_rules.as_deref() {
+                        validate_decoded_children(
+                            &decoded_ref,
+                            raw_value,
+                            &path,
+                            &child_segments,
+                            &definition.presentation,
+                            &definition.item_presentation,
+                            Some(each_rules),
+                            definition.nullable_items,
+                            None,
+                            object,
+                            prefix,
+                            parent_segments,
+                            self,
+                            decoded_object,
+                            ctx,
+                            validation,
+                        )
+                        .await?;
+                    }
+                    continue;
+                }
+
+                validate_decoded_children(
+                    &decoded_ref,
+                    raw_value,
                     &path,
-                    Some(name),
+                    &child_segments,
                     &definition.presentation,
-                    Some(&definition.item_presentation),
-                    (value_kind, item_kind),
-                    (item_kind, definition.each_item_kind),
-                    comparison_schema.as_ref(),
-                    &context,
+                    &definition.item_presentation,
+                    definition.each_rules.as_deref(),
+                    definition.nullable_items,
+                    definition.resolved_schema().as_ref(),
+                    object,
+                    prefix,
+                    parent_segments,
+                    self,
+                    decoded_object,
+                    ctx,
                     validation,
                 )
                 .await?;
-        }
-        Ok(())
+            }
+            Ok(())
+        })
     }
 
     /// The submitted segment paths of the input's [`Password`](crate::hash::Password) fields, at
@@ -2733,7 +1991,7 @@ impl Rules {
                 continue;
             }
 
-            // Recurse into every submitted name and alias so duplicate/aliased keys never leak passwords.
+            // Recurse into every submitted name and alias so duplicate/aliased keys never leak passwords...
             let check_confirmation = !schema.is_password() && schema.contains_password();
             for candidate in definition.names(declared_name) {
                 if candidate.contains('.') {
@@ -2789,21 +2047,11 @@ impl Rules {
             {
                 return true;
             }
-            let child_addr = match &definition.children {
-                Some(Children::Schema(f) | Children::EachTyped(f)) => Some(*f as usize),
-                None => None,
-            };
-            if let Some(addr) = child_addr
-                && visited.insert(addr)
+            if let Some(Children::Schema(f) | Children::EachTyped(f)) = &definition.children
+                && visited.insert(*f as usize)
                 && definition
-                    .explicit_schema()
+                    .resolved_schema()
                     .is_some_and(|schema| schema.contains_password_inner(visited))
-            {
-                return true;
-            }
-            if let Some(f) = definition.value_schema
-                && visited.insert(f as usize)
-                && f().is_some_and(|schema| schema.contains_password_inner(visited))
             {
                 return true;
             }
@@ -2834,11 +2082,15 @@ impl Rules {
     }
 
     /// Every name of the field that `name` names, by its declared name or an alias.
-    fn names<'a>(&'a self, name: &'a str) -> Vec<&'a str> {
+    pub(super) fn names<'a>(&'a self, name: &'a str) -> Vec<&'a str> {
         self.definition(name).map_or_else(
             || vec![name],
             |(declared, definition)| definition.names(declared).collect(),
         )
+    }
+
+    pub(super) fn primary_name<'a>(&'a self, name: &'a str) -> &'a str {
+        self.definition(name).map_or(name, |(declared, _)| declared.as_str())
     }
 
     fn definition(&self, name: &str) -> Option<(&String, &Definition)> {
@@ -2860,7 +2112,7 @@ impl Rules {
             return match self.definition(head) {
                 Some((declared, definition)) => {
                     let (head_name, value) = definition.submitted_direct(declared, object)?;
-                    let (tail_path, value) = match definition.comparison_schema() {
+                    let (tail_path, value) = match definition.resolved_schema() {
                         Some(schema) => schema.resolve_submitted(value, tail)?,
                         None if definition.list => {
                             let (index, rest) = tail
@@ -2910,7 +2162,7 @@ impl Rules {
         if let Some((head, tail)) = path.split_once('.') {
             match self.definition(head) {
                 Some((declared, definition)) => {
-                    let schema = definition.comparison_schema();
+                    let schema = definition.resolved_schema();
                     for candidate in definition.names(declared) {
                         let Some(value) = object.get(candidate) else {
                             continue;
@@ -2997,74 +2249,6 @@ impl Rules {
         results
     }
 
-    fn schema_at(&self, path: &str) -> Option<Schema> {
-        if let Some((head, tail)) = path.split_once('.') {
-            let (_, definition) = self.definition(head)?;
-            return definition.comparison_schema()?.schema_at(tail);
-        }
-        self.definition(path)
-            .and_then(|(_, definition)| definition.comparison_schema())
-    }
-
-    fn kinds_at(&self, path: &str) -> (ValueKind, ValueKind) {
-        if let Some((head, tail)) = path.split_once('.') {
-            let Some((_, definition)) = self.definition(head) else {
-                return (ValueKind::Raw, ValueKind::Raw);
-            };
-            return match definition.comparison_schema() {
-                Some(schema) => schema.kinds_at(tail, (definition.item_kind, definition.each_item_kind)),
-                None if definition.list => {
-                    let (index, rest) = tail
-                        .split_once('.')
-                        .map_or((tail, None), |(index, rest)| (index, Some(rest)));
-                    if is_list_index(index) && rest.is_none() {
-                        (definition.item_kind, definition.each_item_kind)
-                    } else {
-                        (ValueKind::Raw, ValueKind::Raw)
-                    }
-                }
-                None => (ValueKind::Raw, ValueKind::Raw),
-            };
-        }
-        self.definition(path)
-            .map_or((ValueKind::Raw, ValueKind::Raw), |(_, definition)| {
-                (definition.value_kind, definition.item_kind)
-            })
-    }
-
-    /// Validates and decodes query input, stripping any present lenient top-level field that fails
-    /// its rules or decoding and re-validating against materialized fallback defaults until the
-    /// remaining input is valid or only strict errors remain.
-    pub(crate) async fn decode_query<T>(
-        &self,
-        input: &InputObject,
-        request: Option<&Request>,
-        lenient: Lenient,
-        defaults: &InputObject,
-        decode: impl Fn(&InputObject, &dyn Fn(&[String], &Message) -> String) -> Result<T, InvalidInput>,
-    ) -> crate::Result<Result<T, InvalidInput>> {
-        let mut input = input.clone();
-        loop {
-            let effective = with_missing_defaults(&input, self, defaults)?;
-            let validation = self.validate_input(&effective, request).await?;
-            if validation.errors.is_full() {
-                return Ok(Err(validation.errors));
-            }
-            if strip_failed_lenient(&mut input, self, lenient, validation.errors.errors().keys()) {
-                continue;
-            }
-
-            let decoded = decode(&input, &|path, message| validation.decoding_message(path, message));
-            if let Err(invalid) = &decoded
-                && strip_failed_lenient(&mut input, self, lenient, invalid.errors().keys())
-            {
-                continue;
-            }
-
-            return Ok(validation.finish(decoded));
-        }
-    }
-
     fn label_for(&self, path: &str) -> Option<String> {
         for (declared_name, definition) in &self.0 {
             for name in definition.names(declared_name) {
@@ -3085,71 +2269,460 @@ impl Rules {
     }
 }
 
-struct SchemaContext<'a> {
-    object: &'a InputObject,
-    scope: &'a str,
-    rules: &'a Rules,
+struct ValidateContext<'a> {
     input: &'a InputObject,
+    failed_paths: &'a HashMap<String, DecodeFailure>,
     request: Option<&'a Request>,
+    mode: ValidationMode,
 }
 
-impl<'a> SchemaContext<'a> {
-    fn field(
-        &self,
-        name: &'a str,
-        value: &'a InputValue,
-        key: Option<&'a str>,
-        presentation: &'a Presentation,
-        kinds: (ValueKind, ValueKind),
-        schema: Option<&'a Schema>,
-    ) -> Field<'a> {
-        let (key_kind, deduplicates) = match schema.map(peel_wrappers) {
-            Some(Schema::Map(key_kind, _)) => (*key_kind, false),
-            Some(Schema::Set(_)) => (ValueKind::Raw, true),
-            _ => (ValueKind::Raw, false),
-        };
-        Field {
-            name,
-            value: Some(value),
-            input: self.input,
-            object: self.object,
-            key,
-            scope: self.scope,
-            rules: self.rules,
-            presentation,
-            request: self.request,
-            message_override: None,
-            from_type: false,
-            value_kind: kinds.0,
-            item_kind: kinds.1,
-            key_kind,
-            deduplicates,
-            schema,
+fn lookup_decoded_field<'a>(
+    decoded_object: Option<&'a Decoded<'a>>,
+    declared_name: &str,
+    rules: &Rules,
+    raw_value: Option<&'a InputValue>,
+) -> (DecodedRef<'a>, bool, Option<&'a dyn ConfirmOps>) {
+    if let Some(decoded_obj) = decoded_object {
+        if declared_name.contains('.') {
+            if let Some((decoded, _, is_option)) = decoded_obj.get_path(declared_name, rules) {
+                return (DecodedRef::Borrowed(decoded), is_option, None);
+            }
+        } else if let Decoded::Struct(s) = decoded_obj
+            && let Some(field) = s.fields.get(declared_name)
+        {
+            return (
+                DecodedRef::Borrowed(&field.value),
+                field.is_option,
+                field.confirm.as_deref(),
+            );
         }
     }
+    let fallback = raw_value.map_or(Decoded::Missing, Decoded::Raw);
+    (DecodedRef::Owned(fallback), false, None)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "recursive Decode-First walker carries field context"
+)]
+fn validate_decoded_children<'a>(
+    decoded: &'a Decoded<'a>,
+    raw: Option<&'a InputValue>,
+    path: &'a str,
+    segments: &'a [String],
+    presentation: &'a Presentation,
+    item_presentation: &'a Presentation,
+    each_rules: Option<&'a [Rule]>,
+    nullable_items: bool,
+    fallback_schema: Option<&'a Schema>,
+    parent_object: &'a InputObject,
+    parent_scope: &'a str,
+    parent_segments: &'a [String],
+    parent_rules: &'a Rules,
+    parent_decoded: Option<&'a Decoded<'a>>,
+    ctx: &'a ValidateContext<'a>,
+    validation: &'a mut Validation,
+) -> std::pin::Pin<Box<dyn Future<Output = crate::Result<()>> + Send + 'a>> {
+    Box::pin(async move {
+        match decoded {
+            Decoded::Struct(child_struct) => {
+                let child_rules = (child_struct.rules)();
+                let child_obj = match raw {
+                    Some(InputValue::Object(obj)) => obj,
+                    _ => &EMPTY_OBJECT,
+                };
+                child_rules
+                    .validate_decoded_object(Some(decoded), child_obj, path, segments, ctx, validation)
+                    .await
+            }
+            Decoded::Map(map) => {
+                if map.has_colliding_keys {
+                    if !validation.errors.errors().contains_key(path) {
+                        add_error(
+                            &mut validation.errors,
+                            path,
+                            Message::rule("invalid").render(path, presentation, None),
+                        );
+                    }
+                    return Ok(());
+                }
+                for (entry_key, _, entry_val) in &map.entries {
+                    if validation.errors.is_full() {
+                        return Ok(());
+                    }
+                    let entry_path = format!("{path}.{entry_key}");
+                    validation.remember_presentation(&entry_path, item_presentation);
+                    let entry_raw = match raw {
+                        Some(InputValue::Object(obj)) => obj.get(entry_key),
+                        _ => None,
+                    };
+                    let mut entry_segments = segments.to_vec();
+                    entry_segments.push(entry_key.clone());
+                    validate_decoded_entry(
+                        entry_val,
+                        entry_raw,
+                        &entry_path,
+                        &entry_segments,
+                        each_rules,
+                        nullable_items,
+                        item_presentation,
+                        parent_object,
+                        parent_scope,
+                        parent_segments,
+                        parent_rules,
+                        parent_decoded,
+                        ctx,
+                        validation,
+                    )
+                    .await?;
+                }
+                Ok(())
+            }
+            Decoded::Set(set) => {
+                if let Some(raw_entries) = raw.and_then(list_entries) {
+                    for (position, (entry_key, entry_raw)) in raw_entries.into_iter().enumerate() {
+                        if validation.errors.is_full() {
+                            return Ok(());
+                        }
+                        let entry_path = format!("{path}.{entry_key}");
+                        validation.remember_presentation(&entry_path, item_presentation);
+                        let Some(entry_val) = set
+                            .items
+                            .iter()
+                            .find(|item| item.matches_submitted_raw(entry_raw))
+                            .or_else(|| set.items.get(position))
+                        else {
+                            continue;
+                        };
+                        let mut entry_segments = segments.to_vec();
+                        entry_segments.push(entry_key);
+                        validate_decoded_entry(
+                            entry_val,
+                            Some(entry_raw),
+                            &entry_path,
+                            &entry_segments,
+                            each_rules,
+                            nullable_items,
+                            item_presentation,
+                            parent_object,
+                            parent_scope,
+                            parent_segments,
+                            parent_rules,
+                            parent_decoded,
+                            ctx,
+                            validation,
+                        )
+                        .await?;
+                    }
+                } else {
+                    for (index, entry_val) in set.items.iter().enumerate() {
+                        if validation.errors.is_full() {
+                            return Ok(());
+                        }
+                        let entry_key = index.to_string();
+                        let entry_path = format!("{path}.{entry_key}");
+                        validation.remember_presentation(&entry_path, item_presentation);
+                        let mut entry_segments = segments.to_vec();
+                        entry_segments.push(entry_key);
+                        validate_decoded_entry(
+                            entry_val,
+                            None,
+                            &entry_path,
+                            &entry_segments,
+                            each_rules,
+                            nullable_items,
+                            item_presentation,
+                            parent_object,
+                            parent_scope,
+                            parent_segments,
+                            parent_rules,
+                            parent_decoded,
+                            ctx,
+                            validation,
+                        )
+                        .await?;
+                    }
+                }
+                Ok(())
+            }
+            Decoded::List(items) => {
+                if let Some(raw_entries) = raw.and_then(list_entries) {
+                    // Preserve submitted entry order (for sparse objects like `{"7": ..., "2": ...}`),
+                    // pairing each entry with its sorted-index decoded element in `items`...
+                    let mut indexed: Vec<(usize, usize)> = raw_entries
+                        .iter()
+                        .enumerate()
+                        .map(|(submitted_pos, (key, _))| (submitted_pos, key.parse::<usize>().unwrap_or(usize::MAX)))
+                        .collect();
+                    indexed.sort_by_key(|&(_, numeric_key)| numeric_key);
+                    let mut decoded_pos_for_submitted = vec![0usize; raw_entries.len()];
+                    for (decoded_pos, (submitted_pos, _)) in indexed.into_iter().enumerate() {
+                        decoded_pos_for_submitted[submitted_pos] = decoded_pos;
+                    }
+                    for (submitted_pos, (entry_key, entry_raw)) in raw_entries.into_iter().enumerate() {
+                        let Some(entry_val) = items.get(decoded_pos_for_submitted[submitted_pos]) else {
+                            continue;
+                        };
+                        if validation.errors.is_full() {
+                            return Ok(());
+                        }
+                        let entry_path = format!("{path}.{entry_key}");
+                        validation.remember_presentation(&entry_path, item_presentation);
+                        let mut entry_segments = segments.to_vec();
+                        entry_segments.push(entry_key);
+                        validate_decoded_entry(
+                            entry_val,
+                            Some(entry_raw),
+                            &entry_path,
+                            &entry_segments,
+                            each_rules,
+                            nullable_items,
+                            item_presentation,
+                            parent_object,
+                            parent_scope,
+                            parent_segments,
+                            parent_rules,
+                            parent_decoded,
+                            ctx,
+                            validation,
+                        )
+                        .await?;
+                    }
+                } else {
+                    for (index, entry_val) in items.iter().enumerate() {
+                        if validation.errors.is_full() {
+                            return Ok(());
+                        }
+                        let entry_key = index.to_string();
+                        let entry_path = format!("{path}.{entry_key}");
+                        validation.remember_presentation(&entry_path, item_presentation);
+                        let mut entry_segments = segments.to_vec();
+                        entry_segments.push(entry_key);
+                        validate_decoded_entry(
+                            entry_val,
+                            None,
+                            &entry_path,
+                            &entry_segments,
+                            each_rules,
+                            nullable_items,
+                            item_presentation,
+                            parent_object,
+                            parent_scope,
+                            parent_segments,
+                            parent_rules,
+                            parent_decoded,
+                            ctx,
+                            validation,
+                        )
+                        .await?;
+                    }
+                }
+                Ok(())
+            }
+            Decoded::Tuple(items) => {
+                if let Some(raw_entries) = raw.and_then(sorted_list_entries) {
+                    for (entry_val, (entry_key, entry_raw)) in items.iter().zip(raw_entries) {
+                        if validation.errors.is_full() {
+                            return Ok(());
+                        }
+                        let entry_path = format!("{path}.{entry_key}");
+                        validation.remember_presentation(&entry_path, item_presentation);
+                        let mut entry_segments = segments.to_vec();
+                        entry_segments.push(entry_key);
+                        validate_decoded_entry(
+                            entry_val,
+                            Some(entry_raw),
+                            &entry_path,
+                            &entry_segments,
+                            each_rules,
+                            nullable_items,
+                            item_presentation,
+                            parent_object,
+                            parent_scope,
+                            parent_segments,
+                            parent_rules,
+                            parent_decoded,
+                            ctx,
+                            validation,
+                        )
+                        .await?;
+                    }
+                } else {
+                    for (index, entry_val) in items.iter().enumerate() {
+                        if validation.errors.is_full() {
+                            return Ok(());
+                        }
+                        let entry_key = index.to_string();
+                        let entry_path = format!("{path}.{entry_key}");
+                        validation.remember_presentation(&entry_path, item_presentation);
+                        let mut entry_segments = segments.to_vec();
+                        entry_segments.push(entry_key);
+                        validate_decoded_entry(
+                            entry_val,
+                            None,
+                            &entry_path,
+                            &entry_segments,
+                            each_rules,
+                            nullable_items,
+                            item_presentation,
+                            parent_object,
+                            parent_scope,
+                            parent_segments,
+                            parent_rules,
+                            parent_decoded,
+                            ctx,
+                            validation,
+                        )
+                        .await?;
+                    }
+                }
+                Ok(())
+            }
+            Decoded::Raw(raw_val) => {
+                let Some(schema) = fallback_schema else {
+                    return Ok(());
+                };
+                schema
+                    .validate_raw(
+                        raw_val,
+                        path,
+                        segments,
+                        presentation,
+                        Some(item_presentation),
+                        parent_object,
+                        parent_scope,
+                        parent_segments,
+                        parent_rules,
+                        ctx,
+                        validation,
+                    )
+                    .await
+            }
+            _ => Ok(()),
+        }
+    })
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "entry validation forwards parent and presentation context"
+)]
+fn validate_decoded_entry<'a>(
+    entry_val: &'a Decoded<'a>,
+    entry_raw: Option<&'a InputValue>,
+    entry_path: &'a str,
+    entry_segments: &'a [String],
+    each_rules: Option<&'a [Rule]>,
+    nullable_items: bool,
+    item_presentation: &'a Presentation,
+    parent_object: &'a InputObject,
+    parent_scope: &'a str,
+    parent_segments: &'a [String],
+    parent_rules: &'a Rules,
+    parent_decoded: Option<&'a Decoded<'a>>,
+    ctx: &'a ValidateContext<'a>,
+    validation: &'a mut Validation,
+) -> std::pin::Pin<Box<dyn Future<Output = crate::Result<()>> + Send + 'a>> {
+    Box::pin(async move {
+        if let Some(&failure) = ctx.failed_paths.get(entry_path) {
+            if let Some(rules) = each_rules {
+                let (decoded_for_err, filter): (Decoded<'_>, fn(&Rule) -> bool) = match failure {
+                    DecodeFailure::MissingOrNull => (
+                        if entry_raw.is_some() {
+                            Decoded::Null
+                        } else {
+                            Decoded::Missing
+                        },
+                        Rule::implicit,
+                    ),
+                    DecodeFailure::TypeMismatch => (
+                        entry_raw.map_or(Decoded::Missing, Decoded::Raw),
+                        Rule::is_format_or_type_rule,
+                    ),
+                };
+                let item = Field {
+                    name: entry_path,
+                    value: entry_raw,
+                    input: ctx.input,
+                    decoded: &decoded_for_err,
+                    decoded_object: parent_decoded,
+                    object: parent_object,
+                    key: None,
+                    scope: parent_scope,
+                    parent_segments,
+                    rules: parent_rules,
+                    presentation: item_presentation,
+                    request: ctx.request,
+                    message_override: None,
+                    from_type: false,
+                    mode: ctx.mode,
+                    is_option: nullable_items,
+                    confirm: None,
+                    failed_paths: ctx.failed_paths,
+                };
+                validate_matching_rules(rules, nullable_items, &item, validation, filter).await?;
+            }
+            return Ok(());
+        }
+
+        let entry_nullable = nullable_items || entry_val.is_null();
+        if let Some(rules) = each_rules {
+            let item = Field {
+                name: entry_path,
+                value: entry_raw,
+                input: ctx.input,
+                decoded: entry_val,
+                decoded_object: parent_decoded,
+                object: parent_object,
+                key: None,
+                scope: parent_scope,
+                parent_segments,
+                rules: parent_rules,
+                presentation: item_presentation,
+                request: ctx.request,
+                message_override: None,
+                from_type: false,
+                mode: ctx.mode,
+                is_option: entry_nullable,
+                confirm: None,
+                failed_paths: ctx.failed_paths,
+            };
+            if !validate_rules(rules, entry_nullable, &item, validation).await? {
+                return Ok(());
+            }
+        }
+        if entry_val.is_null() && entry_nullable {
+            return Ok(());
+        }
+
+        validate_decoded_children(
+            entry_val,
+            entry_raw,
+            entry_path,
+            entry_segments,
+            item_presentation,
+            &DEFAULT_PRESENTATION,
+            None,
+            false,
+            None,
+            parent_object,
+            parent_scope,
+            parent_segments,
+            parent_rules,
+            parent_decoded,
+            ctx,
+            validation,
+        )
+        .await
+    })
 }
 
 impl Schema {
-    fn clone_schema(&self) -> Self {
-        match self {
-            Self::Object(rules) => Self::Object(Rules(rules.0.clone())),
-            Self::List(inner) => Self::List(Box::new(inner.clone_schema())),
-            Self::Set(inner) => Self::Set(Box::new(inner.clone_schema())),
-            Self::Map(key_kind, inner) => Self::Map(*key_kind, Box::new(inner.clone_schema())),
-            Self::Tuple(elements) => Self::Tuple(elements.iter().map(Self::clone_schema).collect()),
-            Self::Nullable(inner) => Self::Nullable(Box::new(inner.clone_schema())),
-            Self::And(rules, inner) => Self::And(rules.clone(), Box::new(inner.clone_schema())),
-            Self::Values(rules) => Self::Values(rules.clone()),
-            Self::Value(kind) => Self::Value(*kind),
-            Self::Password => Self::Password,
-        }
-    }
-
     fn is_collection(&self) -> bool {
         match self {
-            Self::List(_) | Self::Set(_) | Self::Map(_, _) => true,
+            Self::List(_) | Self::Map(_) => true,
             Self::Nullable(inner) | Self::And(_, inner) => inner.is_collection(),
-            Self::Object(_) | Self::Tuple(_) | Self::Values(_) | Self::Value(_) | Self::Password => false,
+            Self::Object(_) | Self::Tuple(_) | Self::Values(_) | Self::Password => false,
         }
     }
 
@@ -3157,38 +2730,39 @@ impl Schema {
         match self {
             Self::Password => true,
             Self::Nullable(inner) | Self::And(_, inner) => inner.is_password(),
-            Self::Object(_)
-            | Self::List(_)
-            | Self::Set(_)
-            | Self::Map(_, _)
-            | Self::Tuple(_)
-            | Self::Values(_)
-            | Self::Value(_) => false,
+            Self::Object(_) | Self::List(_) | Self::Map(_) | Self::Tuple(_) | Self::Values(_) => false,
         }
     }
 
-    fn needs_validation(&self) -> bool {
+    fn has_confirmed_inner(&self, visited: &mut HashSet<usize>) -> bool {
         match self {
-            Self::Object(_) | Self::Values(_) | Self::And(_, _) | Self::Password | Self::Value(ValueKind::Ulid) => true,
-            Self::Value(_) => false,
-            Self::Nullable(inner) | Self::List(inner) | Self::Set(inner) => inner.needs_validation(),
-            Self::Map(key_kind, inner) => *key_kind != ValueKind::Raw || inner.needs_validation(),
-            Self::Tuple(schemas) => schemas.iter().any(Self::needs_validation),
+            Self::Values(rules) => rules.iter().any(Rule::is_confirmed),
+            Self::And(rules, inner) => rules.iter().any(Rule::is_confirmed) || inner.has_confirmed_inner(visited),
+            Self::Nullable(inner) | Self::List(inner) | Self::Map(inner) => inner.has_confirmed_inner(visited),
+            Self::Tuple(schemas) => schemas.iter().any(|s| s.has_confirmed_inner(visited)),
+            Self::Object(rules) => rules.has_confirmed_inner(visited),
+            Self::Password => false,
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "recursive schema walker carries field context")]
-    fn validate_value<'a>(
+    /// Walks an untyped [`InputValue`] against this schema (for standalone `Rules::validate` and
+    /// manual `impl Validate` types that don't project a typed struct).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "standalone raw schema walker mirrors decoded walker"
+    )]
+    fn validate_raw<'a>(
         &'a self,
         value: &'a InputValue,
         path: &'a str,
-        key: Option<&'a str>,
+        segments: &'a [String],
         presentation: &'a Presentation,
         item_presentation: Option<&'a Presentation>,
-        kinds: (ValueKind, ValueKind),
-        item_kinds: (ValueKind, ValueKind),
-        comparison_schema: Option<&'a Schema>,
-        context: &'a SchemaContext<'a>,
+        parent_object: &'a InputObject,
+        parent_scope: &'a str,
+        parent_segments: &'a [String],
+        parent_rules: &'a Rules,
+        ctx: &'a ValidateContext<'a>,
         validation: &'a mut Validation,
     ) -> std::pin::Pin<Box<dyn Future<Output = crate::Result<()>> + Send + 'a>> {
         Box::pin(async move {
@@ -3197,23 +2771,43 @@ impl Schema {
                     let inner = peel_nullable(inner);
                     if value.is_null() {
                         if let Self::Values(rules) | Self::And(rules, _) = inner {
-                            let item = context.field(path, value, key, presentation, kinds, comparison_schema);
+                            let decoded = Decoded::Raw(value);
+                            let item = Field {
+                                name: path,
+                                value: Some(value),
+                                input: ctx.input,
+                                decoded: &decoded,
+                                decoded_object: None,
+                                object: parent_object,
+                                key: None,
+                                scope: parent_scope,
+                                parent_segments,
+                                rules: parent_rules,
+                                presentation,
+                                request: ctx.request,
+                                message_override: None,
+                                from_type: false,
+                                mode: ctx.mode,
+                                is_option: true,
+                                confirm: None,
+                                failed_paths: ctx.failed_paths,
+                            };
                             validate_rules(rules, true, &item, validation).await?;
                         }
                         return Ok(());
                     }
-                    let next_comparison = comparison_schema.map(peel_nullable);
                     inner
-                        .validate_value(
+                        .validate_raw(
                             value,
                             path,
-                            key,
+                            segments,
                             presentation,
                             item_presentation,
-                            kinds,
-                            item_kinds,
-                            next_comparison,
-                            context,
+                            parent_object,
+                            parent_scope,
+                            parent_segments,
+                            parent_rules,
+                            ctx,
                             validation,
                         )
                         .await
@@ -3222,7 +2816,7 @@ impl Schema {
                     match value {
                         InputValue::Object(object) => {
                             rules
-                                .validate_object(object, path, context.input, context.request, validation)
+                                .validate_decoded_object(None, object, path, segments, ctx, validation)
                                 .await?;
                         }
                         _ if !validation.errors.errors().contains_key(path) => add_error(
@@ -3234,41 +2828,10 @@ impl Schema {
                     }
                     Ok(())
                 }
-                Self::List(inner) | Self::Set(inner) | Self::Map(_, inner) => {
-                    if let Self::Map(key_kind, _) = self
-                        && *key_kind != ValueKind::Raw
-                        && let InputValue::Object(items) = value
-                    {
-                        if *key_kind == ValueKind::Ulid {
-                            for map_key in items.keys() {
-                                if !text::ulid(map_key) {
-                                    let entry_path = format!("{path}.{map_key}");
-                                    add_error(
-                                        &mut validation.errors,
-                                        &entry_path,
-                                        Message::rule("ulid").implied_by_type().render(
-                                            &entry_path,
-                                            &Presentation::default(),
-                                            None,
-                                        ),
-                                    );
-                                }
-                            }
-                        }
-                        if !validation.errors.errors().contains_key(path)
-                            && canonical::has_colliding_keys(items, *key_kind)
-                        {
-                            add_error(
-                                &mut validation.errors,
-                                path,
-                                Message::rule("invalid").render(path, presentation, None),
-                            );
-                            return Ok(());
-                        }
-                    }
+                Self::List(inner) | Self::Map(inner) => {
                     let entries = match value {
-                        InputValue::Object(items) if matches!(self, Self::Map(_, _)) => Some(object_entries(items)),
-                        _ if matches!(self, Self::List(_) | Self::Set(_)) => list_entries(value),
+                        InputValue::Object(items) if matches!(self, Self::Map(_)) => Some(object_entries(items)),
+                        _ if matches!(self, Self::List(_)) => list_entries(value),
                         _ => None,
                     };
                     let Some(entries) = entries else {
@@ -3281,40 +2844,27 @@ impl Schema {
                         }
                         return Ok(());
                     };
-                    let default = Presentation::default();
-                    let entry_presentation = item_presentation.unwrap_or(&default);
-                    if !inner.needs_validation()
-                        && entry_presentation.label.is_none()
-                        && entry_presentation.invalid.is_none()
-                    {
-                        return Ok(());
-                    }
-                    let entry_comparison = canonical::item_schema(comparison_schema).or(Some(inner));
+                    let entry_presentation = item_presentation.unwrap_or(&DEFAULT_PRESENTATION);
                     for (entry_key, entry_value) in entries {
                         if validation.errors.is_full() {
                             return Ok(());
                         }
                         let entry_path = format!("{path}.{entry_key}");
                         validation.remember_presentation(&entry_path, entry_presentation);
-                        if !inner.needs_validation() {
-                            continue;
-                        }
-                        let entry_kinds = if item_kinds == (ValueKind::Raw, ValueKind::Raw) {
-                            inner.root_kinds()
-                        } else {
-                            item_kinds
-                        };
+                        let mut entry_segments = segments.to_vec();
+                        entry_segments.push(entry_key);
                         inner
-                            .validate_value(
+                            .validate_raw(
                                 entry_value,
                                 &entry_path,
-                                None,
+                                &entry_segments,
                                 entry_presentation,
                                 None,
-                                entry_kinds,
-                                (ValueKind::Raw, ValueKind::Raw),
-                                entry_comparison,
-                                context,
+                                parent_object,
+                                parent_scope,
+                                parent_segments,
+                                parent_rules,
+                                ctx,
                                 validation,
                             )
                             .await?;
@@ -3332,32 +2882,27 @@ impl Schema {
                         }
                         return Ok(());
                     };
-                    if !schemas.iter().any(Self::needs_validation) {
-                        return Ok(());
-                    }
-                    let default = Presentation::default();
-                    let entry_presentation = item_presentation.unwrap_or(&default);
-                    for (position, (entry_key, entry_value)) in entries.into_iter().enumerate() {
+                    let entry_presentation = item_presentation.unwrap_or(&DEFAULT_PRESENTATION);
+                    for ((entry_key, entry_value), element_schema) in entries.into_iter().zip(schemas) {
                         if validation.errors.is_full() {
                             return Ok(());
                         }
-                        let Some(element_schema) = schemas.get(position) else {
-                            break;
-                        };
                         let entry_path = format!("{path}.{entry_key}");
                         validation.remember_presentation(&entry_path, entry_presentation);
-                        let element_kinds = element_schema.root_kinds();
+                        let mut entry_segments = segments.to_vec();
+                        entry_segments.push(entry_key);
                         element_schema
-                            .validate_value(
+                            .validate_raw(
                                 entry_value,
                                 &entry_path,
-                                None,
+                                &entry_segments,
                                 entry_presentation,
                                 None,
-                                element_kinds,
-                                (ValueKind::Raw, ValueKind::Raw),
-                                Some(element_schema),
-                                context,
+                                parent_object,
+                                parent_scope,
+                                parent_segments,
+                                parent_rules,
+                                ctx,
                                 validation,
                             )
                             .await?;
@@ -3365,59 +2910,98 @@ impl Schema {
                     Ok(())
                 }
                 Self::And(rules, inner) => {
-                    let item = context.field(path, value, key, presentation, kinds, comparison_schema.or(Some(inner)));
+                    let decoded = Decoded::Raw(value);
+                    let item = Field {
+                        name: path,
+                        value: Some(value),
+                        input: ctx.input,
+                        decoded: &decoded,
+                        decoded_object: None,
+                        object: parent_object,
+                        key: None,
+                        scope: parent_scope,
+                        parent_segments,
+                        rules: parent_rules,
+                        presentation,
+                        request: ctx.request,
+                        message_override: None,
+                        from_type: false,
+                        mode: ctx.mode,
+                        is_option: false,
+                        confirm: None,
+                        failed_paths: ctx.failed_paths,
+                    };
                     if !validate_rules(rules, false, &item, validation).await? {
                         return Ok(());
                     }
-                    if (matches!(peel_nullable(inner), Self::Password)
-                        && rules.iter().any(Rule::checks_password_length))
-                        || (matches!(peel_nullable(inner), Self::Value(ValueKind::Ulid))
-                            && rules.iter().any(Rule::checks_ulid))
-                    {
-                        return Ok(());
-                    }
                     inner
-                        .validate_value(
+                        .validate_raw(
                             value,
                             path,
-                            key,
+                            segments,
                             presentation,
                             item_presentation,
-                            kinds,
-                            item_kinds,
-                            comparison_schema,
-                            context,
+                            parent_object,
+                            parent_scope,
+                            parent_segments,
+                            parent_rules,
+                            ctx,
                             validation,
                         )
                         .await
                 }
                 Self::Values(rules) => {
-                    let item = context.field(path, value, key, presentation, kinds, comparison_schema);
+                    let decoded = Decoded::Raw(value);
+                    let item = Field {
+                        name: path,
+                        value: Some(value),
+                        input: ctx.input,
+                        decoded: &decoded,
+                        decoded_object: None,
+                        object: parent_object,
+                        key: None,
+                        scope: parent_scope,
+                        parent_segments,
+                        rules: parent_rules,
+                        presentation,
+                        request: ctx.request,
+                        message_override: None,
+                        from_type: false,
+                        mode: ctx.mode,
+                        is_option: false,
+                        confirm: None,
+                        failed_paths: ctx.failed_paths,
+                    };
                     validate_rules(rules, false, &item, validation).await?;
                     Ok(())
                 }
-                Self::Value(ValueKind::Ulid) => {
-                    let item = context.field(path, value, key, presentation, kinds, comparison_schema);
-                    validate_rules(&[Rule::ulid().__implied_by_type()], false, &item, validation).await?;
-                    Ok(())
-                }
-                Self::Value(_) => Ok(()),
                 Self::Password => {
-                    let item = context.field(path, value, key, presentation, kinds, comparison_schema);
+                    let decoded = Decoded::Raw(value);
+                    let item = Field {
+                        name: path,
+                        value: Some(value),
+                        input: ctx.input,
+                        decoded: &decoded,
+                        decoded_object: None,
+                        object: parent_object,
+                        key: None,
+                        scope: parent_scope,
+                        parent_segments,
+                        rules: parent_rules,
+                        presentation,
+                        request: ctx.request,
+                        message_override: None,
+                        from_type: false,
+                        mode: ctx.mode,
+                        is_option: false,
+                        confirm: None,
+                        failed_paths: ctx.failed_paths,
+                    };
                     validate_rules(&[Rule::__password()], false, &item, validation).await?;
                     Ok(())
                 }
             }
         })
-    }
-
-    fn root_kinds(&self) -> (ValueKind, ValueKind) {
-        match self {
-            Self::Nullable(inner) | Self::And(_, inner) => inner.root_kinds(),
-            Self::Value(kind) => (*kind, ValueKind::Raw),
-            Self::List(inner) | Self::Set(inner) | Self::Map(_, inner) => (ValueKind::Raw, inner.root_kinds().0),
-            Self::Object(_) | Self::Tuple(_) | Self::Values(_) | Self::Password => (ValueKind::Raw, ValueKind::Raw),
-        }
     }
 
     fn contains_password(&self) -> bool {
@@ -3430,12 +3014,9 @@ impl Schema {
             Self::Password => true,
             Self::Values(rules) => rules.iter().any(Rule::is_password),
             Self::And(rules, inner) => rules.iter().any(Rule::is_password) || inner.contains_password_inner(visited),
-            Self::Nullable(inner) | Self::List(inner) | Self::Set(inner) | Self::Map(_, inner) => {
-                inner.contains_password_inner(visited)
-            }
+            Self::Nullable(inner) | Self::List(inner) | Self::Map(inner) => inner.contains_password_inner(visited),
             Self::Tuple(schemas) => schemas.iter().any(|schema| schema.contains_password_inner(visited)),
             Self::Object(rules) => rules.contains_password_inner(visited),
-            Self::Value(_) => false,
         }
     }
 
@@ -3451,11 +3032,9 @@ impl Schema {
                 _ if self.contains_password() => paths.push(segments.clone()),
                 _ => {}
             },
-            Self::List(inner) | Self::Set(inner) | Self::Map(_, inner) => {
+            Self::List(inner) | Self::Map(inner) => {
                 let entries = match value {
-                    InputValue::Array(items) if matches!(self, Self::List(_) | Self::Set(_)) => {
-                        Some(array_entries(items))
-                    }
+                    InputValue::Array(items) if matches!(self, Self::List(_)) => Some(array_entries(items)),
                     InputValue::Object(items) => Some(object_entries(items)),
                     _ => None,
                 };
@@ -3499,7 +3078,6 @@ impl Schema {
                     paths.push(segments.clone());
                 }
             }
-            Self::Value(_) => {}
             Self::Password => {
                 paths.push(segments.clone());
             }
@@ -3518,7 +3096,7 @@ impl Schema {
                 let InputValue::Object(object) = value else { return None };
                 rules.resolve_submitted(object, path)
             }
-            Self::List(inner) | Self::Set(inner) => {
+            Self::List(inner) => {
                 let (index, tail) = path
                     .split_once('.')
                     .map_or((path, None), |(index, tail)| (index, Some(tail)));
@@ -3531,7 +3109,7 @@ impl Schema {
                     }
                 }
             }
-            Self::Map(_, inner) => {
+            Self::Map(inner) => {
                 let (key, tail) = path
                     .split_once('.')
                     .map_or((path, None), |(key, tail)| (key, Some(tail)));
@@ -3561,10 +3139,8 @@ impl Schema {
                 }
             }
             Self::And(_, inner) => inner.resolve_submitted(value, path),
-            Self::Values(_) | Self::Value(ValueKind::Raw) => {
-                crate::http::input::descend_input(value, path.split('.')).map(|v| (path.to_owned(), v))
-            }
-            Self::Value(_) | Self::Password => None,
+            Self::Values(_) => crate::http::input::descend_input(value, path.split('.')).map(|v| (path.to_owned(), v)),
+            Self::Password => None,
         }
     }
 
@@ -3587,7 +3163,7 @@ impl Schema {
                 };
                 rules.resolve_all_submitted(object, path, include_confirmations)
             }
-            Self::List(inner) | Self::Set(inner) => {
+            Self::List(inner) => {
                 let (index, tail) = path
                     .split_once('.')
                     .map_or((path, None), |(index, tail)| (index, Some(tail)));
@@ -3608,7 +3184,7 @@ impl Schema {
                         .collect(),
                 }
             }
-            Self::Map(_, inner) => {
+            Self::Map(inner) => {
                 let (key, tail) = path
                     .split_once('.')
                     .map_or((path, None), |(key, tail)| (key, Some(tail)));
@@ -3667,114 +3243,10 @@ impl Schema {
                 }
             }
             Self::And(_, inner) => inner.resolve_all_submitted(value, path, include_confirmations),
-            Self::Values(_) | Self::Value(ValueKind::Raw) => {
-                descend_with_confirmation(value, path, include_confirmations)
-                    .into_iter()
-                    .collect()
-            }
-            Self::Value(_) | Self::Password => Vec::new(),
-        }
-    }
-
-    fn schema_at(self, path: &str) -> Option<Self> {
-        match self {
-            Self::Nullable(inner) | Self::And(_, inner) => inner.schema_at(path),
-            Self::Object(rules) => rules.schema_at(path),
-            Self::List(inner) | Self::Set(inner) => {
-                let (index, tail) = path
-                    .split_once('.')
-                    .map_or((path, None), |(index, tail)| (index, Some(tail)));
-                if !is_list_index(index) {
-                    return None;
-                }
-                match tail {
-                    None => Some(*inner),
-                    Some(tail) => inner.schema_at(tail),
-                }
-            }
-            Self::Map(_, inner) => {
-                let (_key, tail) = path
-                    .split_once('.')
-                    .map_or((path, None), |(key, tail)| (key, Some(tail)));
-                match tail {
-                    None => Some(*inner),
-                    Some(tail) => inner.schema_at(tail),
-                }
-            }
-            Self::Tuple(mut schemas) => {
-                let (index, tail) = path
-                    .split_once('.')
-                    .map_or((path, None), |(index, tail)| (index, Some(tail)));
-                if !is_list_index(index) {
-                    return None;
-                }
-                let pos = index.parse::<usize>().ok()?;
-                if pos >= schemas.len() {
-                    return None;
-                }
-                let element = schemas.swap_remove(pos);
-                match tail {
-                    None => Some(element),
-                    Some(tail) => element.schema_at(tail),
-                }
-            }
-            Self::Values(_) | Self::Value(_) | Self::Password => None,
-        }
-    }
-
-    fn kinds_at(&self, path: &str, item_kinds: (ValueKind, ValueKind)) -> (ValueKind, ValueKind) {
-        match self {
-            Self::Nullable(inner) | Self::And(_, inner) => inner.kinds_at(path, item_kinds),
-            Self::Object(rules) => rules.kinds_at(path),
-            Self::List(inner) | Self::Set(inner) => {
-                let (index, tail) = path
-                    .split_once('.')
-                    .map_or((path, None), |(index, tail)| (index, Some(tail)));
-                if !is_list_index(index) {
-                    return (ValueKind::Raw, ValueKind::Raw);
-                }
-                match tail {
-                    None => {
-                        if item_kinds == (ValueKind::Raw, ValueKind::Raw) {
-                            inner.root_kinds()
-                        } else {
-                            item_kinds
-                        }
-                    }
-                    Some(tail) => inner.kinds_at(tail, (ValueKind::Raw, ValueKind::Raw)),
-                }
-            }
-            Self::Map(_, inner) => {
-                let (_key, tail) = path
-                    .split_once('.')
-                    .map_or((path, None), |(key, tail)| (key, Some(tail)));
-                match tail {
-                    None => {
-                        if item_kinds == (ValueKind::Raw, ValueKind::Raw) {
-                            inner.root_kinds()
-                        } else {
-                            item_kinds
-                        }
-                    }
-                    Some(tail) => inner.kinds_at(tail, (ValueKind::Raw, ValueKind::Raw)),
-                }
-            }
-            Self::Tuple(schemas) => {
-                let (index, tail) = path
-                    .split_once('.')
-                    .map_or((path, None), |(index, tail)| (index, Some(tail)));
-                if !is_list_index(index) {
-                    return (ValueKind::Raw, ValueKind::Raw);
-                }
-                let Some(element_schema) = index.parse::<usize>().ok().and_then(|pos| schemas.get(pos)) else {
-                    return (ValueKind::Raw, ValueKind::Raw);
-                };
-                match tail {
-                    None => element_schema.root_kinds(),
-                    Some(tail) => element_schema.kinds_at(tail, (ValueKind::Raw, ValueKind::Raw)),
-                }
-            }
-            Self::Values(_) | Self::Value(_) | Self::Password => (ValueKind::Raw, ValueKind::Raw),
+            Self::Values(_) => descend_with_confirmation(value, path, include_confirmations)
+                .into_iter()
+                .collect(),
+            Self::Password => Vec::new(),
         }
     }
 
@@ -3782,7 +3254,7 @@ impl Schema {
         match self {
             Self::Nullable(inner) | Self::And(_, inner) => inner.label_for(path, item_label),
             Self::Object(rules) => rules.label_for(path),
-            Self::List(inner) | Self::Set(inner) => {
+            Self::List(inner) => {
                 let (index, child) = path
                     .split_once('.')
                     .map_or((path, None), |(index, child)| (index, Some(child)));
@@ -3794,7 +3266,7 @@ impl Schema {
                     Some(child) => inner.label_for(child, None),
                 }
             }
-            Self::Map(_, inner) => {
+            Self::Map(inner) => {
                 let (_key, child) = path
                     .split_once('.')
                     .map_or((path, None), |(key, child)| (key, Some(child)));
@@ -3816,7 +3288,7 @@ impl Schema {
                     Some(child) => element_schema.label_for(child, None),
                 }
             }
-            Self::Values(_) | Self::Value(_) | Self::Password => None,
+            Self::Values(_) | Self::Password => None,
         }
     }
 }
@@ -3840,7 +3312,7 @@ fn descend_with_confirmation<'a>(
 
 #[derive(Default)]
 pub(crate) struct Validation {
-    errors: InvalidInput,
+    pub(crate) errors: InvalidInput,
     stopped: Vec<String>,
     presentations: IndexMap<String, Presentation>,
     submitted_paths: IndexMap<String, String>,
@@ -3864,47 +3336,29 @@ impl Validation {
         );
     }
 
-    pub(crate) fn decoding_message(&self, path: &[String], message: &Message) -> String {
-        let path = if path.is_empty() {
-            "input".to_owned()
-        } else {
-            self.submitted_path(&path.join("."))
-        };
-        message.render(
-            &path,
-            self.presentations.get(&path).unwrap_or(&Presentation::default()),
-            None,
-        )
-    }
-
-    /// The decoded input, or the rule errors joined by decoding errors for fields without rule
-    /// errors and outside a field whose rules stopped.
-    pub(crate) fn finish<T>(mut self, decoded: Result<T, InvalidInput>) -> Result<T, InvalidInput> {
-        let mut errors = std::mem::take(&mut self.errors);
-        if let Err(invalid) = &decoded {
-            for (field, messages) in invalid.errors() {
-                if errors.is_full() {
-                    break;
-                }
-                let field = self.submitted_path(field);
-                let has_rule_errors = errors.errors().contains_key(&field);
-                let has_stopped_parent = self
-                    .stopped
-                    .iter()
-                    .any(|parent| field.strip_prefix(parent).is_some_and(|rest| rest.starts_with('.')));
-
-                if has_rule_errors || has_stopped_parent {
-                    continue;
-                }
-                for message in messages {
-                    errors.add(&field, message);
-                }
+    /// Merges decode errors for fields without rule errors and outside stopped parents, formatted
+    /// with the field presentations gathered from the final rules.
+    pub(crate) fn merge_decode_errors(&mut self, errors: Vec<DecodeError>) {
+        for error in errors {
+            if self.errors.is_full() {
+                break;
             }
-        }
-
-        match decoded {
-            Ok(input) if errors.is_empty() => Ok(input),
-            _ => Err(errors),
+            let field = if error.path.is_empty() {
+                "input".to_owned()
+            } else {
+                self.submitted_path(&error.key())
+            };
+            let has_rule_errors = self.errors.errors().contains_key(&field);
+            let has_stopped_parent = self
+                .stopped
+                .iter()
+                .any(|parent| field.strip_prefix(parent).is_some_and(|rest| rest.starts_with('.')));
+            if has_rule_errors || has_stopped_parent {
+                continue;
+            }
+            let presentation = self.presentations.get(&field).unwrap_or(&DEFAULT_PRESENTATION);
+            let rendered = error.message.render(&field, presentation, None);
+            add_error(&mut self.errors, &field, rendered);
         }
     }
 
@@ -3924,208 +3378,11 @@ impl Validation {
     }
 }
 
-fn collect_referenced_paths(rules: &Rules) -> HashSet<String> {
-    let mut referenced = HashSet::new();
-    for (declared_name, definition) in &rules.0 {
-        for rule in &definition.rules {
-            rule.collect_referenced_fields(declared_name, &mut referenced);
-        }
-        if let Some(each_rules) = &definition.each_rules {
-            for rule in each_rules {
-                rule.collect_referenced_fields(declared_name, &mut referenced);
-            }
-        }
-    }
-    referenced
-}
-
-fn is_field_referenced(
-    prefix: &str,
-    declared_name: &str,
-    definition: &Definition,
-    local_referenced: &HashSet<String>,
-    root_referenced: &HashSet<String>,
-) -> bool {
-    definition.names(declared_name).any(|candidate| {
-        if local_referenced.contains(candidate) {
-            return true;
-        }
-        let full = child_path(prefix, candidate);
-        root_referenced.iter().any(|reference| {
-            reference == &full
-                || full
-                    .strip_prefix(reference.as_str())
-                    .is_some_and(|rest| rest.starts_with('.'))
-                || reference
-                    .strip_prefix(full.as_str())
-                    .is_some_and(|rest| rest.starts_with('.'))
-        })
-    })
-}
-
-fn with_missing_defaults(input: &InputObject, rules: &Rules, defaults: &InputObject) -> crate::Result<InputObject> {
-    let mut effective = input.clone();
-    let root_referenced = collect_referenced_paths(rules);
-    // 1. For already-submitted top-level fields, recursively fill missing inner fields from each
-    //    nested struct's own `#[serde(default)]` attributes (never from parent defaults, and never
-    //    fabricating entries into submitted maps).
-    for (declared_name, definition) in &rules.0 {
-        let Some(existing_key) = definition
-            .names(declared_name)
-            .find(|candidate| effective.contains_key(*candidate))
-            .map(str::to_owned)
-        else {
-            continue;
-        };
-        if let Some(schema) = definition.comparison_schema()
-            && let Some(value) = effective.get_mut(&existing_key)
-        {
-            fill_schema_defaults(value, &schema, declared_name, &root_referenced)?;
-        }
-    }
-    // 2. For absent top-level fields, insert the query struct's own default value.
-    for (name, value) in defaults {
-        let present = rules
-            .names(name)
-            .into_iter()
-            .any(|candidate| effective.contains_key(candidate));
-        let allow_null = rules
-            .definition(name)
-            .is_some_and(|(_, definition)| definition.sometimes);
-        if !present && (!value.is_null() || allow_null) {
-            effective.insert(name.clone(), value.clone());
-        }
-    }
-    Ok(effective)
-}
-
-fn fill_schema_defaults(
-    value: &mut InputValue,
-    schema: &Schema,
-    prefix: &str,
-    root_referenced: &HashSet<String>,
-) -> crate::Result<()> {
-    match schema {
-        Schema::Nullable(inner) => {
-            if !value.is_null() {
-                fill_schema_defaults(value, inner, prefix, root_referenced)?;
-            }
-        }
-        Schema::And(_, inner) => fill_schema_defaults(value, inner, prefix, root_referenced)?,
-        Schema::Object(rules) => {
-            if let InputValue::Object(object) = value {
-                fill_object_defaults(object, rules, prefix, root_referenced)?;
-            }
-        }
-        Schema::List(inner) | Schema::Set(inner) => match value {
-            InputValue::Array(items) => {
-                for (index, item) in items.iter_mut().enumerate() {
-                    let item_prefix = child_path(prefix, &index.to_string());
-                    fill_schema_defaults(item, inner, &item_prefix, root_referenced)?;
-                }
-            }
-            InputValue::Object(items) if items.keys().all(|key| is_list_index(key)) => {
-                for (key, item) in items.iter_mut() {
-                    let item_prefix = child_path(prefix, key);
-                    fill_schema_defaults(item, inner, &item_prefix, root_referenced)?;
-                }
-            }
-            _ => {}
-        },
-        Schema::Map(_, inner) => {
-            if let InputValue::Object(items) = value {
-                for (key, item) in items.iter_mut() {
-                    let item_prefix = child_path(prefix, key);
-                    fill_schema_defaults(item, inner, &item_prefix, root_referenced)?;
-                }
-            }
-        }
-        Schema::Tuple(schemas) => match value {
-            InputValue::Array(items) => {
-                for (index, (item, elem_schema)) in items.iter_mut().zip(schemas).enumerate() {
-                    let item_prefix = child_path(prefix, &index.to_string());
-                    fill_schema_defaults(item, elem_schema, &item_prefix, root_referenced)?;
-                }
-            }
-            InputValue::Object(items) if items.keys().all(|key| is_list_index(key)) => {
-                let mut keys: Vec<String> = items.keys().cloned().collect();
-                keys.sort_by_key(|key| key.parse::<usize>().unwrap_or(usize::MAX));
-                for (key, elem_schema) in keys.into_iter().zip(schemas) {
-                    if let Some(item) = items.get_mut(&key) {
-                        let item_prefix = child_path(prefix, &key);
-                        fill_schema_defaults(item, elem_schema, &item_prefix, root_referenced)?;
-                    }
-                }
-            }
-            _ => {}
-        },
-        Schema::Values(_) | Schema::Value(_) | Schema::Password => {}
-    }
-    Ok(())
-}
-
-fn fill_object_defaults(
-    object: &mut InputObject,
-    rules: &Rules,
-    prefix: &str,
-    root_referenced: &HashSet<String>,
-) -> crate::Result<()> {
-    let local_referenced = collect_referenced_paths(rules);
-    for (declared_name, definition) in &rules.0 {
-        let existing_key = definition
-            .names(declared_name)
-            .find(|candidate| object.contains_key(*candidate))
-            .map(str::to_owned);
-        match existing_key {
-            Some(key) => {
-                if let Some(schema) = definition.comparison_schema()
-                    && let Some(value) = object.get_mut(&key)
-                {
-                    let next_prefix = child_path(prefix, declared_name);
-                    fill_schema_defaults(value, &schema, &next_prefix, root_referenced)?;
-                }
-            }
-            None => {
-                if let Some(default_fn) = definition.default_value {
-                    match default_fn() {
-                        __private::DefaultValue::Value(value) => {
-                            if !value.is_null() || definition.sometimes {
-                                object.insert(declared_name.clone(), value);
-                            }
-                        }
-                        __private::DefaultValue::Absent => {}
-                        __private::DefaultValue::Unserializable => {
-                            let has_rules = !definition.rules.is_empty()
-                                || definition.each_rules.is_some()
-                                || definition.children.is_some();
-                            if has_rules
-                                || is_field_referenced(
-                                    prefix,
-                                    declared_name,
-                                    definition,
-                                    &local_referenced,
-                                    root_referenced,
-                                )
-                            {
-                                let field_path = child_path(prefix, declared_name);
-                                return Err(crate::error::fail(format!(
-                                    "query field default for `{field_path}` can't be serialized: derive `serde::Serialize` on its type so validation rules can check it"
-                                )));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn strip_failed_lenient<'a>(
+pub(crate) fn strip_failed_lenient<'a>(
     input: &mut InputObject,
     rules: &Rules,
     lenient: Lenient,
-    paths: impl Iterator<Item = &'a String>,
+    paths: impl Iterator<Item = &'a str>,
 ) -> bool {
     let mut removed = false;
     for path in paths {
@@ -4141,7 +3398,7 @@ fn strip_failed_lenient<'a>(
     removed
 }
 
-fn child_path(prefix: &str, name: &str) -> String {
+pub(super) fn child_path(prefix: &str, name: &str) -> String {
     if prefix.is_empty() {
         name.to_owned()
     } else {
@@ -4187,7 +3444,7 @@ fn list_entries(value: &InputValue) -> Option<Vec<(String, &InputValue)>> {
 }
 
 /// The entries of a list or tuple sorted in the same numeric index order `typed::deserialize_seq` uses.
-fn sorted_list_entries(value: &InputValue) -> Option<Vec<(String, &InputValue)>> {
+pub(super) fn sorted_list_entries(value: &InputValue) -> Option<Vec<(String, &InputValue)>> {
     match value {
         InputValue::Array(items) => Some(array_entries(items)),
         InputValue::Object(items) if items.keys().all(|key| is_list_index(key)) => {
@@ -4225,12 +3482,25 @@ async fn validate_rules(
     field: &Field<'_>,
     validation: &mut Validation,
 ) -> crate::Result<bool> {
+    validate_matching_rules(rules, nullable, field, validation, |_| true).await
+}
+
+async fn validate_matching_rules(
+    rules: &[Rule],
+    nullable: bool,
+    field: &Field<'_>,
+    validation: &mut Validation,
+    filter: fn(&Rule) -> bool,
+) -> crate::Result<bool> {
     let bail = rules.iter().any(Rule::is_bail);
     for rule in rules {
-        if !rule.implicit() && skips_ordinary_rules(field.value, nullable) {
+        if !filter(rule) {
             continue;
         }
-        // As in Laravel Classic, a field that already failed isn't looked up, so it gets one error...
+        if !rule.implicit() && skips_ordinary_rules(field, nullable) {
+            continue;
+        }
+        // A field that already failed isn't looked up in the database, so it gets one error...
         if rule.queries_database() && validation.errors.errors().contains_key(field.name) {
             continue;
         }
@@ -4249,8 +3519,14 @@ async fn validate_rules(
     Ok(true)
 }
 
-fn skips_ordinary_rules(value: Option<&InputValue>, nullable: bool) -> bool {
-    value.is_none_or(|value| (nullable && value.is_null()) || value.as_str().is_some_and(blank))
+fn skips_ordinary_rules(field: &Field<'_>, nullable: bool) -> bool {
+    if !field.is_present() {
+        return true;
+    }
+    if nullable && field.decoded.is_null() {
+        return true;
+    }
+    field.decoded.as_str().is_some_and(blank)
 }
 
 fn add_error(errors: &mut InvalidInput, path: &str, message: String) {
@@ -4263,7 +3539,7 @@ fn add_error(errors: &mut InvalidInput, path: &str, message: String) {
     }
 }
 
-fn blank(value: &str) -> bool {
+pub(super) fn blank(value: &str) -> bool {
     value.trim_matches([' ', '\t', '\n', '\r', '\0', '\u{b}']).is_empty()
 }
 
@@ -4279,7 +3555,7 @@ pub struct Valid<T: ValidatesRequest>(pub T);
 impl<S, T> FromRequest<S> for Valid<T>
 where
     S: Send + Sync,
-    T: DeserializeOwned + ValidatesRequest,
+    T: DeserializeOwned + ValidatesRequest + Send,
 {
     type Rejection = crate::Error;
 
@@ -4339,7 +3615,7 @@ impl<T: ValidatesRequest> std::ops::Deref for ValidRequest<T> {
 impl<S, T> FromRequest<S> for ValidRequest<T>
 where
     S: Send + Sync,
-    T: DeserializeOwned + ValidatesRequest,
+    T: DeserializeOwned + ValidatesRequest + Send,
 {
     type Rejection = crate::Error;
 
@@ -4348,76 +3624,5 @@ where
         let input = request.validate().await?;
 
         Ok(Self { input, request })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::borrow::Cow;
-    use std::collections::{BTreeMap, HashMap, HashSet};
-    use std::hash::BuildHasherDefault;
-    use std::path::{Path, PathBuf};
-    use std::sync::Arc;
-    use std::time::Duration;
-
-    use indexmap::IndexMap;
-
-    use super::{__private, Sometimes, ValueKind};
-
-    #[test]
-    fn monomorphized_value_kind_from_type_handles_scalars_wrappers_maps_and_custom_types() {
-        struct Custom;
-        type CustomHasher = BuildHasherDefault<std::collections::hash_map::DefaultHasher>;
-
-        assert_eq!(__private::value_kind_from_type::<uuid::Uuid>(), ValueKind::Uuid);
-        assert_eq!(__private::value_kind_from_type::<ulid::Ulid>(), ValueKind::Ulid);
-        assert_eq!(__private::value_kind_from_type::<PathBuf>(), ValueKind::Path);
-        assert_eq!(__private::value_kind_from_type::<Path>(), ValueKind::Path);
-        assert_eq!(
-            __private::value_kind_from_type::<crate::numeric::Decimal>(),
-            ValueKind::Numeric
-        );
-        assert_eq!(__private::value_kind_from_type::<Duration>(), ValueKind::Duration);
-        assert_eq!(
-            __private::value_kind_from_type::<crate::time::ExactDuration>(),
-            ValueKind::Duration
-        );
-        assert_eq!(
-            __private::value_kind_from_type::<jiff::SignedDuration>(),
-            ValueKind::SignedDuration
-        );
-        assert_eq!(
-            __private::value_kind_from_type::<Option<Box<Arc<Sometimes<uuid::Uuid>>>>>(),
-            ValueKind::Uuid
-        );
-        assert_eq!(__private::value_kind_from_type::<Cow<'_, Path>>(), ValueKind::Path);
-        assert_eq!(__private::value_kind_from_type::<&uuid::Uuid>(), ValueKind::Uuid);
-        assert_eq!(__private::value_kind_from_type::<Custom>(), ValueKind::Raw);
-        assert_eq!(__private::value_kind_from_type::<String>(), ValueKind::Raw);
-
-        assert_eq!(
-            __private::map_key_kind_from_type::<HashMap<uuid::Uuid, Custom>>(),
-            ValueKind::Uuid
-        );
-        assert_eq!(
-            __private::map_key_kind_from_type::<HashMap<uuid::Uuid, Vec<(u32, String)>, CustomHasher>>(),
-            ValueKind::Uuid
-        );
-        assert_eq!(
-            __private::map_key_kind_from_type::<Option<BTreeMap<PathBuf, Custom>>>(),
-            ValueKind::Path
-        );
-        assert_eq!(
-            __private::map_key_kind_from_type::<IndexMap<crate::numeric::Decimal, Custom>>(),
-            ValueKind::Numeric
-        );
-        assert_eq!(
-            __private::map_key_kind_from_type::<HashMap<Custom, uuid::Uuid>>(),
-            ValueKind::Raw
-        );
-        assert_eq!(
-            __private::map_key_kind_from_type::<HashSet<uuid::Uuid>>(),
-            ValueKind::Raw
-        );
     }
 }

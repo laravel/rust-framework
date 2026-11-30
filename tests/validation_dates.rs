@@ -184,15 +184,10 @@ async fn malformed_dates_use_date_messages_and_preserve_nullable_and_required_ch
             .await;
         response.assert_status(422);
         response.assert_nothing_reported();
-        let expected = if value == "2024-02-29T00:00:00Z" {
-            json!({"ends_on": [
-                "The departure date field must be a valid date.",
-                "The departure date field must be a date after or equal to arrival date."
-            ]})
-        } else {
+        assert_eq!(
+            response.json()["errors"],
             json!({"ends_on": ["The departure date field must be a valid date."]})
-        };
-        assert_eq!(response.json()["errors"], expected);
+        );
     }
     let response = app
         .post("/api/bookings")
@@ -346,7 +341,6 @@ async fn references_are_required_calendar_values_never_defaults_or_literal_dates
 
 #[derive(Deserialize, Validate)]
 #[validate(anyone)]
-#[expect(dead_code, reason = "the test checks only the declared rules")]
 struct Trip {
     #[validate(required, date, today_or_after, label = "departure date")]
     departs_on: Date,

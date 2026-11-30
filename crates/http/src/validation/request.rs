@@ -1,9 +1,9 @@
 use http::StatusCode;
 use serde::de::DeserializeOwned;
 
+use super::decoded::{Decoded, ProjectContext, ValidationMode};
 use super::invalid_input::submitted_form;
-use super::messages::Message;
-use super::{InvalidInput, QueryInput, ValidatesRequest, Validation, ValidationError, typed};
+use super::{QueryInput, ValidatesRequest, ValidationError, strip_failed_lenient, typed};
 use crate::error::{Error, Result};
 use crate::http::Request;
 use crate::http::input::{InputObject, InputValue};
@@ -40,10 +40,10 @@ impl Request {
 
     /// Decodes and validates the request's input with the rules declared on `T`.
     ///
-    /// First, `T`'s [`authorize`](ValidatesRequest::authorize) runs. Then validation uses the
-    /// rules that `T`'s [`rules`](ValidatesRequest::rules) returns. The error lists both rule
-    /// errors and decoding errors, even when one field's error prevents the type from being
-    /// constructed.
+    /// First, `T`'s [`authorize`](ValidatesRequest::authorize) runs. Then the input decodes into
+    /// `T`, and `T`'s [`rules`](ValidatesRequest::rules) runs with `&self` to return the rules to
+    /// validate against the decoded value. The error lists both decoding errors and rule errors
+    /// together, even when one field's error prevents the type from being constructed.
     ///
     /// # Errors
     ///
@@ -69,7 +69,7 @@ impl Request {
     /// # Ok(())
     /// # }
     /// ```
-    pub fn validate<T: DeserializeOwned + ValidatesRequest>(
+    pub fn validate<T: DeserializeOwned + ValidatesRequest + Send>(
         &self,
     ) -> impl std::future::Future<Output = Result<T, ValidationError>> + Send + '_ {
         let input = self.input_tree();
@@ -82,32 +82,53 @@ impl Request {
                     "This action is unauthorized.",
                 )));
             }
-            let rules = T::rules(self, declared).await.map_err(ValidationError::Failed)?;
-            self.hide_passwords(rules.password_paths(input));
-            let mut validation = rules
-                .validate_input(input, Some(self))
-                .await
-                .map_err(ValidationError::Failed)?;
+
+            let mut outcome = typed::decode_for_validation::<T>(input);
+            self.hide_passwords(expand_password_confirmations(input, outcome.passwords));
+
+            let mut decoded_value = outcome.value.take();
+            let mut validation = if let Some(decoded) = decoded_value.take() {
+                let rules = decoded.rules(self, declared).await.map_err(ValidationError::Failed)?;
+                self.hide_passwords(rules.password_paths(input));
+                let ctx = ProjectContext {
+                    has_confirmed: rules.has_confirmed(),
+                };
+                let result = {
+                    let tree = decoded.__project_root(input, &ctx);
+                    rules
+                        .validate_decoded(&tree, input, &outcome.failed_paths, Some(self), ValidationMode::Request)
+                        .await
+                        .map_err(ValidationError::Failed)?
+                };
+                decoded_value = Some(decoded);
+                result
+            } else {
+                declared
+                    .validate_decoded(
+                        &Decoded::Missing,
+                        input,
+                        &outcome.failed_paths,
+                        Some(self),
+                        ValidationMode::Request,
+                    )
+                    .await
+                    .map_err(ValidationError::Failed)?
+            };
+
+            let decode_failed = !outcome.errors.is_empty() || decoded_value.is_none();
+            validation.merge_decode_errors(outcome.errors);
             for conflict in self.conflicts() {
                 validation.reject(conflict);
             }
-            let decoded = std::cell::Cell::new(None);
-            let discovered_passwords = std::cell::RefCell::new(Vec::new());
-            let result = decode_validated(input, validation, &|input, message| {
-                let (value, passwords) = typed::deserialize_input_with_passwords::<T>(input, message);
-                discovered_passwords.borrow_mut().extend(passwords);
-                decoded.set(Some(value?));
-                Ok(())
-            });
-            self.hide_passwords(expand_password_confirmations(input, discovered_passwords.into_inner()));
-            result.map_err(|errors| {
-                ValidationError::Invalid(errors.for_form(submitted_form(input).unwrap_or(T::form())))
-            })?;
-            super::invalid_input::ValidatedForm::set(T::form());
 
-            Ok(decoded
-                .into_inner()
-                .unwrap_or_else(|| unreachable!("input that decodes sets the decoded value")))
+            if decode_failed || !validation.errors.is_empty() {
+                return Err(ValidationError::Invalid(
+                    validation.errors.for_form(submitted_form(input).unwrap_or(T::form())),
+                ));
+            }
+
+            super::invalid_input::ValidatedForm::set(T::form());
+            Ok(decoded_value.unwrap_or_else(|| unreachable!("input that decoded without errors has a value")))
         }
     }
 
@@ -167,27 +188,85 @@ impl Request {
     /// errors, and browsers receive a `400` error page rather than a redirect. Any operational
     /// failure from an async validation rule (such as a database outage) is returned with its
     /// original error.
-    pub async fn query<T: DeserializeOwned + QueryInput>(&self) -> Result<T> {
+    pub async fn query<T: DeserializeOwned + QueryInput + Send>(&self) -> Result<T> {
         let input = self.query_input();
         let rules = T::declared_rules();
+        let lenient = T::__lenient();
+        let has_confirmed = rules.has_confirmed();
         self.hide_passwords(rules.password_paths(&input));
-        let defaults = T::__defaults();
-        let discovered_passwords = std::sync::Mutex::new(Vec::new());
-        let result = rules
-            .decode_query(&input, Some(self), T::__lenient(), &defaults, |input, message| {
-                let (value, passwords) = typed::deserialize_input_with_passwords::<T>(input, message);
-                discovered_passwords
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .extend(passwords);
-                value
-            })
-            .await?;
-        let discovered = discovered_passwords
-            .into_inner()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.hide_passwords(expand_password_confirmations(&input, discovered));
-        result.map_err(|invalid| Error::new(StatusCode::BAD_REQUEST, invalid))
+
+        let mut current = input.clone();
+        loop {
+            let mut outcome = typed::decode_for_validation::<T>(&current);
+            self.hide_passwords(expand_password_confirmations(&input, outcome.passwords));
+
+            if !outcome.errors.is_empty()
+                && strip_failed_lenient(
+                    &mut current,
+                    &rules,
+                    lenient,
+                    outcome
+                        .errors
+                        .iter()
+                        .map(typed::DecodeError::key)
+                        .collect::<Vec<_>>()
+                        .iter()
+                        .map(String::as_str),
+                )
+            {
+                continue;
+            }
+
+            let mut decoded_value = outcome.value.take();
+            let mut validation = if let Some(decoded) = decoded_value.take() {
+                let ctx = ProjectContext { has_confirmed };
+                let result = {
+                    let tree = decoded.__project_root(&current, &ctx);
+                    rules
+                        .validate_decoded(
+                            &tree,
+                            &current,
+                            &outcome.failed_paths,
+                            Some(self),
+                            ValidationMode::Query,
+                        )
+                        .await?
+                };
+                decoded_value = Some(decoded);
+                result
+            } else {
+                rules
+                    .validate_decoded(
+                        &Decoded::Missing,
+                        &current,
+                        &outcome.failed_paths,
+                        Some(self),
+                        ValidationMode::Query,
+                    )
+                    .await?
+            };
+
+            if validation.errors.is_full() {
+                return Err(Error::new(StatusCode::BAD_REQUEST, validation.errors));
+            }
+            if strip_failed_lenient(
+                &mut current,
+                &rules,
+                lenient,
+                validation.errors.errors().keys().map(String::as_str),
+            ) {
+                continue;
+            }
+
+            let decode_failed = !outcome.errors.is_empty() || decoded_value.is_none();
+            validation.merge_decode_errors(outcome.errors);
+
+            if decode_failed || !validation.errors.is_empty() {
+                return Err(Error::new(StatusCode::BAD_REQUEST, validation.errors));
+            }
+
+            return Ok(decoded_value.unwrap_or_else(|| unreachable!("query that decoded without errors has a value")));
+        }
     }
 }
 
@@ -244,17 +323,4 @@ fn step_input<'a>(value: &'a InputValue, segment: &str) -> Option<&'a InputValue
         InputValue::Array(items) => segment.parse::<usize>().ok().and_then(|index| items.get(index)),
         _ => None,
     }
-}
-
-/// The message for a value at a path that doesn't decode.
-type DecodingMessage<'a> = dyn Fn(&[String], &Message) -> String + 'a;
-
-/// Decodes input into a value that the caller keeps, given the message for a value that doesn't decode.
-type Decode<'a> = dyn Fn(&InputObject, &DecodingMessage<'_>) -> Result<(), InvalidInput> + 'a;
-
-/// Decode validated `input` with `decode`, which takes the input and the message for a value that
-/// doesn't decode. It names no type to decode into, so it compiles once for every validated type.
-fn decode_validated(input: &InputObject, validation: Validation, decode: &Decode<'_>) -> Result<(), InvalidInput> {
-    let decoded = decode(input, &|path, message| validation.decoding_message(path, message));
-    validation.finish(decoded)
 }

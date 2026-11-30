@@ -1685,7 +1685,6 @@ async fn views_render_attached_old_input_without_leaking_passwords_or_files() {
     use laravel::validation::{Validate, ValidationError};
 
     #[derive(Debug, serde::Deserialize, Validate)]
-    #[expect(dead_code, reason = "only validated")]
     struct Account {
         label: String,
         pin: laravel::hash::Password,
@@ -1693,7 +1692,6 @@ async fn views_render_attached_old_input_without_leaking_passwords_or_files() {
 
     #[derive(Debug, serde::Deserialize, Validate)]
     #[validate(anyone)]
-    #[expect(dead_code, reason = "only validated")]
     struct PostForm {
         #[validate(min_length(10))]
         title: String,
