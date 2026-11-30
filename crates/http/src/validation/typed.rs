@@ -66,12 +66,29 @@ fn default_message(path: &[String], message: &Message) -> String {
     message.default_message(&key(path))
 }
 
+fn is_ulid_target<T>() -> bool {
+    let name = std::any::type_name::<T>();
+    name == std::any::type_name::<ulid::Ulid>() || name == std::any::type_name::<std::marker::PhantomData<ulid::Ulid>>()
+}
+
+fn check_ulid_slot(slot: Slot<'_>) -> Result<(), Failure> {
+    if let Slot::Value(InputValue::String(text)) = slot
+        && !super::text::ulid(text)
+    {
+        return Err(Failure::new(Kind::Invalid));
+    }
+    Ok(())
+}
+
 fn read<T: DeserializeOwned>(
     slot: Slot<'_>,
     format: &dyn Fn(&[String], &Message) -> String,
 ) -> Result<T, InvalidInput> {
     let mut value = None;
     read_with(slot, format, &mut |input| {
+        if is_ulid_target::<T>() {
+            check_ulid_slot(input.slot)?;
+        }
         value = Some(T::deserialize(input)?);
         Ok(())
     })?;
@@ -501,10 +518,25 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
     fn deserialize_tuple<V: Visitor<'a>>(self, len: usize, visitor: V) -> Result<V::Value, Failure> {
         match self.slot {
             Slot::Placeholder(_) => self.at(visitor.visit_seq(Placeholders::new(&self, len))),
-            Slot::Value(InputValue::Array(_) | InputValue::Object(_)) | Slot::Object(_) => {
-                self.deserialize_seq(visitor)
+            Slot::Value(InputValue::Array(items)) => {
+                if items.len() > len {
+                    self.mismatch(Message::rule("invalid"));
+                }
+                let items = items.iter().enumerate().map(|(index, item)| (index.to_string(), item));
+                self.at(visitor.visit_seq(Items::new(&self, items)))
             }
-            Slot::Value(_) => {
+            Slot::Value(InputValue::Object(map)) | Slot::Object(map)
+                if map.keys().all(|key| super::is_list_index(key)) =>
+            {
+                if map.len() > len {
+                    self.mismatch(Message::rule("invalid"));
+                }
+                let mut items: Vec<_> = map.iter().collect();
+                items.sort_by_key(|(key, _)| key.parse::<usize>().unwrap_or(usize::MAX));
+                let items = items.into_iter().map(|(key, item)| (key.clone(), item));
+                self.at(visitor.visit_seq(Items::new(&self, items)))
+            }
+            Slot::Value(_) | Slot::Object(_) => {
                 self.mismatch(Message::rule("array").implied_by_type());
                 let placeholder = self.placeholder();
                 placeholder.at(visitor.visit_seq(Placeholders::new(&placeholder, len)))
@@ -621,6 +653,9 @@ impl<'a, I: Iterator<Item = (String, &'a InputValue)>> de::SeqAccess<'a> for Ite
                 None => child,
             };
             let path = child.path.clone();
+            if is_ulid_target::<T>() {
+                check_ulid_slot(child.slot).map_err(|failure| failure.at(&path))?;
+            }
             return seed.deserialize(child).map(Some).map_err(|failure| failure.at(&path));
         }
     }
@@ -740,6 +775,10 @@ impl<'a> de::MapAccess<'a> for Fields<'_, 'a, '_> {
         };
         self.value = Some((key, slot));
 
+        if is_ulid_target::<K>() && !super::text::ulid(key) {
+            return Err(Failure::new(Kind::Invalid).at(&path_of(self.parent, key)));
+        }
+
         seed.deserialize(Key(key))
             .map(Some)
             .map_err(|failure| match failure.kind {
@@ -763,6 +802,9 @@ impl<'a> de::MapAccess<'a> for Fields<'_, 'a, '_> {
             self.parent.state.record(&child.path, &failed.message);
         }
         let path = child.path.clone();
+        if is_ulid_target::<V>() {
+            check_ulid_slot(child.slot).map_err(|failure| failure.at(&path))?;
+        }
         seed.deserialize(child).map_err(|failure| failure.at(&path))
     }
 }

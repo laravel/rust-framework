@@ -142,6 +142,41 @@ impl Decimal {
         if self.negative { absolute.reverse() } else { absolute }
     }
 
+    pub(super) fn canonical_text(&self) -> Option<String> {
+        if self.digits.is_empty() {
+            return Some("0".to_owned());
+        }
+        // Keep formatting bounded for extreme scientific exponents.
+        if self.magnitude.abs() > 1024 || self.digits.len() > 1024 {
+            return None;
+        }
+        let mut out = String::new();
+        if self.negative {
+            out.push('-');
+        }
+        if self.magnitude <= 0 {
+            out.push_str("0.");
+            let leading_zeros = usize::try_from(-self.magnitude).ok()?;
+            for _ in 0..leading_zeros {
+                out.push('0');
+            }
+            out.push_str(&self.digits);
+        } else {
+            let int_digits = usize::try_from(self.magnitude).ok()?;
+            if int_digits >= self.digits.len() {
+                out.push_str(&self.digits);
+                for _ in 0..(int_digits - self.digits.len()) {
+                    out.push('0');
+                }
+            } else {
+                out.push_str(&self.digits[..int_digits]);
+                out.push('.');
+                out.push_str(&self.digits[int_digits..]);
+            }
+        }
+        Some(out)
+    }
+
     fn multiple_of(&self, divisor: &Self) -> bool {
         if divisor.digits.is_empty() {
             return false;
@@ -154,15 +189,45 @@ impl Decimal {
         if exponent < 0 {
             return false;
         }
-        let (Some(numerator), Some(denominator)) = (
-            BigUint::parse_bytes(self.digits.as_bytes(), 10),
-            BigUint::parse_bytes(divisor.digits.as_bytes(), 10),
-        ) else {
+        let Some(denominator) = BigUint::parse_bytes(divisor.digits.as_bytes(), 10) else {
             return false;
         };
+        let remainder = digits_mod(&self.digits, &denominator);
+        if remainder == BigUint::default() {
+            return true;
+        }
         let factor = BigUint::from(10u8).modpow(&BigUint::from(exponent as u128), &denominator);
-        (numerator % &denominator * factor % denominator) == BigUint::default()
+        (remainder * factor % denominator) == BigUint::default()
     }
+}
+
+fn digits_mod(digits: &str, modulus: &BigUint) -> BigUint {
+    if let Ok(modulus) = u64::try_from(modulus) {
+        let modulus = u128::from(modulus);
+        let mut remainder = 0_u128;
+        for chunk in digits.as_bytes().chunks(18) {
+            let mut value = 0_u64;
+            let mut scale = 1_u64;
+            for &byte in chunk {
+                value = value * 10 + u64::from(byte - b'0');
+                scale *= 10;
+            }
+            remainder = (remainder * u128::from(scale) + u128::from(value)) % modulus;
+        }
+        return BigUint::from(remainder);
+    }
+
+    let mut remainder = BigUint::default();
+    for chunk in digits.as_bytes().chunks(18) {
+        let mut value = 0_u64;
+        let mut scale = 1_u64;
+        for &byte in chunk {
+            value = value * 10 + u64::from(byte - b'0');
+            scale *= 10;
+        }
+        remainder = (remainder * scale + value) % modulus;
+    }
+    remainder
 }
 
 fn parse_exponent(text: &str) -> Option<i64> {

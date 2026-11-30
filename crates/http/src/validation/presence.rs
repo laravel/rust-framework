@@ -2,7 +2,7 @@ use serde_json::Value;
 
 use super::messages::{Message, display_value};
 use super::numeric::Decimal;
-use super::{Field, ValueKind, blank};
+use super::{Field, Schema, ValueKind, blank};
 use crate::http::input::InputValue;
 
 pub(super) fn filled_when_present(field: &Field<'_>) -> Option<Message> {
@@ -35,7 +35,8 @@ pub(super) fn if_equals(
 
 fn equals_failure(field: &Field<'_>, rule: &'static str, other: &str, value: &Value, valid: bool) -> Option<Message> {
     let actual = field.get(other).unwrap_or(&InputValue::Null);
-    (condition_matches(actual, value, field.other_value_kind(other)) && !valid).then(|| {
+    let other_schema = field.other_schema(other);
+    (condition_matches(actual, value, field.other_value_kind(other), other_schema.as_ref()) && !valid).then(|| {
         Message::rule(rule)
             .with("other", field.other_label(other))
             .with("value", display_value(actual))
@@ -51,11 +52,13 @@ pub(super) fn unless_equals(
     valid: fn(Option<&InputValue>) -> bool,
 ) -> Option<Message> {
     let actual = field.get(other).unwrap_or(&InputValue::Null);
-    (!condition_matches(actual, value, field.other_value_kind(other)) && !valid(field.value)).then(|| {
-        Message::rule(rule)
-            .with("other", field.other_label(other))
-            .with(parameter, display_value(&InputValue::from(value.clone())))
-    })
+    let other_schema = field.other_schema(other);
+    (!condition_matches(actual, value, field.other_value_kind(other), other_schema.as_ref()) && !valid(field.value))
+        .then(|| {
+            Message::rule(rule)
+                .with("other", field.other_label(other))
+                .with(parameter, display_value(&InputValue::from(value.clone())))
+        })
 }
 
 pub(super) fn when_other(
@@ -164,7 +167,12 @@ pub(super) fn filled(submitted: Option<&InputValue>) -> bool {
     }
 }
 
-fn condition_matches(actual: &InputValue, expected: &Value, other_kind: ValueKind) -> bool {
+fn condition_matches(
+    actual: &InputValue,
+    expected: &Value,
+    other_kind: ValueKind,
+    other_schema: Option<&Schema>,
+) -> bool {
     match expected {
         Value::Bool(expected) => parse_bool(actual) == Some(*expected),
         Value::Number(expected) => {
@@ -186,6 +194,9 @@ fn condition_matches(actual: &InputValue, expected: &Value, other_kind: ValueKin
             || actual.as_str() == Some(expected.as_str()),
             |expected| super::canonical::parse_value(actual, other_kind).as_ref() == Some(&expected),
         ),
-        _ => actual == &InputValue::from(expected.clone()),
+        Value::Array(_) | Value::Object(_) => {
+            let expected = InputValue::from(expected.clone());
+            super::canonical::values_equal(actual, &expected, other_kind, other_kind, other_schema)
+        }
     }
 }

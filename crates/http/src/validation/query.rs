@@ -36,6 +36,28 @@ impl Lenient {
 /// `#[default = expr]`, or `#[serde(default)]`) are lenient: missing, blank, or invalid values
 /// fall back to `None`, `Missing`, or their default. Fields without a fallback are required and
 /// fail with `400 Bad Request` when missing or invalid.
+///
+/// A defaulted field that a cross-field rule references must implement `serde::Serialize` so
+/// validation can materialize its fallback value:
+///
+/// ```compile_fail
+/// use serde::Deserialize;
+///
+/// #[derive(Deserialize, Default)]
+/// enum Scope {
+///     #[default]
+///     Public,
+///     Private,
+/// }
+///
+/// #[laravel::query]
+/// struct Search {
+///     #[default]
+///     scope: Scope,
+///     #[validate(prohibited_if(scope, "public"))]
+///     secret: Option<String>,
+/// }
+/// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be read from a query string",
     label = "`{Self}` doesn't implement `QueryInput`",

@@ -3433,3 +3433,742 @@ async fn condition_matches_numeric_zero_and_one_against_bool_fields() {
             .assert_valid(&["when_one"]);
     }
 }
+
+#[tokio::test]
+async fn tuples_tuple_structs_and_fixed_arrays_reject_trailing_elements() {
+    #[derive(Deserialize)]
+    #[expect(dead_code, reason = "only decoding is exercised")]
+    struct Coords(i32, i32);
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    #[expect(dead_code, reason = "only decoding is exercised")]
+    enum Action {
+        Move(i32, i32),
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validation and decoding are exercised")]
+    struct FixedShapes {
+        pair: (String, u32),
+        coords: Coords,
+        fixed: [u32; 2],
+        action: Action,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/fixed", |Valid(_): Valid<FixedShapes>| async { "ok" });
+            });
+        })
+        .create();
+
+    app.post("/api/fixed")
+        .json(json!({
+            "pair": ["alice", 1, "trailing"],
+            "coords": [10, 20, 30],
+            "fixed": [1, 2, 3],
+            "action": { "move": [4, 5, 6] }
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["pair", "coords", "fixed", "action"]);
+
+    app.post("/api/fixed")
+        .form([
+            ("pair[0]", "alice"),
+            ("pair[1]", "1"),
+            ("pair[2]", "trailing"),
+            ("coords[0]", "10"),
+            ("coords[1]", "20"),
+            ("coords[2]", "30"),
+            ("fixed[0]", "1"),
+            ("fixed[1]", "2"),
+            ("fixed[2]", "3"),
+            ("action[move][0]", "4"),
+            ("action[move][1]", "5"),
+            ("action[move][2]", "6"),
+        ])
+        .await
+        .assert_status(422)
+        .assert_invalid(&["pair", "coords", "fixed", "action"]);
+
+    app.post("/api/fixed")
+        .json(json!({
+            "pair": ["alice", 1],
+            "coords": [10, 20],
+            "fixed": [1, 2],
+            "action": { "move": [4, 5] }
+        }))
+        .await
+        .assert_ok();
+}
+
+#[tokio::test]
+async fn nested_maps_sets_tuples_and_enum_collections_preserve_canonical_schemas() {
+    use std::collections::{HashMap, HashSet};
+    use std::net::IpAddr;
+
+    #[derive(Deserialize, PartialEq, Eq, Hash)]
+    #[serde(rename_all = "snake_case")]
+    enum Role {
+        Admin,
+        Member,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[expect(dead_code, reason = "only validation is exercised")]
+    struct Member {
+        #[validate(required)]
+        #[serde(alias = "n")]
+        name: String,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validation is exercised")]
+    struct DeepSchemas {
+        #[validate(distinct)]
+        uuid_maps: Vec<HashMap<uuid::Uuid, String>>,
+        member_maps: Vec<HashMap<uuid::Uuid, Member>>,
+        ip_maps: HashMap<String, HashMap<IpAddr, String>>,
+        str_set_a: HashSet<String>,
+        #[validate(different(str_set_a))]
+        str_set_b: HashSet<String>,
+        #[validate(distinct)]
+        nested_str_sets: Vec<HashSet<String>>,
+        #[validate(distinct)]
+        nested_role_sets: Vec<HashSet<Role>>,
+        #[validate(min_items(2))]
+        set_of_lists: HashSet<Vec<String>>,
+        tuple_a: (Vec<u32>, String),
+        #[validate(different(tuple_a))]
+        tuple_b: (Vec<u32>, String),
+        #[validate(distinct)]
+        set_tuples: Vec<(HashSet<String>, u32)>,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/deep", |Valid(_): Valid<DeepSchemas>| async { "ok" });
+            });
+        })
+        .create();
+
+    app.post("/api/deep")
+        .json(json!({
+            "uuid_maps": [
+                { "550e8400-e29b-41d4-a716-446655440000": "a" },
+                { "550E8400-E29B-41D4-A716-446655440000": "a" }
+            ],
+            "member_maps": [
+                {
+                    "550e8400-e29b-41d4-a716-446655440000": { "name": "Alice" },
+                    "550E8400-E29B-41D4-A716-446655440000": { "n": "Bob" }
+                }
+            ],
+            "ip_maps": {
+                "prod": {
+                    "::1": "primary",
+                    "0:0:0:0:0:0:0:1": "duplicate"
+                }
+            },
+            "str_set_a": ["a", "b"],
+            "str_set_b": ["b", "a", "a"],
+            "nested_str_sets": [["x", "y"], ["y", "x", "y"]],
+            "nested_role_sets": [["admin", "member"], ["member", "admin"]],
+            "set_of_lists": [["a"], { "0": "a" }],
+            "tuple_a": [[1, 2], "ok"],
+            "tuple_b": [["1", "2"], "ok"],
+            "set_tuples": [[["a", "b"], 1], [["b", "a"], "1"]]
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&[
+            "uuid_maps",
+            "member_maps.0",
+            "ip_maps.prod",
+            "str_set_b",
+            "nested_str_sets",
+            "nested_role_sets",
+            "set_of_lists",
+            "tuple_b",
+            "set_tuples",
+        ]);
+
+    app.post("/api/deep")
+        .json(json!({
+            "uuid_maps": [
+                { "550e8400-e29b-41d4-a716-446655440000": "a" },
+                { "660e8400-e29b-41d4-a716-446655440000": "a" }
+            ],
+            "member_maps": [
+                { "550e8400-e29b-41d4-a716-446655440000": { "name": "Alice" } }
+            ],
+            "ip_maps": {
+                "prod": { "::1": "primary", "127.0.0.1": "secondary" }
+            },
+            "str_set_a": ["a", "b"],
+            "str_set_b": ["a", "c"],
+            "nested_str_sets": [["x", "y"], ["x", "z"]],
+            "nested_role_sets": [["admin"], ["member"]],
+            "set_of_lists": [["a"], ["b"]],
+            "tuple_a": [[1, 2], "ok"],
+            "tuple_b": [[1, 3], "ok"],
+            "set_tuples": [[["a", "b"], 1], [["a", "c"], 1]]
+        }))
+        .await
+        .assert_ok();
+}
+
+#[tokio::test]
+async fn password_scrubbing_covers_mismatched_shapes_type_aliased_tuples_cycles_and_aliased_dotted_rules() {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    use laravel::hash::Password;
+
+    type CredPair = (String, Password);
+
+    #[derive(Deserialize, Validate)]
+    #[expect(dead_code, reason = "only validation and scrubbing are exercised")]
+    struct Account {
+        secret: Password,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[expect(dead_code, reason = "only recursion cycle safety is exercised")]
+    struct CycleNode {
+        next: Option<Box<CycleNode>>,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[expect(dead_code, reason = "only validation and scrubbing are exercised")]
+    struct Profile {
+        #[serde(alias = "pass")]
+        secret: String,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[expect(dead_code, reason = "only validation and scrubbing are exercised")]
+    struct ScrubbingInput {
+        #[validate(required)]
+        label: String,
+        creds: CredPair,
+        pair: (String, Account),
+        accounts: HashMap<String, Account>,
+        direct: Account,
+        cycle: Option<CycleNode>,
+        #[serde(alias = "acct")]
+        profile: Profile,
+    }
+
+    impl ValidatesRequest for ScrubbingInput {
+        async fn authorize(_: &Request) -> laravel::Result<bool> {
+            Ok(true)
+        }
+
+        async fn rules(_: &Request, rules: Rules) -> laravel::Result<Rules> {
+            Ok(rules.field("profile.secret", [Rule::password()]))
+        }
+    }
+
+    let debug_output = Arc::new(Mutex::new(String::new()));
+    let captured = debug_output.clone();
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = Driver::Memory;
+        })
+        .with_routing(|routing, _| {
+            routing.web(move |route: &mut Router| {
+                route.post("/scrub", move |request: Request| {
+                    let captured = captured.clone();
+                    async move {
+                        let result = request.validate::<ScrubbingInput>().await;
+                        *captured.lock().unwrap() = format!("{request:?}");
+                        result?;
+                        Ok::<_, laravel::Error>("ok")
+                    }
+                });
+                route.get("/old", |request: Request| async move {
+                    let session = request.session()?;
+                    Ok::<_, laravel::Error>(Json(session.get::<Value>("_old_input").unwrap_or(Value::Null)))
+                });
+            });
+        })
+        .create();
+
+    let overlong = "X".repeat(73);
+
+    // Trigger redirect with mismatched shapes, aliased dotted runtime password rules, and an overlong type-aliased tuple password.
+    let response = app
+        .post("/scrub")
+        .header("referer", "/form")
+        .form([
+            ("label", ""),
+            ("creds[0]", "alice"),
+            ("creds[1]", overlong.as_str()),
+            ("pair[0]", "bob"),
+            ("pair[1][secret]", "S_TUPLE_MISMATCH"),
+            ("pair[extra]", "bad"),
+            ("accounts[][secret]", "S_MAP_MISMATCH"),
+            ("direct[]", "S_OBJECT_MISMATCH"),
+            ("profile[secret]", "S_DOTTED_PRIMARY"),
+            ("acct[secret]", "S_DOTTED_ALIAS"),
+            ("profile[pass]", "S_INNER_ALIAS"),
+            ("acct[pass]", "S_BOTH_ALIASES"),
+            ("acct[pass_confirmation]", "S_ALIAS_CONFIRM"),
+        ])
+        .await;
+    response.assert_status(302);
+
+    let old_input = app.get("/old").with_cookies_from(&response).await.json();
+    let serialized_old = old_input.to_string();
+    let debug = debug_output.lock().unwrap().clone();
+
+    for secret in [
+        overlong.as_str(),
+        "S_TUPLE_MISMATCH",
+        "S_MAP_MISMATCH",
+        "S_OBJECT_MISMATCH",
+        "S_DOTTED_PRIMARY",
+        "S_DOTTED_ALIAS",
+        "S_INNER_ALIAS",
+        "S_BOTH_ALIASES",
+        "S_ALIAS_CONFIRM",
+    ] {
+        assert!(
+            !serialized_old.contains(secret),
+            "old input leaked {secret}: {serialized_old}"
+        );
+        assert!(!debug.contains(secret), "Debug output leaked {secret}: {debug}");
+    }
+
+    // Verify 72-byte limit is enforced on `type CredPair = (String, Password)` even on JSON requests.
+    let api_app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/scrub", |Valid(_): Valid<ScrubbingInput>| async { "ok" });
+            });
+        })
+        .create();
+
+    api_app
+        .post("/api/scrub")
+        .json(json!({
+            "label": "ok",
+            "creds": ["alice", overlong],
+            "pair": ["bob", { "secret": "short-secret" }],
+            "accounts": { "main": { "secret": "short-secret" } },
+            "direct": { "secret": "short-secret" },
+            "cycle": { "next": null },
+            "profile": { "secret": "Str0ng!Pass123" }
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["creds.1"]);
+}
+
+#[tokio::test]
+async fn multiple_of_handles_large_digit_strings_in_linear_time() {
+    let not_divisible = format!("1{}", "2".repeat(1_800_000));
+    let divisible = format!("3{}", "0".repeat(1_800_000));
+    let rules = Rules::new().field("amount", [Rule::multiple_of(3)]);
+
+    let started = std::time::Instant::now();
+    let bad: serde_json::Map<String, Value> = serde_json::from_value(json!({ "amount": not_divisible })).unwrap();
+    assert!(rules.validate(&bad).await.is_err());
+
+    let good: serde_json::Map<String, Value> = serde_json::from_value(json!({ "amount": divisible })).unwrap();
+    rules.validate(&good).await.unwrap();
+
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "multiple_of took {:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn query_defaults_materialize_struct_default_options_sometimes_and_custom_default_fn() {
+    use laravel::http::Query;
+
+    #[laravel::query]
+    #[serde(default)]
+    struct StructDefaultQuery {
+        mode: Option<String>,
+        scope: Sometimes<String>,
+        #[validate(prohibited_if(mode, "public"), prohibited_if(scope, "internal"))]
+        secret: Option<String>,
+    }
+
+    impl Default for StructDefaultQuery {
+        fn default() -> Self {
+            Self {
+                mode: Some("public".to_owned()),
+                scope: Sometimes::Present("internal".to_owned()),
+                secret: None,
+            }
+        }
+    }
+
+    #[laravel::query]
+    #[serde(default = "custom_query_default")]
+    struct CustomDefaultQuery {
+        mode: Option<String>,
+        #[validate(prohibited_if(mode, "public"))]
+        secret: Option<String>,
+    }
+
+    fn custom_query_default() -> CustomDefaultQuery {
+        CustomDefaultQuery {
+            mode: Some("public".to_owned()),
+            secret: None,
+        }
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.get("/struct-default", |Query(q): Query<StructDefaultQuery>| async move {
+                    Json(json!({ "mode": q.mode, "scope": q.scope.present(), "secret": q.secret }))
+                });
+                route.get("/custom-default", |Query(q): Query<CustomDefaultQuery>| async move {
+                    Json(json!({ "mode": q.mode, "secret": q.secret }))
+                });
+            });
+        })
+        .create();
+
+    // Missing `mode` and `scope` materialize from `Default::default()`, so `secret` is stripped.
+    assert_eq!(
+        app.get("/api/struct-default?secret=leaked").await.json(),
+        json!({ "mode": "public", "scope": "internal", "secret": null })
+    );
+    // Overriding both allows `secret`.
+    assert_eq!(
+        app.get("/api/struct-default?mode=private&scope=external&secret=ok")
+            .await
+            .json(),
+        json!({ "mode": "private", "scope": "external", "secret": "ok" })
+    );
+    // Struct-level `#[serde(default = "custom_query_default")]` also materializes its `Option` default.
+    assert_eq!(
+        app.get("/api/custom-default?secret=leaked").await.json(),
+        json!({ "mode": "public", "secret": null })
+    );
+    assert_eq!(
+        app.get("/api/custom-default?mode=private&secret=ok").await.json(),
+        json!({ "mode": "private", "secret": "ok" })
+    );
+}
+
+#[tokio::test]
+async fn canonical_form_parity_covers_socket_addrs_civil_datetime_time_and_zoned_datetime() {
+    use std::collections::{HashMap, HashSet};
+    use std::net::{SocketAddr, SocketAddrV6};
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validation is exercised")]
+    struct ExtendedCanonical {
+        addr_a: SocketAddr,
+        #[validate(different(addr_a))]
+        addr_b: SocketAddr,
+        #[validate(min_items(2))]
+        addr_set: HashSet<SocketAddrV6>,
+        addr_map: HashMap<SocketAddr, String>,
+        dt_a: laravel::time::civil::DateTime,
+        #[validate(different(dt_a))]
+        dt_b: laravel::time::civil::DateTime,
+        time_a: laravel::time::civil::Time,
+        #[validate(different(time_a))]
+        time_b: laravel::time::civil::Time,
+        zoned_a: laravel::time::ZonedDateTime,
+        #[validate(different(zoned_a))]
+        zoned_b: laravel::time::ZonedDateTime,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/ext-canonical", |Valid(_): Valid<ExtendedCanonical>| async { "ok" });
+            });
+        })
+        .create();
+
+    app.post("/api/ext-canonical")
+        .json(json!({
+            "addr_a": "[::1]:8080",
+            "addr_b": "[0:0:0:0:0:0:0:1]:8080",
+            "addr_set": ["[::1]:80", "[0:0::1]:80"],
+            "addr_map": { "[::1]:80": "a", "[0:0:0:0:0:0:0:1]:80": "b" },
+            "dt_a": "2025-01-01T12:00:00",
+            "dt_b": "2025-01-01 12:00:00.000",
+            "time_a": "12:00:00",
+            "time_b": "12:00:00.000",
+            "zoned_a": "2025-01-01T12:00:00Z[UTC]",
+            "zoned_b": "2025-01-01T07:00:00-05:00[America/New_York]"
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["addr_b", "addr_set", "addr_map", "dt_b", "time_b", "zoned_b"]);
+
+    app.post("/api/ext-canonical")
+        .json(json!({
+            "addr_a": "[::1]:8080",
+            "addr_b": "127.0.0.1:8080",
+            "addr_set": ["[::1]:80", "[::2]:80"],
+            "addr_map": { "[::1]:80": "a", "127.0.0.1:80": "b" },
+            "dt_a": "2025-01-01T12:00:00",
+            "dt_b": "2025-01-01T13:00:00",
+            "time_a": "12:00:00",
+            "time_b": "13:00:00",
+            "zoned_a": "2025-01-01T12:00:00Z[UTC]",
+            "zoned_b": "2025-01-01T08:00:00-05:00[America/New_York]"
+        }))
+        .await
+        .assert_ok();
+}
+
+#[tokio::test]
+async fn conditional_presence_rules_compare_array_and_object_expectations_canonically() {
+    use std::collections::HashSet;
+
+    #[derive(Deserialize, Validate)]
+    #[expect(dead_code, reason = "only validation is exercised")]
+    struct Filter {
+        #[serde(alias = "c")]
+        code: u32,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validation is exercised")]
+    struct CompositeConditions {
+        ids: Vec<u32>,
+        #[validate(required_if(ids, [1, 2]))]
+        reason: Option<String>,
+        tags: HashSet<String>,
+        #[validate(prohibited_if(tags, ["a", "b"]))]
+        blocked: Option<String>,
+        filter: Filter,
+        #[validate(required_if(filter, json!({"code": 7})))]
+        note: Option<String>,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/cond", |Valid(_): Valid<CompositeConditions>| async { "ok" });
+            });
+        })
+        .create();
+
+    app.post("/api/cond")
+        .json(json!({
+            "ids": ["1", "2"],
+            "tags": ["b", "a", "a"],
+            "blocked": "nope",
+            "filter": { "c": "7" }
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["reason", "blocked", "note"]);
+
+    app.post("/api/cond")
+        .json(json!({
+            "ids": ["1", "2"],
+            "reason": "matched",
+            "tags": ["a", "c"],
+            "blocked": "allowed",
+            "filter": { "c": "7" },
+            "note": "present"
+        }))
+        .await
+        .assert_ok();
+}
+
+#[tokio::test]
+async fn text_rules_on_typed_numeric_fields_validate_canonical_decoded_text() {
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validation is exercised")]
+    struct NumericText {
+        #[validate(doesnt_start_with("9"))]
+        account_id: u64,
+        #[validate(not_regex(r"\A9"))]
+        code: u64,
+        #[validate(min_digits(4))]
+        pin_num: u32,
+        #[validate(digits(4))]
+        pin_str: String,
+        #[validate(doesnt_end_with("0"))]
+        ratio: f64,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/num-text", |Valid(_): Valid<NumericText>| async { "ok" });
+            });
+        })
+        .create();
+
+    app.post("/api/num-text")
+        .json(json!({
+            "account_id": "+91234",
+            "code": "091234",
+            "pin_num": "0001",
+            "pin_str": "0001",
+            "ratio": "10."
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["account_id", "code", "pin_num", "ratio"])
+        .assert_valid(&["pin_str"]);
+
+    app.post("/api/num-text")
+        .json(json!({
+            "account_id": "12345",
+            "code": "12345",
+            "pin_num": "1234",
+            "pin_str": "0001",
+            "ratio": "10.5"
+        }))
+        .await
+        .assert_ok();
+}
+
+#[tokio::test]
+async fn runtime_dotted_rules_inherit_nested_comparison_and_collection_schemas() {
+    use std::collections::HashSet;
+
+    #[derive(Deserialize, Validate)]
+    #[expect(dead_code, reason = "only validation is exercised")]
+    struct UserCreds {
+        #[serde(alias = "u")]
+        username: String,
+        id: u32,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[expect(dead_code, reason = "only validation is exercised")]
+    struct RuntimeDotted {
+        items: Vec<UserCreds>,
+        groups: Vec<HashSet<u32>>,
+    }
+
+    impl ValidatesRequest for RuntimeDotted {
+        async fn authorize(_: &Request) -> laravel::Result<bool> {
+            Ok(true)
+        }
+
+        async fn rules(_: &Request, rules: Rules) -> laravel::Result<Rules> {
+            Ok(rules
+                .field("items.0", [Rule::different("items.1")])
+                .field("groups.0", [Rule::min_items(2)]))
+        }
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/runtime-dotted", |Valid(_): Valid<RuntimeDotted>| async { "ok" });
+            });
+        })
+        .create();
+
+    app.post("/api/runtime-dotted")
+        .json(json!({
+            "items": [
+                { "username": "alice", "id": 1 },
+                { "u": "alice", "id": "1" }
+            ],
+            "groups": [[1, "1"]]
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["items.0", "groups.0"]);
+
+    app.post("/api/runtime-dotted")
+        .json(json!({
+            "items": [
+                { "username": "alice", "id": 1 },
+                { "u": "bob", "id": "2" }
+            ],
+            "groups": [[1, 2]]
+        }))
+        .await
+        .assert_ok();
+}
+
+#[tokio::test]
+async fn wrapped_and_keyed_ulids_reject_values_exceeding_128_bits() {
+    use std::collections::HashMap;
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validation is exercised")]
+    struct UlidContainers {
+        ids: Vec<ulid::Ulid>,
+        wrapped: Option<Box<ulid::Ulid>>,
+        by_id: HashMap<ulid::Ulid, String>,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/ulids", |Valid(_): Valid<UlidContainers>| async { "ok" });
+                route.post("/ulids-parse", |request: Request| async move {
+                    let _ids: Vec<ulid::Ulid> = request.json()?;
+                    Ok::<_, laravel::Error>("ok")
+                });
+            });
+        })
+        .create();
+
+    let overflow = "80000000000000000000000000";
+    let valid = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+
+    app.post("/api/ulids")
+        .json(json!({
+            "ids": [overflow],
+            "wrapped": overflow,
+            "by_id": { overflow: "a" }
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["ids.0", "wrapped", &format!("by_id.{overflow}")]);
+
+    app.post("/api/ulids-parse")
+        .json(json!([overflow]))
+        .await
+        .assert_status(422);
+
+    app.post("/api/ulids")
+        .json(json!({
+            "ids": [valid],
+            "wrapped": valid,
+            "by_id": { valid: "a" }
+        }))
+        .await
+        .assert_ok();
+
+    app.post("/api/ulids-parse").json(json!([valid])).await.assert_ok();
+}

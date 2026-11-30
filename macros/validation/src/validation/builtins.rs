@@ -202,7 +202,7 @@ impl Arguments {
         ident: &syn::Ident,
         input: ParseStream<'_>,
         target: Target<'_>,
-    ) -> syn::Result<TokenStream> {
+    ) -> syn::Result<(TokenStream, Vec<String>)> {
         let rule = quote!(::laravel::validation::Rule);
         let usage = |span| syn::Error::new(span, self.usage(&ident.to_string()));
         let fix = |error: syn::Error| usage(error.span());
@@ -210,7 +210,8 @@ impl Arguments {
             .cursor()
             .group(proc_macro2::Delimiter::Parenthesis)
             .map_or_else(|| input.span(), |(_, group, _)| group.join());
-        Ok(match (self, Shape::parse(input)?) {
+        let mut refs = Vec::new();
+        let tokens = match (self, Shape::parse(input)?) {
             (Self::Bare, Shape::Bare) => quote!(#rule::#ident()),
             (Self::Bare, _) => return Err(usage(span)),
             (Self::Uuid, Shape::Bare) => quote!(#rule::uuid(::core::option::Option::None)),
@@ -291,6 +292,7 @@ impl Arguments {
                 if !content.is_empty() {
                     return Err(usage(span));
                 }
+                refs.push(other[0].to_string().trim_start_matches("r#").to_owned());
                 let other = reference(&other, target.fields)?;
                 quote!(#rule::#ident(#other))
             }
@@ -304,6 +306,9 @@ impl Arguments {
                 }
                 if others.is_empty() || !content.is_empty() {
                     return Err(usage(span));
+                }
+                for other in &others {
+                    refs.push(other[0].to_string().trim_start_matches("r#").to_owned());
                 }
                 let others = others
                     .iter()
@@ -330,6 +335,7 @@ impl Arguments {
                 if !content.is_empty() {
                     return Err(usage(span));
                 }
+                refs.push(other[0].to_string().trim_start_matches("r#").to_owned());
                 let other = reference(&other, target.fields)?;
                 quote!(#rule::#ident(#other, #value))
             }
@@ -471,7 +477,8 @@ impl Arguments {
                 _ => return Err(usage(span)),
             },
             _ => return Err(usage(ident.span())),
-        })
+        };
+        Ok((tokens, refs))
     }
 }
 

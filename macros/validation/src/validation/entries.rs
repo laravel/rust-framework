@@ -74,7 +74,7 @@ pub(super) enum Children {
 }
 
 pub(super) enum Entry {
-    Builtin(&'static Builtin, syn::Ident, TokenStream),
+    Builtin(&'static Builtin, syn::Ident, TokenStream, Vec<String>),
     Custom(Expr, Option<LitStr>),
     Children(Span, Children),
     Label(LitStr),
@@ -104,14 +104,14 @@ impl Entry {
             let name = ident.to_string();
             if let Some(rule) = BUILTINS.iter().find(|rule| rule.name == name) {
                 input.call(syn::Ident::parse_any)?;
-                let mut tokens = rule.arguments.parse(&ident, input, target)?;
+                let (mut tokens, refs) = rule.arguments.parse(&ident, input, target)?;
                 if let Some(message) = parse_chained_message(input)? {
                     if rule.name == "bail" {
                         return Err(syn::Error::new_spanned(message, "`bail` doesn't fail with a message"));
                     }
                     tokens = quote!(#tokens.message(#message));
                 }
-                return Ok(Self::Builtin(rule, ident, tokens));
+                return Ok(Self::Builtin(rule, ident, tokens, refs));
             }
             if let Some(entry) = Self::parse_setting(&ident, input, target)? {
                 return Ok(entry);
@@ -411,7 +411,7 @@ impl ParsedRules {
         let mut parsed = Self::default();
         for entry in entries {
             match entry {
-                Entry::Builtin(rule, ident, tokens) => {
+                Entry::Builtin(rule, ident, tokens, _) => {
                     let repeatable = matches!(rule.arguments, Arguments::Conditional | Arguments::References);
                     if !parsed.builtins.insert(rule.name) && !repeatable {
                         return Err(syn::Error::new_spanned(ident, "duplicate validation rule"));

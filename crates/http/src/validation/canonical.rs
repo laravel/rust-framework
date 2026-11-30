@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use indexmap::IndexMap;
 
@@ -17,8 +17,12 @@ pub(super) enum CanonicalScalar {
     Uuid(uuid::Uuid),
     Ulid(ulid::Ulid),
     Ip(IpAddr),
+    SocketAddr(SocketAddr),
     Timestamp(jiff::Timestamp),
     Date(jiff::civil::Date),
+    DateTime(jiff::civil::DateTime),
+    Time(jiff::civil::Time),
+    ZonedDateTime(jiff::ZonedDateTime),
 }
 
 pub(super) fn parse_value(value: &InputValue, kind: ValueKind) -> Option<CanonicalScalar> {
@@ -34,12 +38,17 @@ pub(super) fn parse_value(value: &InputValue, kind: ValueKind) -> Option<Canonic
             .map(CanonicalScalar::Uuid),
         ValueKind::Ulid => value
             .as_str()
+            .filter(|text| super::text::ulid(text))
             .and_then(|text| ulid::Ulid::from_string(text).ok())
             .map(CanonicalScalar::Ulid),
         ValueKind::Ip => value
             .as_str()
             .and_then(|text| text.parse::<IpAddr>().ok())
             .map(CanonicalScalar::Ip),
+        ValueKind::SocketAddr => value
+            .as_str()
+            .and_then(|text| text.parse::<SocketAddr>().ok())
+            .map(CanonicalScalar::SocketAddr),
         ValueKind::Timestamp => value
             .as_str()
             .and_then(|text| text.parse::<jiff::Timestamp>().ok())
@@ -48,6 +57,18 @@ pub(super) fn parse_value(value: &InputValue, kind: ValueKind) -> Option<Canonic
             .as_str()
             .and_then(|text| text.parse::<jiff::civil::Date>().ok())
             .map(CanonicalScalar::Date),
+        ValueKind::DateTime => value
+            .as_str()
+            .and_then(|text| text.parse::<jiff::civil::DateTime>().ok())
+            .map(CanonicalScalar::DateTime),
+        ValueKind::Time => value
+            .as_str()
+            .and_then(|text| text.parse::<jiff::civil::Time>().ok())
+            .map(CanonicalScalar::Time),
+        ValueKind::ZonedDateTime => value
+            .as_str()
+            .and_then(|text| text.parse::<jiff::ZonedDateTime>().ok())
+            .map(CanonicalScalar::ZonedDateTime),
     }
 }
 
@@ -59,10 +80,23 @@ pub(super) fn parse_str(text: &str, kind: ValueKind) -> Option<CanonicalScalar> 
         }
         ValueKind::Bool => parse_bool_str(text).map(CanonicalScalar::Bool),
         ValueKind::Uuid => uuid::Uuid::try_parse(text).ok().map(CanonicalScalar::Uuid),
-        ValueKind::Ulid => ulid::Ulid::from_string(text).ok().map(CanonicalScalar::Ulid),
+        ValueKind::Ulid => super::text::ulid(text)
+            .then(|| ulid::Ulid::from_string(text).ok())
+            .flatten()
+            .map(CanonicalScalar::Ulid),
         ValueKind::Ip => text.parse::<IpAddr>().ok().map(CanonicalScalar::Ip),
+        ValueKind::SocketAddr => text.parse::<SocketAddr>().ok().map(CanonicalScalar::SocketAddr),
         ValueKind::Timestamp => text.parse::<jiff::Timestamp>().ok().map(CanonicalScalar::Timestamp),
         ValueKind::Date => text.parse::<jiff::civil::Date>().ok().map(CanonicalScalar::Date),
+        ValueKind::DateTime => text
+            .parse::<jiff::civil::DateTime>()
+            .ok()
+            .map(CanonicalScalar::DateTime),
+        ValueKind::Time => text.parse::<jiff::civil::Time>().ok().map(CanonicalScalar::Time),
+        ValueKind::ZonedDateTime => text
+            .parse::<jiff::ZonedDateTime>()
+            .ok()
+            .map(CanonicalScalar::ZonedDateTime),
     }
 }
 

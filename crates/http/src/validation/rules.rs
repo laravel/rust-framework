@@ -1382,6 +1382,15 @@ impl Rule {
         matches!(self.kind, Kind::Password)
     }
 
+    /// Whether this rule validates a 128-bit ULID string.
+    pub(super) fn checks_ulid(&self) -> bool {
+        match &self.kind {
+            Kind::Ulid => true,
+            Kind::FromType(inner) => matches!(&**inner, Kind::Ulid),
+            _ => false,
+        }
+    }
+
     /// The messages of the field's failures: one for most rules, and one per missed requirement for
     /// a password's strength unless a custom message is attached.
     pub(super) async fn failures(&self, field: &Field<'_>) -> crate::Result<Vec<String>> {

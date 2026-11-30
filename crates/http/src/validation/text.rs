@@ -126,12 +126,13 @@ pub(super) fn different(field: &Field<'_>, other: &str) -> Option<Message> {
 }
 
 fn same_as_other(field: &Field<'_>, other: &str) -> bool {
+    let other_schema = field.schema.is_none().then(|| field.other_schema(other)).flatten();
     canonical::values_equal(
         field.value.unwrap_or(&InputValue::Null),
         field.get(other).unwrap_or(&InputValue::Null),
         field.value_kind,
         field.other_value_kind(other),
-        field.schema,
+        field.schema.or(other_schema.as_ref()),
     )
 }
 
@@ -193,10 +194,14 @@ pub(super) fn ipv6(text: &str) -> bool {
 }
 
 fn numeric_text<'a>(field: &Field<'a>) -> Option<Cow<'a, str>> {
-    field
-        .value
-        .filter(|value| value.is_string() || value.is_number())
-        .and_then(scalar_text)
+    let value = field.value.filter(|value| value.is_string() || value.is_number())?;
+    if matches!(field.value_kind, ValueKind::Numeric | ValueKind::F32 | ValueKind::F64)
+        && let Some(canonical) = super::numeric::Decimal::from_value_for_kind(Some(value), field.value_kind)
+            .and_then(|decimal| decimal.canonical_text())
+    {
+        return Some(Cow::Owned(canonical));
+    }
+    scalar_text(value)
 }
 
 fn digit_count(field: &Field<'_>) -> Option<usize> {

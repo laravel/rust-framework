@@ -497,7 +497,7 @@ async fn database_rules_look_up_submitted_values_as_the_fields_type() -> laravel
     let error = app.scope(async || rules.validate(&input).await).await.unwrap_err();
     assert_eq!(error.invalid().errors()["name"], ["The name has already been taken."]);
 
-    // Unparseable values must never silently pass `exists_in::<T>`, even without struct decoding...
+    // Unparseable values must never silently pass `exists_in::<T>` or `unique_in::<T>`, even without struct decoding...
     let exists_rules = Rules::new().field("team_id", [Rule::exists_in::<i64>("teams", "id")]);
     let bad_id = serde_json::from_value(json!({ "team_id": "not-an-int" }))?;
     let error = app
@@ -509,8 +509,20 @@ async fn database_rules_look_up_submitted_values_as_the_fields_type() -> laravel
         ["The team id field must be an integer."]
     );
 
+    let unique_rules = Rules::new().field("team_id", [Rule::unique_in::<i64>("teams", "id")]);
+    let error = app
+        .scope(async || unique_rules.validate(&bad_id).await)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.invalid().errors()["team_id"],
+        ["The team id field must be an integer."]
+    );
+
     let good_id = serde_json::from_value(json!({ "team_id": "2" }))?;
     app.scope(async || exists_rules.validate(&good_id).await).await?;
+    let unused_id = serde_json::from_value(json!({ "team_id": "999" }))?;
+    app.scope(async || unique_rules.validate(&unused_id).await).await?;
 
     Ok(())
 }

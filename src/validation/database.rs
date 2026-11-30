@@ -231,8 +231,10 @@ impl Unique {
     }
 
     async fn taken(&self, field: &Field<'_>) -> crate::Result<Option<Message>> {
-        let Some(Ok(value)) = self.lookup.value(field) else {
-            return Ok(None);
+        let value = match self.lookup.value(field) {
+            Some(Ok(value)) => value,
+            Some(Err(message)) => return Ok(Some(message)),
+            None => return Ok(None),
         };
         let named = self.ignore_column.as_deref();
         let ignored = match &self.ignore {
