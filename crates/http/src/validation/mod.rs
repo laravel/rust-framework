@@ -957,7 +957,9 @@ pub trait ValidatesRequest: Validate {
     fn authorize(request: &Request) -> impl Future<Output = crate::Result<bool>> + Send;
 
     /// Returns the rules to validate the decoded input with, given the declared rules. The default
-    /// implementation returns the declared rules unchanged.
+    /// implementation returns the declared rules unchanged. Laravel checks the returned rules only
+    /// when every field decoded. When a field fails, `self` holds a stand-in value for it, and
+    /// Laravel uses the returned rules only to keep `Password` fields out of the old input.
     ///
     /// # Errors
     ///

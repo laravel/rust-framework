@@ -42,8 +42,9 @@ impl Request {
     ///
     /// First, `T`'s [`authorize`](ValidatesRequest::authorize) runs. Then the input decodes into
     /// `T`, and `T`'s [`rules`](ValidatesRequest::rules) runs with `&self` to return the rules to
-    /// validate against the decoded value. The error lists both decoding errors and rule errors
-    /// together, even when one field's error prevents the type from being constructed.
+    /// validate against the decoded value. When a field doesn't decode, only the declared rules
+    /// check the other fields. The error lists both decoding errors and rule
+    /// errors together, even when one field's error prevents the type from being constructed.
     ///
     /// # Errors
     ///
@@ -88,7 +89,16 @@ impl Request {
 
             let mut decoded_value = outcome.value.take();
             let mut validation = if let Some(decoded) = decoded_value.take() {
-                let rules = decoded.rules(self, declared).await.map_err(ValidationError::Failed)?;
+                // A field that failed to decode holds a placeholder, so the rules `rules` builds from
+                // it only name passwords to hide, and the declared rules validate the input...
+                let rules = if outcome.errors.is_empty() {
+                    decoded.rules(self, declared).await.map_err(ValidationError::Failed)?
+                } else {
+                    if let Ok(rules) = decoded.rules(self, T::declared_rules()).await {
+                        self.hide_passwords(rules.password_paths(input));
+                    }
+                    declared
+                };
                 self.hide_passwords(rules.password_paths(input));
                 let ctx = ProjectContext {
                     has_confirmed: rules.has_confirmed(),

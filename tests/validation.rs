@@ -4269,6 +4269,7 @@ async fn each_value_on_tuple_preserves_tuple_schema_passwords_and_max_bytes() {
 
     let overlong = "P".repeat(73);
 
+    // Overlong passwords fail to decode, so only declared rules run alongside them...
     app.post("/api/tuple-each")
         .json(json!({
             "label": "ok",
@@ -4277,7 +4278,25 @@ async fn each_value_on_tuple_preserves_tuple_schema_passwords_and_max_bytes() {
         }))
         .await
         .assert_status(422)
-        .assert_invalid(&["creds.0", "creds.1", "opt_creds.0", "opt_creds.1"]);
+        .assert_invalid(&["creds.1", "opt_creds.1"]);
+    app.post("/api/tuple-each")
+        .json(json!({
+            "label": "ok",
+            "creds": ["", "short-secret"],
+            "opt_creds": ["abc", "short-secret"]
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["creds.0"]);
+    app.post("/api/tuple-each")
+        .json(json!({
+            "label": "ok",
+            "creds": ["alice", "short-secret"],
+            "opt_creds": ["ab", "short-secret"]
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["opt_creds.0"]);
 
     app.post("/api/tuple-each")
         .json(json!({
@@ -5352,11 +5371,20 @@ async fn runtime_each_value_on_map_without_derive_each_preserves_map_and_tuple_s
         .json(json!({
             "items": { "1": [{ "sku": "ab" }, "note"] },
             "labels": { "home": "too-long-label" },
+            "aliased": { "1": [{ "sku": "abc" }, "a"] }
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["items.1.0.sku", "labels.home"]);
+    app.post("/api/runtime-maps")
+        .json(json!({
+            "items": { "1": [{ "sku": "ab" }, "note"] },
+            "labels": { "home": "ok" },
             "aliased": { "1": [{ "sku": "abc" }, "a"], "01": [{ "sku": "def" }, "b"] }
         }))
         .await
         .assert_status(422)
-        .assert_invalid(&["items.1.0.sku", "labels.home", "aliased.01"]);
+        .assert_invalid(&["items.1.0.sku", "aliased.01"]);
 
     // Non-canonical numeric keys on direct `items` are also rejected.
     app.post("/api/runtime-maps")
@@ -7682,5 +7710,47 @@ mod decode_first_projection {
                 "Request::Debug leaked `{secret}`"
             );
         }
+    }
+
+    #[derive(Debug, Deserialize, Validate)]
+    struct Shipment {
+        method: String,
+        weight: u32,
+        notes: Option<String>,
+    }
+
+    impl ValidatesRequest for Shipment {
+        async fn authorize(_: &Request) -> laravel::Result<bool> {
+            Ok(true)
+        }
+
+        async fn rules(
+            &self,
+            _: &Request,
+            rules: laravel::validation::Rules,
+        ) -> laravel::Result<laravel::validation::Rules> {
+            // A placeholder `0` or `""` for a field that failed would add this rule...
+            let unusual = self.weight == 0 || self.method.is_empty();
+            Ok(if unusual {
+                rules.field("notes", [laravel::validation::Rule::required()])
+            } else {
+                rules
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn request_rules_never_read_a_field_that_failed_to_decode() {
+        for (body, failed) in [
+            (json!({"method": "air", "weight": "heavy"}), "weight"),
+            (json!({"method": 5, "weight": 3}), "method"),
+            (json!({"weight": 3}), "method"),
+        ] {
+            let (status, response) = submit::<Shipment>(body).await;
+            assert_eq!(status, 422);
+            assert_eq!(errors(&response), [failed]);
+        }
+        let (status, response) = submit::<Shipment>(json!({"method": "air", "weight": 0})).await;
+        assert_eq!((status, errors(&response)), (422, vec!["notes".to_owned()]));
     }
 }
