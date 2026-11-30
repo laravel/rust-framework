@@ -315,7 +315,21 @@ In your template, pass the form's name to `error` to read that form's messages. 
 
 Named forms separate errors, not old input, so use distinct field names when two forms on the same page both restore their values with `old`.
 
-Every named form's errors are also in `form_errors`, as in `{% for message in form_errors.login.email %}`. Inertia pages receive a named form's errors under its name, as in `errors.login.email`. JSON responses don't name the form.
+Every named form's errors are also in `form_errors`, keyed by form name. Use `form_errors.login` to list all errors for the `login` form, or `form_errors.login.email` to list one field's messages:
+
+```html
+{% if form_errors.login %}
+    <ul class="errors">
+        {% for field, messages in form_errors.login|items %}
+            {% for message in messages %}
+                <li>{{ message }}</li>
+            {% endfor %}
+        {% endfor %}
+    </ul>
+{% endif %}
+```
+
+Inertia pages receive a named form's errors under its name, as in `errors.login.email`. JSON responses don't name the form.
 
 Errors that your handler returns after validation, such as with [`invalid!`](#adding-errors-after-validation), are automatically scoped to the same named form. For example, because this handler accepts `Valid<Login>`, when `auth.attempt` rejects invalid credentials, the error appears under `error("email", form="login")` in templates and `errors.login.email` in Inertia pages:
 
