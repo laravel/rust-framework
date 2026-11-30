@@ -337,7 +337,7 @@ pub async fn update(Valid(team): Valid<UpdateTeam>) -> laravel::Result<Redirect>
 
 `authorize` is required, and `rules` is optional. If you leave out `rules`, Laravel validates with the rules declared on the struct's fields. When you do write `rules`, its `rules` argument already holds the rules declared on the struct. Calling `rules.field("name", ..)` adds more rules to the `name` field rather than replacing the ones it has. So in this example, a team's name must still pass `required` and `max_length(255)` from the struct, and then the limit for the user's plan.
 
-Laravel checks the rules that `rules` returns only when every field decodes, because `self` can't hold a value for a field that failed. If a field has the wrong type, such as `"abc"` for a number, Laravel reports that error along with the errors from the struct's own rules, and checks the rules from `rules` once the input decodes.
+Laravel checks the rules that `rules` adds only when every field holds a value of the right type, because `self` has no value for a field that doesn't fit. For example, if a request sends `"abc"` for a number, Laravel reports that error along with any errors from the rules declared on the struct, and checks the rules that `rules` adds once the user corrects the field.
 
 Only the struct your handler validates needs `ValidatesRequest`. A [nested struct](#nested-objects) or [list item](#validating-lists) always uses the rules declared on its own fields. For example, if the team form also takes the team's billing address, only `UpdateTeam` implements `ValidatesRequest`. Laravel checks `billing_address` with the rules on `Address`'s fields:
 
@@ -1113,9 +1113,10 @@ impl ValidatesRequest for StoreInvitation {
     }
 
     async fn rules(&self, request: &Request, rules: Rules) -> laravel::Result<Rules> {
-        let Some(team) = request.route("team").and_then(|id| id.parse::<i64>().ok()) else {
-            return Err(laravel::abort(404));
-        };
+        let team: i64 = request
+            .route("team")
+            .and_then(|id| id.parse().ok())
+            .or_abort(404)?;
 
         Ok(rules.field(
             "email",
@@ -1128,7 +1129,10 @@ impl ValidatesRequest for StoreInvitation {
 `Rule::unique` and `Rule::exists` (imported by the [prelude](prelude.md) via `laravel::validation::DatabaseRules`) return builders so you may chain options such as `ignore` and `filter`. Because a builder has a different type from other rules, combine it with other rules in a tuple rather than an array:
 
 ```rust
-rules.field("name", (Rule::max_length(100), Rule::unique(Team::name).ignore(team)))
+rules.field(
+    "email",
+    (Rule::max_length(255), Rule::unique(Member::email).filter(Member::team_id.eq(team))),
+)
 ```
 
 <a name="passwords"></a>

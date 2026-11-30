@@ -314,21 +314,26 @@ impl Rule {
         Self::new(Kind::NotOneOf(values.into_iter().map(Into::into).collect()))
     }
 
-    /// Requires the same submitted value in `<name>_confirmation`, such as `password_confirmation`
-    /// for `password`. The values compare without converting types.
+    /// Requires the same value in `<name>_confirmation`, such as `password_confirmation` for
+    /// `password`. The confirmation decodes as the field's type, and the values compare as for
+    /// [`Rule::same`].
     #[must_use]
     pub const fn confirmed() -> Self {
         Self::new(Kind::Confirmed)
     }
 
-    /// Requires the same submitted value as another field, compared without converting types, so
-    /// `1` and `"1"` differ. A missing field counts as null.
+    /// Requires the same value as another field. A missing field counts as null.
+    ///
+    /// Typed fields compare their decoded values, so `1` and `"1"` match on two `u32` fields.
+    /// Untyped JSON values keep their types, so they differ on two `serde_json::Value` fields. A
+    /// field of your own type needs `PartialEq`, `Eq`, and `Hash`; without them, validation fails
+    /// with an error that names the type.
     pub fn same(field: impl Into<String>) -> Self {
         Self::new(Kind::Same(field.into()))
     }
 
-    /// Requires a different submitted value from another field. The rule passes when the other
-    /// field is missing.
+    /// Requires a different value from another field, compared as for [`Rule::same`]. The rule
+    /// passes when the other field is missing.
     pub fn different(field: impl Into<String>) -> Self {
         Self::new(Kind::Different(field.into()))
     }
@@ -1225,9 +1230,13 @@ impl Rule {
         Self::new(Kind::MaxItems(max))
     }
 
-    /// Requires the values of a submitted array or object to differ from each other. The comparison
-    /// is case-sensitive and keeps JSON types, so `1`, `1.0`, and `"1"` are all different. Any other
-    /// value fails with the `array` message.
+    /// Requires the values of a submitted array or object to differ from each other. Any other value
+    /// fails with the `array` message.
+    ///
+    /// Typed items compare their decoded values, so `1` and `"1"` are the same item in a `Vec<u64>`.
+    /// Untyped JSON values keep their types, so `1`, `1.0`, and `"1"` all differ in a
+    /// `serde_json::Value`. Text compares case-sensitively. Items of your own type need `PartialEq`,
+    /// `Eq`, and `Hash`; without them, validation fails with an error that names the type.
     #[must_use]
     pub const fn distinct() -> Self {
         Self::new(Kind::Distinct)
@@ -1235,9 +1244,10 @@ impl Rule {
 
     /// Requires a submitted array or object to contain every one of these values.
     ///
-    /// The comparison is case-sensitive and keeps JSON types, so `1`, `1.0`, and `"1"` are all
-    /// different. Objects compare without regard to key order. A value listed twice needs only one
-    /// match. An empty list accepts any array or object.
+    /// The values compare as for [`Rule::distinct`]: typed items by their decoded values, untyped
+    /// JSON values with their types, and text case-sensitively. Objects compare without regard to
+    /// key order. A value listed twice needs only one match. An empty list accepts any array or
+    /// object.
     ///
     /// ```
     /// use laravel::validation::{Rule, Rules};
