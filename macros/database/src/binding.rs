@@ -52,9 +52,28 @@ pub(crate) fn expand_json(input: DeriveInput) -> TokenStream {
             }
         }
     };
+    // A form field of the type validates as the JSON it serializes to.
+    let (implementation, types, constraints) = input.generics.split_for_impl();
+    let predicates = constraints.into_iter().flat_map(|clause| clause.predicates.iter());
+    let project = quote! {
+        impl #implementation ::laravel::validation::__private::Project for #name #types
+        where
+            #(#predicates,)*
+            for<'__project> #name #types: ::laravel::db::__Serialize,
+        {
+            fn project<'__laravel_a>(
+                &'__laravel_a self,
+                _: ::core::option::Option<&'__laravel_a ::laravel::validation::InputValue>,
+                _: &str,
+                _: &::laravel::validation::__private::ProjectContext,
+            ) -> ::laravel::validation::__private::Decoded<'__laravel_a> {
+                ::laravel::validation::__private::project_json(self)
+            }
+        }
+    };
     let binding = binding(name, input.generics, format_ident!("json"), format_ident!("Json"));
 
-    quote!(#binding #decode #encryptable)
+    quote!(#binding #decode #encryptable #project)
 }
 
 pub(crate) fn expand_enum(input: DeriveInput) -> syn::Result<TokenStream> {
@@ -82,9 +101,23 @@ pub(crate) fn expand_enum(input: DeriveInput) -> syn::Result<TokenStream> {
             }
         }
     };
+    // A form field reads the variant's serde name, so rules see one spelling whichever alias the
+    // request used...
+    let project = quote! {
+        impl #implementation ::laravel::validation::__private::Project for #name #types #constraints {
+            fn project<'__laravel_a>(
+                &'__laravel_a self,
+                _: ::core::option::Option<&'__laravel_a ::laravel::validation::InputValue>,
+                _: &str,
+                _: &::laravel::validation::__private::ProjectContext,
+            ) -> ::laravel::validation::__private::Decoded<'__laravel_a> {
+                ::laravel::validation::__private::project_enum(self)
+            }
+        }
+    };
     let binding = binding(&name, input.generics, format_ident!("__enum"), format_ident!("Text"));
 
-    Ok(quote!(#binding #decode))
+    Ok(quote!(#binding #decode #project))
 }
 
 pub(crate) fn expand_newtype(input: DeriveInput) -> syn::Result<TokenStream> {
@@ -187,6 +220,19 @@ pub(crate) fn expand_newtype(input: DeriveInput) -> syn::Result<TokenStream> {
                 update: __U,
             ) -> __U {
                 update.__decrement(column, self.0)
+            }
+        }
+        impl ::laravel::validation::__private::Project for #name
+        where
+            for<'__laravel> #inner: ::laravel::validation::__private::Project,
+        {
+            fn project<'__laravel_a>(
+                &'__laravel_a self,
+                raw: ::core::option::Option<&'__laravel_a ::laravel::validation::InputValue>,
+                path: &str,
+                ctx: &::laravel::validation::__private::ProjectContext,
+            ) -> ::laravel::validation::__private::Decoded<'__laravel_a> {
+                ::laravel::validation::__private::Project::project(&self.#member, raw, path, ctx)
             }
         }
         impl ::laravel::url::RouteParam for #name where for<'__laravel> #inner: ::laravel::url::RouteParam {

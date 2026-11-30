@@ -110,10 +110,16 @@ pub use laravel_http::validation::{
 ///
 /// A `String` field accepts only strings, and an `Option` field accepts null. The derive reads
 /// serde's field names and aliases, and a field attribute may name a custom rule expression. A
-/// field whose type implements `Validate` (including nested structs, `Option`, `Box`, `Arc`, `Rc`,
-/// `Cow`, `Vec`, `[T; N]`, `VecDeque`, `HashSet`, `BTreeSet`, `IndexSet`, `HashMap`, `BTreeMap`,
-/// `IndexMap`, and type aliases of them) applies that type's rules recursively. `#[laravel::input]`
-/// derives `Validate` together with `Deserialize`.
+/// field whose type implements `Validate` (including nested structs, `Option`, `Box`, `Vec`,
+/// `HashSet`, `BTreeSet`, `IndexSet`, `HashMap`, `BTreeMap`, `IndexMap`, and type aliases of them)
+/// applies that type's rules recursively. `#[laravel::input]` derives `Validate` together with
+/// `Deserialize`.
+///
+/// Every field's type must be one that validation can read: text, numbers, `bool`, `Decimal`, the
+/// `jiff` date and time types, `Uuid`, `Ulid`, IP addresses, `Password`, `UploadedFile`,
+/// `serde_json::Value`, a type that derives `Validate`, `db::Enum`, `db::Newtype`, or `db::Json`,
+/// or one of the containers above holding them. Any other field type, such as a tuple, fails to
+/// compile with an error that names the derive to add.
 ///
 /// These attributes go on the struct itself:
 ///
@@ -124,13 +130,13 @@ pub use laravel_http::validation::{
 /// ```
 /// use laravel::validation::Validate;
 ///
-/// #[derive(Validate)]
+/// #[derive(serde::Deserialize, Validate)]
 /// struct Address {
 ///     #[validate(required)]
 ///     city: String,
 /// }
 ///
-/// #[derive(Validate)]
+/// #[derive(serde::Deserialize, Validate)]
 /// struct Profile {
 ///     #[validate(required)]
 ///     address: Option<Address>,
@@ -215,10 +221,8 @@ pub use self::database::{DatabaseRules, Exists, Unique};
 #[doc(hidden)]
 pub mod __private {
     pub use laravel_http::validation::__private::{
-        Children, ConfirmOf, ConfirmTier0, ConfirmTier1, ConfirmTier2, Decoded, DecodedStructBuilder, FieldNav,
-        FieldPath, Project, ProjectContext, ProjectOf, ProjectTier0, ProjectTier1, ProjectTier2, ProjectTier3,
-        ProjectTier4, ProjectTier5, ProjectTier6, ProjectTier7, ProjectTier8, ProjectTier9, ProjectTier10,
-        UnvalidatedChildren, ValidateFields, ValidatedChildren, field_path, project_validated, serde,
+        Children, Decoded, DecodedStructBuilder, FieldNav, FieldPath, Project, ProjectContext, UnvalidatedChildren,
+        ValidateFields, ValidatedChildren, field_path, project_confirm, project_enum, project_json, serde,
         submitted_field_raw, value,
     };
     pub use laravel_http::validation::{Lenient, Schema};

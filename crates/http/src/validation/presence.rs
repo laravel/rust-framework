@@ -21,9 +21,9 @@ pub(super) fn expect(field: &Field<'_>, rule: &'static str, valid: fn(&Field<'_>
     (!valid(field)).then(|| Message::rule(rule))
 }
 
-pub(super) fn required_if(field: &Field<'_>, other: &str, value: &Value) -> crate::Result<Option<Message>> {
+pub(super) fn required_if(field: &Field<'_>, other: &str, value: &Value) -> Option<Message> {
     if field.is_filled() || !field.other_is_present(other) {
-        return Ok(None);
+        return None;
     }
     equals_failure(field, "required_if", other, value, false)
 }
@@ -34,24 +34,17 @@ pub(super) fn if_equals(
     other: &str,
     value: &Value,
     valid: fn(&Field<'_>) -> bool,
-) -> crate::Result<Option<Message>> {
+) -> Option<Message> {
     equals_failure(field, rule, other, value, valid(field))
 }
 
-fn equals_failure(
-    field: &Field<'_>,
-    rule: &'static str,
-    other: &str,
-    value: &Value,
-    valid: bool,
-) -> crate::Result<Option<Message>> {
+fn equals_failure(field: &Field<'_>, rule: &'static str, other: &str, value: &Value, valid: bool) -> Option<Message> {
     let actual = field.other_decoded(other);
-    let matches = actual.matches_condition(value)?;
-    Ok((matches && !valid).then(|| {
+    (actual.matches_condition(value) && !valid).then(|| {
         Message::rule(rule)
             .with("other", field.other_label(other))
             .with("value", actual.display_for_message(field.get(other)))
-    }))
+    })
 }
 
 pub(super) fn unless_equals(
@@ -61,14 +54,13 @@ pub(super) fn unless_equals(
     other: &str,
     value: &Value,
     valid: fn(&Field<'_>) -> bool,
-) -> crate::Result<Option<Message>> {
+) -> Option<Message> {
     let actual = field.other_decoded(other);
-    let matches = actual.matches_condition(value)?;
-    Ok((!matches && !valid(field)).then(|| {
+    (!actual.matches_condition(value) && !valid(field)).then(|| {
         Message::rule(rule)
             .with("other", field.other_label(other))
             .with(parameter, display_value(&InputValue::from(value.clone())))
-    }))
+    })
 }
 
 pub(super) fn when_other(

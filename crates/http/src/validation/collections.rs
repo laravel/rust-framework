@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use super::Field;
-use super::decoded::{Decoded, incomparable_error, raw_strict_eq};
+use super::decoded::{Decoded, raw_strict_eq};
 use super::messages::{Message, display_value};
 use crate::http::input::InputValue;
 
@@ -23,7 +23,7 @@ pub(super) fn max_items(field: &Field<'_>, max: usize) -> Option<Message> {
 pub(super) fn list(field: &Field<'_>) -> Option<Message> {
     let valid = match field.value {
         Some(value) => is_list(Some(value)),
-        None => matches!(field.decoded, Decoded::List(_) | Decoded::Tuple(_)),
+        None => matches!(field.decoded, Decoded::List(_)),
     };
     (!valid).then(|| Message::rule("list"))
 }
@@ -55,159 +55,54 @@ pub(super) fn required_keys(field: &Field<'_>, keys: &[String]) -> Option<Messag
         .then(|| Message::rule("required_keys").with("values", keys.join(", ")))
 }
 
-pub(super) fn contains(field: &Field<'_>, values: &[InputValue]) -> crate::Result<Option<Message>> {
-    match field.decoded {
-        Decoded::List(items) | Decoded::Tuple(items) => {
-            for expected in values {
-                let mut found = false;
-                for item in items {
-                    if item.matches_member(expected)? {
-                        found = true;
-                        break;
-                    }
-                }
-                if !found {
-                    return Ok(Some(Message::rule("contains")));
-                }
-            }
-            Ok(None)
-        }
-        Decoded::Set(set) => {
-            for expected in values {
-                let mut found = false;
-                for item in &set.items {
-                    if item.matches_member(expected)? {
-                        found = true;
-                        break;
-                    }
-                }
-                if !found {
-                    return Ok(Some(Message::rule("contains")));
-                }
-            }
-            Ok(None)
-        }
-        Decoded::Map(map) => {
-            for expected in values {
-                let mut found = false;
-                for (_, _, item) in &map.entries {
-                    if item.matches_member(expected)? {
-                        found = true;
-                        break;
-                    }
-                }
-                if !found {
-                    return Ok(Some(Message::rule("contains")));
-                }
-            }
-            Ok(None)
-        }
-        Decoded::Raw(InputValue::Array(items)) => Ok((!values
-            .iter()
-            .all(|expected| items.iter().any(|item| raw_strict_eq(item, expected))))
-        .then(|| Message::rule("contains"))),
-        Decoded::Submitted(type_name, _) => Err(incomparable_error(type_name)),
-        Decoded::Raw(InputValue::Object(map)) => Ok((!values
-            .iter()
-            .all(|expected| map.values().any(|item| raw_strict_eq(item, expected))))
-        .then(|| Message::rule("contains"))),
-        Decoded::Json(serde_json::Value::Array(items)) => {
-            let items: Vec<InputValue> = items.iter().cloned().map(InputValue::from).collect();
-            Ok((!values
-                .iter()
-                .all(|expected| items.iter().any(|item| raw_strict_eq(item, expected))))
-            .then(|| Message::rule("contains")))
-        }
-        Decoded::Json(serde_json::Value::Object(map)) => {
-            let items: Vec<InputValue> = map.values().cloned().map(InputValue::from).collect();
-            Ok((!values
-                .iter()
-                .all(|expected| items.iter().any(|item| raw_strict_eq(item, expected))))
-            .then(|| Message::rule("contains")))
-        }
-        _ => Ok(Some(Message::rule("contains"))),
-    }
+pub(super) fn contains(field: &Field<'_>, values: &[InputValue]) -> Option<Message> {
+    let holds_all = is_collection(field.decoded) && values.iter().all(|expected| holds(field.decoded, expected));
+    (!holds_all).then(|| Message::rule("contains"))
 }
 
-pub(super) fn doesnt_contain(field: &Field<'_>, values: &[InputValue]) -> crate::Result<Option<Message>> {
-    let failure = || {
+pub(super) fn doesnt_contain(field: &Field<'_>, values: &[InputValue]) -> Option<Message> {
+    let holds_any = !is_collection(field.decoded) || values.iter().any(|expected| holds(field.decoded, expected));
+    holds_any.then(|| {
         Message::rule("doesnt_contain").with(
             "values",
             values.iter().map(display_value).collect::<Vec<_>>().join(", "),
         )
-    };
-    match field.decoded {
-        Decoded::List(items) | Decoded::Tuple(items) => {
-            for expected in values {
-                for item in items {
-                    if item.matches_member(expected)? {
-                        return Ok(Some(failure()));
-                    }
-                }
-            }
-            Ok(None)
-        }
-        Decoded::Set(set) => {
-            for expected in values {
-                for item in &set.items {
-                    if item.matches_member(expected)? {
-                        return Ok(Some(failure()));
-                    }
-                }
-            }
-            Ok(None)
-        }
-        Decoded::Map(map) => {
-            for expected in values {
-                for (_, _, item) in &map.entries {
-                    if item.matches_member(expected)? {
-                        return Ok(Some(failure()));
-                    }
-                }
-            }
-            Ok(None)
-        }
-        Decoded::Raw(InputValue::Array(items)) => Ok(values
-            .iter()
-            .any(|expected| items.iter().any(|item| raw_strict_eq(item, expected)))
-            .then(failure)),
-        Decoded::Submitted(type_name, _) => Err(incomparable_error(type_name)),
-        Decoded::Raw(InputValue::Object(map)) => Ok(values
-            .iter()
-            .any(|expected| map.values().any(|item| raw_strict_eq(item, expected)))
-            .then(failure)),
-        Decoded::Json(serde_json::Value::Array(items)) => {
-            let items: Vec<InputValue> = items.iter().cloned().map(InputValue::from).collect();
-            Ok(values
-                .iter()
-                .any(|expected| items.iter().any(|item| raw_strict_eq(item, expected)))
-                .then(failure))
-        }
-        Decoded::Json(serde_json::Value::Object(map)) => {
-            let items: Vec<InputValue> = map.values().cloned().map(InputValue::from).collect();
-            Ok(values
-                .iter()
-                .any(|expected| items.iter().any(|item| raw_strict_eq(item, expected)))
-                .then(failure))
-        }
-        _ => Ok(Some(failure())),
+    })
+}
+
+fn is_collection(decoded: &Decoded<'_>) -> bool {
+    matches!(
+        decoded,
+        Decoded::List(_)
+            | Decoded::Set(_)
+            | Decoded::Map(_)
+            | Decoded::Raw(InputValue::Array(_) | InputValue::Object(_))
+            | Decoded::Json(serde_json::Value::Array(_) | serde_json::Value::Object(_))
+    )
+}
+
+/// Whether a collection field holds a member equal to `expected`.
+fn holds(decoded: &Decoded<'_>, expected: &InputValue) -> bool {
+    let json_eq = |item: &serde_json::Value| raw_strict_eq(&InputValue::from(item.clone()), expected);
+    match decoded {
+        Decoded::List(items) => items.iter().any(|item| item.matches_member(expected)),
+        Decoded::Set(set) => set.items.iter().any(|item| item.matches_member(expected)),
+        Decoded::Map(map) => map.entries.iter().any(|(_, _, item)| item.matches_member(expected)),
+        Decoded::Raw(InputValue::Array(items)) => items.iter().any(|item| raw_strict_eq(item, expected)),
+        Decoded::Raw(InputValue::Object(map)) => map.values().any(|item| raw_strict_eq(item, expected)),
+        Decoded::Json(serde_json::Value::Array(items)) => items.iter().any(json_eq),
+        Decoded::Json(serde_json::Value::Object(map)) => map.values().any(json_eq),
+        _ => false,
     }
 }
 
-pub(super) fn distinct(field: &Field<'_>) -> crate::Result<Option<Message>> {
-    // Without `Hash`, finding duplicates takes a comparison per pair of items, which input can
-    // make arbitrarily slow...
-    if let Some(type_name) = field.decoded.incomparable_type(true) {
-        return Err(crate::error::fail(format!(
-            "`distinct` can't check items of type `{type_name}`: derive `PartialEq`, `Eq`, and `Hash` on it"
-        )));
-    }
-    Ok(match field.decoded {
+pub(super) fn distinct(field: &Field<'_>) -> Option<Message> {
+    match field.decoded {
         Decoded::Set(set) => {
             let submitted = raw_item_count(field.value).unwrap_or(set.len);
             (set.len < submitted).then(|| Message::rule("distinct"))
         }
-        Decoded::List(items) | Decoded::Tuple(items) => {
+        Decoded::List(items) => {
             let mut seen = HashSet::with_capacity(items.len());
             items
                 .iter()
@@ -248,7 +143,7 @@ pub(super) fn distinct(field: &Field<'_>) -> crate::Result<Option<Message>> {
                 .then(|| Message::rule("distinct"))
         }
         _ => Some(Message::rule("array")),
-    })
+    }
 }
 
 fn is_list(value: Option<&InputValue>) -> bool {
@@ -269,11 +164,11 @@ fn raw_item_count(value: Option<&InputValue>) -> Option<usize> {
 
 fn decoded_item_count(field: &Field<'_>) -> Option<usize> {
     match field.decoded {
-        Decoded::List(items) | Decoded::Tuple(items) => Some(items.len()),
+        Decoded::List(items) => Some(items.len()),
         Decoded::Set(set) => Some(set.len),
         Decoded::Map(map) => Some(map.len),
-        Decoded::Raw(InputValue::Array(items)) | Decoded::Submitted(_, InputValue::Array(items)) => Some(items.len()),
-        Decoded::Raw(InputValue::Object(items)) | Decoded::Submitted(_, InputValue::Object(items)) => Some(items.len()),
+        Decoded::Raw(InputValue::Array(items)) => Some(items.len()),
+        Decoded::Raw(InputValue::Object(items)) => Some(items.len()),
         Decoded::Json(serde_json::Value::Array(items)) => Some(items.len()),
         Decoded::Json(serde_json::Value::Object(items)) => Some(items.len()),
         _ => None,
@@ -297,9 +192,7 @@ fn collection_keys<'a>(field: &'a Field<'a>) -> Option<Vec<Cow<'a, str>>> {
         };
     }
     match field.decoded {
-        Decoded::List(items) | Decoded::Tuple(items) => {
-            Some((0..items.len()).map(|index| Cow::Owned(index.to_string())).collect())
-        }
+        Decoded::List(items) => Some((0..items.len()).map(|index| Cow::Owned(index.to_string())).collect()),
         Decoded::Set(set) => Some((0..set.len).map(|index| Cow::Owned(index.to_string())).collect()),
         Decoded::Map(map) => Some(map.entries.iter().map(|(k, _, _)| Cow::Borrowed(k.as_str())).collect()),
         _ => None,

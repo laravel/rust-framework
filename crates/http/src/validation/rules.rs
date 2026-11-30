@@ -1540,23 +1540,23 @@ impl Kind {
             Self::Accepted => presence::expect(field, "accepted", accepted),
             Self::Declined => presence::expect(field, "declined", declined),
             Self::Prohibits(others) => presence::prohibits(field, others),
-            Self::RequiredIf(other, value) => presence::required_if(field, other, value)?,
-            Self::AcceptedIf(other, value) => presence::if_equals(field, "accepted_if", other, value, accepted)?,
-            Self::DeclinedIf(other, value) => presence::if_equals(field, "declined_if", other, value, declined)?,
-            Self::PresentIf(other, value) => presence::if_equals(field, "present_if", other, value, present)?,
-            Self::MissingIf(other, value) => presence::if_equals(field, "missing_if", other, value, missing)?,
-            Self::ProhibitedIf(other, value) => presence::if_equals(field, "prohibited_if", other, value, empty)?,
+            Self::RequiredIf(other, value) => presence::required_if(field, other, value),
+            Self::AcceptedIf(other, value) => presence::if_equals(field, "accepted_if", other, value, accepted),
+            Self::DeclinedIf(other, value) => presence::if_equals(field, "declined_if", other, value, declined),
+            Self::PresentIf(other, value) => presence::if_equals(field, "present_if", other, value, present),
+            Self::MissingIf(other, value) => presence::if_equals(field, "missing_if", other, value, missing),
+            Self::ProhibitedIf(other, value) => presence::if_equals(field, "prohibited_if", other, value, empty),
             Self::RequiredUnless(other, value) => {
-                presence::unless_equals(field, "required_unless", "values", other, value, filled)?
+                presence::unless_equals(field, "required_unless", "values", other, value, filled)
             }
             Self::PresentUnless(other, value) => {
-                presence::unless_equals(field, "present_unless", "value", other, value, present)?
+                presence::unless_equals(field, "present_unless", "value", other, value, present)
             }
             Self::MissingUnless(other, value) => {
-                presence::unless_equals(field, "missing_unless", "value", other, value, missing)?
+                presence::unless_equals(field, "missing_unless", "value", other, value, missing)
             }
             Self::ProhibitedUnless(other, value) => {
-                presence::unless_equals(field, "prohibited_unless", "values", other, value, empty)?
+                presence::unless_equals(field, "prohibited_unless", "values", other, value, empty)
             }
             Self::RequiredIfAccepted(other) => {
                 presence::when_other(field, "required_if_accepted", other, decoded_accepted, filled)
@@ -1619,15 +1619,15 @@ impl Kind {
             Self::DigitsBetween(min, max) => text::digits_between(field, *min, *max),
             Self::MinDigits(min) => text::min_digits(field, *min),
             Self::MaxDigits(max) => text::max_digits(field, *max),
-            Self::OneOf(values) => text::one_of(field, values)?,
-            Self::NotOneOf(values) => text::not_one_of(field, values)?,
+            Self::OneOf(values) => text::one_of(field, values),
+            Self::NotOneOf(values) => text::not_one_of(field, values),
             Self::StartsWith(values) => text::prefix(field, "starts_with", values, true),
             Self::DoesntStartWith(values) => text::prefix(field, "doesnt_start_with", values, false),
             Self::EndsWith(values) => text::suffix(field, "ends_with", values, true),
             Self::DoesntEndWith(values) => text::suffix(field, "doesnt_end_with", values, false),
-            Self::Same(other) => text::same(field, other)?,
-            Self::Different(other) => text::different(field, other)?,
-            Self::Confirmed => text::confirmed(field)?,
+            Self::Same(other) => text::same(field, other),
+            Self::Different(other) => text::different(field, other),
+            Self::Confirmed => text::confirmed(field),
             // Erase auth and database futures so callers don't inherit their type depth...
             Self::CurrentPassword => super::passwords::current_password(field).boxed().await?,
             Self::StrongPassword(rule) => super::passwords::strength(field, *rule)
@@ -1667,9 +1667,9 @@ impl Kind {
             Self::List => collections::list(field),
             Self::AllowedKeys(keys) => collections::allowed_keys(field, keys),
             Self::RequiredKeys(keys) => collections::required_keys(field, keys),
-            Self::Contains(values) => collections::contains(field, values)?,
-            Self::DoesntContain(values) => collections::doesnt_contain(field, values)?,
-            Self::Distinct => collections::distinct(field)?,
+            Self::Contains(values) => collections::contains(field, values),
+            Self::DoesntContain(values) => collections::doesnt_contain(field, values),
+            Self::Distinct => collections::distinct(field),
 
             Self::File => files::file(field),
             Self::Image => files::image(field),

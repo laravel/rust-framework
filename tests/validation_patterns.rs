@@ -94,9 +94,9 @@ struct Batch {
 struct DecodedItem {
     #[serde(alias = "code")]
     #[validate(label = "identifier", invalid = "The :attribute could not be parsed.")]
-    id: std::net::SocketAddr,
+    id: std::net::IpAddr,
     #[validate(each().invalid("Identifier :position could not be parsed."))]
-    ids: Vec<std::net::SocketAddr>,
+    ids: Vec<std::net::IpAddr>,
 }
 
 #[derive(Deserialize, Validate)]
@@ -268,7 +268,7 @@ async fn serde_errors_after_string_decoding_keep_aliases_and_list_paths_without_
     let response = app()
         .post("/api/decoded")
         .json(json!({"entries": {"7": {
-            "code": "bad", "ids": {"9": "invalid", "11": "127.0.0.1:8000"}
+            "code": "bad", "ids": {"9": "invalid", "11": "127.0.0.1"}
         }}}))
         .await;
     response.assert_status(422);

@@ -236,10 +236,11 @@ Laravel's default middleware trim whitespace from every input value except passw
 A search or listing page usually reads its filters from the query string, such as `/products?status=archived&max_price=50`. Mark a struct with `#[laravel::query]` and take a `Query<T>` argument in your handler. It reads only the query string, ignoring any body the request has, and parses text into dates, enums, numbers, and other typed fields:
 
 ```rust
+use laravel::db;
 use laravel::prelude::*;
 use laravel::time::civil::Date;
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize, db::Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
     Active,

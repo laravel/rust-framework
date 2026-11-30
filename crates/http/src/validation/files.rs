@@ -75,9 +75,7 @@ fn decoded_file<'a>(item: &'a Decoded<'a>) -> Option<&'a UploadedFile> {
 fn every(field: &Field<'_>, failure: Message, valid: impl Fn(&UploadedFile) -> bool) -> Option<Message> {
     let passes = match field.decoded {
         Decoded::File(file) => valid(file),
-        Decoded::List(items) | Decoded::Tuple(items) => {
-            !items.is_empty() && items.iter().all(|item| decoded_file(item).is_some_and(&valid))
-        }
+        Decoded::List(items) => !items.is_empty() && items.iter().all(|item| decoded_file(item).is_some_and(&valid)),
         Decoded::Set(set) => {
             !set.items.is_empty() && set.items.iter().all(|item| decoded_file(item).is_some_and(&valid))
         }

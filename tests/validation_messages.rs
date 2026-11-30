@@ -416,7 +416,7 @@ async fn builtin_message_overrides_and_labels_match_classic_fixtures() {
 
 #[tokio::test]
 async fn inferred_decoder_failures_use_invalid_and_required_messages_on_replay() {
-    #[derive(Debug, Deserialize)]
+    #[derive(Debug, Deserialize, serde::Serialize, laravel::db::Enum)]
     enum Choice {
         Yes,
     }

@@ -43,7 +43,7 @@ pub(super) fn names(attrs: &[Attribute]) -> syn::Result<Names> {
                 .any(|name| meta.path.is_ident(name))
             {
                 return Err(meta.error(
-                    "`Validate` can't infer input rules for this serde transformation; implement `Validate` manually",
+                    "`Validate` doesn't support this serde attribute; declare the fields directly, or give the field its own type that derives `db::Newtype`",
                 ));
             } else if meta.input.peek(Token![=]) {
                 let _: Expr = meta.value()?.parse()?;

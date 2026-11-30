@@ -1,5 +1,5 @@
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
+use quote::{format_ident, quote, quote_spanned};
 use syn::parse::ParseStream;
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Fields, Type};
@@ -68,7 +68,6 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
     let mut declarations = Vec::new();
     let mut projections = Vec::new();
     let mut detects_children = false;
-    let mut uses_project_of = false;
     for field in &fields.named {
         let names_field = names(&field.attrs)?;
         let sometimes_field = sometimes_inner(&field.ty);
@@ -229,12 +228,22 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
 
         let project_expr = match project_mode {
             ProjectMode::Autoderef => {
-                uses_project_of = true;
+                // Spanned on the field's type, so a type that can't be a form field reports there...
+                let project = quote_spanned! {ty.span()=>
+                    ::laravel::validation::__private::Project::project(
+                        &self.#ident,
+                        __laravel_raw,
+                        &__laravel_path,
+                        __laravel_ctx,
+                    )
+                };
+                let confirm = quote_spanned! {ty.span()=>
+                    ::laravel::validation::__private::project_confirm(&self.#ident)
+                };
                 quote! {
-                    let __laravel_val = (&&&&&&&&&&&::laravel::validation::__private::ProjectOf::<#full_ty>::NEW)
-                        .project(&self.#ident, __laravel_raw, &__laravel_path, __laravel_ctx);
+                    let __laravel_val = #project;
                     let __laravel_confirm = if __laravel_ctx.has_confirmed() {
-                        (&&&::laravel::validation::__private::ConfirmOf::<#full_ty>::NEW).confirm(&self.#ident)
+                        #confirm
                     } else {
                         ::core::option::Option::None
                     };
@@ -242,7 +251,7 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             }
             ProjectMode::Validated => {
                 quote! {
-                    let __laravel_val = ::laravel::validation::__private::project_validated(
+                    let __laravel_val = ::laravel::validation::__private::Project::project(
                         &self.#ident,
                         __laravel_raw,
                         &__laravel_path,
@@ -327,19 +336,8 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             use ::laravel::validation::__private::{ValidatedChildren as _, UnvalidatedChildren as _};
         )
     });
-    let project_traits = uses_project_of.then(|| {
-        quote!(
-            #[allow(unused_imports)]
-            use ::laravel::validation::__private::{
-                ConfirmTier0 as _, ConfirmTier1 as _, ConfirmTier2 as _, ProjectTier0 as _, ProjectTier1 as _,
-                ProjectTier2 as _, ProjectTier3 as _, ProjectTier4 as _, ProjectTier5 as _, ProjectTier6 as _,
-                ProjectTier7 as _, ProjectTier8 as _, ProjectTier9 as _, ProjectTier10 as _,
-            };
-        )
-    });
     let field_count = projections.len();
     let project_body = quote! {
-        #project_traits
         let mut __laravel_builder = ::laravel::validation::__private::DecodedStructBuilder::new(
             <Self as ::laravel::validation::Validate>::declared_rules,
             #field_count,
@@ -360,21 +358,6 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
 
             #form
 
-            fn __project<'__laravel_a>(
-                &'__laravel_a self,
-                __laravel_raw: ::core::option::Option<&'__laravel_a ::laravel::validation::InputValue>,
-                __laravel_prefix: &str,
-                __laravel_ctx: &::laravel::validation::__private::ProjectContext,
-            ) -> ::laravel::validation::__private::Decoded<'__laravel_a> {
-                let __laravel_object = match __laravel_raw {
-                    ::core::option::Option::Some(::laravel::validation::InputValue::Object(__laravel_obj)) => {
-                        ::core::option::Option::Some(__laravel_obj)
-                    }
-                    _ => ::core::option::Option::None,
-                };
-                #project_body
-            }
-
             fn __project_root<'__laravel_a>(
                 &'__laravel_a self,
                 __laravel_input: &'__laravel_a ::laravel::validation::InputObject,
@@ -389,11 +372,17 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
         impl #impl_generics ::laravel::validation::__private::Project for #name #ty_generics #where_clause {
             fn project<'__laravel_a>(
                 &'__laravel_a self,
-                raw: ::core::option::Option<&'__laravel_a ::laravel::validation::InputValue>,
-                path: &str,
-                ctx: &::laravel::validation::__private::ProjectContext,
+                __laravel_raw: ::core::option::Option<&'__laravel_a ::laravel::validation::InputValue>,
+                __laravel_prefix: &str,
+                __laravel_ctx: &::laravel::validation::__private::ProjectContext,
             ) -> ::laravel::validation::__private::Decoded<'__laravel_a> {
-                <Self as ::laravel::validation::Validate>::__project(self, raw, path, ctx)
+                let __laravel_object = match __laravel_raw {
+                    ::core::option::Option::Some(::laravel::validation::InputValue::Object(__laravel_obj)) => {
+                        ::core::option::Option::Some(__laravel_obj)
+                    }
+                    _ => ::core::option::Option::None,
+                };
+                #project_body
             }
         }
 

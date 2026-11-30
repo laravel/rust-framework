@@ -1,26 +1,14 @@
 //! Live projection of decoded Rust values for single-interpreter Decode-First validation.
 
-use std::any::Any;
 use std::borrow::Cow;
-use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, LinkedList, VecDeque};
-use std::ffi::{OsStr, OsString};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::hash::{BuildHasher, DefaultHasher, Hash, Hasher};
-use std::marker::PhantomData;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::num::{
     NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128, NonZeroIsize, NonZeroU8, NonZeroU16, NonZeroU32,
-    NonZeroU64, NonZeroU128, NonZeroUsize, Saturating, Wrapping,
+    NonZeroU64, NonZeroU128, NonZeroUsize,
 };
-use std::path::{Path, PathBuf};
-use std::rc::Rc;
-use std::sync::atomic::{
-    AtomicBool, AtomicI8, AtomicI16, AtomicI32, AtomicIsize, AtomicU8, AtomicU16, AtomicU32, AtomicUsize, Ordering,
-};
-#[cfg(target_has_atomic = "64")]
-use std::sync::atomic::{AtomicI64, AtomicU64};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use indexmap::{IndexMap, IndexSet};
@@ -30,7 +18,7 @@ use serde_json::Value;
 use super::numeric::Decimal as RuleDecimal;
 use super::presence::{parse_bool, parse_bool_str};
 use super::typed;
-use super::{Rules, Sometimes, Validate, blank, child_path, sorted_list_entries};
+use super::{Rules, Sometimes, blank, child_path, sorted_list_entries};
 use crate::http::UploadedFile;
 use crate::http::input::InputValue;
 
@@ -87,7 +75,6 @@ pub enum Decoded<'a> {
     Uuid(uuid::Uuid),
     Ulid(ulid::Ulid),
     Ip(IpAddr),
-    SocketAddr(SocketAddr),
     Timestamp(jiff::Timestamp),
     Date(jiff::civil::Date),
     DateTime(jiff::civil::DateTime),
@@ -95,21 +82,14 @@ pub enum Decoded<'a> {
     ZonedDateTime(jiff::ZonedDateTime),
     SignedDuration(jiff::SignedDuration),
     Duration(Duration),
-    Path(PathBuf),
     File(UploadedFile),
     Json(Value),
     Struct(DecodedStruct<'a>),
     List(Vec<Decoded<'a>>),
     Set(DecodedSet<'a>),
     Map(DecodedMap<'a>),
-    Tuple(Vec<Decoded<'a>>),
-    Opaque(OpaqueValue<'a>),
     /// Untyped input, compared as strict JSON (for [`Rules`] without a struct).
     Raw(&'a InputValue),
-    /// The submitted input of a type without `PartialEq`, such as a plain enum or a tuple holding
-    /// one. Rules can read the input, but no rule can compare the value, since input spelled
-    /// differently (such as a serde alias) may decode to the same value.
-    Submitted(&'static str, &'a InputValue),
 }
 
 impl fmt::Debug for Decoded<'_> {
@@ -127,7 +107,6 @@ impl fmt::Debug for Decoded<'_> {
             Self::Uuid(v) => f.debug_tuple("Uuid").field(v).finish(),
             Self::Ulid(v) => f.debug_tuple("Ulid").field(v).finish(),
             Self::Ip(v) => f.debug_tuple("Ip").field(v).finish(),
-            Self::SocketAddr(v) => f.debug_tuple("SocketAddr").field(v).finish(),
             Self::Timestamp(v) => f.debug_tuple("Timestamp").field(v).finish(),
             Self::Date(v) => f.debug_tuple("Date").field(v).finish(),
             Self::DateTime(v) => f.debug_tuple("DateTime").field(v).finish(),
@@ -135,17 +114,13 @@ impl fmt::Debug for Decoded<'_> {
             Self::ZonedDateTime(v) => f.debug_tuple("ZonedDateTime").field(v).finish(),
             Self::SignedDuration(v) => f.debug_tuple("SignedDuration").field(v).finish(),
             Self::Duration(v) => f.debug_tuple("Duration").field(v).finish(),
-            Self::Path(v) => f.debug_tuple("Path").field(v).finish(),
             Self::File(v) => f.debug_tuple("File").field(v).finish(),
             Self::Json(v) => f.debug_tuple("Json").field(v).finish(),
             Self::Struct(s) => f.debug_struct("Struct").field("fields", &s.fields).finish(),
             Self::List(items) => f.debug_tuple("List").field(items).finish(),
             Self::Set(set) => f.debug_tuple("Set").field(set).finish(),
             Self::Map(map) => f.debug_tuple("Map").field(map).finish(),
-            Self::Tuple(items) => f.debug_tuple("Tuple").field(items).finish(),
-            Self::Opaque(op) => f.debug_tuple("Opaque").field(op).finish(),
             Self::Raw(v) => f.debug_tuple("Raw").field(v).finish(),
-            Self::Submitted(type_name, v) => f.debug_tuple("Submitted").field(type_name).field(v).finish(),
         }
     }
 }
@@ -193,234 +168,24 @@ pub struct DecodedMap<'a> {
 
 /// Type-erased confirmation check that decodes `<field>_confirmation` as the exact field type `T`.
 pub trait ConfirmOps: Send + Sync {
-    fn confirm(&self, confirmation: &InputValue) -> crate::Result<(bool, Vec<Vec<String>>)>;
-}
-
-/// Type-erased operations for user types that don't implement [`Project`].
-pub trait OpaqueOps: Send + Sync {
-    fn type_name(&self) -> &'static str;
-    fn as_any(&self) -> &dyn Any;
-    fn eq_other(&self, other: &dyn OpaqueOps) -> Option<bool>;
-    fn hash_into(&self, state: &mut dyn Hasher) -> bool;
-    fn is_hashable(&self) -> bool;
-    fn matches_input(&self, input: &InputValue) -> Option<bool>;
-    fn key_string(&self) -> Option<String>;
-}
-
-/// A value of a user type that doesn't implement [`Project`].
-pub enum OpaqueValue<'a> {
-    /// A type with `PartialEq`, compared through its own equality. Text and number rules read the
-    /// submitted `raw` value, since the type itself has no text form.
-    Comparable {
-        ops: Box<dyn OpaqueOps + 'a>,
-        raw: Option<&'a InputValue>,
-    },
-    /// A default value of a type without `PartialEq`, which no rule can compare. A submitted value
-    /// of such a type projects as [`Decoded::Submitted`] instead.
-    Uncomparable { type_name: &'static str },
-}
-
-impl fmt::Debug for OpaqueValue<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Comparable { ops, .. } => write!(f, "Comparable({})", ops.type_name()),
-            Self::Uncomparable { type_name } => write!(f, "Uncomparable({type_name})"),
-        }
-    }
-}
-
-struct EqHashOpaque<'a, T: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static>(&'a T);
-
-impl<T: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static> OpaqueOps for EqHashOpaque<'_, T> {
-    fn type_name(&self) -> &'static str {
-        std::any::type_name::<T>()
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self.0
-    }
-
-    fn eq_other(&self, other: &dyn OpaqueOps) -> Option<bool> {
-        other.as_any().downcast_ref::<T>().map(|other| self.0 == other)
-    }
-
-    fn hash_into(&self, mut state: &mut dyn Hasher) -> bool {
-        self.0.hash(&mut state);
-        true
-    }
-
-    fn is_hashable(&self) -> bool {
-        true
-    }
-
-    fn matches_input(&self, input: &InputValue) -> Option<bool> {
-        Some(typed::deserialize_value::<T>(input).is_ok_and(|expected| self.0 == &expected))
-    }
-
-    fn key_string(&self) -> Option<String> {
-        self.as_any().downcast_ref::<String>().cloned()
-    }
-}
-
-struct PartialEqOpaque<'a, T: PartialEq + DeserializeOwned + Sync + 'static>(&'a T);
-
-impl<T: PartialEq + DeserializeOwned + Sync + 'static> OpaqueOps for PartialEqOpaque<'_, T> {
-    fn type_name(&self) -> &'static str {
-        std::any::type_name::<T>()
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self.0
-    }
-
-    fn eq_other(&self, other: &dyn OpaqueOps) -> Option<bool> {
-        other.as_any().downcast_ref::<T>().map(|other| self.0 == other)
-    }
-
-    fn hash_into(&self, _state: &mut dyn Hasher) -> bool {
-        false
-    }
-
-    fn is_hashable(&self) -> bool {
-        false
-    }
-
-    fn matches_input(&self, input: &InputValue) -> Option<bool> {
-        Some(typed::deserialize_value::<T>(input).is_ok_and(|expected| self.0 == &expected))
-    }
-
-    fn key_string(&self) -> Option<String> {
-        self.as_any().downcast_ref::<String>().cloned()
-    }
-}
-
-struct TypedConfirm<'a, T: DeserializeOwned + Sync + 'static> {
-    value: &'a T,
-    eq: fn(&T, &T) -> bool,
-}
-
-impl<T: DeserializeOwned + Sync + 'static> ConfirmOps for TypedConfirm<'_, T> {
-    fn confirm(&self, confirmation: &InputValue) -> crate::Result<(bool, Vec<Vec<String>>)> {
-        let (decoded, passwords) = typed::deserialize_value_with_passwords::<T>(confirmation);
-        let matched = decoded.is_ok_and(|other| (self.eq)(self.value, &other));
-        Ok((matched, passwords))
-    }
+    fn confirm(&self, confirmation: &InputValue) -> (bool, Vec<Vec<String>>);
 }
 
 struct ProjectConfirm<'a, T: Project + DeserializeOwned + Sync + 'static>(&'a T);
 
 impl<T: Project + DeserializeOwned + Sync + 'static> ConfirmOps for ProjectConfirm<'_, T> {
-    fn confirm(&self, confirmation: &InputValue) -> crate::Result<(bool, Vec<Vec<String>>)> {
+    fn confirm(&self, confirmation: &InputValue) -> (bool, Vec<Vec<String>>) {
         let (decoded, passwords) = typed::deserialize_value_with_passwords::<T>(confirmation);
         let ctx = ProjectContext { has_confirmed: false };
         let left = self.0.project(None, "", &ctx);
-        if let Some(type_name) = left.incomparable_type(false) {
-            return Err(incomparable_error(type_name));
-        }
         let matched = decoded.is_ok_and(|other| left == other.project(Some(confirmation), "", &ctx));
-        Ok((matched, passwords))
+        (matched, passwords)
     }
 }
 
 impl<'a> Decoded<'a> {
-    /// Drops any borrow tied to a short-lived guard (`Cell`, `RefCell`, `Mutex`, `RwLock`) by
-    /// keeping owned values and turning borrowed `Opaque`/`Raw` leaves into uncomparable markers.
-    pub(crate) fn into_static(self) -> Decoded<'static> {
-        match self {
-            Self::Missing => Decoded::Missing,
-            Self::Null => Decoded::Null,
-            Self::Bool(v) => Decoded::Bool(v),
-            Self::Int(v) => Decoded::Int(v),
-            Self::UInt(v) => Decoded::UInt(v),
-            Self::F32(v) => Decoded::F32(v),
-            Self::F64(v) => Decoded::F64(v),
-            Self::Decimal(v) => Decoded::Decimal(v),
-            Self::String(v) => Decoded::String(v),
-            Self::Uuid(v) => Decoded::Uuid(v),
-            Self::Ulid(v) => Decoded::Ulid(v),
-            Self::Ip(v) => Decoded::Ip(v),
-            Self::SocketAddr(v) => Decoded::SocketAddr(v),
-            Self::Timestamp(v) => Decoded::Timestamp(v),
-            Self::Date(v) => Decoded::Date(v),
-            Self::DateTime(v) => Decoded::DateTime(v),
-            Self::Time(v) => Decoded::Time(v),
-            Self::ZonedDateTime(v) => Decoded::ZonedDateTime(v),
-            Self::SignedDuration(v) => Decoded::SignedDuration(v),
-            Self::Duration(v) => Decoded::Duration(v),
-            Self::Path(v) => Decoded::Path(v),
-            Self::File(v) => Decoded::File(v),
-            Self::Json(v) => Decoded::Json(v),
-            Self::Struct(s) => Decoded::Struct(DecodedStruct {
-                rules: s.rules,
-                fields: s
-                    .fields
-                    .into_iter()
-                    .map(|(k, field)| {
-                        (
-                            k,
-                            DecodedField {
-                                value: field.value.into_static(),
-                                is_sometimes: field.is_sometimes,
-                                is_option: field.is_option,
-                                confirm: None,
-                            },
-                        )
-                    })
-                    .collect(),
-            }),
-            Self::List(items) => Decoded::List(items.into_iter().map(Self::into_static).collect()),
-            Self::Set(set) => Decoded::Set(DecodedSet {
-                len: set.len,
-                items: set.items.into_iter().map(Self::into_static).collect(),
-            }),
-            Self::Map(map) => Decoded::Map(DecodedMap {
-                len: map.len,
-                entries: map
-                    .entries
-                    .into_iter()
-                    .map(|(raw_key, key, value)| (raw_key, key.into_static(), value.into_static()))
-                    .collect(),
-                has_colliding_keys: map.has_colliding_keys,
-            }),
-            Self::Tuple(items) => Decoded::Tuple(items.into_iter().map(Self::into_static).collect()),
-            Self::Opaque(OpaqueValue::Comparable { ops, .. }) => Decoded::Opaque(OpaqueValue::Uncomparable {
-                type_name: ops.type_name(),
-            }),
-            Self::Opaque(OpaqueValue::Uncomparable { type_name }) => {
-                Decoded::Opaque(OpaqueValue::Uncomparable { type_name })
-            }
-            Self::Raw(raw) => Decoded::Json(raw.to_json().unwrap_or(Value::Null)),
-            Self::Submitted(type_name, _) => Decoded::Opaque(OpaqueValue::Uncomparable { type_name }),
-        }
-    }
-
-    /// The first type inside this value that rules can't compare: one without `PartialEq`, or,
-    /// when `hashing`, one without `Hash`, which `distinct` could only compare pair by pair.
-    pub(crate) fn incomparable_type(&self, hashing: bool) -> Option<&'static str> {
-        match self {
-            Self::Submitted(type_name, _) | Self::Opaque(OpaqueValue::Uncomparable { type_name }) => Some(type_name),
-            Self::Opaque(OpaqueValue::Comparable { ops, .. }) => {
-                (hashing && !ops.is_hashable()).then(|| ops.type_name())
-            }
-            Self::Struct(s) => s
-                .fields
-                .values()
-                .find_map(|field| field.value.incomparable_type(hashing)),
-            Self::List(items) | Self::Tuple(items) => items.iter().find_map(|item| item.incomparable_type(hashing)),
-            Self::Set(set) => set.items.iter().find_map(|item| item.incomparable_type(hashing)),
-            Self::Map(map) => map.entries.iter().find_map(|(_, key, value)| {
-                key.incomparable_type(hashing)
-                    .or_else(|| value.incomparable_type(hashing))
-            }),
-            _ => None,
-        }
-    }
-
     pub(crate) fn is_null(&self) -> bool {
-        matches!(
-            self,
-            Self::Null | Self::Json(Value::Null) | Self::Raw(InputValue::Null) | Self::Submitted(_, InputValue::Null)
-        )
+        matches!(self, Self::Null | Self::Json(Value::Null) | Self::Raw(InputValue::Null))
     }
 
     pub(crate) fn is_missing(&self) -> bool {
@@ -434,7 +199,6 @@ impl<'a> Decoded<'a> {
             Self::List(items) => !items.is_empty(),
             Self::Set(set) => set.len > 0,
             Self::Map(map) => map.len > 0,
-            Self::Tuple(items) => !items.is_empty(),
             Self::Struct(s) => !s.fields.is_empty(),
             Self::Json(value) => match value {
                 Value::Null => false,
@@ -443,8 +207,7 @@ impl<'a> Decoded<'a> {
                 Value::Object(map) => !map.is_empty(),
                 _ => true,
             },
-            Self::Raw(value) | Self::Submitted(_, value) => super::presence::raw_filled(Some(value)),
-            Self::Opaque(OpaqueValue::Comparable { raw: Some(raw), .. }) => super::presence::raw_filled(Some(raw)),
+            Self::Raw(value) => super::presence::raw_filled(Some(value)),
             _ => true,
         }
     }
@@ -453,11 +216,7 @@ impl<'a> Decoded<'a> {
         match self {
             Self::String(text) => Some(text),
             Self::Json(Value::String(text)) => Some(text),
-            Self::Raw(InputValue::String(text)) | Self::Submitted(_, InputValue::String(text)) => Some(text),
-            Self::Opaque(OpaqueValue::Comparable {
-                raw: Some(InputValue::String(text)),
-                ..
-            }) => Some(text),
+            Self::Raw(InputValue::String(text)) => Some(text),
             _ => None,
         }
     }
@@ -469,17 +228,14 @@ impl<'a> Decoded<'a> {
                 | Self::Uuid(_)
                 | Self::Ulid(_)
                 | Self::Ip(_)
-                | Self::SocketAddr(_)
                 | Self::Timestamp(_)
                 | Self::Date(_)
                 | Self::DateTime(_)
                 | Self::Time(_)
                 | Self::ZonedDateTime(_)
                 | Self::SignedDuration(_)
-                | Self::Path(_)
                 | Self::Json(Value::String(_))
                 | Self::Raw(InputValue::String(_))
-                | Self::Submitted(_, InputValue::String(_))
         )
     }
 
@@ -491,22 +247,14 @@ impl<'a> Decoded<'a> {
             Self::Uuid(value) => Some(Cow::Owned(value.hyphenated().to_string())),
             Self::Ulid(value) => Some(Cow::Owned(value.to_string())),
             Self::Ip(value) => Some(Cow::Owned(value.to_string())),
-            Self::SocketAddr(value) => Some(Cow::Owned(value.to_string())),
             Self::Timestamp(value) => Some(Cow::Owned(value.to_string())),
             Self::Date(value) => Some(Cow::Owned(value.to_string())),
             Self::DateTime(value) => Some(Cow::Owned(value.to_string())),
             Self::Time(value) => Some(Cow::Owned(value.to_string())),
             Self::ZonedDateTime(value) => Some(Cow::Owned(value.to_string())),
             Self::SignedDuration(value) => Some(Cow::Owned(value.to_string())),
-            Self::Path(value) => value.to_str().map(Cow::Borrowed),
             Self::Json(Value::String(text)) => Some(Cow::Borrowed(text)),
-            Self::Raw(InputValue::String(text)) | Self::Submitted(_, InputValue::String(text)) => {
-                Some(Cow::Borrowed(text))
-            }
-            Self::Opaque(OpaqueValue::Comparable {
-                raw: Some(InputValue::String(text)),
-                ..
-            }) => Some(Cow::Borrowed(text)),
+            Self::Raw(InputValue::String(text)) => Some(Cow::Borrowed(text)),
             _ => None,
         }
     }
@@ -531,13 +279,11 @@ impl<'a> Decoded<'a> {
             } else {
                 n.to_string()
             })),
-            Self::Raw(InputValue::Number(n)) | Self::Submitted(_, InputValue::Number(n)) => {
-                Some(Cow::Owned(if n.is_f64() {
-                    super::messages::float_text(n.as_f64()?)
-                } else {
-                    n.to_string()
-                }))
-            }
+            Self::Raw(InputValue::Number(n)) => Some(Cow::Owned(if n.is_f64() {
+                super::messages::float_text(n.as_f64()?)
+            } else {
+                n.to_string()
+            })),
             other => other.text_representation(),
         }
     }
@@ -549,8 +295,7 @@ impl<'a> Decoded<'a> {
             Self::Int(0) | Self::UInt(0) => Some(false),
             Self::String(text) => parse_bool_str(text),
             Self::Json(value) => parse_bool(&InputValue::from(value.clone())),
-            Self::Raw(value) | Self::Submitted(_, value) => parse_bool(value),
-            Self::Opaque(OpaqueValue::Comparable { raw: Some(raw), .. }) => parse_bool(raw),
+            Self::Raw(value) => parse_bool(value),
             _ => None,
         }
     }
@@ -565,8 +310,7 @@ impl<'a> Decoded<'a> {
             Self::String(text) => RuleDecimal::parse(text),
             Self::Json(Value::Number(n)) => RuleDecimal::parse(n.as_str()),
             Self::Json(Value::String(text)) => RuleDecimal::parse(text),
-            Self::Raw(value) | Self::Submitted(_, value) => RuleDecimal::from_value(Some(value)),
-            Self::Opaque(OpaqueValue::Comparable { raw: Some(raw), .. }) => RuleDecimal::from_value(Some(raw)),
+            Self::Raw(value) => RuleDecimal::from_value(Some(value)),
             _ => None,
         }
     }
@@ -587,7 +331,6 @@ impl<'a> Decoded<'a> {
             Self::Uuid(u) => u.to_string(),
             Self::Ulid(u) => u.to_string(),
             Self::Ip(ip) => ip.to_string(),
-            Self::SocketAddr(a) => a.to_string(),
             Self::Timestamp(t) => t.to_string(),
             Self::Date(d) => d.to_string(),
             Self::DateTime(dt) => dt.to_string(),
@@ -595,18 +338,16 @@ impl<'a> Decoded<'a> {
             Self::ZonedDateTime(z) => z.to_string(),
             Self::SignedDuration(d) => d.to_string(),
             Self::Duration(d) => format!("{d:?}"),
-            Self::Path(p) => p.display().to_string(),
             Self::File(f) => f.client_name().to_owned(),
             Self::Json(v) => super::messages::display_value(&InputValue::from(v.clone())),
-            Self::Raw(v) | Self::Submitted(_, v) => super::messages::display_value(v),
-            Self::Struct(_) | Self::List(_) | Self::Set(_) | Self::Map(_) | Self::Tuple(_) => "array".to_owned(),
-            Self::Opaque(_) => "value".to_owned(),
+            Self::Raw(v) => super::messages::display_value(v),
+            Self::Struct(_) | Self::List(_) | Self::Set(_) | Self::Map(_) => "array".to_owned(),
         }
     }
 
     /// Checks whether this decoded value equals a choice string from `one_of` / `not_one_of`.
-    pub(crate) fn matches_choice(&self, expected: &str) -> crate::Result<bool> {
-        Ok(match self {
+    pub(crate) fn matches_choice(&self, expected: &str) -> bool {
+        match self {
             Self::Missing => false,
             Self::Null => expected.is_empty(),
             Self::Bool(actual) => parse_bool_str(expected) == Some(*actual),
@@ -636,58 +377,33 @@ impl<'a> Decoded<'a> {
                 super::text::ulid(expected) && ulid::Ulid::from_string(expected).ok() == Some(*actual)
             }
             Self::Ip(actual) => expected.parse::<IpAddr>().ok() == Some(*actual),
-            Self::SocketAddr(actual) => expected.parse::<SocketAddr>().ok() == Some(*actual),
             Self::Timestamp(actual) => expected.parse::<jiff::Timestamp>().ok() == Some(*actual),
             Self::Date(actual) => expected.parse::<jiff::civil::Date>().ok() == Some(*actual),
             Self::DateTime(actual) => expected.parse::<jiff::civil::DateTime>().ok() == Some(*actual),
             Self::Time(actual) => expected.parse::<jiff::civil::Time>().ok() == Some(*actual),
             Self::ZonedDateTime(actual) => expected.parse::<jiff::ZonedDateTime>().ok().as_ref() == Some(actual),
             Self::SignedDuration(actual) => expected.parse::<jiff::SignedDuration>().ok() == Some(*actual),
-            Self::Path(actual) => Path::new(expected) == actual.as_path(),
-            Self::Opaque(OpaqueValue::Comparable { ops, .. }) => ops
-                .matches_input(&InputValue::String(expected.to_owned()))
-                .unwrap_or(false),
-            Self::Opaque(OpaqueValue::Uncomparable { type_name }) => {
-                return Err(incomparable_error(type_name));
-            }
             Self::Raw(raw) => super::text::raw_scalar_text(raw).is_some_and(|text| text == expected),
-            Self::Submitted(type_name, _) => return Err(incomparable_error(type_name)),
             Self::Json(value) => {
                 let input = InputValue::from(value.clone());
                 super::text::raw_scalar_text(&input).is_some_and(|text| text == expected)
             }
-            Self::Duration(_)
-            | Self::File(_)
-            | Self::Struct(_)
-            | Self::List(_)
-            | Self::Set(_)
-            | Self::Map(_)
-            | Self::Tuple(_) => false,
-        })
+            Self::Duration(_) | Self::File(_) | Self::Struct(_) | Self::List(_) | Self::Set(_) | Self::Map(_) => false,
+        }
     }
 
     /// Checks whether this decoded value matches a rule condition value (`required_if`, `prohibited_if`,
     /// `contains`, `doesnt_contain`, etc.).
-    pub(crate) fn matches_condition(&self, expected: &Value) -> crate::Result<bool> {
-        if let Self::Opaque(OpaqueValue::Comparable { ops, .. }) = self {
-            let input = InputValue::from(expected.clone());
-            return Ok(ops.matches_input(&input).unwrap_or(false));
-        }
-        if let Self::Opaque(OpaqueValue::Uncomparable { type_name }) = self {
-            return Err(incomparable_error(type_name));
-        }
-        if let Self::Submitted(type_name, _) = self {
-            return Err(incomparable_error(type_name));
-        }
+    pub(crate) fn matches_condition(&self, expected: &Value) -> bool {
         if let Self::Raw(raw) = self {
-            return Ok(raw_matches_condition(raw, expected));
+            return raw_matches_condition(raw, expected);
         }
         if let Self::Json(json) = self {
             let raw = InputValue::from(json.clone());
-            return Ok(raw_matches_condition(&raw, expected));
+            return raw_matches_condition(&raw, expected);
         }
 
-        Ok(match expected {
+        match expected {
             Value::Null => self.is_null() || self.is_missing(),
             Value::Bool(exp) => self.as_bool() == Some(*exp),
             Value::Number(exp) => match self {
@@ -718,24 +434,22 @@ impl<'a> Decoded<'a> {
                 | Self::Uuid(_)
                 | Self::Ulid(_)
                 | Self::Ip(_)
-                | Self::SocketAddr(_)
                 | Self::Timestamp(_)
                 | Self::Date(_)
                 | Self::DateTime(_)
                 | Self::Time(_)
                 | Self::ZonedDateTime(_)
-                | Self::SignedDuration(_)
-                | Self::Path(_) => self.matches_choice(exp)?,
+                | Self::SignedDuration(_) => self.matches_choice(exp),
                 _ => false,
             },
             Value::Array(exp_items) => match self {
-                Self::List(items) | Self::Tuple(items) => {
+                Self::List(items) => {
                     if items.len() != exp_items.len() {
-                        return Ok(false);
+                        return false;
                     }
                     for (item, exp) in items.iter().zip(exp_items) {
-                        if !item.matches_condition(exp)? {
-                            return Ok(false);
+                        if !item.matches_condition(exp) {
+                            return false;
                         }
                     }
                     true
@@ -745,13 +459,13 @@ impl<'a> Decoded<'a> {
                     for exp in exp_items {
                         let mut found = false;
                         for (idx, item) in set.items.iter().enumerate() {
-                            if item.matches_condition(exp)? {
+                            if item.matches_condition(exp) {
                                 matched[idx] = true;
                                 found = true;
                             }
                         }
                         if !found {
-                            return Ok(false);
+                            return false;
                         }
                     }
                     matched.into_iter().all(|m| m)
@@ -766,58 +480,54 @@ impl<'a> Decoded<'a> {
                 Self::Struct(s) => {
                     for (name, field) in &s.fields {
                         let exp_val = exp_map.get(*name).unwrap_or(&Value::Null);
-                        if !field.value.matches_condition(exp_val)? {
-                            return Ok(false);
+                        if !field.value.matches_condition(exp_val) {
+                            return false;
                         }
                     }
                     true
                 }
                 Self::Map(map) => {
                     if map.len != exp_map.len() {
-                        return Ok(false);
+                        return false;
                     }
                     for (key_str, _, val) in &map.entries {
                         let Some(exp_val) = exp_map.get(key_str) else {
-                            return Ok(false);
+                            return false;
                         };
-                        if !val.matches_condition(exp_val)? {
-                            return Ok(false);
+                        if !val.matches_condition(exp_val) {
+                            return false;
                         }
                     }
                     true
                 }
                 _ => false,
             },
-        })
+        }
     }
 
     /// Strict membership comparison for `contains` / `doesnt_contain` (preserves JSON types on untyped `Raw`).
-    pub(crate) fn matches_member(&self, expected: &InputValue) -> crate::Result<bool> {
+    pub(crate) fn matches_member(&self, expected: &InputValue) -> bool {
         match self {
-            Self::Raw(raw) => Ok(raw_strict_eq(raw, expected)),
-            Self::Submitted(type_name, _) => Err(incomparable_error(type_name)),
-            Self::Json(json) => Ok(raw_strict_eq(&InputValue::from(json.clone()), expected)),
-            Self::String(actual) => Ok(expected.as_str() == Some(actual.as_str())),
-            Self::Opaque(OpaqueValue::Comparable { ops, .. }) => Ok(ops.matches_input(expected).unwrap_or(false)),
-            Self::Opaque(OpaqueValue::Uncomparable { type_name }) => Err(incomparable_error(type_name)),
+            Self::Raw(raw) => raw_strict_eq(raw, expected),
+            Self::Json(json) => raw_strict_eq(&InputValue::from(json.clone()), expected),
+            Self::String(actual) => expected.as_str() == Some(actual.as_str()),
             other => match expected.to_json() {
                 Some(json) => other.matches_condition(&json),
                 None => match (other, expected) {
-                    (Self::File(a), InputValue::File(b)) => Ok(a.same(b)),
-                    _ => Ok(false),
+                    (Self::File(a), InputValue::File(b)) => a.same(b),
+                    _ => false,
                 },
             },
         }
     }
 
     /// Compares this decoded value against a submitted confirmation `InputValue`.
-    pub(crate) fn matches_confirmation(&self, confirmation: &InputValue) -> crate::Result<bool> {
+    pub(crate) fn matches_confirmation(&self, confirmation: &InputValue) -> bool {
         match self {
-            Self::Raw(raw) => Ok(raw_strict_eq(raw, confirmation)),
-            Self::Submitted(type_name, _) => Err(incomparable_error(type_name)),
-            Self::Json(json) => Ok(raw_strict_eq(&InputValue::from(json.clone()), confirmation)),
-            Self::String(actual) => Ok(confirmation.as_str() == Some(actual.as_str())),
-            Self::File(actual) => Ok(confirmation.as_file().is_some_and(|other| actual.same(other))),
+            Self::Raw(raw) => raw_strict_eq(raw, confirmation),
+            Self::Json(json) => raw_strict_eq(&InputValue::from(json.clone()), confirmation),
+            Self::String(actual) => confirmation.as_str() == Some(actual.as_str()),
+            Self::File(actual) => confirmation.as_file().is_some_and(|other| actual.same(other)),
             other => other.matches_member(confirmation),
         }
     }
@@ -845,7 +555,7 @@ impl<'a> Decoded<'a> {
                     .or_else(|| s.fields.get(segment))
                     .map(|field| (&field.value, field.is_sometimes, field.is_option))
             }
-            Self::List(items) | Self::Tuple(items) => {
+            Self::List(items) => {
                 if !super::is_list_index(segment) {
                     return None;
                 }
@@ -860,12 +570,6 @@ impl<'a> Decoded<'a> {
             _ => None,
         }
     }
-}
-
-pub(crate) fn incomparable_error(type_name: &str) -> crate::Error {
-    crate::error::fail(format!(
-        "values of type `{type_name}` can't be compared: derive `PartialEq`, `Eq`, and `Hash` on it so validation rules can check them"
-    ))
 }
 
 fn raw_matches_condition(actual: &InputValue, expected: &Value) -> bool {
@@ -975,7 +679,6 @@ impl PartialEq for Decoded<'_> {
             (Self::Uuid(a), Self::Uuid(b)) => a == b,
             (Self::Ulid(a), Self::Ulid(b)) => a == b,
             (Self::Ip(a), Self::Ip(b)) => a == b,
-            (Self::SocketAddr(a), Self::SocketAddr(b)) => a == b,
             (Self::Timestamp(a), Self::Timestamp(b)) => a == b,
             (Self::Date(a), Self::Date(b)) => a == b,
             (Self::DateTime(a), Self::DateTime(b)) => a == b,
@@ -983,7 +686,6 @@ impl PartialEq for Decoded<'_> {
             (Self::ZonedDateTime(a), Self::ZonedDateTime(b)) => a == b,
             (Self::SignedDuration(a), Self::SignedDuration(b)) => a == b,
             (Self::Duration(a), Self::Duration(b)) => a == b,
-            (Self::Path(a), Self::Path(b)) => a == b,
             (Self::File(a), Self::File(b)) => a.same(b),
             (Self::Json(a), Self::Json(b)) => raw_strict_eq(&InputValue::from(a.clone()), &InputValue::from(b.clone())),
             (Self::Raw(a), Self::Raw(b)) => raw_strict_eq(a, b),
@@ -993,7 +695,7 @@ impl PartialEq for Decoded<'_> {
                         .iter()
                         .all(|(k, fa)| b.fields.get(k).is_some_and(|fb| fa.value == fb.value))
             }
-            (Self::List(a), Self::List(b)) | (Self::Tuple(a), Self::Tuple(b)) => a == b,
+            (Self::List(a), Self::List(b)) => a == b,
             // Hash lookups keep comparing large sets and maps linear...
             (Self::Set(a), Self::Set(b)) => {
                 let items: HashSet<&Decoded<'_>> = b.items.iter().collect();
@@ -1003,10 +705,6 @@ impl PartialEq for Decoded<'_> {
                 let entries: HashSet<(&Decoded<'_>, &Decoded<'_>)> = b.entries.iter().map(|(_, k, v)| (k, v)).collect();
                 a.len == b.len && a.entries.iter().all(|(_, k, v)| entries.contains(&(k, v)))
             }
-            (
-                Self::Opaque(OpaqueValue::Comparable { ops: a, .. }),
-                Self::Opaque(OpaqueValue::Comparable { ops: b, .. }),
-            ) => a.eq_other(&**b).unwrap_or(false),
             _ => false,
         }
     }
@@ -1050,10 +748,6 @@ impl Hash for Decoded<'_> {
                 6_u8.hash(state);
                 v.hash(state);
             }
-            Self::SocketAddr(v) => {
-                7_u8.hash(state);
-                v.hash(state);
-            }
             Self::Timestamp(v) => {
                 8_u8.hash(state);
                 v.hash(state);
@@ -1082,10 +776,6 @@ impl Hash for Decoded<'_> {
                 15_u8.hash(state);
                 v.hash(state);
             }
-            Self::Path(v) => {
-                16_u8.hash(state);
-                v.hash(state);
-            }
             Self::File(v) => {
                 17_u8.hash(state);
                 v.size().hash(state);
@@ -1098,10 +788,6 @@ impl Hash for Decoded<'_> {
             Self::Raw(v) => {
                 19_u8.hash(state);
                 hash_raw_input(v, state);
-            }
-            Self::Submitted(type_name, _) => {
-                27_u8.hash(state);
-                type_name.hash(state);
             }
             Self::Struct(s) => {
                 20_u8.hash(state);
@@ -1140,22 +826,6 @@ impl Hash for Decoded<'_> {
                 map.len.hash(state);
                 hashes.hash(state);
             }
-            Self::Tuple(items) => {
-                24_u8.hash(state);
-                items.hash(state);
-            }
-            Self::Opaque(OpaqueValue::Comparable { ops, .. }) => {
-                25_u8.hash(state);
-                ops.type_name().hash(state);
-                let mut h = DefaultHasher::new();
-                if ops.hash_into(&mut h) {
-                    h.finish().hash(state);
-                }
-            }
-            Self::Opaque(OpaqueValue::Uncomparable { type_name }) => {
-                26_u8.hash(state);
-                type_name.hash(state);
-            }
             Self::Int(_) | Self::UInt(_) | Self::F32(_) | Self::F64(_) | Self::Decimal(_) => {
                 unreachable!("handled by numeric branch above")
             }
@@ -1164,6 +834,18 @@ impl Hash for Decoded<'_> {
 }
 
 /// Projects a decoded Rust value `&T` into a [`Decoded`] view for validation rules.
+///
+/// Every field of a validated struct implements this trait. The framework implements it for text,
+/// booleans, numbers, `Decimal`, dates and times, `Uuid`, `Ulid`, IP addresses, `Password`,
+/// `UploadedFile`, `serde_json::Value`, `Option`, `Sometimes`, `Box`, `Vec`, sets, maps, and
+/// derived input structs. `#[derive(db::Enum)]` and `#[derive(db::Newtype)]` implement it for an
+/// application's own enums and one-field structs.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't be a field of a validated struct",
+    label = "`{Self}` isn't a form field type",
+    note = "for a fieldless enum, derive `db::Enum`; for a one-field struct such as `struct Email(String)`, derive `db::Newtype`; for a nested object, derive `Validate` or use `#[laravel::input]`",
+    note = "validated fields can't be tuples, enums with data, or types such as `Cell`, `Cow`, or `PathBuf`"
+)]
 pub trait Project {
     fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a>;
 }
@@ -1171,12 +853,6 @@ pub trait Project {
 impl Project for bool {
     fn project<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
         Decoded::Bool(*self)
-    }
-}
-
-impl Project for AtomicBool {
-    fn project<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
-        Decoded::Bool(self.load(Ordering::Relaxed))
     }
 }
 
@@ -1228,40 +904,10 @@ macro_rules! impl_nonzero_unsigned_project {
     };
 }
 
-macro_rules! impl_atomic_signed_project {
-    ($($ty:ty),+ $(,)?) => {
-        $(
-            impl Project for $ty {
-                fn project<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
-                    Decoded::Int(i128::from(self.load(Ordering::Relaxed)))
-                }
-            }
-        )+
-    };
-}
-
-macro_rules! impl_atomic_unsigned_project {
-    ($($ty:ty),+ $(,)?) => {
-        $(
-            impl Project for $ty {
-                fn project<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
-                    Decoded::UInt(u128::from(self.load(Ordering::Relaxed)))
-                }
-            }
-        )+
-    };
-}
-
 impl_signed_project!(i8, i16, i32, i64, i128);
 impl_unsigned_project!(u8, u16, u32, u64, u128);
 impl_nonzero_signed_project!(NonZeroI8, NonZeroI16, NonZeroI32, NonZeroI64, NonZeroI128);
 impl_nonzero_unsigned_project!(NonZeroU8, NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU128);
-impl_atomic_signed_project!(AtomicI8, AtomicI16, AtomicI32);
-impl_atomic_unsigned_project!(AtomicU8, AtomicU16, AtomicU32);
-#[cfg(target_has_atomic = "64")]
-impl_atomic_signed_project!(AtomicI64);
-#[cfg(target_has_atomic = "64")]
-impl_atomic_unsigned_project!(AtomicU64);
 
 impl Project for isize {
     fn project<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
@@ -1284,18 +930,6 @@ impl Project for NonZeroIsize {
 impl Project for NonZeroUsize {
     fn project<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
         Decoded::UInt(self.get() as u128)
-    }
-}
-
-impl Project for AtomicIsize {
-    fn project<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
-        Decoded::Int(self.load(Ordering::Relaxed) as i128)
-    }
-}
-
-impl Project for AtomicUsize {
-    fn project<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
-        Decoded::UInt(self.load(Ordering::Relaxed) as u128)
     }
 }
 
@@ -1323,27 +957,9 @@ impl Project for String {
     }
 }
 
-impl Project for str {
-    fn project<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
-        Decoded::String(self.to_owned())
-    }
-}
-
 impl Project for char {
     fn project<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
         Decoded::String(self.to_string())
-    }
-}
-
-impl Project for OsString {
-    fn project<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
-        Decoded::String(self.to_string_lossy().into_owned())
-    }
-}
-
-impl Project for OsStr {
-    fn project<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
-        Decoded::String(self.to_string_lossy().into_owned())
     }
 }
 
@@ -1389,24 +1005,6 @@ impl Project for Ipv6Addr {
     }
 }
 
-impl Project for SocketAddr {
-    fn project<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
-        Decoded::SocketAddr(*self)
-    }
-}
-
-impl Project for SocketAddrV4 {
-    fn project<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
-        Decoded::SocketAddr(SocketAddr::V4(*self))
-    }
-}
-
-impl Project for SocketAddrV6 {
-    fn project<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
-        Decoded::SocketAddr(SocketAddr::V6(*self))
-    }
-}
-
 impl Project for jiff::Timestamp {
     fn project<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
         Decoded::Timestamp(*self)
@@ -1443,39 +1041,15 @@ impl Project for jiff::SignedDuration {
     }
 }
 
-impl Project for Duration {
-    fn project<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
-        Decoded::Duration(*self)
-    }
-}
-
 impl Project for crate::time::ExactDuration {
     fn project<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
         Decoded::Duration(Duration::from(*self))
     }
 }
 
-impl Project for PathBuf {
-    fn project<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
-        Decoded::Path(self.clone())
-    }
-}
-
-impl Project for Path {
-    fn project<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
-        Decoded::Path(self.to_path_buf())
-    }
-}
-
 impl Project for Value {
     fn project<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
         Decoded::Json(self.clone())
-    }
-}
-
-impl Project for () {
-    fn project<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
-        Decoded::Null
     }
 }
 
@@ -1509,56 +1083,7 @@ macro_rules! impl_deref_wrapper_project {
     };
 }
 
-impl_deref_wrapper_project!(Box, Arc, Rc);
-
-impl<T: Project + ToOwned + ?Sized> Project for Cow<'_, T> {
-    fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        self.as_ref().project(raw, path, ctx)
-    }
-}
-
-impl<T: Project> Project for Wrapping<T> {
-    fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        self.0.project(raw, path, ctx)
-    }
-}
-
-impl<T: Project> Project for Saturating<T> {
-    fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        self.0.project(raw, path, ctx)
-    }
-}
-
-impl<T: Project + Copy> Project for Cell<T> {
-    fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        let value = self.get();
-        value.project(raw, path, ctx).into_static()
-    }
-}
-
-impl<T: Project + ?Sized> Project for RefCell<T> {
-    fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        self.borrow().project(raw, path, ctx).into_static()
-    }
-}
-
-impl<T: Project + ?Sized> Project for Mutex<T> {
-    fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        self.lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .project(raw, path, ctx)
-            .into_static()
-    }
-}
-
-impl<T: Project + ?Sized> Project for RwLock<T> {
-    fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        self.read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .project(raw, path, ctx)
-            .into_static()
-    }
-}
+impl_deref_wrapper_project!(Box);
 
 pub(crate) fn project_seq<'a, T: 'a>(
     items: impl Iterator<Item = &'a T>,
@@ -1579,37 +1104,7 @@ pub(crate) fn project_seq<'a, T: 'a>(
     Decoded::List(projected)
 }
 
-impl<T: Project> Project for [T] {
-    fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_seq(self.iter(), raw, path, |item, r, p| item.project(r, p, ctx))
-    }
-}
-
-impl<T: Project, const N: usize> Project for [T; N] {
-    fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_seq(self.iter(), raw, path, |item, r, p| item.project(r, p, ctx))
-    }
-}
-
 impl<T: Project> Project for Vec<T> {
-    fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_seq(self.iter(), raw, path, |item, r, p| item.project(r, p, ctx))
-    }
-}
-
-impl<T: Project> Project for VecDeque<T> {
-    fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_seq(self.iter(), raw, path, |item, r, p| item.project(r, p, ctx))
-    }
-}
-
-impl<T: Project> Project for LinkedList<T> {
-    fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_seq(self.iter(), raw, path, |item, r, p| item.project(r, p, ctx))
-    }
-}
-
-impl<T: Project> Project for BinaryHeap<T> {
     fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
         project_seq(self.iter(), raw, path, |item, r, p| item.project(r, p, ctx))
     }
@@ -1689,23 +1184,22 @@ impl<T: Project + DeserializeOwned + Eq + Hash, S: BuildHasher> Project for Inde
 /// Projects a map keyed by the submitted keys that decode to one of its keys, in submitted order,
 /// or by its own keys for a default. Two submitted keys that decode to the same key (`1` and `01`)
 /// mark the map as having colliding keys.
-fn project_map<'a, K: DeserializeOwned + 'a, V: 'a>(
+fn project_map<'a, K: Project + DeserializeOwned + 'a, V: 'a>(
     len: usize,
     iter: impl Iterator<Item = (&'a K, &'a V)>,
     get: impl Fn(&K) -> Option<(&'a K, &'a V)>,
-    key_ops: fn(&'a K) -> Box<dyn OpaqueOps + 'a>,
     raw: Option<&'a InputValue>,
     path: &str,
     mut project_val: impl FnMut(&'a V, Option<&'a InputValue>, &str) -> Decoded<'a>,
 ) -> Decoded<'a> {
-    let key = |ops| Decoded::Opaque(OpaqueValue::Comparable { ops, raw: None });
+    let ctx = ProjectContext { has_confirmed: false };
     let Some(InputValue::Object(raw_map)) = raw else {
         let entries = iter
             .map(|(k_ref, v_ref)| {
-                let ops = key_ops(k_ref);
-                let key_str = ops.key_string().unwrap_or_default();
+                let key = k_ref.project(None, "", &ctx);
+                let key_str = key.numeric_or_text().map(Cow::into_owned).unwrap_or_default();
                 let value = project_val(v_ref, None, &child_path(path, &key_str));
-                (key_str, key(ops), value)
+                (key_str, key, value)
             })
             .collect();
         return Decoded::Map(DecodedMap {
@@ -1720,7 +1214,7 @@ fn project_map<'a, K: DeserializeOwned + 'a, V: 'a>(
             && let Some((k_ref, v_ref)) = get(&decoded_key)
         {
             let value = project_val(v_ref, Some(raw_val), &child_path(path, raw_key));
-            entries.push((raw_key.clone(), key(key_ops(k_ref)), value));
+            entries.push((raw_key.clone(), k_ref.project(None, "", &ctx), value));
         }
     }
     Decoded::Map(DecodedMap {
@@ -1737,19 +1231,11 @@ pub(crate) fn project_hash_map<'a, K, V, S>(
     project_val: impl FnMut(&'a V, Option<&'a InputValue>, &str) -> Decoded<'a>,
 ) -> Decoded<'a>
 where
-    K: DeserializeOwned + Eq + Hash + Sync + 'static,
+    K: Project + DeserializeOwned + Eq + Hash,
     S: BuildHasher,
 {
     let get = |k: &K| map.get_key_value(k);
-    project_map(
-        map.len(),
-        map.iter(),
-        get,
-        |k| Box::new(EqHashOpaque(k)),
-        raw,
-        path,
-        project_val,
-    )
+    project_map(map.len(), map.iter(), get, raw, path, project_val)
 }
 
 pub(crate) fn project_btree_map<'a, K, V>(
@@ -1759,18 +1245,10 @@ pub(crate) fn project_btree_map<'a, K, V>(
     project_val: impl FnMut(&'a V, Option<&'a InputValue>, &str) -> Decoded<'a>,
 ) -> Decoded<'a>
 where
-    K: DeserializeOwned + Ord + Sync + 'static,
+    K: Project + DeserializeOwned + Ord,
 {
     let get = |k: &K| map.get_key_value(k);
-    project_map(
-        map.len(),
-        map.iter(),
-        get,
-        |k| Box::new(PartialEqOpaque(k)),
-        raw,
-        path,
-        project_val,
-    )
+    project_map(map.len(), map.iter(), get, raw, path, project_val)
 }
 
 pub(crate) fn project_index_map<'a, K, V, S>(
@@ -1780,667 +1258,49 @@ pub(crate) fn project_index_map<'a, K, V, S>(
     project_val: impl FnMut(&'a V, Option<&'a InputValue>, &str) -> Decoded<'a>,
 ) -> Decoded<'a>
 where
-    K: DeserializeOwned + Eq + Hash + Sync + 'static,
+    K: Project + DeserializeOwned + Eq + Hash,
     S: BuildHasher,
 {
     let get = |k: &K| map.get_key_value(k);
-    project_map(
-        map.len(),
-        map.iter(),
-        get,
-        |k| Box::new(EqHashOpaque(k)),
-        raw,
-        path,
-        project_val,
-    )
+    project_map(map.len(), map.iter(), get, raw, path, project_val)
 }
 
-impl<K: DeserializeOwned + Eq + Hash + Sync + 'static, V: Project, S: BuildHasher> Project for HashMap<K, V, S> {
+impl<K: Project + DeserializeOwned + Eq + Hash, V: Project, S: BuildHasher> Project for HashMap<K, V, S> {
     fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
         project_hash_map(self, raw, path, |v, r, p| v.project(r, p, ctx))
     }
 }
 
-impl<K: DeserializeOwned + Ord + Sync + 'static, V: Project> Project for BTreeMap<K, V> {
+impl<K: Project + DeserializeOwned + Ord, V: Project> Project for BTreeMap<K, V> {
     fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
         project_btree_map(self, raw, path, |v, r, p| v.project(r, p, ctx))
     }
 }
 
-impl<K: DeserializeOwned + Eq + Hash + Sync + 'static, V: Project, S: BuildHasher> Project for IndexMap<K, V, S> {
+impl<K: Project + DeserializeOwned + Eq + Hash, V: Project, S: BuildHasher> Project for IndexMap<K, V, S> {
     fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
         project_index_map(self, raw, path, |v, r, p| v.project(r, p, ctx))
     }
 }
 
-macro_rules! impl_tuple_project {
-    ($(($idx:tt, $ty:ident)),+ $(,)?) => {
-        impl<$($ty: Project),+> Project for ($($ty,)+) {
-            fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-                let raw_entries = raw.and_then(sorted_list_entries);
-                let mut items = Vec::new();
-                $(
-                    let (entry_key, entry_raw) = match raw_entries.as_ref().and_then(|entries| entries.get($idx)) {
-                        Some((k, v)) => (Cow::Borrowed(k.as_str()), Some(*v)),
-                        None => (Cow::Owned($idx.to_string()), None),
-                    };
-                    let entry_path = child_path(path, &entry_key);
-                    items.push(self.$idx.project(entry_raw, &entry_path, ctx));
-                )+
-                Decoded::Tuple(items)
-            }
-        }
-    };
+/// Projects a `db::Json` value as the JSON it serializes to, so rules compare it as a JSON value.
+pub fn project_json<T: serde::Serialize>(value: &T) -> Decoded<'static> {
+    serde_json::to_value(value).map_or(Decoded::Missing, Decoded::Json)
 }
 
-impl_tuple_project!((0, T0));
-impl_tuple_project!((0, T0), (1, T1));
-impl_tuple_project!((0, T0), (1, T1), (2, T2));
-impl_tuple_project!((0, T0), (1, T1), (2, T2), (3, T3));
-impl_tuple_project!((0, T0), (1, T1), (2, T2), (3, T3), (4, T4));
-impl_tuple_project!((0, T0), (1, T1), (2, T2), (3, T3), (4, T4), (5, T5));
-impl_tuple_project!((0, T0), (1, T1), (2, T2), (3, T3), (4, T4), (5, T5), (6, T6));
-impl_tuple_project!((0, T0), (1, T1), (2, T2), (3, T3), (4, T4), (5, T5), (6, T6), (7, T7));
-impl_tuple_project!(
-    (0, T0),
-    (1, T1),
-    (2, T2),
-    (3, T3),
-    (4, T4),
-    (5, T5),
-    (6, T6),
-    (7, T7),
-    (8, T8)
-);
-impl_tuple_project!(
-    (0, T0),
-    (1, T1),
-    (2, T2),
-    (3, T3),
-    (4, T4),
-    (5, T5),
-    (6, T6),
-    (7, T7),
-    (8, T8),
-    (9, T9)
-);
-impl_tuple_project!(
-    (0, T0),
-    (1, T1),
-    (2, T2),
-    (3, T3),
-    (4, T4),
-    (5, T5),
-    (6, T6),
-    (7, T7),
-    (8, T8),
-    (9, T9),
-    (10, T10)
-);
-impl_tuple_project!(
-    (0, T0),
-    (1, T1),
-    (2, T2),
-    (3, T3),
-    (4, T4),
-    (5, T5),
-    (6, T6),
-    (7, T7),
-    (8, T8),
-    (9, T9),
-    (10, T10),
-    (11, T11)
-);
-
-/// Autoderef probe used by `#[derive(Validate)]` to project any concrete field type `T` (including
-/// mixed tuples behind type aliases, containers of plain user enums, and opaque user types) with
-/// zero extra trait bounds on user structs.
-#[derive(Debug)]
-pub struct ProjectOf<T: ?Sized>(PhantomData<fn() -> T>);
-
-impl<T: ?Sized> ProjectOf<T> {
-    pub const NEW: Self = Self(PhantomData);
-}
-
-/// Tier 0: Full [`Project`] types (primitives, `Validate` structs, and containers of them).
-pub trait ProjectTier0<T: ?Sized> {
-    fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a>;
-}
-
-impl<T: Project + ?Sized> ProjectTier0<T> for &&&&&&&&&&ProjectOf<T> {
-    fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        value.project(raw, path, ctx)
+/// Projects a fieldless enum as the text it serializes to, so rules see the variant's canonical name
+/// whichever serde `alias` the request used.
+pub fn project_enum<T: serde::Serialize>(value: &T) -> Decoded<'static> {
+    match serde_json::to_value(value) {
+        Ok(Value::String(name)) => Decoded::String(name),
+        _ => Decoded::Missing,
     }
 }
 
-fn project_pair<'a, A, B>(
-    pair: &'a (A, B),
-    raw: Option<&'a InputValue>,
-    path: &str,
-    project_a: impl FnOnce(&'a A, Option<&'a InputValue>, &str) -> Decoded<'a>,
-    project_b: impl FnOnce(&'a B, Option<&'a InputValue>, &str) -> Decoded<'a>,
-) -> Decoded<'a> {
-    let raw_entries = raw.and_then(sorted_list_entries);
-    let (k0, r0) = match raw_entries.as_ref().and_then(|e| e.first()) {
-        Some((k, v)) => (Cow::Borrowed(k.as_str()), Some(*v)),
-        None => (Cow::Borrowed("0"), None),
-    };
-    let (k1, r1) = match raw_entries.as_ref().and_then(|e| e.get(1)) {
-        Some((k, v)) => (Cow::Borrowed(k.as_str()), Some(*v)),
-        None => (Cow::Borrowed("1"), None),
-    };
-    let p0 = child_path(path, &k0);
-    let p1 = child_path(path, &k1);
-    Decoded::Tuple(vec![project_a(&pair.0, r0, &p0), project_b(&pair.1, r1, &p1)])
-}
-
-/// Tier 1: Mixed 2-tuples `(Project, Eq+Hash)` and containers of them.
-pub trait ProjectTier1<T: ?Sized> {
-    fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a>;
-}
-
-pub trait LeftEqHashPair {
-    fn project_lh<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a>;
-}
-
-impl<T0: Project, T1: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static> LeftEqHashPair for (T0, T1) {
-    fn project_lh<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_pair(
-            self,
-            raw,
-            path,
-            |a, r, p| a.project(r, p, ctx),
-            |b, r, _| project_eq_hash_leaf(b, r),
-        )
-    }
-}
-
-macro_rules! impl_container_tier {
-    ($tier_trait:ident, $helper_trait:ident, $method:ident, $refs:ty) => {
-        impl<T: $helper_trait> $helper_trait for Option<T> {
-            fn $method<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-                match self {
-                    Some(inner) => inner.$method(raw, path, ctx),
-                    None => Decoded::Null,
-                }
-            }
-        }
-
-        impl<T: $helper_trait> $helper_trait for Vec<T> {
-            fn $method<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-                project_seq(self.iter(), raw, path, |item, r, p| item.$method(r, p, ctx))
-            }
-        }
-
-        impl<T: $helper_trait + DeserializeOwned + Eq + Hash, S: BuildHasher> $helper_trait for HashSet<T, S> {
-            fn $method<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-                project_set(
-                    self.len(),
-                    self.iter(),
-                    |item| self.get(item),
-                    raw,
-                    path,
-                    |item, r, p| item.$method(r, p, ctx),
-                )
-            }
-        }
-
-        impl<T: $helper_trait + DeserializeOwned + Ord> $helper_trait for BTreeSet<T> {
-            fn $method<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-                project_set(
-                    self.len(),
-                    self.iter(),
-                    |item| self.get(item),
-                    raw,
-                    path,
-                    |item, r, p| item.$method(r, p, ctx),
-                )
-            }
-        }
-
-        impl<T: $helper_trait + DeserializeOwned + Eq + Hash, S: BuildHasher> $helper_trait for IndexSet<T, S> {
-            fn $method<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-                project_set(
-                    self.len(),
-                    self.iter(),
-                    |item| self.get(item),
-                    raw,
-                    path,
-                    |item, r, p| item.$method(r, p, ctx),
-                )
-            }
-        }
-
-        impl<K: DeserializeOwned + Eq + Hash + Sync + 'static, V: $helper_trait, S: BuildHasher> $helper_trait
-            for HashMap<K, V, S>
-        {
-            fn $method<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-                project_hash_map(self, raw, path, |v, r, p| v.$method(r, p, ctx))
-            }
-        }
-
-        impl<K: DeserializeOwned + Ord + Sync + 'static, V: $helper_trait> $helper_trait for BTreeMap<K, V> {
-            fn $method<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-                project_btree_map(self, raw, path, |v, r, p| v.$method(r, p, ctx))
-            }
-        }
-
-        impl<K: DeserializeOwned + Eq + Hash + Sync + 'static, V: $helper_trait, S: BuildHasher> $helper_trait
-            for IndexMap<K, V, S>
-        {
-            fn $method<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-                project_index_map(self, raw, path, |v, r, p| v.$method(r, p, ctx))
-            }
-        }
-
-        impl<T: $helper_trait> $tier_trait<T> for $refs {
-            fn project<'a>(
-                &self,
-                value: &'a T,
-                raw: Option<&'a InputValue>,
-                path: &str,
-                ctx: &ProjectContext,
-            ) -> Decoded<'a> {
-                value.$method(raw, path, ctx)
-            }
-        }
-    };
-}
-
-impl_container_tier!(ProjectTier1, LeftEqHashPair, project_lh, &&&&&&&&&ProjectOf<T>);
-
-/// Tier 2: Mixed 2-tuples `(Eq+Hash, Project)` (such as `(Role, Uuid)` or `(Role, Password)`) and containers of them.
-pub trait ProjectTier2<T: ?Sized> {
-    fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a>;
-}
-
-pub trait RightEqHashPair {
-    fn project_rh<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a>;
-}
-
-impl<T0: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static, T1: Project> RightEqHashPair for (T0, T1) {
-    fn project_rh<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_pair(
-            self,
-            raw,
-            path,
-            |a, r, _| project_eq_hash_leaf(a, r),
-            |b, r, p| b.project(r, p, ctx),
-        )
-    }
-}
-
-impl_container_tier!(ProjectTier2, RightEqHashPair, project_rh, &&&&&&&&ProjectOf<T>);
-
-/// Tier 3: Mixed 2-tuples `(Project, Any)` (such as `(LineItem, PlainEnum)` without `PartialEq`) and containers of them.
-pub trait ProjectTier3<T: ?Sized> {
-    fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a>;
-}
-
-pub trait LeftAnyPair {
-    fn project_la<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a>;
-}
-
-impl<T0: Project, T1> LeftAnyPair for (T0, T1) {
-    fn project_la<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_pair(
-            self,
-            raw,
-            path,
-            |a, r, p| a.project(r, p, ctx),
-            |_, r, _| project_any_leaf::<T1>(r),
-        )
-    }
-}
-
-impl_container_tier!(ProjectTier3, LeftAnyPair, project_la, &&&&&&&ProjectOf<T>);
-
-/// Tier 4: Mixed 2-tuples `(Any, Project)` and containers of them.
-pub trait ProjectTier4<T: ?Sized> {
-    fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a>;
-}
-
-pub trait RightAnyPair {
-    fn project_ra<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a>;
-}
-
-impl<T0, T1: Project> RightAnyPair for (T0, T1) {
-    fn project_ra<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_pair(
-            self,
-            raw,
-            path,
-            |_, r, _| project_any_leaf::<T0>(r),
-            |b, r, p| b.project(r, p, ctx),
-        )
-    }
-}
-
-impl_container_tier!(ProjectTier4, RightAnyPair, project_ra, &&&&&&ProjectOf<T>);
-
-/// Tier 5: Nested containers holding [`OpaqueLeafContainer`] (e.g. `Vec<HashSet<Role>>`,
-/// `HashMap<String, HashMap<Uuid, Role>>`).
-pub trait ProjectTier5<T: ?Sized> {
-    fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a>;
-}
-
-pub trait NestedOpaqueContainer {
-    fn project_noc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a>;
-}
-
-impl<T: OpaqueLeafContainer> NestedOpaqueContainer for Option<T> {
-    fn project_noc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        match self {
-            Some(inner) => inner.project_olc(raw, path, ctx),
-            None => Decoded::Null,
-        }
-    }
-}
-
-impl<T: OpaqueLeafContainer> NestedOpaqueContainer for Vec<T> {
-    fn project_noc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_seq(self.iter(), raw, path, |item, r, p| item.project_olc(r, p, ctx))
-    }
-}
-
-impl<K: DeserializeOwned + Eq + Hash + Sync + 'static, V: OpaqueLeafContainer, S: BuildHasher> NestedOpaqueContainer
-    for HashMap<K, V, S>
-{
-    fn project_noc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_hash_map(self, raw, path, |v, r, p| v.project_olc(r, p, ctx))
-    }
-}
-
-impl<K: DeserializeOwned + Ord + Sync + 'static, V: OpaqueLeafContainer> NestedOpaqueContainer for BTreeMap<K, V> {
-    fn project_noc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_btree_map(self, raw, path, |v, r, p| v.project_olc(r, p, ctx))
-    }
-}
-
-impl<K: DeserializeOwned + Eq + Hash + Sync + 'static, V: OpaqueLeafContainer, S: BuildHasher> NestedOpaqueContainer
-    for IndexMap<K, V, S>
-{
-    fn project_noc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_index_map(self, raw, path, |v, r, p| v.project_olc(r, p, ctx))
-    }
-}
-
-impl<T: NestedOpaqueContainer> ProjectTier5<T> for &&&&&ProjectOf<T> {
-    fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        value.project_noc(raw, path, ctx)
-    }
-}
-
-/// Tier 6: Single-level containers holding opaque `Eq + Hash` leaves (`HashSet<Role>`,
-/// `HashMap<Uuid, Role>`, `Vec<Role>`).
-pub trait ProjectTier6<T: ?Sized> {
-    fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a>;
-}
-
-pub trait OpaqueLeafContainer {
-    fn project_olc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a>;
-}
-
-fn project_eq_hash_leaf<'a, T: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static>(
-    value: &'a T,
-    raw: Option<&'a InputValue>,
-) -> Decoded<'a> {
-    Decoded::Opaque(OpaqueValue::Comparable {
-        ops: Box::new(EqHashOpaque(value)),
-        raw,
-    })
-}
-
-/// Projects a value of a type without `PartialEq` as its submitted input, which rules can still
-/// check and compare. Only a default value, which has no input, stays uncomparable.
-fn project_any_leaf<'a, T: ?Sized>(raw: Option<&'a InputValue>) -> Decoded<'a> {
-    raw.map_or(
-        Decoded::Opaque(OpaqueValue::Uncomparable {
-            type_name: std::any::type_name::<T>(),
-        }),
-        |raw| Decoded::Submitted(std::any::type_name::<T>(), raw),
-    )
-}
-
-impl<T: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static> OpaqueLeafContainer for Option<T> {
-    fn project_olc<'a>(&'a self, raw: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
-        match self {
-            Some(inner) => project_eq_hash_leaf(inner, raw),
-            None => Decoded::Null,
-        }
-    }
-}
-
-impl<T: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static> OpaqueLeafContainer for Vec<T> {
-    fn project_olc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, _: &ProjectContext) -> Decoded<'a> {
-        project_seq(self.iter(), raw, path, |item, r, _| project_eq_hash_leaf(item, r))
-    }
-}
-
-impl<T: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static, S: BuildHasher> OpaqueLeafContainer
-    for HashSet<T, S>
-{
-    fn project_olc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, _: &ProjectContext) -> Decoded<'a> {
-        project_set(
-            self.len(),
-            self.iter(),
-            |item| self.get(item),
-            raw,
-            path,
-            |item, r, _| project_eq_hash_leaf(item, r),
-        )
-    }
-}
-
-impl<T: PartialEq + Eq + Hash + Ord + DeserializeOwned + Sync + 'static> OpaqueLeafContainer for BTreeSet<T> {
-    fn project_olc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, _: &ProjectContext) -> Decoded<'a> {
-        project_set(
-            self.len(),
-            self.iter(),
-            |item| self.get(item),
-            raw,
-            path,
-            |item, r, _| project_eq_hash_leaf(item, r),
-        )
-    }
-}
-
-impl<T: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static, S: BuildHasher> OpaqueLeafContainer
-    for IndexSet<T, S>
-{
-    fn project_olc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, _: &ProjectContext) -> Decoded<'a> {
-        project_set(
-            self.len(),
-            self.iter(),
-            |item| self.get(item),
-            raw,
-            path,
-            |item, r, _| project_eq_hash_leaf(item, r),
-        )
-    }
-}
-
-impl<
-    K: DeserializeOwned + Eq + Hash + Sync + 'static,
-    V: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static,
-    S: BuildHasher,
-> OpaqueLeafContainer for HashMap<K, V, S>
-{
-    fn project_olc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, _: &ProjectContext) -> Decoded<'a> {
-        project_hash_map(self, raw, path, |v, r, _| project_eq_hash_leaf(v, r))
-    }
-}
-
-impl<K: DeserializeOwned + Ord + Sync + 'static, V: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static>
-    OpaqueLeafContainer for BTreeMap<K, V>
-{
-    fn project_olc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, _: &ProjectContext) -> Decoded<'a> {
-        project_btree_map(self, raw, path, |v, r, _| project_eq_hash_leaf(v, r))
-    }
-}
-
-impl<
-    K: DeserializeOwned + Eq + Hash + Sync + 'static,
-    V: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static,
-    S: BuildHasher,
-> OpaqueLeafContainer for IndexMap<K, V, S>
-{
-    fn project_olc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, _: &ProjectContext) -> Decoded<'a> {
-        project_index_map(self, raw, path, |v, r, _| project_eq_hash_leaf(v, r))
-    }
-}
-
-impl<T: OpaqueLeafContainer> ProjectTier6<T> for &&&&ProjectOf<T> {
-    fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        value.project_olc(raw, path, ctx)
-    }
-}
-
-/// Tier 7: Lists, options, and map values holding opaque leaves with only `PartialEq`
-/// (`Vec<Money>`, `HashMap<String, Money>`), so item rules still see each item.
-pub trait ProjectTier7<T: ?Sized> {
-    fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a>;
-}
-
-pub trait PartialEqLeafContainer {
-    fn project_pelc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a>;
-}
-
-fn project_partial_eq_leaf<'a, T: PartialEq + DeserializeOwned + Sync + 'static>(
-    value: &'a T,
-    raw: Option<&'a InputValue>,
-) -> Decoded<'a> {
-    Decoded::Opaque(OpaqueValue::Comparable {
-        ops: Box::new(PartialEqOpaque(value)),
-        raw,
-    })
-}
-
-impl<T: PartialEq + DeserializeOwned + Sync + 'static> PartialEqLeafContainer for Option<T> {
-    fn project_pelc<'a>(&'a self, raw: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
-        self.as_ref()
-            .map_or(Decoded::Null, |inner| project_partial_eq_leaf(inner, raw))
-    }
-}
-
-impl<T: PartialEq + DeserializeOwned + Sync + 'static> PartialEqLeafContainer for Vec<T> {
-    fn project_pelc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, _: &ProjectContext) -> Decoded<'a> {
-        project_seq(self.iter(), raw, path, |item, r, _| project_partial_eq_leaf(item, r))
-    }
-}
-
-impl<K: DeserializeOwned + Eq + Hash + Sync + 'static, V: PartialEq + DeserializeOwned + Sync + 'static, S: BuildHasher>
-    PartialEqLeafContainer for HashMap<K, V, S>
-{
-    fn project_pelc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, _: &ProjectContext) -> Decoded<'a> {
-        project_hash_map(self, raw, path, |v, r, _| project_partial_eq_leaf(v, r))
-    }
-}
-
-impl<K: DeserializeOwned + Ord + Sync + 'static, V: PartialEq + DeserializeOwned + Sync + 'static>
-    PartialEqLeafContainer for BTreeMap<K, V>
-{
-    fn project_pelc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, _: &ProjectContext) -> Decoded<'a> {
-        project_btree_map(self, raw, path, |v, r, _| project_partial_eq_leaf(v, r))
-    }
-}
-
-impl<K: DeserializeOwned + Eq + Hash + Sync + 'static, V: PartialEq + DeserializeOwned + Sync + 'static, S: BuildHasher>
-    PartialEqLeafContainer for IndexMap<K, V, S>
-{
-    fn project_pelc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, _: &ProjectContext) -> Decoded<'a> {
-        project_index_map(self, raw, path, |v, r, _| project_partial_eq_leaf(v, r))
-    }
-}
-
-impl<T: PartialEqLeafContainer> ProjectTier7<T> for &&&ProjectOf<T> {
-    fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        value.project_pelc(raw, path, ctx)
-    }
-}
-
-/// Tier 8: Opaque user leaf implementing `PartialEq + Eq + Hash + DeserializeOwned`.
-pub trait ProjectTier8<T: ?Sized> {
-    fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a>;
-}
-
-impl<T: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static> ProjectTier8<T> for &&ProjectOf<T> {
-    fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
-        project_eq_hash_leaf(value, raw)
-    }
-}
-
-/// Tier 9: Opaque user leaf implementing `PartialEq + DeserializeOwned`.
-pub trait ProjectTier9<T: ?Sized> {
-    fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a>;
-}
-
-impl<T: PartialEq + DeserializeOwned + Sync + 'static> ProjectTier9<T> for &ProjectOf<T> {
-    fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
-        project_partial_eq_leaf(value, raw)
-    }
-}
-
-/// Tier 10: Fallback for any opaque user type without `PartialEq` (or `!Sync`).
-pub trait ProjectTier10<T: ?Sized> {
-    fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a>;
-}
-
-impl<T: ?Sized> ProjectTier10<T> for ProjectOf<T> {
-    fn project<'a>(&self, _: &'a T, raw: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
-        project_any_leaf::<T>(raw)
-    }
-}
-
-/// Autoderef probe for building a typed confirmation decoder for a field (used by `confirmed`).
-#[derive(Debug)]
-pub struct ConfirmOf<T: ?Sized>(PhantomData<fn() -> T>);
-
-impl<T: ?Sized> ConfirmOf<T> {
-    pub const NEW: Self = Self(PhantomData);
-}
-
-pub trait ConfirmTier0<T: ?Sized> {
-    fn confirm<'a>(&self, value: &'a T) -> Option<Box<dyn ConfirmOps + 'a>>;
-}
-
-impl<T: Project + DeserializeOwned + Sync + 'static> ConfirmTier0<T> for &&ConfirmOf<T> {
-    fn confirm<'a>(&self, value: &'a T) -> Option<Box<dyn ConfirmOps + 'a>> {
-        Some(Box::new(ProjectConfirm(value)))
-    }
-}
-
-pub trait ConfirmTier1<T: ?Sized> {
-    fn confirm<'a>(&self, value: &'a T) -> Option<Box<dyn ConfirmOps + 'a>>;
-}
-
-impl<T: PartialEq + DeserializeOwned + Sync + 'static> ConfirmTier1<T> for &ConfirmOf<T> {
-    fn confirm<'a>(&self, value: &'a T) -> Option<Box<dyn ConfirmOps + 'a>> {
-        Some(Box::new(TypedConfirm {
-            value,
-            eq: |a, b| a == b,
-        }))
-    }
-}
-
-pub trait ConfirmTier2<T: ?Sized> {
-    fn confirm<'a>(&self, value: &'a T) -> Option<Box<dyn ConfirmOps + 'a>>;
-}
-
-impl<T: ?Sized> ConfirmTier2<T> for ConfirmOf<T> {
-    fn confirm<'a>(&self, _: &'a T) -> Option<Box<dyn ConfirmOps + 'a>> {
-        None
-    }
-}
-
-/// Projects any `Validate` value (for generic fields `T: Validate` inside derived structs).
-pub fn project_validated<'a, T: Validate + ?Sized>(
-    value: &'a T,
-    raw: Option<&'a InputValue>,
-    path: &str,
-    ctx: &ProjectContext,
-) -> Decoded<'a> {
-    value.__project(raw, path, ctx)
+/// The confirmation check for a field with `#[validate(confirmed)]`: decodes `<name>_confirmation`
+/// as the field's own type and compares the two decoded values.
+pub fn project_confirm<T: Project + DeserializeOwned + Sync + 'static>(value: &T) -> Option<Box<dyn ConfirmOps + '_>> {
+    Some(Box::new(ProjectConfirm(value)))
 }
 
 /// Builder used by `#[derive(Validate)]` to construct a [`Decoded::Struct`] without exposing `indexmap`.

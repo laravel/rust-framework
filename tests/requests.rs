@@ -13,7 +13,7 @@ fn request(uri: &str, headers: &[(&str, &str)]) -> Request {
     Request::from_http(builder.body(Body::empty()).unwrap())
 }
 
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Debug, PartialEq, Deserialize, serde::Serialize, laravel::db::Enum)]
 #[serde(rename_all = "snake_case")]
 enum Status {
     Active,

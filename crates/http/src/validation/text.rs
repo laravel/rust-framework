@@ -7,7 +7,7 @@ use regex::Regex;
 use serde::Deserialize;
 
 use super::Field;
-use super::decoded::{Decoded, incomparable_error};
+use super::decoded::Decoded;
 use super::messages::{Message, float_text};
 use crate::http::input::InputValue;
 
@@ -62,7 +62,7 @@ pub(super) fn password(field: &Field<'_>) -> Option<Message> {
 
 pub(super) fn json(field: &Field<'_>) -> Option<Message> {
     let text = match field.decoded {
-        Decoded::Raw(raw) | Decoded::Submitted(_, raw) => raw_scalar_text(raw),
+        Decoded::Raw(raw) => raw_scalar_text(raw),
         Decoded::Json(value) => match value {
             serde_json::Value::String(text) => Some(Cow::Borrowed(text.as_str())),
             serde_json::Value::Number(number) => Some(Cow::Owned(if number.is_f64() {
@@ -107,12 +107,12 @@ pub(super) fn max_digits(field: &Field<'_>, max: usize) -> Option<Message> {
         .then(|| Message::rule("max_digits").with("max", max.to_string()))
 }
 
-pub(super) fn one_of(field: &Field<'_>, values: &[String]) -> crate::Result<Option<Message>> {
-    Ok((!choice(field, values)?).then(|| Message::rule("one_of").with("values", values.join(", "))))
+pub(super) fn one_of(field: &Field<'_>, values: &[String]) -> Option<Message> {
+    (!choice(field, values)).then(|| Message::rule("one_of").with("values", values.join(", ")))
 }
 
-pub(super) fn not_one_of(field: &Field<'_>, values: &[String]) -> crate::Result<Option<Message>> {
-    Ok(choice(field, values)?.then(|| Message::rule("not_one_of").with("values", values.join(", "))))
+pub(super) fn not_one_of(field: &Field<'_>, values: &[String]) -> Option<Message> {
+    choice(field, values).then(|| Message::rule("not_one_of").with("values", values.join(", ")))
 }
 
 pub(super) fn prefix(field: &Field<'_>, rule: &'static str, values: &[String], expected: bool) -> Option<Message> {
@@ -138,18 +138,18 @@ fn affix(
     (!valid).then(|| Message::rule(rule).with("values", values.join(", ")))
 }
 
-pub(super) fn same(field: &Field<'_>, other: &str) -> crate::Result<Option<Message>> {
-    Ok((!same_as_other(field, other)?).then(|| Message::rule("same").with("other", field.other_label(other))))
+pub(super) fn same(field: &Field<'_>, other: &str) -> Option<Message> {
+    (!same_as_other(field, other)).then(|| Message::rule("same").with("other", field.other_label(other)))
 }
 
-pub(super) fn different(field: &Field<'_>, other: &str) -> crate::Result<Option<Message>> {
+pub(super) fn different(field: &Field<'_>, other: &str) -> Option<Message> {
     if !field.other_is_present(other) {
-        return Ok(None);
+        return None;
     }
-    Ok(same_as_other(field, other)?.then(|| Message::rule("different").with("other", field.other_label(other))))
+    same_as_other(field, other).then(|| Message::rule("different").with("other", field.other_label(other)))
 }
 
-fn same_as_other(field: &Field<'_>, other: &str) -> crate::Result<bool> {
+fn same_as_other(field: &Field<'_>, other: &str) -> bool {
     let left = if field.is_present() {
         field.decoded
     } else {
@@ -157,24 +157,21 @@ fn same_as_other(field: &Field<'_>, other: &str) -> crate::Result<bool> {
     };
     let right_ref = field.other_is_present(other).then(|| field.other_decoded(other));
     let right: &Decoded<'_> = right_ref.as_deref().unwrap_or(&Decoded::Null);
-    if let Some(type_name) = left.incomparable_type(false).or_else(|| right.incomparable_type(false)) {
-        return Err(incomparable_error(type_name));
-    }
-    Ok(left == right)
+    left == right
 }
 
-pub(super) fn confirmed(field: &Field<'_>) -> crate::Result<Option<Message>> {
+pub(super) fn confirmed(field: &Field<'_>) -> Option<Message> {
     if !field.is_present() {
-        return Ok(Some(Message::rule("confirmed")));
+        return Some(Message::rule("confirmed"));
     }
     let Some(confirmation) = field.confirmation() else {
         if field.decoded.is_null() {
-            return Ok(None);
+            return None;
         }
-        return Ok(Some(Message::rule("confirmed")));
+        return Some(Message::rule("confirmed"));
     };
     if let Some(confirm_ops) = field.confirm {
-        let (matched, passwords) = confirm_ops.confirm(confirmation)?;
+        let (matched, passwords) = confirm_ops.confirm(confirmation);
         if let Some(request) = field.request
             && !passwords.is_empty()
             && let Some(confirm_path) = field.confirmation_segments()
@@ -189,10 +186,10 @@ pub(super) fn confirmed(field: &Field<'_>) -> crate::Result<Option<Message>> {
                 .collect();
             request.hide_passwords(prefixed);
         }
-        return Ok((!matched).then(|| Message::rule("confirmed")));
+        return (!matched).then(|| Message::rule("confirmed"));
     }
-    let matched = field.decoded.matches_confirmation(confirmation)?;
-    Ok((!matched).then(|| Message::rule("confirmed")))
+    let matched = field.decoded.matches_confirmation(confirmation);
+    (!matched).then(|| Message::rule("confirmed"))
 }
 
 pub(super) fn hex_color(text: &str) -> bool {
@@ -251,16 +248,8 @@ fn digit_count(field: &Field<'_>) -> Option<usize> {
         .map(str::len)
 }
 
-fn choice(field: &Field<'_>, values: &[String]) -> crate::Result<bool> {
-    if !field.is_present() {
-        return Ok(false);
-    }
-    for expected in values {
-        if field.decoded.matches_choice(expected)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+fn choice(field: &Field<'_>, values: &[String]) -> bool {
+    field.is_present() && values.iter().any(|expected| field.decoded.matches_choice(expected))
 }
 
 pub(super) fn raw_scalar_text(value: &InputValue) -> Option<Cow<'_, str>> {

@@ -6,6 +6,7 @@
     - [Handling the request](#handling-the-request)
     - [Optional fields](#optional-fields)
     - [Fields a request may leave out](#fields-a-request-may-leave-out)
+    - [Enum and ID fields](#enum-and-id-fields)
     - [Stopping on a field's first failure](#bail)
     - [Validation responses](#validation-responses)
 - [Displaying errors and old input](#errors-and-old-input)
@@ -172,6 +173,49 @@ pub struct EditProfile {
 So `required` on a `Sometimes` field means "not empty, if sent". A `Sometimes<String>` field that the request sends must hold text, even without `required`. To let a sent field be empty, declare it `Sometimes<Option<String>>`, as `bio` does.
 
 In the handler, match on the field or use its helpers. `present()` returns the sent value as an `Option`, `is_missing()` says whether the request left the field out, and `is_null()` says whether a `Sometimes<Option<T>>` field was sent empty. When you save a [fill struct](#saving-the-input-to-a-model) to a model, Laravel skips every `Missing` field, so those columns keep their current values. To learn more, check out the models guide's section on [updating only the fields a request sends](models.md#updating-only-the-fields-a-request-sends).
+
+<a name="enum-and-id-fields"></a>
+### Enum and ID fields
+
+A form often offers a fixed set of choices, such as whether a new post is a draft or published right away. To accept one of those choices, declare the field as your own enum and derive `db::Enum` for it, as you would for an [enum column](models.md#enum-columns). The field then accepts only the variants' Serde names, so with `#[serde(rename_all = "snake_case")]`, `visibility=published` decodes to `Visibility::Published` and `visibility=archived` fails validation:
+
+```rust
+use laravel::db;
+use laravel::prelude::*;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, db::Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum Visibility {
+    Draft,
+    Published,
+}
+
+#[laravel::input]
+pub struct StorePost {
+    #[validate(required, max_length(255))]
+    title: String,
+    visibility: Visibility,
+}
+```
+
+Rules such as `one_of` and `distinct` compare a variant by its Serde name, so write `one_of("draft")` rather than the variant's Rust name.
+
+Some applications wrap IDs in their own types, so a `CategoryId` can't be passed where a `UserId` belongs. Derive `db::Newtype` for such a wrapper, and the field accepts and validates the same input as the type it wraps:
+
+```rust
+#[derive(Clone, Copy, Debug, Deserialize, db::Newtype)]
+pub struct CategoryId(i64);
+
+#[laravel::input]
+pub struct StorePost {
+    #[validate(required, max_length(255))]
+    title: String,
+    #[validate(min_value(1))]
+    category_id: CategoryId,
+}
+```
+
+Besides your enums and newtypes, a field may hold text, a number, a `bool`, a `Decimal`, a date or time, a `Uuid` or `Ulid`, an IP address, a `Password`, an `UploadedFile`, a `serde_json::Value`, or a [nested struct](#nested-objects), or an `Option`, `Sometimes`, `Vec`, set, or map of those. Laravel checks every one of them against your rules, so a field of any other type, such as a tuple or an enum whose variants hold data, doesn't compile. The compiler error names the derive to add.
 
 <a name="bail"></a>
 ### Stopping on a field's first failure
@@ -664,10 +708,11 @@ A list page often reads its filters from the query string, as in `/issues?priori
 Mark your filter struct with `#[laravel::query]` and extract it with `Query<T>`. Every field with a fallback (`Option<T>`, `#[default]`, or `#[default = value]`) is lenient: if a parameter is blank, doesn't decode (such as an unknown enum value or `assignee=abc` for an `i64`), or fails its `#[validate(..)]` rules, Laravel drops that field and uses its fallback while keeping the rest:
 
 ```rust
+use laravel::db;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, db::Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum Priority {
     Low,
@@ -1466,10 +1511,12 @@ pub struct UpdateRoles {
 }
 ```
 
-Rules that compare a field's value, such as `distinct`, `same`, `different`, `one_of`, `contains`, and `confirmed`, compare the decoded values of your own types too. For that, the type needs `PartialEq`, `Eq`, and `Hash`, so a value spelled two ways, such as an enum variant and its serde `alias`, still counts as one value. When a compared type lacks them, the request fails with a `500` error that names the type:
+These rules compare the values of your own [enums](#enum-and-id-fields) by their Serde names, after decoding. So a variant sent under a Serde `alias`, such as `"administrator"` in this example, counts as `"admin"`, and `["admin", "administrator"]` fails `distinct`:
 
 ```rust
-#[derive(Deserialize, PartialEq, Eq, Hash)]
+use laravel::db;
+
+#[derive(Serialize, Deserialize, db::Enum)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     Member,

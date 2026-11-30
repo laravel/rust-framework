@@ -1,13 +1,10 @@
 //! `laravel::validation`, which the `laravel-rust` package documents.
 
 use std::borrow::Cow;
-use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet, LinkedList, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::hash::{BuildHasher, Hash};
-use std::num::{Saturating, Wrapping};
-use std::rc::Rc;
-use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock};
+use std::sync::LazyLock;
 
 use axum::body::Body;
 use axum::extract::FromRequest;
@@ -84,8 +81,6 @@ pub enum Schema {
     List(Box<Self>),
     /// A map whose entry values match the inner schema.
     Map(Box<Self>),
-    /// A tuple whose positional elements match their corresponding schemas.
-    Tuple(Vec<Self>),
     /// A nullable wrapper (`Option<T>`) around an inner schema.
     Nullable(Box<Self>),
     /// Item-level rules followed by an inner schema (such as `each(required)` on `Vec<LineItem>`).
@@ -113,12 +108,7 @@ pub mod __private {
     //! child discovery, live decoded-value projection, typed `confirmed` checking, and compile-time
     //! field path navigation.
 
-    use std::borrow::Cow;
-    use std::cell::{Cell, RefCell};
     use std::marker::PhantomData;
-    use std::num::{Saturating, Wrapping};
-    use std::rc::Rc;
-    use std::sync::{Arc, Mutex, RwLock};
 
     use super::{InputObject, InputValue, Rules, Schema, Validate};
 
@@ -126,9 +116,7 @@ pub mod __private {
     pub use serde;
 
     pub use super::decoded::{
-        ConfirmOf, ConfirmTier0, ConfirmTier1, ConfirmTier2, Decoded, DecodedStructBuilder, Project, ProjectContext,
-        ProjectOf, ProjectTier0, ProjectTier1, ProjectTier2, ProjectTier3, ProjectTier4, ProjectTier5, ProjectTier6,
-        ProjectTier7, ProjectTier8, ProjectTier9, ProjectTier10, project_validated,
+        Decoded, DecodedStructBuilder, Project, ProjectContext, project_confirm, project_enum, project_json,
     };
 
     /// A `contains(..)` argument, as JSON...
@@ -157,16 +145,14 @@ pub mod __private {
             Decoded::Uuid(u) => Some(InputValue::String(u.to_string())),
             Decoded::Ulid(u) => Some(InputValue::String(u.to_string())),
             Decoded::Ip(ip) => Some(InputValue::String(ip.to_string())),
-            Decoded::SocketAddr(a) => Some(InputValue::String(a.to_string())),
             Decoded::Timestamp(t) => Some(InputValue::String(t.to_string())),
             Decoded::Date(d) => Some(InputValue::String(d.to_string())),
             Decoded::DateTime(dt) => Some(InputValue::String(dt.to_string())),
             Decoded::Time(t) => Some(InputValue::String(t.to_string())),
             Decoded::ZonedDateTime(z) => Some(InputValue::String(z.to_string())),
             Decoded::SignedDuration(d) => Some(InputValue::String(d.to_string())),
-            Decoded::Path(p) => p.to_str().map(|s| InputValue::String(s.to_owned())),
             Decoded::Json(v) => Some(InputValue::from(v.clone())),
-            Decoded::Raw(raw) | Decoded::Submitted(_, raw) => Some((*raw).clone()),
+            Decoded::Raw(raw) => Some((*raw).clone()),
             _ => None,
         }
     }
@@ -282,78 +268,6 @@ pub mod __private {
         }
     }
 
-    impl<T: ValidateFields + ?Sized> ValidateFields for Arc<T> {
-        type Fields = T::Fields;
-
-        fn fields() -> Self::Fields {
-            T::fields()
-        }
-    }
-
-    impl<T: ValidateFields + ?Sized> ValidateFields for Rc<T> {
-        type Fields = T::Fields;
-
-        fn fields() -> Self::Fields {
-            T::fields()
-        }
-    }
-
-    impl<T: ValidateFields + ?Sized> ValidateFields for Cell<T> {
-        type Fields = T::Fields;
-
-        fn fields() -> Self::Fields {
-            T::fields()
-        }
-    }
-
-    impl<T: ValidateFields + ?Sized> ValidateFields for RefCell<T> {
-        type Fields = T::Fields;
-
-        fn fields() -> Self::Fields {
-            T::fields()
-        }
-    }
-
-    impl<T: ValidateFields + ?Sized> ValidateFields for Mutex<T> {
-        type Fields = T::Fields;
-
-        fn fields() -> Self::Fields {
-            T::fields()
-        }
-    }
-
-    impl<T: ValidateFields + ?Sized> ValidateFields for RwLock<T> {
-        type Fields = T::Fields;
-
-        fn fields() -> Self::Fields {
-            T::fields()
-        }
-    }
-
-    impl<T: ValidateFields> ValidateFields for Wrapping<T> {
-        type Fields = T::Fields;
-
-        fn fields() -> Self::Fields {
-            T::fields()
-        }
-    }
-
-    impl<T: ValidateFields> ValidateFields for Saturating<T> {
-        type Fields = T::Fields;
-
-        fn fields() -> Self::Fields {
-            T::fields()
-        }
-    }
-
-    impl<T: ValidateFields + ToOwned + ?Sized> ValidateFields for Cow<'_, T> {
-        type Fields = T::Fields;
-
-        fn fields() -> Self::Fields {
-            T::fields()
-        }
-    }
-
     impl<T: ValidateFields> ValidateFields for super::Sometimes<T> {
         type Fields = T::Fields;
 
@@ -372,7 +286,7 @@ pub mod __private {
     label = "`{Self}` doesn't implement `Validate`",
     note = "derive it with `#[derive(Deserialize, Validate)]`; scalar fields and lists use rules such as `#[validate(required)]` or `#[validate(each(required))]` instead of a bare `#[validate]`"
 )]
-pub trait Validate {
+pub trait Validate: decoded::Project {
     /// Returns the input's rules, in declaration order. A parent type applies these rules to its
     /// nested fields, list fields, and map fields of this type.
     fn declared_rules() -> Rules;
@@ -392,12 +306,6 @@ pub trait Validate {
         Schema::Object(Self::declared_rules())
     }
 
-    /// Projects a decoded value into a live [`Decoded`] tree for Decode-First rule evaluation.
-    #[doc(hidden)]
-    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, _path: &str, _ctx: &ProjectContext) -> Decoded<'a> {
-        raw.map_or(Decoded::Missing, Decoded::Raw)
-    }
-
     /// Projects the root request or query struct against the root [`InputObject`].
     #[doc(hidden)]
     fn __project_root<'a>(&'a self, input: &'a InputObject, ctx: &ProjectContext) -> Decoded<'a> {
@@ -406,33 +314,7 @@ pub trait Validate {
     }
 }
 
-macro_rules! transparent_validate {
-    ($($wrapper:ident),+ $(,)?) => {
-        $(
-            impl<T: Validate + ?Sized> Validate for $wrapper<T> {
-                fn declared_rules() -> Rules {
-                    T::declared_rules()
-                }
-
-                fn form() -> &'static str {
-                    T::form()
-                }
-
-                fn __schema() -> Schema {
-                    T::__schema()
-                }
-
-                fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-                    (**self).__project(raw, path, ctx)
-                }
-            }
-        )+
-    };
-}
-
-transparent_validate!(Box, Arc, Rc);
-
-impl<T: Validate + Copy> Validate for Cell<T> {
+impl<T: Validate + ?Sized> Validate for Box<T> {
     fn declared_rules() -> Rules {
         T::declared_rules()
     }
@@ -443,124 +325,6 @@ impl<T: Validate + Copy> Validate for Cell<T> {
 
     fn __schema() -> Schema {
         T::__schema()
-    }
-
-    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        self.get().__project(raw, path, ctx).into_static()
-    }
-}
-
-impl<T: Validate + ?Sized> Validate for RefCell<T> {
-    fn declared_rules() -> Rules {
-        T::declared_rules()
-    }
-
-    fn form() -> &'static str {
-        T::form()
-    }
-
-    fn __schema() -> Schema {
-        T::__schema()
-    }
-
-    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        self.borrow().__project(raw, path, ctx).into_static()
-    }
-}
-
-impl<T: Validate + ?Sized> Validate for Mutex<T> {
-    fn declared_rules() -> Rules {
-        T::declared_rules()
-    }
-
-    fn form() -> &'static str {
-        T::form()
-    }
-
-    fn __schema() -> Schema {
-        T::__schema()
-    }
-
-    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        self.lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .__project(raw, path, ctx)
-            .into_static()
-    }
-}
-
-impl<T: Validate + ?Sized> Validate for RwLock<T> {
-    fn declared_rules() -> Rules {
-        T::declared_rules()
-    }
-
-    fn form() -> &'static str {
-        T::form()
-    }
-
-    fn __schema() -> Schema {
-        T::__schema()
-    }
-
-    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        self.read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .__project(raw, path, ctx)
-            .into_static()
-    }
-}
-
-impl<T: Validate> Validate for Wrapping<T> {
-    fn declared_rules() -> Rules {
-        T::declared_rules()
-    }
-
-    fn form() -> &'static str {
-        T::form()
-    }
-
-    fn __schema() -> Schema {
-        T::__schema()
-    }
-
-    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        self.0.__project(raw, path, ctx)
-    }
-}
-
-impl<T: Validate> Validate for Saturating<T> {
-    fn declared_rules() -> Rules {
-        T::declared_rules()
-    }
-
-    fn form() -> &'static str {
-        T::form()
-    }
-
-    fn __schema() -> Schema {
-        T::__schema()
-    }
-
-    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        self.0.__project(raw, path, ctx)
-    }
-}
-
-impl<T: Validate + ToOwned + ?Sized> Validate for Cow<'_, T> {
-    fn declared_rules() -> Rules {
-        T::declared_rules()
-    }
-
-    fn form() -> &'static str {
-        T::form()
-    }
-
-    fn __schema() -> Schema {
-        T::__schema()
-    }
-
-    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        self.as_ref().__project(raw, path, ctx)
     }
 }
 
@@ -572,13 +336,6 @@ impl<T: Validate> Validate for Option<T> {
     fn __schema() -> Schema {
         Schema::nullable(T::__schema())
     }
-
-    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        match self {
-            Some(inner) => inner.__project(raw, path, ctx),
-            None => Decoded::Null,
-        }
-    }
 }
 
 impl<T: Validate> Validate for Sometimes<T> {
@@ -588,41 +345,6 @@ impl<T: Validate> Validate for Sometimes<T> {
 
     fn __schema() -> Schema {
         T::__schema()
-    }
-
-    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        match self {
-            Self::Present(inner) => inner.__project(raw, path, ctx),
-            Self::Missing => Decoded::Missing,
-        }
-    }
-}
-
-impl<T: Validate> Validate for [T] {
-    fn declared_rules() -> Rules {
-        Rules::new()
-    }
-
-    fn __schema() -> Schema {
-        Schema::List(Box::new(T::__schema()))
-    }
-
-    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        decoded::project_seq(self.iter(), raw, path, |item, r, p| item.__project(r, p, ctx))
-    }
-}
-
-impl<T: Validate, const N: usize> Validate for [T; N] {
-    fn declared_rules() -> Rules {
-        Rules::new()
-    }
-
-    fn __schema() -> Schema {
-        Schema::List(Box::new(T::__schema()))
-    }
-
-    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        decoded::project_seq(self.iter(), raw, path, |item, r, p| item.__project(r, p, ctx))
     }
 }
 
@@ -634,38 +356,6 @@ impl<T: Validate> Validate for Vec<T> {
     fn __schema() -> Schema {
         Schema::List(Box::new(T::__schema()))
     }
-
-    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        decoded::project_seq(self.iter(), raw, path, |item, r, p| item.__project(r, p, ctx))
-    }
-}
-
-impl<T: Validate> Validate for VecDeque<T> {
-    fn declared_rules() -> Rules {
-        Rules::new()
-    }
-
-    fn __schema() -> Schema {
-        Schema::List(Box::new(T::__schema()))
-    }
-
-    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        decoded::project_seq(self.iter(), raw, path, |item, r, p| item.__project(r, p, ctx))
-    }
-}
-
-impl<T: Validate> Validate for LinkedList<T> {
-    fn declared_rules() -> Rules {
-        Rules::new()
-    }
-
-    fn __schema() -> Schema {
-        Schema::List(Box::new(T::__schema()))
-    }
-
-    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        decoded::project_seq(self.iter(), raw, path, |item, r, p| item.__project(r, p, ctx))
-    }
 }
 
 impl<T: Validate + DeserializeOwned + Eq + Hash, S: BuildHasher> Validate for HashSet<T, S> {
@@ -675,17 +365,6 @@ impl<T: Validate + DeserializeOwned + Eq + Hash, S: BuildHasher> Validate for Ha
 
     fn __schema() -> Schema {
         Schema::List(Box::new(T::__schema()))
-    }
-
-    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        decoded::project_set(
-            self.len(),
-            self.iter(),
-            |item| self.get(item),
-            raw,
-            path,
-            |item, r, p| item.__project(r, p, ctx),
-        )
     }
 }
 
@@ -697,17 +376,6 @@ impl<T: Validate + DeserializeOwned + Ord> Validate for BTreeSet<T> {
     fn __schema() -> Schema {
         Schema::List(Box::new(T::__schema()))
     }
-
-    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        decoded::project_set(
-            self.len(),
-            self.iter(),
-            |item| self.get(item),
-            raw,
-            path,
-            |item, r, p| item.__project(r, p, ctx),
-        )
-    }
 }
 
 impl<T: Validate + DeserializeOwned + Eq + Hash, S: BuildHasher> Validate for IndexSet<T, S> {
@@ -718,34 +386,9 @@ impl<T: Validate + DeserializeOwned + Eq + Hash, S: BuildHasher> Validate for In
     fn __schema() -> Schema {
         Schema::List(Box::new(T::__schema()))
     }
-
-    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        decoded::project_set(
-            self.len(),
-            self.iter(),
-            |item| self.get(item),
-            raw,
-            path,
-            |item, r, p| item.__project(r, p, ctx),
-        )
-    }
 }
 
-impl<T: Validate> Validate for BinaryHeap<T> {
-    fn declared_rules() -> Rules {
-        Rules::new()
-    }
-
-    fn __schema() -> Schema {
-        Schema::List(Box::new(T::__schema()))
-    }
-
-    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        decoded::project_seq(self.iter(), raw, path, |item, r, p| item.__project(r, p, ctx))
-    }
-}
-
-impl<K: DeserializeOwned + Eq + Hash + Sync + 'static, V: Validate, S: BuildHasher> Validate for HashMap<K, V, S> {
+impl<K: decoded::Project + DeserializeOwned + Eq + Hash, V: Validate, S: BuildHasher> Validate for HashMap<K, V, S> {
     fn declared_rules() -> Rules {
         Rules::new()
     }
@@ -753,13 +396,9 @@ impl<K: DeserializeOwned + Eq + Hash + Sync + 'static, V: Validate, S: BuildHash
     fn __schema() -> Schema {
         Schema::Map(Box::new(V::__schema()))
     }
-
-    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        decoded::project_hash_map(self, raw, path, |v, r, p| v.__project(r, p, ctx))
-    }
 }
 
-impl<K: DeserializeOwned + Ord + Sync + 'static, V: Validate> Validate for BTreeMap<K, V> {
+impl<K: decoded::Project + DeserializeOwned + Ord, V: Validate> Validate for BTreeMap<K, V> {
     fn declared_rules() -> Rules {
         Rules::new()
     }
@@ -767,13 +406,9 @@ impl<K: DeserializeOwned + Ord + Sync + 'static, V: Validate> Validate for BTree
     fn __schema() -> Schema {
         Schema::Map(Box::new(V::__schema()))
     }
-
-    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        decoded::project_btree_map(self, raw, path, |v, r, p| v.__project(r, p, ctx))
-    }
 }
 
-impl<K: DeserializeOwned + Eq + Hash + Sync + 'static, V: Validate, S: BuildHasher> Validate for IndexMap<K, V, S> {
+impl<K: decoded::Project + DeserializeOwned + Eq + Hash, V: Validate, S: BuildHasher> Validate for IndexMap<K, V, S> {
     fn declared_rules() -> Rules {
         Rules::new()
     }
@@ -781,98 +416,7 @@ impl<K: DeserializeOwned + Eq + Hash + Sync + 'static, V: Validate, S: BuildHash
     fn __schema() -> Schema {
         Schema::Map(Box::new(V::__schema()))
     }
-
-    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        decoded::project_index_map(self, raw, path, |v, r, p| v.__project(r, p, ctx))
-    }
 }
-
-macro_rules! tuple_validate {
-    ($(($idx:tt, $element:ident)),+ $(,)?) => {
-        impl<$($element: Validate),+> Validate for ($($element,)+) {
-            fn declared_rules() -> Rules {
-                Rules::new()
-            }
-
-            fn __schema() -> Schema {
-                Schema::Tuple(vec![$($element::__schema()),+])
-            }
-
-            fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-                let raw_entries = raw.and_then(sorted_list_entries);
-                let mut items = Vec::new();
-                $(
-                    let (entry_key, entry_raw) = match raw_entries.as_ref().and_then(|entries| entries.get($idx)) {
-                        Some((k, v)) => (Cow::Borrowed(k.as_str()), Some(*v)),
-                        None => (Cow::Owned($idx.to_string()), None),
-                    };
-                    let entry_path = child_path(path, &entry_key);
-                    items.push(self.$idx.__project(entry_raw, &entry_path, ctx));
-                )+
-                Decoded::Tuple(items)
-            }
-        }
-    };
-}
-
-tuple_validate!((0, T0));
-tuple_validate!((0, T0), (1, T1));
-tuple_validate!((0, T0), (1, T1), (2, T2));
-tuple_validate!((0, T0), (1, T1), (2, T2), (3, T3));
-tuple_validate!((0, T0), (1, T1), (2, T2), (3, T3), (4, T4));
-tuple_validate!((0, T0), (1, T1), (2, T2), (3, T3), (4, T4), (5, T5));
-tuple_validate!((0, T0), (1, T1), (2, T2), (3, T3), (4, T4), (5, T5), (6, T6));
-tuple_validate!((0, T0), (1, T1), (2, T2), (3, T3), (4, T4), (5, T5), (6, T6), (7, T7));
-tuple_validate!(
-    (0, T0),
-    (1, T1),
-    (2, T2),
-    (3, T3),
-    (4, T4),
-    (5, T5),
-    (6, T6),
-    (7, T7),
-    (8, T8)
-);
-tuple_validate!(
-    (0, T0),
-    (1, T1),
-    (2, T2),
-    (3, T3),
-    (4, T4),
-    (5, T5),
-    (6, T6),
-    (7, T7),
-    (8, T8),
-    (9, T9)
-);
-tuple_validate!(
-    (0, T0),
-    (1, T1),
-    (2, T2),
-    (3, T3),
-    (4, T4),
-    (5, T5),
-    (6, T6),
-    (7, T7),
-    (8, T8),
-    (9, T9),
-    (10, T10)
-);
-tuple_validate!(
-    (0, T0),
-    (1, T1),
-    (2, T2),
-    (3, T3),
-    (4, T4),
-    (5, T5),
-    (6, T6),
-    (7, T7),
-    (8, T8),
-    (9, T9),
-    (10, T10),
-    (11, T11)
-);
 
 impl Validate for crate::hash::Password {
     fn declared_rules() -> Rules {
@@ -881,10 +425,6 @@ impl Validate for crate::hash::Password {
 
     fn __schema() -> Schema {
         Schema::Password
-    }
-
-    fn __project<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
-        Decoded::String(self.as_str().to_owned())
     }
 }
 
@@ -1324,26 +864,11 @@ fn peel_nullable(mut schema: &Schema) -> &Schema {
     schema
 }
 
-fn peel_wrappers(mut schema: &Schema) -> &Schema {
-    loop {
-        match schema {
-            Schema::Nullable(inner) | Schema::And(_, inner) => schema = inner,
-            _ => return schema,
-        }
-    }
-}
-
 fn attach_item_rules(schema: Schema, rules: Vec<Rule>) -> Schema {
     match schema {
         Schema::Nullable(inner) => Schema::nullable(attach_item_rules(*inner, rules)),
         Schema::List(inner) => Schema::List(Box::new(attach_to_item(*inner, rules))),
         Schema::Map(inner) => Schema::Map(Box::new(attach_to_item(*inner, rules))),
-        Schema::Tuple(elements) => Schema::Tuple(
-            elements
-                .into_iter()
-                .map(|elem| attach_to_item(elem, rules.clone()))
-                .collect(),
-        ),
         other => attach_to_item(other, rules),
     }
 }
@@ -1647,7 +1172,7 @@ impl Rules {
             Some(Children::Schema(schema))
                 if {
                     let schema = schema();
-                    !schema.is_collection() && !matches!(peel_wrappers(&schema), Schema::Tuple(_))
+                    !schema.is_collection()
                 }
         ) {
             definition.children = None;
@@ -1925,7 +1450,7 @@ impl Rules {
                 if declared_name.contains('.')
                     && matches!(
                         &*decoded_ref,
-                        Decoded::Struct(_) | Decoded::List(_) | Decoded::Set(_) | Decoded::Map(_) | Decoded::Tuple(_)
+                        Decoded::Struct(_) | Decoded::List(_) | Decoded::Set(_) | Decoded::Map(_)
                     )
                 {
                     if let Some(each_rules) = definition.each_rules.as_deref() {
@@ -2535,66 +2060,7 @@ fn validate_decoded_children<'a>(
                 }
                 Ok(())
             }
-            Decoded::Tuple(items) => {
-                if let Some(raw_entries) = raw.and_then(sorted_list_entries) {
-                    for (entry_val, (entry_key, entry_raw)) in items.iter().zip(raw_entries) {
-                        if validation.errors.is_full() {
-                            return Ok(());
-                        }
-                        let entry_path = format!("{path}.{entry_key}");
-                        validation.remember_presentation(&entry_path, item_presentation);
-                        let mut entry_segments = segments.to_vec();
-                        entry_segments.push(entry_key);
-                        validate_decoded_entry(
-                            entry_val,
-                            Some(entry_raw),
-                            &entry_path,
-                            &entry_segments,
-                            each_rules,
-                            nullable_items,
-                            item_presentation,
-                            parent_object,
-                            parent_scope,
-                            parent_segments,
-                            parent_rules,
-                            parent_decoded,
-                            ctx,
-                            validation,
-                        )
-                        .await?;
-                    }
-                } else {
-                    for (index, entry_val) in items.iter().enumerate() {
-                        if validation.errors.is_full() {
-                            return Ok(());
-                        }
-                        let entry_key = index.to_string();
-                        let entry_path = format!("{path}.{entry_key}");
-                        validation.remember_presentation(&entry_path, item_presentation);
-                        let mut entry_segments = segments.to_vec();
-                        entry_segments.push(entry_key);
-                        validate_decoded_entry(
-                            entry_val,
-                            None,
-                            &entry_path,
-                            &entry_segments,
-                            each_rules,
-                            nullable_items,
-                            item_presentation,
-                            parent_object,
-                            parent_scope,
-                            parent_segments,
-                            parent_rules,
-                            parent_decoded,
-                            ctx,
-                            validation,
-                        )
-                        .await?;
-                    }
-                }
-                Ok(())
-            }
-            Decoded::Raw(raw_val) | Decoded::Submitted(_, raw_val) => {
+            Decoded::Raw(raw_val) => {
                 let Some(schema) = fallback_schema else {
                     return Ok(());
                 };
@@ -2738,7 +2204,7 @@ impl Schema {
         match self {
             Self::List(_) | Self::Map(_) => true,
             Self::Nullable(inner) | Self::And(_, inner) => inner.is_collection(),
-            Self::Object(_) | Self::Tuple(_) | Self::Values(_) | Self::Password => false,
+            Self::Object(_) | Self::Values(_) | Self::Password => false,
         }
     }
 
@@ -2746,7 +2212,7 @@ impl Schema {
         match self {
             Self::Password => true,
             Self::Nullable(inner) | Self::And(_, inner) => inner.is_password(),
-            Self::Object(_) | Self::List(_) | Self::Map(_) | Self::Tuple(_) | Self::Values(_) => false,
+            Self::Object(_) | Self::List(_) | Self::Map(_) | Self::Values(_) => false,
         }
     }
 
@@ -2755,7 +2221,6 @@ impl Schema {
             Self::Values(rules) => rules.iter().any(Rule::is_confirmed),
             Self::And(rules, inner) => rules.iter().any(Rule::is_confirmed) || inner.has_confirmed_inner(visited),
             Self::Nullable(inner) | Self::List(inner) | Self::Map(inner) => inner.has_confirmed_inner(visited),
-            Self::Tuple(schemas) => schemas.iter().any(|s| s.has_confirmed_inner(visited)),
             Self::Object(rules) => rules.has_confirmed_inner(visited),
             Self::Password => false,
         }
@@ -2887,44 +2352,6 @@ impl Schema {
                     }
                     Ok(())
                 }
-                Self::Tuple(schemas) => {
-                    let Some(entries) = sorted_list_entries(value) else {
-                        if !validation.errors.errors().contains_key(path) {
-                            add_error(
-                                &mut validation.errors,
-                                path,
-                                shape_message(value).render(path, presentation, None),
-                            );
-                        }
-                        return Ok(());
-                    };
-                    let entry_presentation = item_presentation.unwrap_or(&DEFAULT_PRESENTATION);
-                    for ((entry_key, entry_value), element_schema) in entries.into_iter().zip(schemas) {
-                        if validation.errors.is_full() {
-                            return Ok(());
-                        }
-                        let entry_path = format!("{path}.{entry_key}");
-                        validation.remember_presentation(&entry_path, entry_presentation);
-                        let mut entry_segments = segments.to_vec();
-                        entry_segments.push(entry_key);
-                        element_schema
-                            .validate_raw(
-                                entry_value,
-                                &entry_path,
-                                &entry_segments,
-                                entry_presentation,
-                                None,
-                                parent_object,
-                                parent_scope,
-                                parent_segments,
-                                parent_rules,
-                                ctx,
-                                validation,
-                            )
-                            .await?;
-                    }
-                    Ok(())
-                }
                 Self::And(rules, inner) => {
                     let decoded = Decoded::Raw(value);
                     let item = Field {
@@ -3031,7 +2458,6 @@ impl Schema {
             Self::Values(rules) => rules.iter().any(Rule::is_password),
             Self::And(rules, inner) => rules.iter().any(Rule::is_password) || inner.contains_password_inner(visited),
             Self::Nullable(inner) | Self::List(inner) | Self::Map(inner) => inner.contains_password_inner(visited),
-            Self::Tuple(schemas) => schemas.iter().any(|schema| schema.contains_password_inner(visited)),
             Self::Object(rules) => rules.contains_password_inner(visited),
         }
     }
@@ -3066,20 +2492,6 @@ impl Schema {
                     None => {}
                 }
             }
-            Self::Tuple(schemas) => match sorted_list_entries(value) {
-                Some(entries) => {
-                    for (position, (key, item)) in entries.into_iter().enumerate() {
-                        let Some(element_schema) = schemas.get(position) else {
-                            break;
-                        };
-                        segments.push(key);
-                        element_schema.collect_password_paths(item, segments, paths);
-                        segments.pop();
-                    }
-                }
-                None if self.contains_password() => paths.push(segments.clone()),
-                None => {}
-            },
             Self::And(rules, inner) => {
                 let has_password_rule = rules.iter().any(Rule::is_password);
                 if has_password_rule {
@@ -3136,21 +2548,6 @@ impl Schema {
                     Some(tail) => {
                         let (tail_path, value) = inner.resolve_submitted(item, tail)?;
                         Some((format!("{key}.{tail_path}"), value))
-                    }
-                }
-            }
-            Self::Tuple(schemas) => {
-                let (index, tail) = path
-                    .split_once('.')
-                    .map_or((path, None), |(index, tail)| (index, Some(tail)));
-                let (submitted_key, item) = list_item(value, index)?;
-                let position = index.parse::<usize>().ok()?;
-                let element_schema = schemas.get(position)?;
-                match tail {
-                    None => Some((submitted_key, item)),
-                    Some(tail) => {
-                        let (tail_path, value) = element_schema.resolve_submitted(item, tail)?;
-                        Some((format!("{submitted_key}.{tail_path}"), value))
                     }
                 }
             }
@@ -3234,30 +2631,6 @@ impl Schema {
                     }
                 }
             }
-            Self::Tuple(schemas) => {
-                let (index, tail) = path
-                    .split_once('.')
-                    .map_or((path, None), |(index, tail)| (index, Some(tail)));
-                let Some((submitted_key, item)) = list_item(value, index) else {
-                    return Vec::new();
-                };
-                let Some(element_schema) = index.parse::<usize>().ok().and_then(|pos| schemas.get(pos)) else {
-                    return Vec::new();
-                };
-                match tail {
-                    None => vec![(vec![submitted_key], Some(item))],
-                    Some(tail) => element_schema
-                        .resolve_all_submitted(item, tail, include_confirmations)
-                        .into_iter()
-                        .map(|(mut rest, found)| {
-                            let mut full = Vec::with_capacity(rest.len() + 1);
-                            full.push(submitted_key.clone());
-                            full.append(&mut rest);
-                            (full, found)
-                        })
-                        .collect(),
-                }
-            }
             Self::And(_, inner) => inner.resolve_all_submitted(value, path, include_confirmations),
             Self::Values(_) => descend_with_confirmation(value, path, include_confirmations)
                 .into_iter()
@@ -3289,19 +2662,6 @@ impl Schema {
                 match child {
                     None => item_label.map(str::to_owned),
                     Some(child) => inner.label_for(child, None),
-                }
-            }
-            Self::Tuple(schemas) => {
-                let (index, child) = path
-                    .split_once('.')
-                    .map_or((path, None), |(index, child)| (index, Some(child)));
-                if !is_list_index(index) {
-                    return None;
-                }
-                let element_schema = index.parse::<usize>().ok().and_then(|pos| schemas.get(pos))?;
-                match child {
-                    None => item_label.map(str::to_owned),
-                    Some(child) => element_schema.label_for(child, None),
                 }
             }
             Self::Values(_) | Self::Password => None,
