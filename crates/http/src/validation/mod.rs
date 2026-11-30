@@ -755,7 +755,7 @@ impl<K: DeserializeOwned + Eq + Hash + Sync + 'static, V: Validate, S: BuildHash
     }
 
     fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        decoded::project_hash_map(self, raw, path, ctx, |v, r, p| v.__project(r, p, ctx))
+        decoded::project_hash_map(self, raw, path, |v, r, p| v.__project(r, p, ctx))
     }
 }
 
@@ -769,7 +769,7 @@ impl<K: DeserializeOwned + Ord + Sync + 'static, V: Validate> Validate for BTree
     }
 
     fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        decoded::project_btree_map(self, raw, path, ctx, |v, r, p| v.__project(r, p, ctx))
+        decoded::project_btree_map(self, raw, path, |v, r, p| v.__project(r, p, ctx))
     }
 }
 
@@ -783,7 +783,7 @@ impl<K: DeserializeOwned + Eq + Hash + Sync + 'static, V: Validate, S: BuildHash
     }
 
     fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        decoded::project_index_map(self, raw, path, ctx, |v, r, p| v.__project(r, p, ctx))
+        decoded::project_index_map(self, raw, path, |v, r, p| v.__project(r, p, ctx))
     }
 }
 

@@ -1686,197 +1686,130 @@ impl<T: Project + DeserializeOwned + Eq + Hash, S: BuildHasher> Project for Inde
     }
 }
 
+/// Projects a map keyed by the submitted keys that decode to one of its keys, in submitted order,
+/// or by its own keys for a default. Two submitted keys that decode to the same key (`1` and `01`)
+/// mark the map as having colliding keys.
+fn project_map<'a, K: DeserializeOwned + 'a, V: 'a>(
+    len: usize,
+    iter: impl Iterator<Item = (&'a K, &'a V)>,
+    get: impl Fn(&K) -> Option<(&'a K, &'a V)>,
+    key_ops: fn(&'a K) -> Box<dyn OpaqueOps + 'a>,
+    raw: Option<&'a InputValue>,
+    path: &str,
+    mut project_val: impl FnMut(&'a V, Option<&'a InputValue>, &str) -> Decoded<'a>,
+) -> Decoded<'a> {
+    let key = |ops| Decoded::Opaque(OpaqueValue::Comparable { ops, raw: None });
+    let Some(InputValue::Object(raw_map)) = raw else {
+        let entries = iter
+            .map(|(k_ref, v_ref)| {
+                let ops = key_ops(k_ref);
+                let key_str = ops.key_string().unwrap_or_default();
+                let value = project_val(v_ref, None, &child_path(path, &key_str));
+                (key_str, key(ops), value)
+            })
+            .collect();
+        return Decoded::Map(DecodedMap {
+            len,
+            entries,
+            has_colliding_keys: false,
+        });
+    };
+    let mut entries = Vec::with_capacity(raw_map.len());
+    for (raw_key, raw_val) in raw_map {
+        if let Ok(decoded_key) = typed::deserialize_key::<K>(raw_key)
+            && let Some((k_ref, v_ref)) = get(&decoded_key)
+        {
+            let value = project_val(v_ref, Some(raw_val), &child_path(path, raw_key));
+            entries.push((raw_key.clone(), key(key_ops(k_ref)), value));
+        }
+    }
+    Decoded::Map(DecodedMap {
+        len,
+        has_colliding_keys: entries.len() > len,
+        entries,
+    })
+}
+
 pub(crate) fn project_hash_map<'a, K, V, S>(
     map: &'a HashMap<K, V, S>,
     raw: Option<&'a InputValue>,
     path: &str,
-    _ctx: &ProjectContext,
-    mut project_val: impl FnMut(&'a V, Option<&'a InputValue>, &str) -> Decoded<'a>,
+    project_val: impl FnMut(&'a V, Option<&'a InputValue>, &str) -> Decoded<'a>,
 ) -> Decoded<'a>
 where
     K: DeserializeOwned + Eq + Hash + Sync + 'static,
     S: BuildHasher,
 {
-    if let Some(InputValue::Object(raw_map)) = raw {
-        let mut entries = Vec::with_capacity(raw_map.len());
-        let mut valid_keys = 0_usize;
-        for (raw_key, raw_val) in raw_map {
-            let entry_path = child_path(path, raw_key);
-            if let Ok(decoded_key) = typed::deserialize_key::<K>(raw_key)
-                && let Some((k_ref, v_ref)) = map.get_key_value(&decoded_key)
-            {
-                valid_keys += 1;
-                entries.push((
-                    raw_key.clone(),
-                    Decoded::Opaque(OpaqueValue::Comparable {
-                        ops: Box::new(EqHashOpaque(k_ref)),
-                        raw: None,
-                    }),
-                    project_val(v_ref, Some(raw_val), &entry_path),
-                ));
-            }
-        }
-        return Decoded::Map(DecodedMap {
-            len: map.len(),
-            entries,
-            has_colliding_keys: valid_keys > map.len(),
-        });
-    }
-    let entries = map
-        .iter()
-        .map(|(k_ref, v_ref)| {
-            let ops = EqHashOpaque(k_ref);
-            let key_str = ops.key_string().unwrap_or_default();
-            let entry_path = child_path(path, &key_str);
-            (
-                key_str,
-                Decoded::Opaque(OpaqueValue::Comparable {
-                    ops: Box::new(ops),
-                    raw: None,
-                }),
-                project_val(v_ref, None, &entry_path),
-            )
-        })
-        .collect();
-    Decoded::Map(DecodedMap {
-        len: map.len(),
-        entries,
-        has_colliding_keys: false,
-    })
+    let get = |k: &K| map.get_key_value(k);
+    project_map(
+        map.len(),
+        map.iter(),
+        get,
+        |k| Box::new(EqHashOpaque(k)),
+        raw,
+        path,
+        project_val,
+    )
 }
 
 pub(crate) fn project_btree_map<'a, K, V>(
     map: &'a BTreeMap<K, V>,
     raw: Option<&'a InputValue>,
     path: &str,
-    _ctx: &ProjectContext,
-    mut project_val: impl FnMut(&'a V, Option<&'a InputValue>, &str) -> Decoded<'a>,
+    project_val: impl FnMut(&'a V, Option<&'a InputValue>, &str) -> Decoded<'a>,
 ) -> Decoded<'a>
 where
     K: DeserializeOwned + Ord + Sync + 'static,
 {
-    if let Some(InputValue::Object(raw_map)) = raw {
-        let mut entries = Vec::with_capacity(raw_map.len());
-        let mut valid_keys = 0_usize;
-        for (raw_key, raw_val) in raw_map {
-            let entry_path = child_path(path, raw_key);
-            if let Ok(decoded_key) = typed::deserialize_key::<K>(raw_key)
-                && let Some((k_ref, v_ref)) = map.get_key_value(&decoded_key)
-            {
-                valid_keys += 1;
-                entries.push((
-                    raw_key.clone(),
-                    Decoded::Opaque(OpaqueValue::Comparable {
-                        ops: Box::new(PartialEqOpaque(k_ref)),
-                        raw: None,
-                    }),
-                    project_val(v_ref, Some(raw_val), &entry_path),
-                ));
-            }
-        }
-        return Decoded::Map(DecodedMap {
-            len: map.len(),
-            entries,
-            has_colliding_keys: valid_keys > map.len(),
-        });
-    }
-    let entries = map
-        .iter()
-        .map(|(k_ref, v_ref)| {
-            let ops = PartialEqOpaque(k_ref);
-            let key_str = ops.key_string().unwrap_or_default();
-            let entry_path = child_path(path, &key_str);
-            (
-                key_str,
-                Decoded::Opaque(OpaqueValue::Comparable {
-                    ops: Box::new(ops),
-                    raw: None,
-                }),
-                project_val(v_ref, None, &entry_path),
-            )
-        })
-        .collect();
-    Decoded::Map(DecodedMap {
-        len: map.len(),
-        entries,
-        has_colliding_keys: false,
-    })
+    let get = |k: &K| map.get_key_value(k);
+    project_map(
+        map.len(),
+        map.iter(),
+        get,
+        |k| Box::new(PartialEqOpaque(k)),
+        raw,
+        path,
+        project_val,
+    )
 }
 
 pub(crate) fn project_index_map<'a, K, V, S>(
     map: &'a IndexMap<K, V, S>,
     raw: Option<&'a InputValue>,
     path: &str,
-    _ctx: &ProjectContext,
-    mut project_val: impl FnMut(&'a V, Option<&'a InputValue>, &str) -> Decoded<'a>,
+    project_val: impl FnMut(&'a V, Option<&'a InputValue>, &str) -> Decoded<'a>,
 ) -> Decoded<'a>
 where
     K: DeserializeOwned + Eq + Hash + Sync + 'static,
     S: BuildHasher,
 {
-    if let Some(InputValue::Object(raw_map)) = raw {
-        let mut entries = Vec::with_capacity(raw_map.len());
-        let mut valid_keys = 0_usize;
-        for (raw_key, raw_val) in raw_map {
-            let entry_path = child_path(path, raw_key);
-            if let Ok(decoded_key) = typed::deserialize_key::<K>(raw_key)
-                && let Some((k_ref, v_ref)) = map.get_key_value(&decoded_key)
-            {
-                valid_keys += 1;
-                entries.push((
-                    raw_key.clone(),
-                    Decoded::Opaque(OpaqueValue::Comparable {
-                        ops: Box::new(EqHashOpaque(k_ref)),
-                        raw: None,
-                    }),
-                    project_val(v_ref, Some(raw_val), &entry_path),
-                ));
-            }
-        }
-        return Decoded::Map(DecodedMap {
-            len: map.len(),
-            entries,
-            has_colliding_keys: valid_keys > map.len(),
-        });
-    }
-    let entries = map
-        .iter()
-        .map(|(k_ref, v_ref)| {
-            let ops = EqHashOpaque(k_ref);
-            let key_str = ops.key_string().unwrap_or_default();
-            let entry_path = child_path(path, &key_str);
-            (
-                key_str,
-                Decoded::Opaque(OpaqueValue::Comparable {
-                    ops: Box::new(ops),
-                    raw: None,
-                }),
-                project_val(v_ref, None, &entry_path),
-            )
-        })
-        .collect();
-    Decoded::Map(DecodedMap {
-        len: map.len(),
-        entries,
-        has_colliding_keys: false,
-    })
+    let get = |k: &K| map.get_key_value(k);
+    project_map(
+        map.len(),
+        map.iter(),
+        get,
+        |k| Box::new(EqHashOpaque(k)),
+        raw,
+        path,
+        project_val,
+    )
 }
 
 impl<K: DeserializeOwned + Eq + Hash + Sync + 'static, V: Project, S: BuildHasher> Project for HashMap<K, V, S> {
     fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_hash_map(self, raw, path, ctx, |v, r, p| v.project(r, p, ctx))
+        project_hash_map(self, raw, path, |v, r, p| v.project(r, p, ctx))
     }
 }
 
 impl<K: DeserializeOwned + Ord + Sync + 'static, V: Project> Project for BTreeMap<K, V> {
     fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_btree_map(self, raw, path, ctx, |v, r, p| v.project(r, p, ctx))
+        project_btree_map(self, raw, path, |v, r, p| v.project(r, p, ctx))
     }
 }
 
 impl<K: DeserializeOwned + Eq + Hash + Sync + 'static, V: Project, S: BuildHasher> Project for IndexMap<K, V, S> {
     fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_index_map(self, raw, path, ctx, |v, r, p| v.project(r, p, ctx))
+        project_index_map(self, raw, path, |v, r, p| v.project(r, p, ctx))
     }
 }
 
@@ -2082,13 +2015,13 @@ macro_rules! impl_container_tier {
             for HashMap<K, V, S>
         {
             fn $method<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-                project_hash_map(self, raw, path, ctx, |v, r, p| v.$method(r, p, ctx))
+                project_hash_map(self, raw, path, |v, r, p| v.$method(r, p, ctx))
             }
         }
 
         impl<K: DeserializeOwned + Ord + Sync + 'static, V: $helper_trait> $helper_trait for BTreeMap<K, V> {
             fn $method<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-                project_btree_map(self, raw, path, ctx, |v, r, p| v.$method(r, p, ctx))
+                project_btree_map(self, raw, path, |v, r, p| v.$method(r, p, ctx))
             }
         }
 
@@ -2096,7 +2029,7 @@ macro_rules! impl_container_tier {
             for IndexMap<K, V, S>
         {
             fn $method<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-                project_index_map(self, raw, path, ctx, |v, r, p| v.$method(r, p, ctx))
+                project_index_map(self, raw, path, |v, r, p| v.$method(r, p, ctx))
             }
         }
 
@@ -2214,13 +2147,13 @@ impl<K: DeserializeOwned + Eq + Hash + Sync + 'static, V: OpaqueLeafContainer, S
     for HashMap<K, V, S>
 {
     fn project_noc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_hash_map(self, raw, path, ctx, |v, r, p| v.project_olc(r, p, ctx))
+        project_hash_map(self, raw, path, |v, r, p| v.project_olc(r, p, ctx))
     }
 }
 
 impl<K: DeserializeOwned + Ord + Sync + 'static, V: OpaqueLeafContainer> NestedOpaqueContainer for BTreeMap<K, V> {
     fn project_noc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_btree_map(self, raw, path, ctx, |v, r, p| v.project_olc(r, p, ctx))
+        project_btree_map(self, raw, path, |v, r, p| v.project_olc(r, p, ctx))
     }
 }
 
@@ -2228,7 +2161,7 @@ impl<K: DeserializeOwned + Eq + Hash + Sync + 'static, V: OpaqueLeafContainer, S
     for IndexMap<K, V, S>
 {
     fn project_noc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_index_map(self, raw, path, ctx, |v, r, p| v.project_olc(r, p, ctx))
+        project_index_map(self, raw, path, |v, r, p| v.project_olc(r, p, ctx))
     }
 }
 
@@ -2333,16 +2266,16 @@ impl<
     S: BuildHasher,
 > OpaqueLeafContainer for HashMap<K, V, S>
 {
-    fn project_olc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_hash_map(self, raw, path, ctx, |v, r, _| project_eq_hash_leaf(v, r))
+    fn project_olc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, _: &ProjectContext) -> Decoded<'a> {
+        project_hash_map(self, raw, path, |v, r, _| project_eq_hash_leaf(v, r))
     }
 }
 
 impl<K: DeserializeOwned + Ord + Sync + 'static, V: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static>
     OpaqueLeafContainer for BTreeMap<K, V>
 {
-    fn project_olc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_btree_map(self, raw, path, ctx, |v, r, _| project_eq_hash_leaf(v, r))
+    fn project_olc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, _: &ProjectContext) -> Decoded<'a> {
+        project_btree_map(self, raw, path, |v, r, _| project_eq_hash_leaf(v, r))
     }
 }
 
@@ -2352,8 +2285,8 @@ impl<
     S: BuildHasher,
 > OpaqueLeafContainer for IndexMap<K, V, S>
 {
-    fn project_olc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_index_map(self, raw, path, ctx, |v, r, _| project_eq_hash_leaf(v, r))
+    fn project_olc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, _: &ProjectContext) -> Decoded<'a> {
+        project_index_map(self, raw, path, |v, r, _| project_eq_hash_leaf(v, r))
     }
 }
 
@@ -2399,24 +2332,24 @@ impl<T: PartialEq + DeserializeOwned + Sync + 'static> PartialEqLeafContainer fo
 impl<K: DeserializeOwned + Eq + Hash + Sync + 'static, V: PartialEq + DeserializeOwned + Sync + 'static, S: BuildHasher>
     PartialEqLeafContainer for HashMap<K, V, S>
 {
-    fn project_pelc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_hash_map(self, raw, path, ctx, |v, r, _| project_partial_eq_leaf(v, r))
+    fn project_pelc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, _: &ProjectContext) -> Decoded<'a> {
+        project_hash_map(self, raw, path, |v, r, _| project_partial_eq_leaf(v, r))
     }
 }
 
 impl<K: DeserializeOwned + Ord + Sync + 'static, V: PartialEq + DeserializeOwned + Sync + 'static>
     PartialEqLeafContainer for BTreeMap<K, V>
 {
-    fn project_pelc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_btree_map(self, raw, path, ctx, |v, r, _| project_partial_eq_leaf(v, r))
+    fn project_pelc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, _: &ProjectContext) -> Decoded<'a> {
+        project_btree_map(self, raw, path, |v, r, _| project_partial_eq_leaf(v, r))
     }
 }
 
 impl<K: DeserializeOwned + Eq + Hash + Sync + 'static, V: PartialEq + DeserializeOwned + Sync + 'static, S: BuildHasher>
     PartialEqLeafContainer for IndexMap<K, V, S>
 {
-    fn project_pelc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_index_map(self, raw, path, ctx, |v, r, _| project_partial_eq_leaf(v, r))
+    fn project_pelc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, _: &ProjectContext) -> Decoded<'a> {
+        project_index_map(self, raw, path, |v, r, _| project_partial_eq_leaf(v, r))
     }
 }
 

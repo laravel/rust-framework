@@ -7710,7 +7710,7 @@ mod decode_first_projection {
                         let captured = captured.clone();
                         async move {
                             let result = request.validate::<Login>().await;
-                            captured.lock().unwrap().push_str(&format!("{request:?}"));
+                            *captured.lock().unwrap() = format!("{request:?}");
                             result?;
                             Ok::<_, laravel::Error>("ok")
                         }
