@@ -15,6 +15,7 @@
     - [Adding rules from the request](#adding-rules-from-the-request)
 - [Validating in a handler](#validating-in-a-handler)
     - [Adding errors after validation](#adding-errors-after-validation)
+- [Validating outside a request](#validating-outside-a-request)
 - [Filters that ignore bad values](#lenient-input)
 - [Available rules](#rules)
     - [Text and choices](#text-and-choices)
@@ -270,6 +271,8 @@ In your template, pass the form's name to `error` to read that form's messages. 
     <p class="error">{{ error("email", form="login") }}</p>
 {% endif %}
 ```
+
+Named error bags keep errors apart, but old input is shared. If both forms call `old('email', '')`, both show the email from the failed submission. To restore each form's input separately, give the fields different names in your templates and input structs.
 
 Every named form's errors are also in `form_errors`, as in `{% for message in form_errors.login.email %}`. Inertia pages receive a named form's errors under its name, as in `errors.login.email`. JSON responses don't name the form.
 
@@ -628,6 +631,30 @@ return Ok(redirect!(cart::show).with_errors(errors));
 ```
 
 On a page with [several forms](#pages-with-several-forms), errors you add are automatically scoped to the same form as validation errors. Laravel uses the submitted `_form` name when present, or falls back to the type's `#[validate(form = "...")]` name. This applies whether you return the errors directly or attach them to a redirect or view. To target a different form instead, call `errors.for_form("register")`.
+
+<a name="validating-outside-a-request"></a>
+## Validating outside a request
+
+A command that imports posts from a JSON file can check each row before saving it. Derive `Validate` on a struct to declare the row's rules, then call `Rules::validate` with the JSON object:
+
+```rust
+use laravel::validation::{Validate, ValidationError};
+use serde_json::{Map, Value};
+
+pub async fn validate_post(row: &Map<String, Value>) -> Result<(), ValidationError> {
+    #[derive(Validate)]
+    struct ImportedPost {
+        #[validate(required, max_length(255))]
+        title: String,
+        #[validate(required)]
+        body: String,
+    }
+
+    ImportedPost::declared_rules().validate(row).await
+}
+```
+
+`Rules::validate` returns `Ok(())` when the rules pass or `ValidationError::Invalid` with the field errors when they fail. It doesn't deserialize the row into the struct or flash old input. Use rules that don't need a request, so leave out checks such as `current_password`.
 
 <a name="lenient-input"></a>
 ## Filters that ignore bad values

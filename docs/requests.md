@@ -269,7 +269,7 @@ pub async fn index(Query(filters): Query<ProductFilters>) -> String {
 
 `#[laravel::query]` is lenient for every field with a fallback (`Option<T>`, `#[default]`, or `#[default = value]`). When a user submits a blank search form (`?q=&page=`) or opens a stale bookmark (`?status=deleted&page=abc`), Laravel drops the bad parameter and uses `None` or the field's default instead of failing the page. You may also attach `#[validate(..)]` rules, such as `#[validate(min_value(1))]` above, so `?page=0` falls back to `1`.
 
-A field without `Option` or `#[default]` is required (for example, `code: String` on an OAuth callback). If a required parameter is missing, blank, or invalid, Laravel fails with a `400 Bad Request` error wrapping [`InvalidInput`](errors.md#invalid-input): API clients receive a `400` JSON response that lists each field's errors, and browsers receive a `400` error page rather than a redirect.
+A field without `Option` or `#[default]` is required, such as `code: String` on an OAuth callback. If a required parameter is missing, blank, or invalid, Laravel returns `400 Bad Request` with an [`InvalidInput`](errors.md#invalid-input) error. On a route in the `web` group, a browser receives an HTML error page rather than a redirect. Requests that expect JSON and all requests to routes in the `api` group receive a JSON response that lists each field's errors.
 
 Because `Query<T>` doesn't read the request body, it may appear in any position in your handler's arguments, including before `Valid<T>` or `Request`. When your handler already takes `Request`, you may also call `request.query::<ProductFilters>().await?` directly.
 
