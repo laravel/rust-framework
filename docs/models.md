@@ -298,11 +298,17 @@ User::query()
     .await?;
 ```
 
-You can also filter models by nested JSON keys directly on the typed column with `path`, or check JSON array membership and length with `json_contains` and `json_length`:
+You can also filter models by JSON keys directly on the typed column with `path`, separating nested keys with `->` and indexing arrays with `[n]`, or check JSON array membership and length with `json_contains` and `json_length`:
 
 ```rust
 let dark_mode_users = User::query()
     .filter(User::preferences.path("theme").eq("dark"))
+    .get()
+    .await?;
+
+let email_subscribers = User::query()
+    .filter(User::preferences.path("notifications->email").eq(true))
+    .filter(User::preferences.path("languages[0]").eq("en"))
     .get()
     .await?;
 ```

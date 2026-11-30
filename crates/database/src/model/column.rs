@@ -502,7 +502,10 @@ impl<T: __Json> __Json for Option<T> {}
 
 impl<M, T: __Json> Column<M, T> {
     /// Returns an expression for the JSON value at `path` inside this column, qualified with the
-    /// model's table, such as `User::preferences.path("theme")` or
+    /// model's table.
+    ///
+    /// Separate nested object keys with `->` and index arrays with `[n]`, such as
+    /// `User::preferences.path("theme")`, `User::preferences.path("notifications->email")`, or
     /// `User::preferences.path("languages[0]")`.
     #[must_use]
     pub fn path(self, path: impl AsRef<str>) -> Expr {
