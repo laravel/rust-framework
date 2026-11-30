@@ -200,7 +200,7 @@ To learn more about setting and deleting cookies, check out the cookies guide's 
 <a name="retrieving-input"></a>
 ### Retrieving input
 
-A request's body input comes from a JSON object, a URL-encoded form, or a `multipart/form-data` body. You read body input by defining a struct for the fields you expect, so your handler only sees what it asks for and query string parameters can't bleed into form or JSON bodies. When those fields need validation rules such as a maximum length, use [`Valid<T>`](#typed-validated-input). When you don't need validation rules, mark the struct with `#[laravel::input]` and deserialize the body directly with `parse`:
+To read input from a submitted form or JSON request body, define a struct for the fields your handler expects. Defining a struct keeps your handler focused on the fields it asks for and prevents query string parameters from bleeding into form or JSON payloads. When those fields need validation rules such as a maximum length, use [`Valid<T>`](#typed-validated-input). When you don't need validation rules, mark the struct with `#[laravel::input]` and deserialize the body directly with `parse`:
 
 ```rust
 use laravel::prelude::*;
@@ -222,7 +222,7 @@ pub async fn store(request: Request) -> laravel::Result<Redirect> {
 }
 ```
 
-`parse` reads form text as whatever type the field asks for. For example, `age=42` becomes a `u32`. A checked checkbox usually sends a value such as `"on"`, and an unchecked checkbox sends nothing at all, so give a checkbox's `bool` field `#[serde(default)]`, and `on` becomes `true`. A field the client may leave out is an `Option`, which is `None` when the field is missing or `null`.
+When reading HTML form submissions, `parse` automatically converts text fields into the types on your struct, such as turning `age=42` into a `u32` or a checked checkbox's `"on"` value into `true`. Because browsers omit unchecked checkboxes from form submissions, mark checkbox `bool` fields with `#[serde(default)]` so they default to `false`. For optional fields that may be omitted or `null`, wrap the field's type in `Option`.
 
 Nested form fields deserialize into nested structs and lists, as JSON objects and arrays do. So `address[city]` fills the `city` field of an `address` struct, and `items[0][sku]` fills the `sku` of the first item in an `items` list.
 
