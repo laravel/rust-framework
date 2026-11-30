@@ -211,8 +211,8 @@ pub trait Validate {
     }
 
     /// The recursive validation schema of this type. Structs validate as `Schema::Object`, while
-    /// container types (`Vec`, `Option`, `Box`, `HashMap`, `BTreeMap`, `IndexMap`) wrap their
-    /// inner type's schema.
+    /// container types (`Vec`, `Option`, `Box`, `Sometimes`, `HashMap`, `BTreeMap`, `IndexMap`)
+    /// use their inner type's schema.
     #[doc(hidden)]
     fn __schema() -> Schema {
         Schema::Object(Self::declared_rules())
@@ -240,6 +240,16 @@ impl<T: Validate> Validate for Option<T> {
 
     fn __schema() -> Schema {
         Schema::Nullable(Box::new(T::__schema()))
+    }
+}
+
+impl<T: Validate> Validate for Sometimes<T> {
+    fn declared_rules() -> Rules {
+        Rules::new()
+    }
+
+    fn __schema() -> Schema {
+        T::__schema()
     }
 }
 
@@ -1064,20 +1074,25 @@ impl Rules {
 
     /// Every name of the field that `name` names, by its declared name or an alias.
     fn names<'a>(&'a self, name: &'a str) -> Vec<&'a str> {
-        self.0
-            .iter()
-            .find(|(declared, definition)| definition.names(declared).any(|known| known == name))
-            .map_or_else(
-                || vec![name],
-                |(declared, definition)| definition.names(declared).collect(),
-            )
+        self.definition(name).map_or_else(
+            || vec![name],
+            |(declared, definition)| definition.names(declared).collect(),
+        )
+    }
+
+    fn definition(&self, name: &str) -> Option<(&String, &Definition)> {
+        self.0.get_key_value(name).or_else(|| {
+            self.0
+                .iter()
+                .find(|(_, definition)| definition.aliases.iter().any(|alias| alias == name))
+        })
     }
 
     fn submitted_at<'a>(&self, object: &'a InputObject, path: &str) -> Option<&'a InputValue> {
         if let Some((head, tail)) = path.split_once('.')
-            && let Some(definition) = self.0.get(head)
+            && let Some((declared, definition)) = self.definition(head)
         {
-            let (_, value) = definition.submitted(head, object)?;
+            let (_, value) = definition.submitted(declared, object)?;
             let schema = definition.resolved_schema();
             if let Some(rules) = schema.as_ref().and_then(Schema::object_rules) {
                 let InputValue::Object(object) = value else { return None };
@@ -1086,8 +1101,8 @@ impl Rules {
             return crate::http::input::descend_input(value, tail.split('.'));
         }
 
-        match self.0.get(path) {
-            Some(definition) => definition.submitted(path, object).map(|(_, value)| value),
+        match self.definition(path) {
+            Some((declared, definition)) => definition.submitted(declared, object).map(|(_, value)| value),
             None => crate::http::input::get_input(object, path),
         }
     }

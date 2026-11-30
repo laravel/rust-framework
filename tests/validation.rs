@@ -1368,6 +1368,23 @@ async fn field_references_name_rust_fields_and_reach_renamed_input() {
     );
 }
 
+#[tokio::test]
+async fn runtime_field_references_can_use_nested_aliases() {
+    let rules = CheckoutForm::declared_rules().field(
+        "region",
+        [Rule::required_if("shipping.country", "US").message("Choose a region for US orders.")],
+    );
+
+    assert_eq!(
+        errors(
+            rules,
+            json!({"shippingAddress": {"countryCode": "US", "postalCode": "60601"}, "phoneNumber": "555-0100"}),
+        )
+        .await,
+        json!({"region": ["Choose a region for US orders."]}),
+    );
+}
+
 mod nested_private_fields {
     use laravel::validation::{Sometimes, Validate};
     use serde::Deserialize;
@@ -1376,13 +1393,14 @@ mod nested_private_fields {
     #[serde(rename_all = "camelCase")]
     #[expect(dead_code, reason = "only derived rules are exercised")]
     pub struct InnerAddress {
+        #[serde(alias = "country")]
         country_code: String,
     }
 
     #[derive(Deserialize, Validate)]
     #[serde(rename_all = "camelCase")]
     #[expect(dead_code, reason = "only derived rules are exercised")]
-    pub struct Wrapper<T> {
+    pub struct Wrapper<T: Validate> {
         inner: Option<Box<Sometimes<T>>>,
     }
 }
@@ -1412,10 +1430,14 @@ async fn typed_field_paths_step_through_private_nested_wrappers_and_support_per_
     assert_eq!(
         errors(
             Order::declared_rules(),
-            json!({ "shipping": { "inner": { "countryCode": "CA" } } }),
+            json!({ "shipping": { "inner": { "country": "CA" } } }),
         )
         .await,
         json!({ "phone": ["Canadian orders need a phone."] })
+    );
+    assert_eq!(
+        errors(Order::declared_rules(), json!({ "shipping": {} })).await,
+        json!({})
     );
 }
 
