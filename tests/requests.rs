@@ -20,8 +20,7 @@ enum Status {
     Archived,
 }
 
-#[laravel::query]
-#[derive(Debug)]
+#[derive(Debug, Deserialize)]
 struct Value<T> {
     value: T,
 }
@@ -96,18 +95,42 @@ async fn required_query_parameters_that_dont_fit_their_type_are_bad_requests() {
 
 #[tokio::test]
 async fn unsigned_input_uses_the_types_full_range() {
+    #[laravel::query]
+    #[derive(Debug)]
+    struct Unsigned128 {
+        value: u128,
+    }
+    #[laravel::query]
+    #[derive(Debug)]
+    struct Unsigned64 {
+        #[expect(dead_code, reason = "only deserialized")]
+        value: u64,
+    }
+
     let request = request(&format!("/?value={}", u128::MAX), &[]);
 
-    assert_eq!(request.query::<Value<u128>>().await.unwrap().value, u128::MAX);
-    assert_eq!(request.query::<Value<u64>>().await.unwrap_err().status(), 400);
+    assert_eq!(request.query::<Unsigned128>().await.unwrap().value, u128::MAX);
+    assert_eq!(request.query::<Unsigned64>().await.unwrap_err().status(), 400);
 }
 
 #[tokio::test]
 async fn floats_that_overflow_the_requested_type_are_bad_requests() {
+    #[laravel::query]
+    #[derive(Debug)]
+    struct Float32 {
+        #[expect(dead_code, reason = "only deserialized")]
+        value: f32,
+    }
+    #[laravel::query]
+    #[derive(Debug)]
+    struct Float64 {
+        value: f64,
+    }
+
     let request = request("/?value=1e100", &[]);
 
-    assert_eq!(request.query::<Value<f32>>().await.unwrap_err().status(), 400);
-    assert_eq!(request.query::<Value<f64>>().await.unwrap().value, 1e100);
+    assert_eq!(request.query::<Float32>().await.unwrap_err().status(), 400);
+    assert_eq!(request.query::<Float64>().await.unwrap().value, 1e100);
 }
 
 #[tokio::test]
@@ -495,13 +518,14 @@ mod bodies {
 }
 
 async fn greeting(request: &Request) -> String {
+    #[laravel::query]
+    struct Name {
+        value: String,
+    }
+
     tokio::task::yield_now().await;
 
-    let name = request
-        .query::<Value<String>>()
-        .await
-        .map(|name| name.value)
-        .unwrap_or_default();
+    let name = request.query::<Name>().await.map(|name| name.value).unwrap_or_default();
     format!("Hello, {name}")
 }
 

@@ -243,22 +243,33 @@ async fn membership_composes_with_counts_distinct_and_entry_rules_in_json_and_sp
 }
 
 #[tokio::test]
-async fn rules_compare_submitted_values_before_numeric_decoding_or_recovery() {
+async fn typed_collection_membership_matches_decoded_numeric_values_while_untyped_values_stay_raw() {
     let app = app();
     app.post("/api/codes")
         .json(json!({"codes": [1], "options": {"selected": 1}}))
         .await
         .assert_ok();
     app.post("/api/codes")
-        .json(json!({"codes": [1, "2"], "options": null}))
+        .json(json!({"codes": ["1", "03"], "options": {"selected": "+1"}}))
         .await
         .assert_ok()
-        .assert_json(json!({"codes": [1, 2], "options": null}));
+        .assert_json(json!({"codes": [1, 3], "options": {"selected": 1}}));
+    for forbidden in [json!([1, "2"]), json!([1, "02"]), json!([1, "+2"])] {
+        app.post("/api/codes")
+            .json(json!({"codes": forbidden, "options": null}))
+            .await
+            .assert_status(422)
+            .assert_json(json!({"errors": {
+                "codes": ["The codes field must not contain any of the following: 2."]
+            }}));
+    }
     app.post("/api/codes")
         .form([("codes[7]", "1"), ("codes[42]", "2")])
         .await
         .assert_status(422)
-        .assert_json(json!({"errors": {"codes": ["The codes field is missing a required value."]}}));
+        .assert_json(json!({"errors": {
+            "codes": ["The codes field must not contain any of the following: 2."]
+        }}));
     app.post("/api/codes")
         .json(json!({"codes": ["invalid", 2], "options": {"one": "1", "two": 2}}))
         .await
@@ -266,7 +277,7 @@ async fn rules_compare_submitted_values_before_numeric_decoding_or_recovery() {
         .assert_json(json!({"errors": {
             "codes": ["The codes field is missing a required value.", "The codes field must not contain any of the following: 2."],
             "codes.0": ["The codes.0 field must be an integer."],
-            "options": ["The options field is missing a required value.", "The options field must not contain any of the following: 2."]
+            "options": ["The options field must not contain any of the following: 2."]
         }}));
     app.post("/api/mixed")
         .json(json!({"values": ["editor", 1, -2, true, null, {"id": 7}]}))

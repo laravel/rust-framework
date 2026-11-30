@@ -2,8 +2,10 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 
-use super::Field;
 use super::messages::{Message, display_value};
+use super::numeric::Decimal;
+use super::presence::parse_bool;
+use super::{Field, ValueKind};
 use crate::http::input::InputValue;
 
 pub(super) fn min_items(field: &Field<'_>, min: usize) -> Option<Message> {
@@ -56,7 +58,7 @@ pub(super) fn contains(field: &Field<'_>, values: &[InputValue]) -> Option<Messa
         .is_none_or(|items| {
             !values
                 .iter()
-                .all(|value| items.iter().any(|item| same_input(item, value)))
+                .all(|value| items.iter().any(|item| value_equal(item, value, field.item_kind)))
         })
         .then(|| Message::rule("contains"))
 }
@@ -66,7 +68,7 @@ pub(super) fn doesnt_contain(field: &Field<'_>, values: &[InputValue]) -> Option
         .is_none_or(|items| {
             values
                 .iter()
-                .any(|value| items.iter().any(|item| same_input(item, value)))
+                .any(|value| items.iter().any(|item| value_equal(item, value, field.item_kind)))
         })
         .then(|| {
             Message::rule("doesnt_contain").with(
@@ -83,7 +85,7 @@ pub(super) fn distinct(field: &Field<'_>) -> Option<Message> {
             let mut seen = HashSet::with_capacity(items.len());
             items
                 .into_iter()
-                .any(|value| !seen.insert(Distinct(value)))
+                .any(|value| !seen.insert(Distinct(value, field.item_kind)))
                 .then(|| Message::rule("distinct"))
         },
     )
@@ -122,11 +124,11 @@ fn collection(value: Option<&InputValue>) -> Option<Vec<&InputValue>> {
     }
 }
 
-struct Distinct<'a>(&'a InputValue);
+struct Distinct<'a>(&'a InputValue, ValueKind);
 
 impl PartialEq for Distinct<'_> {
     fn eq(&self, other: &Self) -> bool {
-        same_input(self.0, other.0)
+        value_equal(self.0, other.0, self.1)
     }
 }
 
@@ -134,7 +136,40 @@ impl Eq for Distinct<'_> {}
 
 impl Hash for Distinct<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
+        match self.1 {
+            ValueKind::Numeric => {
+                if let Some(decimal) = Decimal::from_value(Some(self.0)) {
+                    10_u8.hash(state);
+                    decimal.hash(state);
+                    return;
+                }
+            }
+            ValueKind::Bool => {
+                if let Some(boolean) = parse_bool(self.0) {
+                    11_u8.hash(state);
+                    boolean.hash(state);
+                    return;
+                }
+            }
+            ValueKind::Raw => {}
+        }
         hash_input(self.0, state);
+    }
+}
+
+fn value_equal(left: &InputValue, right: &InputValue, kind: ValueKind) -> bool {
+    match kind {
+        ValueKind::Numeric => match (Decimal::from_value(Some(left)), Decimal::from_value(Some(right))) {
+            (Some(left), Some(right)) => left == right,
+            (None, None) => same_input(left, right),
+            _ => false,
+        },
+        ValueKind::Bool => match (parse_bool(left), parse_bool(right)) {
+            (Some(left), Some(right)) => left == right,
+            (None, None) => same_input(left, right),
+            _ => false,
+        },
+        ValueKind::Raw => same_input(left, right),
     }
 }
 

@@ -109,9 +109,10 @@ pub use laravel_http::validation::{
 ///
 /// A `String` field accepts only strings, and an `Option` field accepts null. The derive reads
 /// serde's field names and aliases, and a field attribute may name a custom rule expression. A
-/// field whose type implements `Validate` (including nested structs, `Option`, `Box`, `Vec`,
-/// `HashMap`, `BTreeMap`, `IndexMap`, and type aliases of them) applies that type's rules
-/// recursively. `#[laravel::input]` derives `Validate` together with `Deserialize`.
+/// field whose type implements `Validate` (including nested structs, `Option`, `Box`, `Arc`, `Rc`,
+/// `Cow`, `Vec`, `[T; N]`, `VecDeque`, `HashSet`, `BTreeSet`, `IndexSet`, `HashMap`, `BTreeMap`,
+/// `IndexMap`, and type aliases of them) applies that type's rules recursively. `#[laravel::input]`
+/// derives `Validate` together with `Deserialize`.
 ///
 /// These attributes go on the struct itself:
 ///
@@ -186,6 +187,20 @@ pub use laravel_http::validation::{
 ///     phone: Option<String>,
 /// }
 /// ```
+///
+/// Generic fields automatically require `Validate`, so a wrapper can't silently skip a nested
+/// type's rules:
+///
+/// ```compile_fail
+/// use laravel::validation::Validate;
+///
+/// #[derive(Validate)]
+/// struct Wrapper<T> {
+///     inner: T,
+/// }
+///
+/// let _ = Wrapper::<String>::declared_rules();
+/// ```
 pub use laravel_rust_validation_macros::Validate;
 
 #[doc(hidden)]
@@ -197,7 +212,8 @@ pub use self::database::{DatabaseRules, Exists, Unique};
 #[doc(hidden)]
 pub mod __private {
     pub use laravel_http::validation::__private::{
-        Children, FieldNav, FieldPath, UnvalidatedChildren, ValidateFields, ValidatedChildren, serde, value,
+        Children, FieldNav, FieldPath, KindOf, RawKind, TypedKind, UnvalidatedChildren, ValidateFields,
+        ValidatedChildren, serde, value,
     };
     pub use laravel_http::validation::Lenient;
     pub use laravel_rust_validation_macros::QueryInput;

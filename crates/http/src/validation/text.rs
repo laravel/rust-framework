@@ -6,8 +6,10 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use regex::Regex;
 use serde::Deserialize;
 
-use super::Field;
 use super::messages::{Message, float_text};
+use super::numeric::Decimal;
+use super::presence::{parse_bool, parse_bool_str};
+use super::{Field, ValueKind};
 use crate::http::input::InputValue;
 
 static ALPHA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[\pL\pM]+\z").expect("valid letter pattern"));
@@ -125,9 +127,10 @@ pub(super) fn different(field: &Field<'_>, other: &str) -> Option<Message> {
 }
 
 fn same_as_other(field: &Field<'_>, other: &str) -> bool {
-    strict_equal(
+    equal_for_kind(
         field.value.unwrap_or(&InputValue::Null),
         field.get(other).unwrap_or(&InputValue::Null),
+        field.value_kind,
     )
 }
 
@@ -135,7 +138,7 @@ pub(super) fn confirmed(field: &Field<'_>) -> Option<Message> {
     let confirmation = field.confirmation().unwrap_or(&InputValue::Null);
     field
         .value
-        .is_none_or(|value| !strict_equal(value, confirmation))
+        .is_none_or(|value| !equal_for_kind(value, confirmation, field.value_kind))
         .then(|| Message::rule("confirmed"))
 }
 
@@ -201,10 +204,25 @@ fn digit_count(field: &Field<'_>) -> Option<usize> {
 }
 
 fn choice(field: &Field<'_>, values: &[String]) -> bool {
-    field
-        .value
-        .and_then(scalar_text)
-        .is_some_and(|text| values.iter().any(|v| *v == text))
+    let Some(value) = field.value else {
+        return false;
+    };
+    match field.value_kind {
+        ValueKind::Numeric => {
+            if let Some(actual) = Decimal::from_value(Some(value)) {
+                return values
+                    .iter()
+                    .any(|expected| Decimal::parse(expected).as_ref() == Some(&actual));
+            }
+        }
+        ValueKind::Bool => {
+            if let Some(actual) = parse_bool(value) {
+                return values.iter().any(|expected| parse_bool_str(expected) == Some(actual));
+            }
+        }
+        ValueKind::Raw => {}
+    }
+    scalar_text(value).is_some_and(|text| values.iter().any(|v| *v == text))
 }
 
 fn scalar_text(value: &InputValue) -> Option<Cow<'_, str>> {
@@ -290,6 +308,22 @@ pub(super) fn mac_address(s: &str) -> bool {
             b.is_ascii_hexdigit()
         }
     })
+}
+
+fn equal_for_kind(left: &InputValue, right: &InputValue, kind: ValueKind) -> bool {
+    match kind {
+        ValueKind::Numeric => match (Decimal::from_value(Some(left)), Decimal::from_value(Some(right))) {
+            (Some(left), Some(right)) => left == right,
+            (None, None) => strict_equal(left, right),
+            _ => false,
+        },
+        ValueKind::Bool => match (parse_bool(left), parse_bool(right)) {
+            (Some(left), Some(right)) => left == right,
+            (None, None) => strict_equal(left, right),
+            _ => false,
+        },
+        ValueKind::Raw => strict_equal(left, right),
+    }
 }
 
 fn strict_equal(left: &InputValue, right: &InputValue) -> bool {

@@ -54,7 +54,7 @@ pub(super) struct Decimal {
 }
 
 impl Decimal {
-    fn from_value(value: Option<&InputValue>) -> Option<Self> {
+    pub(super) fn from_value(value: Option<&InputValue>) -> Option<Self> {
         match value? {
             InputValue::String(text) => Self::parse(text),
             InputValue::Number(number) => Self::parse(&number.to_string()),

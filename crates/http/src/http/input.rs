@@ -590,9 +590,6 @@ pub fn get<'a>(input: &'a Map<String, Value>, path: &str) -> Option<&'a Value> {
 }
 
 pub(crate) fn get_input<'a>(input: &'a InputObject, path: &str) -> Option<&'a InputValue> {
-    if let Some(value) = input.get(path) {
-        return Some(value);
-    }
     let mut segments = path.split('.');
     let value = input.get(segments.next()?)?;
     descend_input(value, segments)

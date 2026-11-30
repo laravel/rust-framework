@@ -359,18 +359,8 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
     fn deserialize_bool<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Failure> {
         let read = match self.slot {
             Slot::Placeholder(_) => Some(false),
-            Slot::Value(InputValue::Bool(value)) => Some(*value),
-            Slot::Value(InputValue::Number(number)) => match number.as_u64() {
-                Some(1) => Some(true),
-                Some(0) => Some(false),
-                _ => None,
-            },
-            Slot::Value(InputValue::String(text)) => match text.trim().to_ascii_lowercase().as_str() {
-                "1" | "true" | "on" | "yes" => Some(true),
-                "0" | "false" | "off" | "no" => Some(false),
-                _ => None,
-            },
-            Slot::Value(_) | Slot::Object(_) => None,
+            Slot::Value(value) => super::presence::parse_bool(value),
+            Slot::Object(_) => None,
         };
 
         let value = read.unwrap_or_else(|| {
@@ -480,7 +470,7 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
                 self.at(visitor.visit_seq(Items::new(&self, items)))
             }
             Slot::Value(InputValue::Object(map)) | Slot::Object(map)
-                if map.keys().all(|key| key.parse::<usize>().is_ok()) =>
+                if map.keys().all(|key| super::is_list_index(key)) =>
             {
                 // Form fields may number entries in any order, so a list follows their indices...
                 let mut items: Vec<_> = map.iter().collect();

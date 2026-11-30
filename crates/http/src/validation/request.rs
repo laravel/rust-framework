@@ -196,11 +196,11 @@ impl Request {
     pub async fn query<T: DeserializeOwned + QueryInput>(&self) -> Result<T> {
         let input = self.query_input();
         let rules = T::declared_rules();
-        let validation = rules.validate_input(&input, Some(self)).await?;
-        validation
-            .decode_query(&rules, &input, T::__lenient(), |input, message| {
+        rules
+            .decode_query(&input, Some(self), T::__lenient(), |input, message| {
                 typed::deserialize_input_with::<T>(input, message)
             })
+            .await?
             .map_err(|invalid| Error::new(StatusCode::BAD_REQUEST, invalid))
     }
 }

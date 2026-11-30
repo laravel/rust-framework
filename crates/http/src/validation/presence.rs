@@ -1,7 +1,8 @@
 use serde_json::Value;
 
 use super::messages::{Message, display_value};
-use super::{Field, blank};
+use super::numeric::Decimal;
+use super::{Field, ValueKind, blank};
 use crate::http::input::InputValue;
 
 pub(super) fn filled_when_present(field: &Field<'_>) -> Option<Message> {
@@ -34,7 +35,7 @@ pub(super) fn if_equals(
 
 fn equals_failure(field: &Field<'_>, rule: &'static str, other: &str, value: &Value, valid: bool) -> Option<Message> {
     let actual = field.get(other).unwrap_or(&InputValue::Null);
-    (condition_matches(actual, value) && !valid).then(|| {
+    (condition_matches(actual, value, field.other_value_kind(other)) && !valid).then(|| {
         Message::rule(rule)
             .with("other", field.other_label(other))
             .with("value", display_value(actual))
@@ -50,7 +51,7 @@ pub(super) fn unless_equals(
     valid: fn(Option<&InputValue>) -> bool,
 ) -> Option<Message> {
     let actual = field.get(other).unwrap_or(&InputValue::Null);
-    (!condition_matches(actual, value) && !valid(field.value)).then(|| {
+    (!condition_matches(actual, value, field.other_value_kind(other)) && !valid(field.value)).then(|| {
         Message::rule(rule)
             .with("other", field.other_label(other))
             .with(parameter, display_value(&InputValue::from(value.clone())))
@@ -122,22 +123,35 @@ fn labels(field: &Field<'_>, others: &[String]) -> String {
         .join(" / ")
 }
 
-pub(super) fn accepted(submitted: Option<&InputValue>) -> bool {
-    match submitted {
-        Some(InputValue::Bool(true)) => true,
-        Some(InputValue::Number(n)) => n.as_i64() == Some(1),
-        Some(InputValue::String(s)) => matches!(s.as_str(), "yes" | "on" | "1" | "true"),
-        _ => false,
+/// Parses a submitted value as a boolean using the single accepted/declined vocabulary shared by
+/// validation rules and typed deserialization.
+pub(super) fn parse_bool(value: &InputValue) -> Option<bool> {
+    match value {
+        InputValue::Bool(value) => Some(*value),
+        InputValue::Number(number) => match number.as_i64() {
+            Some(1) => Some(true),
+            Some(0) => Some(false),
+            _ => None,
+        },
+        InputValue::String(text) => parse_bool_str(text),
+        _ => None,
     }
 }
 
-pub(super) fn declined(submitted: Option<&InputValue>) -> bool {
-    match submitted {
-        Some(InputValue::Bool(false)) => true,
-        Some(InputValue::Number(n)) => n.as_i64() == Some(0),
-        Some(InputValue::String(s)) => matches!(s.as_str(), "no" | "off" | "0" | "false"),
-        _ => false,
+pub(super) fn parse_bool_str(text: &str) -> Option<bool> {
+    match text {
+        "1" | "true" | "on" | "yes" => Some(true),
+        "0" | "false" | "off" | "no" => Some(false),
+        _ => None,
     }
+}
+
+pub(super) fn accepted(submitted: Option<&InputValue>) -> bool {
+    submitted.and_then(parse_bool) == Some(true)
+}
+
+pub(super) fn declined(submitted: Option<&InputValue>) -> bool {
+    submitted.and_then(parse_bool) == Some(false)
 }
 
 pub(super) fn filled(submitted: Option<&InputValue>) -> bool {
@@ -150,18 +164,23 @@ pub(super) fn filled(submitted: Option<&InputValue>) -> bool {
     }
 }
 
-fn condition_matches(actual: &InputValue, expected: &Value) -> bool {
+fn condition_matches(actual: &InputValue, expected: &Value, other_kind: ValueKind) -> bool {
     match expected {
-        Value::Bool(expected) => super::typed::deserialize::<bool>(actual).ok() == Some(*expected),
-        Value::Number(expected) if expected.is_i64() => {
-            super::typed::deserialize::<i64>(actual).ok() == expected.as_i64()
-        }
-        Value::Number(expected) if expected.is_u64() => {
-            super::typed::deserialize::<u64>(actual).ok() == expected.as_u64()
-        }
-        Value::Number(expected) => super::typed::deserialize::<f64>(actual).ok() == expected.as_f64(),
+        Value::Bool(expected) => parse_bool(actual) == Some(*expected),
+        Value::Number(expected) => Decimal::parse(&expected.to_string())
+            .is_some_and(|expected| Decimal::from_value(Some(actual)).as_ref() == Some(&expected)),
         Value::Null => actual.is_null(),
-        Value::String(expected) => actual.as_str() == Some(expected.as_str()),
+        Value::String(expected) => match other_kind {
+            ValueKind::Numeric => Decimal::parse(expected).map_or_else(
+                || actual.as_str() == Some(expected.as_str()),
+                |expected| Decimal::from_value(Some(actual)).as_ref() == Some(&expected),
+            ),
+            ValueKind::Bool => parse_bool_str(expected).map_or_else(
+                || actual.as_str() == Some(expected.as_str()),
+                |expected| parse_bool(actual) == Some(expected),
+            ),
+            ValueKind::Raw => actual.as_str() == Some(expected.as_str()),
+        },
         _ => actual == &InputValue::from(expected.clone()),
     }
 }

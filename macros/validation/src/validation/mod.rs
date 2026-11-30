@@ -64,44 +64,6 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
         .collect::<syn::Result<Vec<_>>>()?;
     let name = &input.ident;
     let fields_ident = format_ident!("{name}Fields");
-    let fields_impl = {
-        let (fields_impl_generics, fields_ty_generics, fields_where_clause) = input.generics.split_for_impl();
-        quote! {
-            const _: () = {
-                #[allow(dead_code, non_camel_case_types, private_interfaces)]
-                pub struct #fields_ident #fields_impl_generics (
-                    ::core::marker::PhantomData<fn() -> #name #fields_ty_generics>,
-                ) #fields_where_clause;
-
-                #[allow(private_interfaces)]
-                impl #fields_impl_generics ::core::fmt::Debug for #fields_ident #fields_ty_generics #fields_where_clause {
-                    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                        f.write_str(::core::stringify!(#fields_ident))
-                    }
-                }
-
-                #[allow(
-                    dead_code,
-                    non_snake_case,
-                    private_interfaces,
-                    clippy::unused_self,
-                    clippy::wrong_self_convention
-                )]
-                impl #fields_impl_generics #fields_ident #fields_ty_generics #fields_where_clause {
-                    #(#field_methods)*
-                }
-
-                #[allow(private_interfaces)]
-                impl #fields_impl_generics ::laravel::validation::__private::ValidateFields for #name #fields_ty_generics #fields_where_clause {
-                    type Fields = #fields_ident #fields_ty_generics;
-
-                    fn fields() -> Self::Fields {
-                        #fields_ident(::core::marker::PhantomData)
-                    }
-                }
-            };
-        }
-    };
 
     let mut declarations = Vec::new();
     let mut validated_only = Vec::new();
@@ -179,41 +141,101 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
         let nullable_items = item
             .is_some_and(|(nullable_item, _)| nullable_item)
             .then(|| quote!(.nullable_items(#field_name)));
+        let kind_of = quote!(::laravel::validation::__private::KindOf);
+        let apply_kind = quote!(let rules = (&#kind_of::<#ty>::NEW).apply(rules, #field_name););
         declarations.push(match (parsed.children, item) {
-            // Without `nested` or `each`, the field's type supplies its schema when it implements `Validate`
-            // (including `Vec<T>`, `Option<T>`, `Box<T>`, `HashMap`/`BTreeMap`/`IndexMap`, and type aliases).
+            // Generic fields require `Validate` directly so they can never silently skip child rules or aliases...
+            (None, _) if depends_on_type_generics(ty, &input.generics) => {
+                add_bound(ty, &input.ident, &mut input.generics);
+                quote!(let rules = #field_rules .nested::<#ty>(#field_name) #presentation; #apply_kind)
+            }
             (None, _) => {
                 detects_children = true;
                 let children = quote!(::laravel::validation::__private::Children);
-                quote!(let rules = #field_rules #presentation; let rules = (&#children::<#ty>::NEW).schema(rules, #field_name);)
+                quote!(let rules = #field_rules #presentation; #apply_kind let rules = (&#children::<#ty>::NEW).schema(rules, #field_name);)
             }
             (Some(Children::Nested), _) => {
                 add_bound(ty, &input.ident, &mut input.generics);
-                quote!(let rules = #field_rules .nested::<#ty>(#field_name) #presentation;)
+                quote!(let rules = #field_rules .nested::<#ty>(#field_name) #presentation; #apply_kind)
             }
             (Some(Children::Each(item_settings)), Some((_, item))) => {
                 let item_presentation = item_settings.presentation(&field_name);
                 add_bound(item, &input.ident, &mut input.generics);
-                quote!(let rules = #field_rules #keyed .each::<#item>(#field_name) #item_presentation #nullable_items #presentation;)
+                quote!(let rules = #field_rules #keyed .each::<#item>(#field_name) #item_presentation #nullable_items #presentation; #apply_kind)
             }
             (Some(Children::Values(entries, item_settings)), Some((_, item))) => {
                 let entries = ParsedRules::new(entries)?;
                 let item_presentation = item_settings.presentation(&field_name);
                 let item_rules = entries.rule_list(item);
+                let item_schema = if depends_on_type_generics(item, &input.generics) {
+                    add_bound(item, &input.ident, &mut input.generics);
+                    quote!(let rules = rules.each::<#item>(#field_name);)
+                } else {
+                    detects_children = true;
+                    let children = quote!(::laravel::validation::__private::Children);
+                    quote!(let rules = (&#children::<#item>::NEW).each_schema(rules, #field_name);)
+                };
                 quote! {
                     let rules = #field_rules #keyed .each_value(#field_name, #item_rules) #item_presentation
                         #nullable_items #presentation;
+                    #apply_kind
+                    let rules = (&#kind_of::<#item>::NEW).apply_each_item(rules, #field_name);
+                    #item_schema
                 }
             }
             (Some(Children::Each(_) | Children::Values(_, _)), None) => unreachable!("`each` parses only on a list"),
         });
     }
+    // Emit `ValidateFields` after collecting bounds so generic fields share the exact `Validate` bounds...
+    let fields_impl = {
+        let (fields_impl_generics, fields_ty_generics, fields_where_clause) = input.generics.split_for_impl();
+        quote! {
+            const _: () = {
+                #[allow(dead_code, non_camel_case_types, private_interfaces)]
+                pub struct #fields_ident #fields_impl_generics (
+                    ::core::marker::PhantomData<fn() -> #name #fields_ty_generics>,
+                ) #fields_where_clause;
+
+                #[allow(private_interfaces)]
+                impl #fields_impl_generics ::core::fmt::Debug for #fields_ident #fields_ty_generics #fields_where_clause {
+                    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                        f.write_str(::core::stringify!(#fields_ident))
+                    }
+                }
+
+                #[allow(
+                    dead_code,
+                    non_snake_case,
+                    private_interfaces,
+                    clippy::unused_self,
+                    clippy::wrong_self_convention
+                )]
+                impl #fields_impl_generics #fields_ident #fields_ty_generics #fields_where_clause {
+                    #(#field_methods)*
+                }
+
+                #[allow(private_interfaces)]
+                impl #fields_impl_generics ::laravel::validation::__private::ValidateFields for #name #fields_ty_generics #fields_where_clause {
+                    type Fields = #fields_ident #fields_ty_generics;
+
+                    fn fields() -> Self::Fields {
+                        #fields_ident(::core::marker::PhantomData)
+                    }
+                }
+            };
+        }
+    };
     // A current password field is often only validated, so validating it counts as reading it.
     let reads = (!validated_only.is_empty())
         .then(|| quote!(let _ = |__laravel_input: &Self| { #(let _ = &__laravel_input.#validated_only;)* };));
     let detection = detects_children.then(|| {
         quote!(
             use ::laravel::validation::__private::{ValidatedChildren as _, UnvalidatedChildren as _};
+        )
+    });
+    let kind_detection = (!declarations.is_empty()).then(|| {
+        quote!(
+            use ::laravel::validation::__private::{TypedKind as _, RawKind as _};
         )
     });
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
@@ -223,6 +245,7 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             fn declared_rules() -> ::laravel::validation::Rules {
                 #reads
                 #detection
+                #kind_detection
                 let rules = ::laravel::validation::Rules::new();
                 #(#declarations)*
                 rules
@@ -237,7 +260,7 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
     })
 }
 
-pub(crate) fn expand_query(input: DeriveInput) -> syn::Result<TokenStream> {
+pub(crate) fn expand_query(mut input: DeriveInput) -> syn::Result<TokenStream> {
     let Settings { form, authorize } = settings(&input.attrs)?;
     if form.is_some() || authorize.is_some() {
         return Err(syn::Error::new_spanned(
@@ -289,6 +312,13 @@ pub(crate) fn expand_query(input: DeriveInput) -> syn::Result<TokenStream> {
     };
 
     let name = &input.ident;
+    if input.generics.type_params().next().is_some() {
+        input
+            .generics
+            .make_where_clause()
+            .predicates
+            .push(syn::parse_quote!(Self: ::laravel::validation::Validate));
+    }
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
     Ok(quote! {
         impl #impl_generics ::laravel::http::QueryInput for #name #ty_generics #where_clause {
@@ -300,7 +330,7 @@ pub(crate) fn expand_query(input: DeriveInput) -> syn::Result<TokenStream> {
 }
 
 fn add_bound(ty: &Type, name: &syn::Ident, generics: &mut syn::Generics) {
-    if depends_on_generics(ty, generics)
+    if depends_on_type_generics(ty, generics)
         && !contains(quote!(#ty), name)
         && !contains(quote!(#ty), &syn::Ident::new("Self", proc_macro2::Span::call_site()))
     {
@@ -319,20 +349,37 @@ fn contains(tokens: TokenStream, ident: &syn::Ident) -> bool {
     })
 }
 
-fn depends_on_generics(ty: &Type, generics: &syn::Generics) -> bool {
+fn depends_on_type_generics(ty: &Type, generics: &syn::Generics) -> bool {
     generics.params.iter().any(|parameter| match parameter {
         syn::GenericParam::Type(parameter) => contains(quote!(#ty), &parameter.ident),
-        syn::GenericParam::Const(parameter) => contains(quote!(#ty), &parameter.ident),
-        syn::GenericParam::Lifetime(_) => false,
+        syn::GenericParam::Const(_) | syn::GenericParam::Lifetime(_) => false,
     })
 }
 
-/// The item type of a list or map field, such as `Line` in `Vec<Line>` or
-/// `BTreeMap<String, Line>`, and whether the field is a map, whose item rules check the value
+/// The item type of a list, set, array, or map field, such as `Line` in `Vec<Line>`, `[Line; 2]`,
+/// or `BTreeMap<String, Line>`, and whether the field is a map, whose item rules check the value
 /// under every key.
 pub(super) fn collection_item(ty: &Type) -> Option<(bool, &Type)> {
-    if let Some(item) = type_argument(ty, "Vec") {
-        return Some((false, item));
+    if let Type::Array(array) = ty {
+        return Some((false, &array.elem));
+    }
+    for wrapper in ["Box", "Arc", "Rc"] {
+        if let Some(Type::Slice(slice)) = type_argument(ty, wrapper) {
+            return Some((false, &slice.elem));
+        }
+    }
+    for list in [
+        "Vec",
+        "VecDeque",
+        "LinkedList",
+        "HashSet",
+        "BTreeSet",
+        "IndexSet",
+        "BinaryHeap",
+    ] {
+        if let Some(item) = type_argument(ty, list) {
+            return Some((false, item));
+        }
     }
     let syn::Type::Path(path) = ty else { return None };
     let segment = path.path.segments.last()?;

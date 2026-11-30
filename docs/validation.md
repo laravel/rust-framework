@@ -1426,7 +1426,7 @@ Rules outside `each(...)` apply to the list itself, so `required` rejects an emp
 <a name="contains-and-distinct"></a>
 ### Contains and distinct
 
-`contains`, `doesnt_contain`, and `distinct` compare items exactly. Text is case-sensitive, and `1` and `"1"` are different, so write `contains("1")` for a form field, where every value is text:
+`contains`, `doesnt_contain`, and `distinct` compare text case-sensitively and untyped JSON values strictly. On numeric or boolean collections such as `Vec<u64>` or `Vec<bool>`, they compare the decoded numeric or boolean values so `"1"` and `1` match:
 
 ```rust
 #[laravel::input]

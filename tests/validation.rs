@@ -1060,17 +1060,18 @@ struct Bounded<T: Validate> {
 }
 
 #[tokio::test]
-async fn a_generic_field_applies_its_types_rules_only_when_the_struct_requires_validate() {
+async fn a_generic_field_applies_its_types_rules_automatically() {
     let input = serde_json::from_value(json!({ "value": { "name": "Abigail" } })).unwrap();
 
-    assert!(Wrapper::<Author>::declared_rules().validate(&input).await.is_ok());
-    let Err(ValidationError::Invalid(errors)) = Bounded::<Author>::declared_rules().validate(&input).await else {
-        panic!("a bounded generic field applies its type's rules");
-    };
-    assert_eq!(
-        errors.errors()["value.name"],
-        ["The value.name field must not be greater than 5 characters."]
-    );
+    for rules in [Wrapper::<Author>::declared_rules(), Bounded::<Author>::declared_rules()] {
+        let Err(ValidationError::Invalid(errors)) = rules.validate(&input).await else {
+            panic!("a generic field applies its type's rules");
+        };
+        assert_eq!(
+            errors.errors()["value.name"],
+            ["The value.name field must not be greater than 5 characters."]
+        );
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
@@ -1332,7 +1333,7 @@ async fn typed_fields_check_their_format_without_a_rule() {
     );
 }
 
-#[derive(Deserialize, Validate)]
+#[derive(Clone, Deserialize, Validate)]
 #[serde(rename_all = "camelCase")]
 #[expect(dead_code, reason = "the test checks only the declared rules")]
 struct ShippingAddress {
@@ -1890,4 +1891,714 @@ async fn middleware_validation_persists_hidden_passwords_through_into_http() {
     let debug = app.post("/mw-debug").json(body).await.assert_ok().text();
     assert!(!debug.contains("mw-top-secret"), "debug leaked password: {debug}");
     assert!(debug.contains("Work"), "debug hid non-secret: {debug}");
+}
+
+#[tokio::test]
+async fn runtime_dotted_rules_and_confirmations_honor_aliases_and_ignore_literal_dots() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/checkout", |request: Request| async move {
+                    let order: CheckoutForm = request
+                        .validate_with(|rules| rules.field("shippingAddress.countryCode", [Rule::not_one_of(["US"])]))
+                        .await?;
+                    Ok::<_, laravel::Error>(order.shipping_address.country_code)
+                });
+            });
+        })
+        .create();
+
+    for blocked in [
+        json!({
+            "shippingAddress": {"countryCode": "US", "postalCode": "60601"},
+            "shippingAddress.countryCode": "CA",
+            "phoneNumber": "555-0100"
+        }),
+        json!({
+            "shipping": {"country": "US", "postalCode": "60601"},
+            "phoneNumber": "555-0100"
+        }),
+    ] {
+        app.post("/api/checkout").json(blocked).await.assert_status(422);
+    }
+
+    app.post("/api/checkout")
+        .json(json!({"shipping": {"country": "CA"}, "shippingAddress.countryCode": "US"}))
+        .await
+        .assert_ok()
+        .assert_see("CA");
+
+    let dotted_required = Rules::new().field("a.b", [Rule::required()]);
+    assert_eq!(
+        errors(&dotted_required, json!({"a.b": "spoof"})).await,
+        json!({"a.b": ["The a.b field is required."]})
+    );
+
+    let dotted_confirmed = Rules::new().field("user.secret", [Rule::confirmed()]);
+    assert_eq!(
+        errors(
+            &dotted_confirmed,
+            json!({"user": {"secret": "pw"}, "user.secret_confirmation": "pw"}),
+        )
+        .await,
+        json!({"user.secret": ["The user.secret field confirmation does not match."]})
+    );
+    assert_eq!(
+        errors(
+            &dotted_confirmed,
+            json!({"user": {"secret": "pw", "secret_confirmation": "pw"}}),
+        )
+        .await,
+        json!({})
+    );
+}
+
+#[tokio::test]
+async fn submitted_at_resolves_nested_aliases_through_lists_and_maps_and_rejects_noncanonical_indices() {
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validation is exercised")]
+    struct MultiShipment {
+        items: Vec<ShippingAddress>,
+        destinations: std::collections::BTreeMap<String, ShippingAddress>,
+        items_note: Option<String>,
+        map_note: Option<String>,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/multi", |request: Request| async move {
+                    let _: MultiShipment = request
+                        .validate_with(|rules| {
+                            rules
+                                .field("items_note", [Rule::required_if("items.0.countryCode", "US")])
+                                .field(
+                                    "map_note",
+                                    [Rule::required_if("destinations.primary.countryCode", "US")],
+                                )
+                        })
+                        .await?;
+                    Ok::<_, laravel::Error>("ok")
+                });
+            });
+        })
+        .create();
+
+    app.post("/api/multi")
+        .json(json!({
+            "items": [{"country": "US", "postalCode": "60601"}],
+            "destinations": {"primary": {"country": "CA"}}
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["items_note"])
+        .assert_valid(&["map_note"]);
+
+    app.post("/api/multi")
+        .json(json!({
+            "items": {"0": {"country": "US", "postalCode": "60601"}},
+            "destinations": {"primary": {"country": "CA"}}
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["items_note"]);
+
+    app.post("/api/multi")
+        .json(json!({
+            "items": [{"country": "CA"}],
+            "destinations": {"primary": {"country": "US", "postalCode": "60601"}}
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["map_note"])
+        .assert_valid(&["items_note"]);
+
+    for noncanonical in [
+        json!({"items": {"00": {"country": "US", "postalCode": "60601"}}, "destinations": {}}),
+        json!({"items": {"+0": {"country": "US", "postalCode": "60601"}}, "destinations": {}}),
+    ] {
+        app.post("/api/multi")
+            .json(noncanonical)
+            .await
+            .assert_status(422)
+            .assert_invalid(&["items"]);
+    }
+}
+
+#[tokio::test]
+async fn unbounded_generic_wrappers_validate_inner_rules_and_nested_aliases() {
+    #[derive(Deserialize, Validate)]
+    #[expect(dead_code, reason = "only validation is exercised")]
+    struct UnboundedWrapper<T> {
+        inner: T,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validation is exercised")]
+    struct WrappedOrder {
+        shipping: UnboundedWrapper<ShippingAddress>,
+        #[validate(required_if(shipping.inner.country_code, "US"))]
+        phone: Option<String>,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/wrapped", |Valid(_): Valid<WrappedOrder>| async { "ok" });
+            });
+        })
+        .create();
+
+    app.post("/api/wrapped")
+        .json(json!({"shipping": {"inner": {"country": "US"}}}))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["shipping.inner.postalCode", "phone"]);
+
+    app.post("/api/wrapped")
+        .json(json!({"shipping": {"inner": {"country": "US", "postalCode": "60601"}}, "phone": "555-0100"}))
+        .await
+        .assert_ok();
+}
+
+#[tokio::test]
+async fn each_item_rules_compose_with_validate_structs_and_scrub_passwords() {
+    #[derive(Debug, Deserialize, Validate)]
+    #[expect(dead_code, reason = "only validation is exercised")]
+    struct SecretLine {
+        #[validate(required, max_length(5))]
+        sku: String,
+        pin: laravel::hash::Password,
+    }
+
+    #[derive(Debug, Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validation is exercised")]
+    struct SecretOrder {
+        #[validate(each(required))]
+        items: Vec<Option<SecretLine>>,
+        #[validate(each(required))]
+        mapped: std::collections::BTreeMap<String, Option<SecretLine>>,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = Driver::Memory;
+        })
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/orders", |Valid(_): Valid<SecretOrder>| async { "ok" });
+                route.post("/runtime-each", |request: Request| async move {
+                    #[derive(Debug, Deserialize, Validate)]
+                    #[validate(anyone)]
+                    #[expect(dead_code, reason = "only validation is exercised")]
+                    struct PlainOrder {
+                        items: Vec<Option<SecretLine>>,
+                    }
+                    let _: PlainOrder = request
+                        .validate_with(|rules| rules.each_value("items", [Rule::required()]))
+                        .await?;
+                    Ok::<_, laravel::Error>("ok")
+                });
+            });
+            routing.web(|route: &mut Router| {
+                route.post("/orders", |Valid(_): Valid<SecretOrder>| async { "ok" });
+            });
+        })
+        .create();
+
+    let payload = json!({
+        "items": [null, {"sku": "toolong", "pin": "each-secret-1"}],
+        "mapped": {"primary": {"sku": "alsolong", "pin": "each-secret-2"}}
+    });
+
+    app.post("/api/orders")
+        .json(payload.clone())
+        .await
+        .assert_status(422)
+        .assert_json_path(
+            "errors",
+            json!({
+                "items.0": ["The items.0 field is required."],
+                "items.1.sku": ["The items.1.sku field must not be greater than 5 characters."],
+                "mapped.primary.sku": ["The mapped.primary.sku field must not be greater than 5 characters."],
+            }),
+        );
+
+    app.post("/orders")
+        .header("referer", "/form")
+        .json(payload)
+        .header("accept", "text/html")
+        .await
+        .assert_redirect_to("/form")
+        .assert_session_has(
+            "_old_input",
+            json!({
+                "items": [null, {"sku": "toolong"}],
+                "mapped": {"primary": {"sku": "alsolong"}}
+            }),
+        );
+
+    app.post("/api/runtime-each")
+        .json(json!({"items": [null, {"sku": "toolong", "pin": "each-secret-3"}]}))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["items.0", "items.1.sku"]);
+}
+
+#[tokio::test]
+async fn standard_containers_validate_inner_types_and_scrub_passwords() {
+    use std::borrow::Cow;
+    use std::collections::{BTreeSet, VecDeque};
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Validate)]
+    struct Item {
+        #[validate(required, min_length(3))]
+        sku: String,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validation is exercised")]
+    struct ContainerForm {
+        fixed: [Item; 2],
+        deque: VecDeque<Item>,
+        set: BTreeSet<Item>,
+        slice: Box<[Item]>,
+        cow: Cow<'static, Item>,
+        cow_addr: Cow<'static, ShippingAddress>,
+        #[validate(required_if(cow_addr.country_code, "US"))]
+        note: Option<String>,
+        boxed_pw: Option<Box<laravel::hash::Password>>,
+        fixed_pw: [laravel::hash::Password; 1],
+    }
+
+    #[derive(Validate)]
+    #[expect(
+        dead_code,
+        reason = "Arc/Rc Deserialize requires serde's rc feature; test Validate directly"
+    )]
+    struct SmartPointerHolder {
+        arc: Arc<Item>,
+        rc: Rc<Item>,
+        arc_addr: Arc<ShippingAddress>,
+        #[validate(required_if(arc_addr.country_code, "US"))]
+        arc_note: Option<String>,
+        arc_pw: Arc<laravel::hash::Password>,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = Driver::Memory;
+        })
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/containers", |Valid(_): Valid<ContainerForm>| async { "ok" });
+            });
+            routing.web(|route: &mut Router| {
+                route.post("/containers", |Valid(_): Valid<ContainerForm>| async { "ok" });
+            });
+        })
+        .create();
+
+    let payload = json!({
+        "fixed": [{"sku": "ABC"}, {"sku": "x"}],
+        "deque": [{"sku": "y"}],
+        "set": [{"sku": "z"}],
+        "slice": [{"sku": "w"}],
+        "cow": {"sku": "b"},
+        "cow_addr": {"country": "US", "postalCode": "60601"},
+        "boxed_pw": null,
+        "boxed_pw_confirmation": "orphan-box-secret",
+        "fixed_pw": ["fixed-secret"],
+    });
+
+    app.post("/api/containers")
+        .json(payload.clone())
+        .await
+        .assert_status(422)
+        .assert_invalid(&[
+            "fixed.1.sku",
+            "deque.0.sku",
+            "set.0.sku",
+            "slice.0.sku",
+            "cow.sku",
+            "note",
+        ]);
+
+    app.post("/containers")
+        .header("referer", "/form")
+        .json(payload)
+        .header("accept", "text/html")
+        .await
+        .assert_redirect_to("/form")
+        .assert_session_missing("_old_input.boxed_pw")
+        .assert_session_missing("_old_input.boxed_pw_confirmation")
+        .assert_session_has("_old_input.fixed_pw", json!([null]));
+
+    assert_eq!(
+        errors(
+            SmartPointerHolder::declared_rules(),
+            json!({
+                "arc": {"sku": "a"},
+                "rc": {"sku": "x"},
+                "arc_addr": {"country": "US", "postalCode": "60601"},
+                "arc_pw": "x".repeat(73),
+            }),
+        )
+        .await,
+        json!({
+            "arc.sku": ["The arc.sku field must be at least 3 characters."],
+            "rc.sku": ["The rc.sku field must be at least 3 characters."],
+            "arc_note": ["The arc note field is required when arc addr.country code is US."],
+            "arc_pw": ["The arc pw field must not be greater than 72 bytes."],
+        })
+    );
+}
+
+#[tokio::test]
+async fn boolean_decoding_and_accepted_declined_rules_never_disagree() {
+    #[derive(Debug, Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validation is exercised")]
+    struct ShippingToggle {
+        express: bool,
+        #[validate(required_if_accepted(express))]
+        tracking: Option<String>,
+        #[validate(required_if_declined(express))]
+        reason: Option<String>,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/toggle", |Valid(toggle): Valid<ShippingToggle>| async move {
+                    format!("{}", toggle.express)
+                });
+            });
+        })
+        .create();
+
+    for ambiguous in ["TRUE", "True", "YES", "Yes", "ON", "FALSE", "False", "NO", "No", "OFF"] {
+        app.post("/api/toggle")
+            .json(json!({"express": ambiguous}))
+            .await
+            .assert_status(422)
+            .assert_invalid(&["express"]);
+    }
+
+    app.post("/api/toggle")
+        .json(json!({"express": "true"}))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["tracking"]);
+
+    app.post("/api/toggle")
+        .json(json!({"express": "yes", "tracking": "1Z999"}))
+        .await
+        .assert_ok()
+        .assert_see("true");
+
+    app.post("/api/toggle")
+        .json(json!({"express": "no"}))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["reason"]);
+
+    app.post("/api/toggle")
+        .json(json!({"express": "off", "reason": "standard"}))
+        .await
+        .assert_ok()
+        .assert_see("false");
+}
+
+#[tokio::test]
+async fn typed_coercion_cannot_bypass_comparison_choice_distinct_or_membership_rules() {
+    type AccountId = u64;
+
+    #[derive(Debug, Deserialize, Validate)]
+    #[validate(anyone)]
+    #[expect(dead_code, reason = "only validation is exercised")]
+    struct CoercionGuard {
+        from_id: AccountId,
+        #[validate(different(from_id))]
+        to_id: AccountId,
+        #[validate(not_one_of("1", "2"))]
+        blocked_id: AccountId,
+        #[validate(distinct, doesnt_contain(1))]
+        ids: Vec<AccountId>,
+        #[validate(each(not_one_of("9")))]
+        each_ids: Vec<AccountId>,
+        flag_a: bool,
+        #[validate(different(flag_a))]
+        flag_b: bool,
+        #[validate(not_one_of("true"))]
+        no_true: bool,
+        #[validate(distinct, doesnt_contain(true))]
+        flags: Vec<bool>,
+        #[validate(each(distinct, doesnt_contain(7)))]
+        nested_ids: Vec<Vec<AccountId>>,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/guard", |Valid(_): Valid<CoercionGuard>| async { "ok" });
+            });
+        })
+        .create();
+
+    let base = || {
+        json!({
+            "from_id": 42,
+            "to_id": 99,
+            "blocked_id": 5,
+            "ids": [3, 4],
+            "each_ids": [5],
+            "flag_a": true,
+            "flag_b": false,
+            "no_true": false,
+            "flags": [false],
+            "nested_ids": [[3, 4]],
+        })
+    };
+
+    app.post("/api/guard").json(base()).await.assert_ok();
+
+    for same_as_42 in [json!("42"), json!("042"), json!("+42")] {
+        let mut body = base();
+        body["to_id"] = same_as_42;
+        app.post("/api/guard")
+            .json(body)
+            .await
+            .assert_status(422)
+            .assert_invalid(&["to_id"]);
+    }
+
+    for blocked in [json!(1), json!("1"), json!("01"), json!("+1")] {
+        let mut body = base();
+        body["blocked_id"] = blocked;
+        app.post("/api/guard")
+            .json(body)
+            .await
+            .assert_status(422)
+            .assert_invalid(&["blocked_id"]);
+    }
+
+    for bad_ids in [
+        json!([3, "3"]),
+        json!(["3", "03"]),
+        json!(["3", "+3"]),
+        json!(["1"]),
+        json!(["01"]),
+        json!(["+1"]),
+    ] {
+        let mut body = base();
+        body["ids"] = bad_ids;
+        app.post("/api/guard")
+            .json(body)
+            .await
+            .assert_status(422)
+            .assert_invalid(&["ids"]);
+    }
+
+    for bad_each in [json!(["09"]), json!(["+9"]), json!([9])] {
+        let mut body = base();
+        body["each_ids"] = bad_each;
+        app.post("/api/guard")
+            .json(body)
+            .await
+            .assert_status(422)
+            .assert_invalid(&["each_ids.0"]);
+    }
+
+    for truthy in [json!("true"), json!("yes"), json!("on"), json!(1), json!("1")] {
+        let mut body = base();
+        body["flag_b"] = truthy.clone();
+        app.post("/api/guard")
+            .json(body)
+            .await
+            .assert_status(422)
+            .assert_invalid(&["flag_b"]);
+
+        let mut body = base();
+        body["no_true"] = truthy.clone();
+        app.post("/api/guard")
+            .json(body)
+            .await
+            .assert_status(422)
+            .assert_invalid(&["no_true"]);
+
+        let mut body = base();
+        body["flags"] = json!([truthy]);
+        app.post("/api/guard")
+            .json(body)
+            .await
+            .assert_status(422)
+            .assert_invalid(&["flags"]);
+    }
+
+    let mut body = base();
+    body["flags"] = json!([false, "no"]);
+    app.post("/api/guard")
+        .json(body)
+        .await
+        .assert_status(422)
+        .assert_invalid(&["flags"]);
+
+    let mut body = base();
+    body["nested_ids"] = json!([[7, "07"]]);
+    app.post("/api/guard")
+        .json(body)
+        .await
+        .assert_status(422)
+        .assert_invalid(&["nested_ids.0"]);
+}
+
+#[tokio::test]
+async fn query_lenient_fallbacks_revalidate_cross_field_and_required_rules() {
+    use laravel::http::Query;
+
+    #[laravel::query]
+    #[derive(Serialize)]
+    struct ReportQuery {
+        #[default = 10]
+        #[validate(max_value(100))]
+        limit: u32,
+        #[validate(required, lte(limit))]
+        offset: u32,
+    }
+
+    #[laravel::query]
+    #[derive(Serialize)]
+    struct ConditionalQuery {
+        mode: String,
+        #[validate(required_if(mode, "custom"))]
+        filter: Option<String>,
+        #[validate(required)]
+        tag: Option<String>,
+    }
+
+    #[laravel::query]
+    #[derive(Serialize)]
+    struct FallbackWithoutQuery {
+        #[validate(max_value(100))]
+        max: Option<u32>,
+        #[validate(required_without(max))]
+        fallback: Option<String>,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.get("/report", |Query(query): Query<ReportQuery>| async move { Json(query) });
+                route.get("/conditional", |Query(query): Query<ConditionalQuery>| async move {
+                    Json(query)
+                });
+                route.get(
+                    "/fallback-without",
+                    |Query(query): Query<FallbackWithoutQuery>| async move { Json(query) },
+                );
+            });
+        })
+        .create();
+
+    app.get("/api/report?limit=999999&offset=500")
+        .await
+        .assert_status(400)
+        .assert_json_path(
+            "errors.offset",
+            json!(["The offset field must be less than or equal to limit."]),
+        );
+    app.get("/api/report?limit=50&offset=25")
+        .await
+        .assert_ok()
+        .assert_exact_json(json!({"limit": 50, "offset": 25}));
+
+    for url in [
+        "/api/conditional?mode=custom&tag=rust",
+        "/api/conditional?mode=custom&filter=&tag=rust",
+    ] {
+        app.get(url).await.assert_status(400).assert_json_path(
+            "errors.filter",
+            json!(["The filter field is required when mode is custom."]),
+        );
+    }
+    app.get("/api/conditional?mode=basic")
+        .await
+        .assert_status(400)
+        .assert_json_path("errors.tag", json!(["The tag field is required."]));
+    app.get("/api/conditional?mode=basic&tag=rust")
+        .await
+        .assert_ok()
+        .assert_exact_json(json!({"mode": "basic", "filter": null, "tag": "rust"}));
+    app.get("/api/conditional?mode=custom&filter=active&tag=rust")
+        .await
+        .assert_ok()
+        .assert_exact_json(json!({"mode": "custom", "filter": "active", "tag": "rust"}));
+
+    app.get("/api/fallback-without?max=abc")
+        .await
+        .assert_status(400)
+        .assert_json_path(
+            "errors.fallback",
+            json!(["The fallback field is required when max is not present."]),
+        );
+    app.get("/api/fallback-without?max=50")
+        .await
+        .assert_ok()
+        .assert_exact_json(json!({"max": 50, "fallback": null}));
+}
+
+#[tokio::test]
+async fn serde_rename_all_lowercase_matches_serde_field_name() {
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    #[serde(rename_all = "lowercase")]
+    #[expect(
+        non_snake_case,
+        reason = "exercise serde rename_all lowercase on mixed-case Rust field"
+    )]
+    struct LowercaseInput {
+        #[validate(required, min_length(5))]
+        userId: String,
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post(
+                    "/lower",
+                    |Valid(input): Valid<LowercaseInput>| async move { input.userId },
+                );
+            });
+        })
+        .create();
+
+    app.post("/api/lower")
+        .json(json!({"userId": "ab"}))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["userId"]);
+
+    app.post("/api/lower")
+        .json(json!({"userId": "abcdef"}))
+        .await
+        .assert_ok()
+        .assert_see("abcdef");
 }
