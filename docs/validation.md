@@ -711,9 +711,39 @@ pub async fn import_row(row: &[String]) -> laravel::Result<()> {
 }
 ```
 
-`validate` checks the struct's fields directly, including nested `Validate` structs, custom rules, and database rules such as `unique` and `exists`. `Option::None` counts as missing, so `required` rejects it while non-implicit rules skip it. `Sometimes::Missing` skips all of its rules, including `required`.
+`validate` checks the struct's fields as any other `Validate` struct does. Inside a handler returning `laravel::Result`, you may propagate `post.validate().await?` directly with `?`, and Laravel turns `ValidationError::Invalid` into a `422` JSON response for API requests or a redirect back with the errors for browser requests. Derive `Fill` alongside `Validate` with `#[fills(Post)]` to pass the validated struct straight to `create!` or `update!`:
 
-Inside a handler returning `laravel::Result`, you may propagate `post.validate().await?` directly with `?`. Laravel turns `ValidationError::Invalid` into a `422` JSON response for API requests or a redirect back with the errors for browser requests. If you also want to save the struct with `create!` or `update!` without tying it to HTTP, derive `Fill` alongside `Validate` with `#[fills(Post)]` and spread `..post`. To learn more, check out the models guide's section on [fill structs](models.md#fill-structs).
+```rust
+use laravel::model::{Fill, create};
+use laravel::prelude::*;
+use laravel::validation::Validate;
+
+use crate::models::{Post, User};
+
+#[derive(Validate, Fill)]
+#[fills(Post)]
+struct ImportedPost {
+    #[validate(required, max_length(255))]
+    title: String,
+    #[validate(required)]
+    body: String,
+}
+
+pub async fn import(Authenticated(user): Authenticated<User>) -> laravel::Result<Redirect> {
+    let input = ImportedPost {
+        title: "Imported post".into(),
+        body: "Post contents...".into(),
+    };
+
+    input.validate().await?;
+
+    let post = create!(Post { user: &user, ..input }).await?;
+
+    Ok(redirect!(posts::show, &post))
+}
+```
+
+To learn more about `Fill` structs, check out the models guide's section on [fill structs](models.md#fill-structs).
 
 <a name="lenient-input"></a>
 ## Filters that ignore bad values
