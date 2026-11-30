@@ -1705,8 +1705,6 @@ return Err(field.reject(
 ));
 ```
 
-On a top-level `postal_code` field, a Canadian address produces "The postal code doesn't match the format for CA." Inside a list, `:attribute` keeps the indexed path (such as `addresses.1.postal_code`) unless you set `label = "postal code"` on the field.
-
 To replace a custom rule's message for one field, chain `.message(...)` onto the rule, just as you would for a built-in rule. The replacement may use your rule's placeholders too:
 
 ```rust
