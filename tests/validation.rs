@@ -5,12 +5,14 @@ use laravel::crypt::{Cipher, Encrypter};
 #[cfg(feature = "minijinja")]
 use laravel::http::StatusCode;
 use laravel::http::{Json, Redirect, Request};
-use laravel::routing::Router;
+use laravel::routing::{Router, Routing};
 use laravel::testing::MakesHttpRequests;
 use laravel::validation::{Rule, Rules, Sometimes, Valid, Validate, ValidatesRequest, ValidationError, invalid};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Borrow;
+use std::sync::{Arc, Mutex};
 
 use crate::support::Invalid;
 
@@ -60,6 +62,83 @@ async fn login() -> laravel::Result<Redirect> {
         email => "Too many attempts.",
         "remember.device" => "Unknown device.",
     );
+}
+
+/// An application that registers `routes` as API routes.
+fn api_app(routes: impl FnOnce(&mut Router) + 'static) -> Application {
+    Application::configure()
+        .replace_env(Env::default())
+        .with_routing(move |routing, _| {
+            routing.api(routes);
+        })
+        .create()
+}
+
+/// An application with an in-memory session, for tests that read flashed old input.
+fn session_app(routes: impl FnOnce(&mut Routing) + 'static) -> Application {
+    Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = Driver::Memory;
+        })
+        .with_routing(move |routing, _| routes(routing))
+        .create()
+}
+
+/// How a scrubbing check submits its input: as a form, or as JSON from a browser.
+enum Submit<'a> {
+    Form(&'a [(&'a str, &'a str)]),
+    Json(Value),
+}
+
+/// Submits `input` to a web route that validates `T` and expects a redirect back. Asserts that the
+/// flashed old input keeps each of `kept`, and that neither it nor the request's `Debug` output
+/// contains any of `secrets`.
+async fn assert_scrubbed<T: DeserializeOwned + ValidatesRequest + Send + 'static>(
+    input: Submit<'_>,
+    kept: &[&str],
+    secrets: &[&str],
+) {
+    let debug = Arc::new(Mutex::new(String::new()));
+    let captured = debug.clone();
+    let app = session_app(move |routing: &mut Routing| {
+        routing.web(move |route: &mut Router| {
+            route.post("/submit", move |request: Request| {
+                let captured = captured.clone();
+                async move {
+                    let result = request.validate::<T>().await;
+                    *captured.lock().unwrap() = format!("{request:?}");
+                    result?;
+                    Ok::<_, laravel::Error>("ok")
+                }
+            });
+            route.get("/old", |request: Request| async move {
+                Ok::<_, laravel::Error>(Json(request.session()?.get::<Value>("_old_input")))
+            });
+        });
+    });
+    let request = app.post("/submit").header("referer", "/form");
+    let response = match input {
+        Submit::Form(fields) => request.form(fields).await,
+        Submit::Json(body) => {
+            request
+                .header("accept", "text/html")
+                .header("content-type", "application/json")
+                .body(body.to_string())
+                .await
+        }
+    };
+    response.assert_status(302);
+    let old = app.get("/old").with_cookies_from(&response).await.assert_ok().text();
+    let debug = debug.lock().unwrap().clone();
+    for value in kept {
+        assert!(old.contains(value), "old input dropped `{value}`: {old}");
+    }
+    for secret in secrets {
+        assert!(!old.contains(secret), "old input leaked `{secret}`: {old}");
+        assert!(!debug.contains(secret), "Request::Debug leaked `{secret}`: {debug}");
+    }
 }
 
 fn app() -> Application {
@@ -435,14 +514,9 @@ impl ValidatesRequest for Nested {
 
 #[tokio::test]
 async fn dotted_rule_and_decoding_paths_share_one_report() {
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/items", |Valid(_): Valid<Nested>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/items", |Valid(_): Valid<Nested>| async { "ok" });
+    });
     app.post("/api/items")
         .json(json!({"items":[{"name":"long"},{}]}))
         .await
@@ -814,27 +888,20 @@ const SECRETS: [(&str, &str); 6] = [
 ];
 
 fn password_app() -> Application {
-    Application::configure()
-        .replace_env(Env::default())
-        .with_config(|config, _| {
-            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Memory;
-        })
-        .with_routing(|routing, _| {
-            routing.web(|route: &mut Router| {
-                route.post("/password", |Valid(_): Valid<ChangePassword>| async {
-                    Redirect::to("/done")
-                });
-                route.post("/password/taken", name_taken);
-                route.post(
-                    "/password/debug",
-                    |input: laravel::validation::ValidRequest<ChangePassword>| async move {
-                        format!("{:?}", input.request())
-                    },
-                );
+    session_app(|routing: &mut Routing| {
+        routing.web(|route: &mut Router| {
+            route.post("/password", |Valid(_): Valid<ChangePassword>| async {
+                Redirect::to("/done")
             });
-        })
-        .create()
+            route.post("/password/taken", name_taken);
+            route.post(
+                "/password/debug",
+                |input: laravel::validation::ValidRequest<ChangePassword>| async move {
+                    format!("{:?}", input.request())
+                },
+            );
+        });
+    })
 }
 
 async fn name_taken(Valid(_): Valid<ChangePassword>) -> laravel::Result<Redirect> {
@@ -1006,14 +1073,9 @@ struct Tag {
 
 #[tokio::test]
 async fn fields_of_validated_types_apply_their_rules_without_an_attribute() {
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/posts", |Valid(post): Valid<NewPost>| async move { post.author.name });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/posts", |Valid(post): Valid<NewPost>| async move { post.author.name });
+    });
 
     app.post("/api/posts")
         .json(json!({
@@ -1127,45 +1189,38 @@ struct CallbackQuery {
 fn filters_app() -> Application {
     use laravel::http::Query;
 
-    Application::configure()
-        .replace_env(Env::default())
-        .with_config(|config, _| {
-            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Memory;
-        })
-        .with_routing(|routing, _| {
-            routing.web(|route: &mut Router| {
-                route.get("/lenient", |Query(filters): Query<LenientFilters>| async move {
-                    Json(json!({ "filters": filters, "status": filters.status.present() }))
-                });
-                route.post("/strict", |Valid(filters): Valid<StrictFilters>| async move {
-                    Json(filters)
-                });
-                route.get("/tagged", |Query(filters): Query<TaggedFilters>| async move {
-                    Json(filters)
-                });
-                route.get("/sorted", |Query(filters): Query<SortedFilters>| async move {
-                    Json(filters)
-                });
-                route.get(
-                    "/callback",
-                    |Query(query): Query<CallbackQuery>| async move { Json(query) },
-                );
+    session_app(|routing: &mut Routing| {
+        routing.web(|route: &mut Router| {
+            route.get("/lenient", |Query(filters): Query<LenientFilters>| async move {
+                Json(json!({ "filters": filters, "status": filters.status.present() }))
             });
-            routing.api(|route: &mut Router| {
-                route.get(
-                    "/callback",
-                    |Query(query): Query<CallbackQuery>| async move { Json(query) },
-                );
-                route.post(
-                    "/query-before-body",
-                    |Query(filters): Query<LenientFilters>, Valid(body): Valid<StrictFilters>| async move {
-                        Json(json!({ "query": filters, "body": body }))
-                    },
-                );
+            route.post("/strict", |Valid(filters): Valid<StrictFilters>| async move {
+                Json(filters)
             });
-        })
-        .create()
+            route.get("/tagged", |Query(filters): Query<TaggedFilters>| async move {
+                Json(filters)
+            });
+            route.get("/sorted", |Query(filters): Query<SortedFilters>| async move {
+                Json(filters)
+            });
+            route.get(
+                "/callback",
+                |Query(query): Query<CallbackQuery>| async move { Json(query) },
+            );
+        });
+        routing.api(|route: &mut Router| {
+            route.get(
+                "/callback",
+                |Query(query): Query<CallbackQuery>| async move { Json(query) },
+            );
+            route.post(
+                "/query-before-body",
+                |Query(filters): Query<LenientFilters>, Valid(body): Valid<StrictFilters>| async move {
+                    Json(json!({ "query": filters, "body": body }))
+                },
+            );
+        });
+    })
 }
 
 #[tokio::test]
@@ -1429,16 +1484,11 @@ async fn typed_field_paths_step_through_private_nested_wrappers_and_support_per_
 
 #[tokio::test]
 async fn nested_conditions_use_the_same_fields_as_decoding() {
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/checkout", |Valid(order): Valid<CheckoutForm>| async move {
-                    order.shipping_address.country_code
-                });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/checkout", |Valid(order): Valid<CheckoutForm>| async move {
+            order.shipping_address.country_code
+        });
+    });
 
     for input in [
         json!({"shippingAddress": {"countryCode": "US", "postalCode": "60601"}, "shippingAddress.countryCode": "CA"}),
@@ -1500,14 +1550,9 @@ async fn invalid_messages_cover_every_check_a_field_gets_from_its_type() {
 }
 
 fn app_with_tickets() -> Application {
-    Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/tickets", async |Valid(_): Valid<Tickets>| "ok");
-            });
-        })
-        .create()
+    api_app(|route: &mut Router| {
+        route.post("/tickets", async |Valid(_): Valid<Tickets>| "ok");
+    })
 }
 
 #[derive(Debug, Deserialize, Validate)]
@@ -1602,14 +1647,9 @@ async fn dotted_map_keys_keep_cross_field_rules_and_confirmation_within_their_en
         lines: std::collections::BTreeMap<String, ScopedLine>,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/scoped", |Valid(_): Valid<ScopedOrder>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/scoped", |Valid(_): Valid<ScopedOrder>| async { "ok" });
+    });
 
     app.post("/api/scoped")
         .json(json!({
@@ -1679,25 +1719,18 @@ async fn dotted_map_keys_and_nested_containers_scrub_passwords_from_old_input_an
         buckets: std::collections::BTreeMap<String, Vec<laravel::hash::Password>>,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_config(|config, _| {
-            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Memory;
-        })
-        .with_routing(|routing, _| {
-            routing.web(|route: &mut Router| {
-                route.post("/vaults", |Valid(_): Valid<Vaults>| async { Redirect::to("/done") });
-                route.post(
-                    "/vaults/debug",
-                    |input: laravel::validation::ValidRequest<Vaults>| async move { format!("{:?}", input.request()) },
-                );
-            });
-            routing.api(|route: &mut Router| {
-                route.post("/vaults", |Valid(_): Valid<Vaults>| async { "ok" });
-            });
-        })
-        .create();
+    let app = session_app(|routing: &mut Routing| {
+        routing.web(|route: &mut Router| {
+            route.post("/vaults", |Valid(_): Valid<Vaults>| async { Redirect::to("/done") });
+            route.post(
+                "/vaults/debug",
+                |input: laravel::validation::ValidRequest<Vaults>| async move { format!("{:?}", input.request()) },
+            );
+        });
+        routing.api(|route: &mut Router| {
+            route.post("/vaults", |Valid(_): Valid<Vaults>| async { "ok" });
+        });
+    });
 
     app.post("/vaults")
         .header("referer", "/form")
@@ -1779,14 +1812,9 @@ async fn nested_containers_and_type_aliases_run_child_rules() {
         aliased: LineMap,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/shipments", |Valid(_): Valid<NestedShipment>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/shipments", |Valid(_): Valid<NestedShipment>| async { "ok" });
+    });
 
     app.post("/api/shipments")
         .json(json!({
@@ -1832,25 +1860,18 @@ async fn middleware_validation_persists_hidden_passwords_through_into_http() {
         Ok(next.run(request).await)
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_config(|config, _| {
-            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Memory;
-        })
-        .with_routing(|routing, _| {
-            routing.web(|route: &mut Router| {
-                route
-                    .post("/mw-redirect", |request: Request| async move {
-                        Redirect::back().with_input(&request)
-                    })
-                    .middleware(check_secrets);
-                route
-                    .post("/mw-debug", |request: Request| async move { format!("{request:?}") })
-                    .middleware(check_secrets);
-            });
-        })
-        .create();
+    let app = session_app(|routing: &mut Routing| {
+        routing.web(|route: &mut Router| {
+            route
+                .post("/mw-redirect", |request: Request| async move {
+                    Redirect::back().with_input(&request)
+                })
+                .middleware(check_secrets);
+            route
+                .post("/mw-debug", |request: Request| async move { format!("{request:?}") })
+                .middleware(check_secrets);
+        });
+    });
 
     let body = json!({
         "accounts": { "foo.bar": { "label": "Work", "pin": "mw-top-secret" } }
@@ -1889,16 +1910,11 @@ async fn runtime_dotted_rules_and_confirmations_honor_aliases_and_ignore_literal
         }
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/checkout", |Valid(order): Valid<RestrictedCheckout>| async move {
-                    order.shipping_address.country_code
-                });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/checkout", |Valid(order): Valid<RestrictedCheckout>| async move {
+            order.shipping_address.country_code
+        });
+    });
 
     for blocked in [
         json!({
@@ -1970,14 +1986,9 @@ async fn submitted_at_resolves_nested_aliases_through_lists_and_maps_and_rejects
         }
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/multi", |Valid(_): Valid<MultiShipment>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/multi", |Valid(_): Valid<MultiShipment>| async { "ok" });
+    });
 
     app.post("/api/multi")
         .json(json!({
@@ -2035,14 +2046,9 @@ async fn unbounded_generic_wrappers_validate_inner_rules_and_nested_aliases() {
         phone: Option<String>,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/wrapped", |Valid(_): Valid<WrappedOrder>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/wrapped", |Valid(_): Valid<WrappedOrder>| async { "ok" });
+    });
 
     app.post("/api/wrapped")
         .json(json!({"shipping": {"inner": {"country": "US"}}}))
@@ -2089,22 +2095,15 @@ async fn each_item_rules_compose_with_validate_structs_and_scrub_passwords() {
         }
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_config(|config, _| {
-            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Memory;
-        })
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/orders", |Valid(_): Valid<SecretOrder>| async { "ok" });
-                route.post("/runtime-each", |Valid(_): Valid<PlainOrder>| async { "ok" });
-            });
-            routing.web(|route: &mut Router| {
-                route.post("/orders", |Valid(_): Valid<SecretOrder>| async { "ok" });
-            });
-        })
-        .create();
+    let app = session_app(|routing: &mut Routing| {
+        routing.api(|route: &mut Router| {
+            route.post("/orders", |Valid(_): Valid<SecretOrder>| async { "ok" });
+            route.post("/runtime-each", |Valid(_): Valid<PlainOrder>| async { "ok" });
+        });
+        routing.web(|route: &mut Router| {
+            route.post("/orders", |Valid(_): Valid<SecretOrder>| async { "ok" });
+        });
+    });
 
     let payload = json!({
         "items": [null, {"sku": "toolong", "pin": "each-secret-1"}],
@@ -2183,21 +2182,14 @@ async fn standard_containers_validate_inner_types_and_scrub_passwords() {
         arc_pw: Arc<laravel::hash::Password>,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_config(|config, _| {
-            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Memory;
-        })
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/containers", |Valid(_): Valid<ContainerForm>| async { "ok" });
-            });
-            routing.web(|route: &mut Router| {
-                route.post("/containers", |Valid(_): Valid<ContainerForm>| async { "ok" });
-            });
-        })
-        .create();
+    let app = session_app(|routing: &mut Routing| {
+        routing.api(|route: &mut Router| {
+            route.post("/containers", |Valid(_): Valid<ContainerForm>| async { "ok" });
+        });
+        routing.web(|route: &mut Router| {
+            route.post("/containers", |Valid(_): Valid<ContainerForm>| async { "ok" });
+        });
+    });
 
     let payload = json!({
         "fixed": [{"sku": "ABC"}, {"sku": "x"}],
@@ -2266,16 +2258,11 @@ async fn boolean_decoding_and_accepted_declined_rules_never_disagree() {
         reason: Option<String>,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/toggle", |Valid(toggle): Valid<ShippingToggle>| async move {
-                    format!("{}", toggle.express)
-                });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/toggle", |Valid(toggle): Valid<ShippingToggle>| async move {
+            format!("{}", toggle.express)
+        });
+    });
 
     for ambiguous in ["TRUE", "True", "YES", "Yes", "ON", "FALSE", "False", "NO", "No", "OFF"] {
         app.post("/api/toggle")
@@ -2337,14 +2324,9 @@ async fn typed_coercion_cannot_bypass_comparison_choice_distinct_or_membership_r
         nested_ids: Vec<Vec<AccountId>>,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/guard", |Valid(_): Valid<CoercionGuard>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/guard", |Valid(_): Valid<CoercionGuard>| async { "ok" });
+    });
 
     let base = || {
         json!({
@@ -2486,21 +2468,16 @@ async fn query_lenient_fallbacks_revalidate_cross_field_and_required_rules() {
         fallback: Option<String>,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.get("/report", |Query(query): Query<ReportQuery>| async move { Json(query) });
-                route.get("/conditional", |Query(query): Query<ConditionalQuery>| async move {
-                    Json(query)
-                });
-                route.get(
-                    "/fallback-without",
-                    |Query(query): Query<FallbackWithoutQuery>| async move { Json(query) },
-                );
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.get("/report", |Query(query): Query<ReportQuery>| async move { Json(query) });
+        route.get("/conditional", |Query(query): Query<ConditionalQuery>| async move {
+            Json(query)
+        });
+        route.get(
+            "/fallback-without",
+            |Query(query): Query<FallbackWithoutQuery>| async move { Json(query) },
+        );
+    });
 
     app.get("/api/report?limit=999999&offset=500")
         .await
@@ -2567,17 +2544,12 @@ async fn serde_rename_all_lowercase_matches_serde_field_name() {
         userId: String,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post(
-                    "/lower",
-                    |Valid(input): Valid<LowercaseInput>| async move { input.userId },
-                );
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post(
+            "/lower",
+            |Valid(input): Valid<LowercaseInput>| async move { input.userId },
+        );
+    });
 
     app.post("/api/lower")
         .json(json!({"userId": "ab"}))
@@ -2614,14 +2586,9 @@ async fn unit_enum_rejects_object_wrapping_type_confusion() {
         action: Action,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/role", |Valid(_): Valid<Payload>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/role", |Valid(_): Valid<Payload>| async { "ok" });
+    });
 
     for payload in [
         json!({"role": {"Admin": null}, "action": "Cancel"}),
@@ -2665,14 +2632,9 @@ async fn aliased_and_wrapped_passwords_enforce_72_byte_limit_even_with_password_
         list: Vec<Secret>,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/pw", |Valid(_): Valid<PasswordForm>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/pw", |Valid(_): Valid<PasswordForm>| async { "ok" });
+    });
 
     let too_long = format!("Aa1!{}", "a".repeat(69));
     assert_eq!(too_long.len(), 73);
@@ -2725,21 +2687,14 @@ async fn tuples_cow_slices_and_interior_mutability_wrappers_validate_and_scrub_p
         wrapping: Wrapping<SecretItem>,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_config(|config, _| {
-            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Memory;
-        })
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/wrapped", |Valid(_): Valid<WrappedSecrets>| async { "ok" });
-            });
-            routing.web(|route: &mut Router| {
-                route.post("/wrapped", |Valid(_): Valid<WrappedSecrets>| async { "ok" });
-            });
-        })
-        .create();
+    let app = session_app(|routing: &mut Routing| {
+        routing.api(|route: &mut Router| {
+            route.post("/wrapped", |Valid(_): Valid<WrappedSecrets>| async { "ok" });
+        });
+        routing.web(|route: &mut Router| {
+            route.post("/wrapped", |Valid(_): Valid<WrappedSecrets>| async { "ok" });
+        });
+    });
 
     let bad = json!({
         "hetero_tuple": ["tag", {"code": "x", "pin": "secret-hetero"}],
@@ -2810,14 +2765,9 @@ async fn query_lenient_defaults_enforce_cross_field_rules_after_stripping() {
         required_when_ten: Option<String>,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.get("/q", |Query(query): Query<HardenedQuery>| async move { Json(query) });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.get("/q", |Query(query): Query<HardenedQuery>| async move { Json(query) });
+    });
 
     // Stripped `limit=999` falls back to default 10, so `different(limit)` rejects `other_limit=10`...
     app.get("/api/q?limit=999&other_limit=10&required_when_ten=ok")
@@ -2869,14 +2819,9 @@ async fn different_and_same_ignore_object_key_order_on_nested_structs() {
         confirm_billing: StreetAddress,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/ship", |Valid(_): Valid<Shipment>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/ship", |Valid(_): Valid<Shipment>| async { "ok" });
+    });
 
     app.post("/api/ship")
         .json(json!({
@@ -2924,14 +2869,9 @@ async fn canonical_form_parity_holds_for_uuid_ulid_ip_and_timestamp() {
         loopback_reason: Option<String>,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/canonical", |Valid(_): Valid<CanonicalForm>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/canonical", |Valid(_): Valid<CanonicalForm>| async { "ok" });
+    });
 
     app.post("/api/canonical")
         .json(json!({
@@ -2992,14 +2932,9 @@ async fn floats_validate_decoded_ieee_values_and_bigdecimal_keeps_precision_abov
         big_b: laravel::numeric::Decimal,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/num", |Valid(_): Valid<NumericParity>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/num", |Valid(_): Valid<NumericParity>| async { "ok" });
+    });
 
     app.post("/api/num")
         .json(json!({
@@ -3058,14 +2993,9 @@ async fn map_key_canonicalization_collisions_and_set_deduplication_are_enforced(
         ids: BTreeSet<u32>,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/cols", |Valid(_): Valid<CollectionGuards>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/cols", |Valid(_): Valid<CollectionGuards>| async { "ok" });
+    });
 
     app.post("/api/cols")
         .json(json!({
@@ -3125,14 +3055,9 @@ async fn sparse_numeric_object_keys_cannot_bypass_index_targeted_rules() {
         }
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/indexed", |Valid(_): Valid<IndexedOrder>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/indexed", |Valid(_): Valid<IndexedOrder>| async { "ok" });
+    });
 
     app.post("/api/indexed")
         .json(json!({"items": {"5": "admin"}}))
@@ -3171,18 +3096,11 @@ async fn aliased_nested_structs_and_collections_scrub_passwords_under_every_alia
         items: Vec<Creds>,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_config(|config, _| {
-            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Memory;
-        })
-        .with_routing(|routing, _| {
-            routing.web(|route: &mut Router| {
-                route.post("/aliased", |Valid(_): Valid<AliasedSecrets>| async { "ok" });
-            });
-        })
-        .create();
+    let app = session_app(|routing: &mut Routing| {
+        routing.web(|route: &mut Router| {
+            route.post("/aliased", |Valid(_): Valid<AliasedSecrets>| async { "ok" });
+        });
+    });
 
     let response = app
         .post("/aliased")
@@ -3241,14 +3159,9 @@ async fn recursive_schema_aware_equality_and_hashing_cover_nested_containers_str
         cow_ids: Cow<'static, [u32]>,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/rec", |Valid(_): Valid<RecursiveParity>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/rec", |Valid(_): Valid<RecursiveParity>| async { "ok" });
+    });
 
     app.post("/api/rec")
         .json(json!({
@@ -3316,14 +3229,9 @@ async fn double_wrapped_option_items_still_run_implicit_each_rules_on_null() {
         entries: Vec<Option<Option<Entry>>>,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/dbl", |Valid(_): Valid<DoubleNullable>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/dbl", |Valid(_): Valid<DoubleNullable>| async { "ok" });
+    });
 
     app.post("/api/dbl")
         .json(json!({"strings": [null], "entries": [null]}))
@@ -3349,14 +3257,9 @@ async fn condition_matches_numeric_zero_and_one_against_bool_fields() {
         when_zero: Option<String>,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/flags", |Valid(_): Valid<FlagConditions>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/flags", |Valid(_): Valid<FlagConditions>| async { "ok" });
+    });
 
     for truthy in [json!(true), json!("yes"), json!("on"), json!(1), json!("1")] {
         app.post("/api/flags")
@@ -3399,14 +3302,9 @@ async fn tuples_tuple_structs_and_fixed_arrays_reject_trailing_elements() {
         action: Action,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/fixed", |Valid(_): Valid<FixedShapes>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/fixed", |Valid(_): Valid<FixedShapes>| async { "ok" });
+    });
 
     app.post("/api/fixed")
         .json(json!({
@@ -3491,14 +3389,9 @@ async fn nested_maps_sets_tuples_and_enum_collections_preserve_canonical_schemas
         set_tuples: Vec<(HashSet<String>, u32)>,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/deep", |Valid(_): Valid<DeepSchemas>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/deep", |Valid(_): Valid<DeepSchemas>| async { "ok" });
+    });
 
     app.post("/api/deep")
         .json(json!({
@@ -3617,30 +3510,23 @@ async fn password_scrubbing_covers_mismatched_shapes_type_aliased_tuples_cycles_
     let debug_output = Arc::new(Mutex::new(String::new()));
     let captured = debug_output.clone();
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_config(|config, _| {
-            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Memory;
-        })
-        .with_routing(|routing, _| {
-            routing.web(move |route: &mut Router| {
-                route.post("/scrub", move |request: Request| {
-                    let captured = captured.clone();
-                    async move {
-                        let result = request.validate::<ScrubbingInput>().await;
-                        *captured.lock().unwrap() = format!("{request:?}");
-                        result?;
-                        Ok::<_, laravel::Error>("ok")
-                    }
-                });
-                route.get("/old", |request: Request| async move {
-                    let session = request.session()?;
-                    Ok::<_, laravel::Error>(Json(session.get::<Value>("_old_input").unwrap_or(Value::Null)))
-                });
+    let app = session_app(|routing: &mut Routing| {
+        routing.web(move |route: &mut Router| {
+            route.post("/scrub", move |request: Request| {
+                let captured = captured.clone();
+                async move {
+                    let result = request.validate::<ScrubbingInput>().await;
+                    *captured.lock().unwrap() = format!("{request:?}");
+                    result?;
+                    Ok::<_, laravel::Error>("ok")
+                }
             });
-        })
-        .create();
+            route.get("/old", |request: Request| async move {
+                let session = request.session()?;
+                Ok::<_, laravel::Error>(Json(session.get::<Value>("_old_input").unwrap_or(Value::Null)))
+            });
+        });
+    });
 
     let overlong = "X".repeat(73);
 
@@ -3689,14 +3575,9 @@ async fn password_scrubbing_covers_mismatched_shapes_type_aliased_tuples_cycles_
     }
 
     // Verify 72-byte limit is enforced on `type CredPair = (String, Password)` even on JSON requests.
-    let api_app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/scrub", |Valid(_): Valid<ScrubbingInput>| async { "ok" });
-            });
-        })
-        .create();
+    let api_app = api_app(|route: &mut Router| {
+        route.post("/scrub", |Valid(_): Valid<ScrubbingInput>| async { "ok" });
+    });
 
     api_app
         .post("/api/scrub")
@@ -3772,19 +3653,14 @@ async fn query_defaults_materialize_struct_default_options_sometimes_and_custom_
         }
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.get("/struct-default", |Query(q): Query<StructDefaultQuery>| async move {
-                    Json(json!({ "mode": q.mode, "scope": q.scope.present(), "secret": q.secret }))
-                });
-                route.get("/custom-default", |Query(q): Query<CustomDefaultQuery>| async move {
-                    Json(json!({ "mode": q.mode, "secret": q.secret }))
-                });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.get("/struct-default", |Query(q): Query<StructDefaultQuery>| async move {
+            Json(json!({ "mode": q.mode, "scope": q.scope.present(), "secret": q.secret }))
+        });
+        route.get("/custom-default", |Query(q): Query<CustomDefaultQuery>| async move {
+            Json(json!({ "mode": q.mode, "secret": q.secret }))
+        });
+    });
 
     // Missing `mode` and `scope` materialize from `Default::default()`, so `secret` is stripped.
     assert_eq!(
@@ -3834,14 +3710,9 @@ async fn canonical_form_parity_covers_socket_addrs_civil_datetime_time_and_zoned
         zoned_b: laravel::time::ZonedDateTime,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/ext-canonical", |Valid(_): Valid<ExtendedCanonical>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/ext-canonical", |Valid(_): Valid<ExtendedCanonical>| async { "ok" });
+    });
 
     app.post("/api/ext-canonical")
         .json(json!({
@@ -3901,14 +3772,9 @@ async fn conditional_presence_rules_compare_array_and_object_expectations_canoni
         note: Option<String>,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/cond", |Valid(_): Valid<CompositeConditions>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/cond", |Valid(_): Valid<CompositeConditions>| async { "ok" });
+    });
 
     app.post("/api/cond")
         .json(json!({
@@ -3951,14 +3817,9 @@ async fn text_rules_on_typed_numeric_fields_validate_canonical_decoded_text() {
         ratio: f64,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/num-text", |Valid(_): Valid<NumericText>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/num-text", |Valid(_): Valid<NumericText>| async { "ok" });
+    });
 
     app.post("/api/num-text")
         .json(json!({
@@ -4014,14 +3875,9 @@ async fn runtime_dotted_rules_inherit_nested_comparison_and_collection_schemas()
         }
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/runtime-dotted", |Valid(_): Valid<RuntimeDotted>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/runtime-dotted", |Valid(_): Valid<RuntimeDotted>| async { "ok" });
+    });
 
     app.post("/api/runtime-dotted")
         .json(json!({
@@ -4059,18 +3915,13 @@ async fn wrapped_and_keyed_ulids_reject_values_exceeding_128_bits() {
         by_id: HashMap<ulid::Ulid, String>,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/ulids", |Valid(_): Valid<UlidContainers>| async { "ok" });
-                route.post("/ulids-parse", |request: Request| async move {
-                    let _ids: Vec<ulid::Ulid> = request.json()?;
-                    Ok::<_, laravel::Error>("ok")
-                });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/ulids", |Valid(_): Valid<UlidContainers>| async { "ok" });
+        route.post("/ulids-parse", |request: Request| async move {
+            let _ids: Vec<ulid::Ulid> = request.json()?;
+            Ok::<_, laravel::Error>("ok")
+        });
+    });
 
     let overflow = "80000000000000000000000000";
     let valid = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -4135,30 +3986,23 @@ async fn confirmed_containers_and_nested_structs_with_passwords_scrub_confirmati
     let debug_output = Arc::new(Mutex::new(String::new()));
     let captured = debug_output.clone();
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_config(|config, _| {
-            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Memory;
-        })
-        .with_routing(|routing, _| {
-            routing.web(move |route: &mut Router| {
-                route.post("/confirm", move |request: Request| {
-                    let captured = captured.clone();
-                    async move {
-                        let result = request.validate::<ConfirmedContainers>().await;
-                        *captured.lock().unwrap() = format!("{request:?}");
-                        result?;
-                        Ok::<_, laravel::Error>("ok")
-                    }
-                });
-                route.get("/old", |request: Request| async move {
-                    let session = request.session()?;
-                    Ok::<_, laravel::Error>(Json(session.get::<Value>("_old_input").unwrap_or(Value::Null)))
-                });
+    let app = session_app(|routing: &mut Routing| {
+        routing.web(move |route: &mut Router| {
+            route.post("/confirm", move |request: Request| {
+                let captured = captured.clone();
+                async move {
+                    let result = request.validate::<ConfirmedContainers>().await;
+                    *captured.lock().unwrap() = format!("{request:?}");
+                    result?;
+                    Ok::<_, laravel::Error>("ok")
+                }
             });
-        })
-        .create();
+            route.get("/old", |request: Request| async move {
+                let session = request.session()?;
+                Ok::<_, laravel::Error>(Json(session.get::<Value>("_old_input").unwrap_or(Value::Null)))
+            });
+        });
+    });
 
     let response = app
         .post("/confirm")
@@ -4239,33 +4083,26 @@ async fn each_value_on_tuple_preserves_tuple_schema_passwords_and_max_bytes() {
     let debug_output = Arc::new(Mutex::new(String::new()));
     let captured = debug_output.clone();
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_config(|config, _| {
-            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Memory;
-        })
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/tuple-each", |Valid(_): Valid<TupleEach>| async { "ok" });
+    let app = session_app(|routing: &mut Routing| {
+        routing.api(|route: &mut Router| {
+            route.post("/tuple-each", |Valid(_): Valid<TupleEach>| async { "ok" });
+        });
+        routing.web(move |route: &mut Router| {
+            route.post("/tuple-each-web", move |request: Request| {
+                let captured = captured.clone();
+                async move {
+                    let result = request.validate::<TupleEach>().await;
+                    *captured.lock().unwrap() = format!("{request:?}");
+                    result?;
+                    Ok::<_, laravel::Error>("ok")
+                }
             });
-            routing.web(move |route: &mut Router| {
-                route.post("/tuple-each-web", move |request: Request| {
-                    let captured = captured.clone();
-                    async move {
-                        let result = request.validate::<TupleEach>().await;
-                        *captured.lock().unwrap() = format!("{request:?}");
-                        result?;
-                        Ok::<_, laravel::Error>("ok")
-                    }
-                });
-                route.get("/old", |request: Request| async move {
-                    let session = request.session()?;
-                    Ok::<_, laravel::Error>(Json(session.get::<Value>("_old_input").unwrap_or(Value::Null)))
-                });
+            route.get("/old", |request: Request| async move {
+                let session = request.session()?;
+                Ok::<_, laravel::Error>(Json(session.get::<Value>("_old_input").unwrap_or(Value::Null)))
             });
-        })
-        .create();
+        });
+    });
 
     let overlong = "P".repeat(73);
 
@@ -4376,31 +4213,26 @@ async fn request_validate_hides_declared_passwords_before_authorize_and_rules_fa
     let c403 = captured_403.clone();
     let c500 = captured_500.clone();
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(move |route: &mut Router| {
-                route.post("/denied", move |request: Request| {
-                    let c403 = c403.clone();
-                    async move {
-                        let result = request.validate::<DeniedForm>().await;
-                        *c403.lock().unwrap() = format!("{request:?}");
-                        result?;
-                        Ok::<_, laravel::Error>("ok")
-                    }
-                });
-                route.post("/broken", move |request: Request| {
-                    let c500 = c500.clone();
-                    async move {
-                        let result = request.validate::<BrokenRulesForm>().await;
-                        *c500.lock().unwrap() = format!("{request:?}");
-                        result?;
-                        Ok::<_, laravel::Error>("ok")
-                    }
-                });
-            });
-        })
-        .create();
+    let app = api_app(move |route: &mut Router| {
+        route.post("/denied", move |request: Request| {
+            let c403 = c403.clone();
+            async move {
+                let result = request.validate::<DeniedForm>().await;
+                *c403.lock().unwrap() = format!("{request:?}");
+                result?;
+                Ok::<_, laravel::Error>("ok")
+            }
+        });
+        route.post("/broken", move |request: Request| {
+            let c500 = c500.clone();
+            async move {
+                let result = request.validate::<BrokenRulesForm>().await;
+                *c500.lock().unwrap() = format!("{request:?}");
+                result?;
+                Ok::<_, laravel::Error>("ok")
+            }
+        });
+    });
 
     app.post("/api/denied")
         .json(json!({
@@ -4486,33 +4318,26 @@ async fn opaque_type_aliases_newtypes_and_enums_containing_password_scrub_and_en
     let debug_output = Arc::new(Mutex::new(String::new()));
     let captured = debug_output.clone();
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_config(|config, _| {
-            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Memory;
-        })
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/opaque", |Valid(_): Valid<OpaquePasswords>| async { "ok" });
+    let app = session_app(|routing: &mut Routing| {
+        routing.api(|route: &mut Router| {
+            route.post("/opaque", |Valid(_): Valid<OpaquePasswords>| async { "ok" });
+        });
+        routing.web(move |route: &mut Router| {
+            route.post("/opaque-web", move |request: Request| {
+                let captured = captured.clone();
+                async move {
+                    let result = request.validate::<OpaquePasswords>().await;
+                    *captured.lock().unwrap() = format!("{request:?}");
+                    result?;
+                    Ok::<_, laravel::Error>("ok")
+                }
             });
-            routing.web(move |route: &mut Router| {
-                route.post("/opaque-web", move |request: Request| {
-                    let captured = captured.clone();
-                    async move {
-                        let result = request.validate::<OpaquePasswords>().await;
-                        *captured.lock().unwrap() = format!("{request:?}");
-                        result?;
-                        Ok::<_, laravel::Error>("ok")
-                    }
-                });
-                route.get("/old", |request: Request| async move {
-                    let session = request.session()?;
-                    Ok::<_, laravel::Error>(Json(session.get::<Value>("_old_input").unwrap_or(Value::Null)))
-                });
+            route.get("/old", |request: Request| async move {
+                let session = request.session()?;
+                Ok::<_, laravel::Error>(Json(session.get::<Value>("_old_input").unwrap_or(Value::Null)))
             });
-        })
-        .create();
+        });
+    });
 
     let overlong = "Z".repeat(73);
 
@@ -4616,14 +4441,9 @@ async fn peel_wrappers_preserves_set_deduplication_and_map_key_kind_under_and() 
         }
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/wrapped-colls", |Valid(_): Valid<WrappedCollections>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/wrapped-colls", |Valid(_): Valid<WrappedCollections>| async { "ok" });
+    });
 
     app.post("/api/wrapped-colls")
         .json(json!({
@@ -4672,14 +4492,9 @@ async fn tuple_fields_enforce_canonical_distinct_contains_and_doesnt_contain() {
         no_uuid: (u32, uuid::Uuid),
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/tuple-rules", |Valid(_): Valid<TupleRules>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/tuple-rules", |Valid(_): Valid<TupleRules>| async { "ok" });
+    });
 
     app.post("/api/tuple-rules")
         .json(json!({
@@ -4738,17 +4553,12 @@ async fn wrapped_and_enum_ulids_reject_overflow_in_typed_deserializer() {
         action_named: UlidAction,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/parse-ulids", |request: Request| async move {
-                    let _: ParsedUlids = request.parse()?;
-                    Ok::<_, laravel::Error>("ok")
-                });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/parse-ulids", |request: Request| async move {
+            let _: ParsedUlids = request.parse()?;
+            Ok::<_, laravel::Error>("ok")
+        });
+    });
 
     let overflow = "80000000000000000000000000";
     let valid = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -4810,14 +4620,9 @@ async fn generic_structs_preserve_nested_map_key_kinds_and_set_schemas() {
         checked: Vec<HashMap<uuid::Uuid, T>>,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/matrix", |Valid(_): Valid<Matrix<Member>>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/matrix", |Valid(_): Valid<Matrix<Member>>| async { "ok" });
+    });
 
     app.post("/api/matrix")
         .json(json!({
@@ -4880,17 +4685,12 @@ async fn query_nested_defaulted_struct_merges_missing_fields_for_cross_field_rul
         secret: String,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.get("/search", |request: Request| async move {
-                    let search: Search = request.query().await?;
-                    Ok::<_, laravel::Error>(format!("{}:{}", search.filter.mode, search.secret))
-                });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.get("/search", |request: Request| async move {
+            let search: Search = request.query().await?;
+            Ok::<_, laravel::Error>(format!("{}:{}", search.filter.mode, search.secret))
+        });
+    });
 
     // Partial nested object still inherits `filter.mode = "public"`, triggering `prohibited_if`.
     app.get("/api/search?filter[unused]=1&secret=top")
@@ -4946,14 +4746,9 @@ async fn canonical_form_parity_holds_for_pathbuf_signed_duration_and_duration() 
         dur_b: ExactDuration,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/canonical-extra", |Valid(_): Valid<CanonicalExtra>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/canonical-extra", |Valid(_): Valid<CanonicalExtra>| async { "ok" });
+    });
 
     app.post("/api/canonical-extra")
         .json(json!({
@@ -5033,17 +4828,12 @@ async fn typed_unit_and_unit_struct_reject_non_null_inputs() {
         name: String,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/unit", |request: Request| async move {
-                    let _: UnitPayload = request.parse()?;
-                    Ok::<_, laravel::Error>("ok")
-                });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/unit", |request: Request| async move {
+            let _: UnitPayload = request.parse()?;
+            Ok::<_, laravel::Error>("ok")
+        });
+    });
 
     for bad in [json!("not-null"), json!(123), json!(true), json!([]), json!({})] {
         app.post("/api/unit")
@@ -5095,14 +4885,9 @@ async fn decimal_rejects_underscore_spellings_across_rules_sets_maps_and_conditi
         price: Price,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/decimal", |Valid(_): Valid<DecimalPayload>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/decimal", |Valid(_): Valid<DecimalPayload>| async { "ok" });
+    });
 
     // Underscore-separated spellings must be rejected everywhere so they cannot bypass
     // `not_one_of`, `HashSet` `min_items`/`distinct`, `HashMap` colliding keys, or `prohibited_if`.
@@ -5211,30 +4996,25 @@ async fn query_partial_map_and_nested_struct_defaults_match_serde_decoding() {
         secret: String,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.get("/bounds", |request: Request| async move {
-                    let search: SearchBounds = request.query().await?;
-                    Ok::<_, laravel::Error>(format!("{}:{}:{}", search.bounds.min, search.bounds.max, search.flag))
-                });
-                route.get("/map", |request: Request| async move {
-                    let search: SearchMap = request.query().await?;
-                    Ok::<_, laravel::Error>(format!(
-                        "len={}:has_role={}:role={:?}",
-                        search.tags.len(),
-                        search.tags.contains_key("role"),
-                        search.tags.get("role")
-                    ))
-                });
-                route.get("/struct-default", |request: Request| async move {
-                    let search: SearchStructDefault = request.query().await?;
-                    Ok::<_, laravel::Error>(format!("{}:{}", search.filter.mode, search.secret))
-                });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.get("/bounds", |request: Request| async move {
+            let search: SearchBounds = request.query().await?;
+            Ok::<_, laravel::Error>(format!("{}:{}:{}", search.bounds.min, search.bounds.max, search.flag))
+        });
+        route.get("/map", |request: Request| async move {
+            let search: SearchMap = request.query().await?;
+            Ok::<_, laravel::Error>(format!(
+                "len={}:has_role={}:role={:?}",
+                search.tags.len(),
+                search.tags.contains_key("role"),
+                search.tags.get("role")
+            ))
+        });
+        route.get("/struct-default", |request: Request| async move {
+            let search: SearchStructDefault = request.query().await?;
+            Ok::<_, laravel::Error>(format!("{}:{}", search.filter.mode, search.secret))
+        });
+    });
 
     // Partial nested struct `bounds[min]=5` decodes `max` via `Bounds`'s own `#[serde(default)]` = 0
     // (NOT `50` from `SearchBounds`), so `prohibited_if(bounds.max, 0)` rejects `flag`.
@@ -5299,17 +5079,12 @@ async fn query_with_serde_default_and_deny_unknown_fields_rejects_unknown_params
         }
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.get("/strict", |request: Request| async move {
-                    let search: StrictSearch = request.query().await?;
-                    Ok::<_, laravel::Error>(format!("{}:{}", search.page, search.q))
-                });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.get("/strict", |request: Request| async move {
+            let search: StrictSearch = request.query().await?;
+            Ok::<_, laravel::Error>(format!("{}:{}", search.page, search.q))
+        });
+    });
 
     // Unknown parameters must be rejected with 400 rather than stripped by `Lenient::All`.
     app.get("/api/strict?extra=1")
@@ -5357,14 +5132,9 @@ async fn runtime_each_value_on_map_without_derive_each_preserves_map_and_tuple_s
         }
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/runtime-maps", |Valid(_): Valid<RuntimeMapRules>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/runtime-maps", |Valid(_): Valid<RuntimeMapRules>| async { "ok" });
+    });
 
     // String map keys, nested tuple `LineItem` rules, and colliding numeric map keys all stay intact.
     app.post("/api/runtime-maps")
@@ -5410,8 +5180,6 @@ async fn runtime_each_value_on_map_without_derive_each_preserves_map_and_tuple_s
 
 #[tokio::test]
 async fn top_level_flatten_tag_and_untagged_scrub_passwords_from_old_input_and_debug() {
-    use std::sync::{Arc, Mutex};
-
     use laravel::hash::Password;
 
     #[derive(Deserialize)]
@@ -5479,140 +5247,44 @@ async fn top_level_flatten_tag_and_untagged_scrub_passwords_from_old_input_and_d
         }
     }
 
-    let debug_log = Arc::new(Mutex::new(Vec::<String>::new()));
-    let captured = debug_log.clone();
-
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_config(|config, _| {
-            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Memory;
-        })
-        .with_routing(|routing, _| {
-            routing.web(move |route: &mut Router| {
-                let c1 = captured.clone();
-                route.post("/flat", move |request: Request| {
-                    let c1 = c1.clone();
-                    async move {
-                        let result = request.validate::<FlatLogin>().await;
-                        c1.lock().unwrap().push(format!("{request:?}"));
-                        result?;
-                        Ok::<_, laravel::Error>("ok")
-                    }
-                });
-                let c2 = captured.clone();
-                route.post("/tagged", move |request: Request| {
-                    let c2 = c2.clone();
-                    async move {
-                        let result = request.validate::<TaggedLogin>().await;
-                        c2.lock().unwrap().push(format!("{request:?}"));
-                        result?;
-                        Ok::<_, laravel::Error>("ok")
-                    }
-                });
-                let c3 = captured;
-                route.post("/untagged", move |request: Request| {
-                    let c3 = c3.clone();
-                    async move {
-                        let result = request.validate::<UntaggedLogin>().await;
-                        c3.lock().unwrap().push(format!("{request:?}"));
-                        result?;
-                        Ok::<_, laravel::Error>("ok")
-                    }
-                });
-                route.get("/old", |request: Request| async move {
-                    let session = request.session()?;
-                    Ok::<_, laravel::Error>(Json(session.get::<Value>("_old_input").unwrap_or(Value::Null)))
-                });
-            });
-        })
-        .create();
-
-    let overlong = "X".repeat(73);
-
-    // 1. Top-level `#[serde(flatten)]` with mismatched confirmation and invalid email triggers redirect.
-    let response = app
-        .post("/flat")
-        .header("referer", "/form")
-        .form([
+    // Top-level `#[serde(flatten)]` with a mismatched confirmation and an invalid email.
+    assert_scrubbed::<FlatLogin>(
+        Submit::Form(&[
             ("email", "not-an-email"),
             ("secret", "flat-super-secret"),
             ("secret_confirmation", "flat-confirm-typo"),
-        ])
-        .await;
-    response.assert_status(302);
-    let old: Value = app.get("/old").with_cookies_from(&response).await.assert_ok().json();
-    let old_text = old.to_string();
-    assert!(old_text.contains("not-an-email"), "old input kept email: {old_text}");
-    assert!(
-        !old_text.contains("flat-super-secret"),
-        "old input leaked flatten password: {old_text}"
-    );
-    assert!(
-        !old_text.contains("flat-confirm-typo"),
-        "old input leaked flatten confirmation: {old_text}"
-    );
+        ]),
+        &["not-an-email"],
+        &["flat-super-secret", "flat-confirm-typo"],
+    )
+    .await;
 
-    // 2. Top-level `#[serde(tag = "kind")]` with overlong password (>72 bytes) also scrubs before failing.
-    let response = app
-        .post("/tagged")
-        .header("referer", "/form")
-        .form([
+    // Top-level `#[serde(tag = "kind")]` with an overlong password (over 72 bytes) also scrubs
+    // before failing.
+    let overlong = "X".repeat(73);
+    assert_scrubbed::<TaggedLogin>(
+        Submit::Form(&[
             ("kind", "login"),
             ("email", "user@example.com"),
-            ("secret", overlong.as_str()),
+            ("secret", &overlong),
             ("secret_confirmation", "tagged-confirm-typo"),
-        ])
-        .await;
-    response.assert_status(302);
-    let old: Value = app.get("/old").with_cookies_from(&response).await.assert_ok().json();
-    let old_text = old.to_string();
-    assert!(
-        !old_text.contains(&overlong),
-        "old input leaked tagged overlong password: {old_text}"
-    );
-    assert!(
-        !old_text.contains("tagged-confirm-typo"),
-        "old input leaked tagged confirmation: {old_text}"
-    );
+        ]),
+        &[],
+        &[&overlong, "tagged-confirm-typo"],
+    )
+    .await;
 
-    // 3. Top-level `#[serde(untagged)]` with nested `creds` + `creds_confirmation`.
-    let response = app
-        .post("/untagged")
-        .header("referer", "/form")
-        .form([
+    // Top-level `#[serde(untagged)]` with nested `creds` and `creds_confirmation`.
+    assert_scrubbed::<UntaggedLogin>(
+        Submit::Form(&[
             ("email", "not-an-email"),
             ("creds[secret]", "untagged-secret-pw"),
             ("creds_confirmation[secret]", "untagged-confirm-pw"),
-        ])
-        .await;
-    response.assert_status(302);
-    let old: Value = app.get("/old").with_cookies_from(&response).await.assert_ok().json();
-    let old_text = old.to_string();
-    assert!(
-        !old_text.contains("untagged-secret-pw"),
-        "old input leaked untagged password: {old_text}"
-    );
-    assert!(
-        !old_text.contains("untagged-confirm-pw"),
-        "old input leaked untagged confirmation: {old_text}"
-    );
-
-    // None of the captured `Request::Debug` outputs may contain any plaintext password or confirmation.
-    let all_debug = debug_log.lock().unwrap().join("\n");
-    for leaked in [
-        "flat-super-secret",
-        "flat-confirm-typo",
-        overlong.as_str(),
-        "tagged-confirm-typo",
-        "untagged-secret-pw",
-        "untagged-confirm-pw",
-    ] {
-        assert!(
-            !all_debug.contains(leaked),
-            "Request::Debug leaked `{leaked}`: {all_debug}"
-        );
-    }
+        ]),
+        &[],
+        &["untagged-secret-pw", "untagged-confirm-pw"],
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -5637,32 +5309,25 @@ async fn request_json_scrubs_nested_password_confirmations_from_debug_and_form_i
     let debug_output = Arc::new(Mutex::new(String::new()));
     let captured = debug_output.clone();
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_config(|config, _| {
-            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Memory;
-        })
-        .with_routing(|routing, _| {
-            routing.web(move |route: &mut Router| {
-                route.post("/json-pw", move |request: Request| {
-                    let captured = captured.clone();
-                    async move {
-                        let result = request.json::<Payload>();
-                        *captured.lock().unwrap() = format!("{request:?}");
-                        let _ = result?;
-                        laravel::validation::invalid!("email" => "Taken.");
-                        #[expect(unreachable_code, reason = "`invalid!` returns early")]
-                        Ok::<_, laravel::Error>("ok")
-                    }
-                });
-                route.get("/old", |request: Request| async move {
-                    let session = request.session()?;
-                    Ok::<_, laravel::Error>(Json(session.get::<Value>("_old_input").unwrap_or(Value::Null)))
-                });
+    let app = session_app(|routing: &mut Routing| {
+        routing.web(move |route: &mut Router| {
+            route.post("/json-pw", move |request: Request| {
+                let captured = captured.clone();
+                async move {
+                    let result = request.json::<Payload>();
+                    *captured.lock().unwrap() = format!("{request:?}");
+                    let _ = result?;
+                    laravel::validation::invalid!("email" => "Taken.");
+                    #[expect(unreachable_code, reason = "`invalid!` returns early")]
+                    Ok::<_, laravel::Error>("ok")
+                }
             });
-        })
-        .create();
+            route.get("/old", |request: Request| async move {
+                let session = request.session()?;
+                Ok::<_, laravel::Error>(Json(session.get::<Value>("_old_input").unwrap_or(Value::Null)))
+            });
+        });
+    });
 
     let response = app
         .post("/json-pw")
@@ -5742,21 +5407,16 @@ async fn recovered_untagged_password_too_long_does_not_corrupt_sibling_errors() 
         other: uuid::Uuid,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/sibling", |request: Request| async move {
-                    let _: SiblingPayload = request.parse()?;
-                    Ok::<_, laravel::Error>("ok")
-                });
-                route.post("/flat-sibling", |request: Request| async move {
-                    let _: FlattenedPayload = request.parse()?;
-                    Ok::<_, laravel::Error>("ok")
-                });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/sibling", |request: Request| async move {
+            let _: SiblingPayload = request.parse()?;
+            Ok::<_, laravel::Error>("ok")
+        });
+        route.post("/flat-sibling", |request: Request| async move {
+            let _: FlattenedPayload = request.parse()?;
+            Ok::<_, laravel::Error>("ok")
+        });
+    });
 
     let overlong = "a".repeat(73);
 
@@ -5871,30 +5531,25 @@ async fn generic_maps_and_sets_preserve_canonical_value_kind_without_extra_bound
         items: HashSet<T>,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/hash-uuid", |Valid(_): Valid<GenericMap<uuid::Uuid, Item>>| async {
-                    "ok"
-                });
-                route.post("/hash-path", |Valid(_): Valid<GenericMap<PathBuf, Item>>| async {
-                    "ok"
-                });
-                route.post("/hash-custom", |Valid(_): Valid<GenericMap<CustomKey, Item>>| async {
-                    "ok"
-                });
-                route.post(
-                    "/btree-uuid",
-                    |Valid(_): Valid<GenericOrderedMap<uuid::Uuid, Item>>| async { "ok" },
-                );
-                route.post("/scalar-uuid", |Valid(_): Valid<GenericScalarMap<uuid::Uuid>>| async {
-                    "ok"
-                });
-                route.post("/set-entry", |Valid(_): Valid<GenericSet<UuidEntry>>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/hash-uuid", |Valid(_): Valid<GenericMap<uuid::Uuid, Item>>| async {
+            "ok"
+        });
+        route.post("/hash-path", |Valid(_): Valid<GenericMap<PathBuf, Item>>| async {
+            "ok"
+        });
+        route.post("/hash-custom", |Valid(_): Valid<GenericMap<CustomKey, Item>>| async {
+            "ok"
+        });
+        route.post(
+            "/btree-uuid",
+            |Valid(_): Valid<GenericOrderedMap<uuid::Uuid, Item>>| async { "ok" },
+        );
+        route.post("/scalar-uuid", |Valid(_): Valid<GenericScalarMap<uuid::Uuid>>| async {
+            "ok"
+        });
+        route.post("/set-entry", |Valid(_): Valid<GenericSet<UuidEntry>>| async { "ok" });
+    });
 
     let u1_lower = "550e8400-e29b-41d4-a716-446655440000";
     let u1_upper = "550E8400-E29B-41D4-A716-446655440000";
@@ -6017,15 +5672,10 @@ async fn canonical_object_equality_respects_serde_defaults_and_sometimes_option(
         c: PatchItem,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/defaults", |Valid(_): Valid<DefaultEqualityPayload>| async { "ok" });
-                route.post("/sometimes", |Valid(_): Valid<SometimesEqualityPayload>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/defaults", |Valid(_): Valid<DefaultEqualityPayload>| async { "ok" });
+        route.post("/sometimes", |Valid(_): Valid<SometimesEqualityPayload>| async { "ok" });
+    });
 
     // 9a: Missing `#[serde(default)]` fields equal explicit default values across `HashSet`, `distinct`, `different`.
     app.post("/api/defaults")
@@ -6130,14 +5780,9 @@ async fn decimal_extreme_exponents_and_malformed_spellings_return_422_without_ab
         flattened: FlattenedAmount,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/decimal", |Valid(_): Valid<HardenedDecimalPayload>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/decimal", |Valid(_): Valid<HardenedDecimalPayload>| async { "ok" });
+    });
 
     // 1. Extreme exponents in strings and raw JSON numbers must return 422 cleanly without SIGABRT/OOM
     //    across HashSet, HashMap, BTreeSet, BTreeMap, and serde-buffered containers.
@@ -6217,8 +5862,6 @@ async fn decimal_extreme_exponents_and_malformed_spellings_return_422_without_ab
 
 #[tokio::test]
 async fn serde_buffered_password_failure_paths_scrub_old_input_and_request_debug() {
-    use std::sync::{Arc, Mutex};
-
     use laravel::hash::Password;
 
     #[derive(Deserialize)]
@@ -6330,243 +5973,80 @@ async fn serde_buffered_password_failure_paths_scrub_old_input_and_request_debug
         }
     }
 
-    let debug_log = Arc::new(Mutex::new(Vec::<String>::new()));
-    let captured = debug_log.clone();
-
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_config(|config, _| {
-            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Memory;
-        })
-        .with_routing(|routing, _| {
-            routing.web(move |route: &mut Router| {
-                let c1 = captured.clone();
-                route.post("/nested-flatten", move |request: Request| {
-                    let c1 = c1.clone();
-                    async move {
-                        let result = request.validate::<SignupFlatten>().await;
-                        c1.lock().unwrap().push(format!("{request:?}"));
-                        result?;
-                        Ok::<_, laravel::Error>("ok")
-                    }
-                });
-                let c2 = captured.clone();
-                route.post("/tagged-wrapper", move |request: Request| {
-                    let c2 = c2.clone();
-                    async move {
-                        let result = request.validate::<TaggedWrapper>().await;
-                        c2.lock().unwrap().push(format!("{request:?}"));
-                        result?;
-                        Ok::<_, laravel::Error>("ok")
-                    }
-                });
-                let c3 = captured.clone();
-                route.post("/untagged-wrapper", move |request: Request| {
-                    let c3 = c3.clone();
-                    async move {
-                        let result = request.validate::<UntaggedWrapper>().await;
-                        c3.lock().unwrap().push(format!("{request:?}"));
-                        result?;
-                        Ok::<_, laravel::Error>("ok")
-                    }
-                });
-                let c4 = captured.clone();
-                route.post("/top-flatten", move |request: Request| {
-                    let c4 = c4.clone();
-                    async move {
-                        let result = request.validate::<TopFlatten>().await;
-                        c4.lock().unwrap().push(format!("{request:?}"));
-                        result?;
-                        Ok::<_, laravel::Error>("ok")
-                    }
-                });
-                let c5 = captured.clone();
-                route.post("/top-tagged", move |request: Request| {
-                    let c5 = c5.clone();
-                    async move {
-                        let result = request.validate::<TopTagged>().await;
-                        c5.lock().unwrap().push(format!("{request:?}"));
-                        result?;
-                        Ok::<_, laravel::Error>("ok")
-                    }
-                });
-                let c6 = captured;
-                route.post("/top-untagged", move |request: Request| {
-                    let c6 = c6.clone();
-                    async move {
-                        let result = request.validate::<TopUntagged>().await;
-                        c6.lock().unwrap().push(format!("{request:?}"));
-                        result?;
-                        Ok::<_, laravel::Error>("ok")
-                    }
-                });
-                route.get("/old", |request: Request| async move {
-                    let session = request.session()?;
-                    Ok::<_, laravel::Error>(Json(session.get::<Value>("_old_input").unwrap_or(Value::Null)))
-                });
-            });
-        })
-        .create();
-
-    // 3a. Nested `#[serde(flatten)]` with missing sibling field (`username`).
-    let response = app
-        .post("/nested-flatten")
-        .header("referer", "/form")
-        .form([
+    // Nested `#[serde(flatten)]` with a missing sibling field (`username`).
+    assert_scrubbed::<SignupFlatten>(
+        Submit::Form(&[
             ("email", "keep3a@example.com"),
             ("account[secret_pass]", "LeakFlatten3a!"),
             ("account[secret_pass_confirmation]", "LeakFlattenConfirm3a!"),
-        ])
-        .await;
-    response.assert_status(302);
-    let old: Value = app.get("/old").with_cookies_from(&response).await.assert_ok().json();
-    let old_text = old.to_string();
-    assert!(old_text.contains("keep3a@example.com"), "kept email: {old_text}");
-    assert!(!old_text.contains("LeakFlatten3a!"), "leaked 3a secret: {old_text}");
-    assert!(
-        !old_text.contains("LeakFlattenConfirm3a!"),
-        "leaked 3a confirmation: {old_text}"
-    );
+        ]),
+        &["keep3a@example.com"],
+        &["LeakFlatten3a!", "LeakFlattenConfirm3a!"],
+    )
+    .await;
 
-    // 3b. `#[serde(tag = "kind")]` with earlier mistyped sibling field (`username: 123`).
-    let response = app
-        .post("/tagged-wrapper")
-        .header("referer", "/form")
-        .header("accept", "text/html")
-        .header("content-type", "application/json")
-        .body(
-            json!({
-                "email": "keep3b-tag@example.com",
-                "auth": {
-                    "kind": "Login",
-                    "username": 123,
-                    "secret_pass": "LeakTagged3b!",
-                    "secret_pass_confirmation": "LeakTaggedConfirm3b!"
-                }
-            })
-            .to_string(),
-        )
-        .await;
-    response.assert_status(302);
-    let old: Value = app.get("/old").with_cookies_from(&response).await.assert_ok().json();
-    let old_text = old.to_string();
-    assert!(old_text.contains("keep3b-tag@example.com"), "kept email: {old_text}");
-    assert!(
-        !old_text.contains("LeakTagged3b!"),
-        "leaked 3b tagged secret: {old_text}"
-    );
-    assert!(
-        !old_text.contains("LeakTaggedConfirm3b!"),
-        "leaked 3b tagged confirmation: {old_text}"
-    );
+    // `#[serde(tag)]` and `#[serde(untagged)]` with an earlier mistyped sibling (`username: 123`).
+    assert_scrubbed::<TaggedWrapper>(
+        Submit::Json(json!({
+            "email": "keep3b-tag@example.com",
+            "auth": {
+                "kind": "Login",
+                "username": 123,
+                "secret_pass": "LeakTagged3b!",
+                "secret_pass_confirmation": "LeakTaggedConfirm3b!"
+            }
+        })),
+        &["keep3b-tag@example.com"],
+        &["LeakTagged3b!", "LeakTaggedConfirm3b!"],
+    )
+    .await;
+    assert_scrubbed::<UntaggedWrapper>(
+        Submit::Json(json!({
+            "email": "keep3b-untag@example.com",
+            "auth": {
+                "username": 123,
+                "secret_pass": "LeakUntagged3b!",
+                "secret_pass_confirmation": "LeakUntaggedConfirm3b!"
+            }
+        })),
+        &["keep3b-untag@example.com"],
+        &["LeakUntagged3b!", "LeakUntaggedConfirm3b!"],
+    )
+    .await;
 
-    // 3b (untagged). `#[serde(untagged)]` with earlier mistyped sibling field (`username: 123`).
-    let response = app
-        .post("/untagged-wrapper")
-        .header("referer", "/form")
-        .header("accept", "text/html")
-        .header("content-type", "application/json")
-        .body(
-            json!({
-                "email": "keep3b-untag@example.com",
-                "auth": {
-                    "username": 123,
-                    "secret_pass": "LeakUntagged3b!",
-                    "secret_pass_confirmation": "LeakUntaggedConfirm3b!"
-                }
-            })
-            .to_string(),
-        )
-        .await;
-    response.assert_status(302);
-    let old: Value = app.get("/old").with_cookies_from(&response).await.assert_ok().json();
-    let old_text = old.to_string();
-    assert!(old_text.contains("keep3b-untag@example.com"), "kept email: {old_text}");
-    assert!(
-        !old_text.contains("LeakUntagged3b!"),
-        "leaked 3b untagged secret: {old_text}"
-    );
-    assert!(
-        !old_text.contains("LeakUntaggedConfirm3b!"),
-        "leaked 3b untagged confirmation: {old_text}"
-    );
-
-    // 3c. Top-level `#[serde(flatten)]`, `#[serde(tag)]`, and `#[serde(untagged)]` with empty/null
-    //     primary password and non-empty `*_confirmation`.
-    let response = app
-        .post("/top-flatten")
-        .header("referer", "/form")
-        .form([
+    // Top-level `#[serde(flatten)]`, `#[serde(tag)]`, and `#[serde(untagged)]` with an empty
+    // primary password and a non-empty `*_confirmation`.
+    assert_scrubbed::<TopFlatten>(
+        Submit::Form(&[
             ("email", "not-an-email"),
             ("secret_pass", ""),
             ("secret_pass_confirmation", "LeakTopFlattenConfirm3c!"),
-        ])
-        .await;
-    response.assert_status(302);
-    let old: Value = app.get("/old").with_cookies_from(&response).await.assert_ok().json();
-    let old_text = old.to_string();
-    assert!(old_text.contains("not-an-email"), "kept email: {old_text}");
-    assert!(
-        !old_text.contains("LeakTopFlattenConfirm3c!"),
-        "leaked 3c flatten confirmation: {old_text}"
-    );
-
-    let response = app
-        .post("/top-tagged")
-        .header("referer", "/form")
-        .form([
+        ]),
+        &["not-an-email"],
+        &["LeakTopFlattenConfirm3c!"],
+    )
+    .await;
+    assert_scrubbed::<TopTagged>(
+        Submit::Form(&[
             ("kind", "Login"),
             ("email", "not-an-email"),
             ("secret_pass", ""),
             ("secret_pass_confirmation", "LeakTopTaggedConfirm3c!"),
-        ])
-        .await;
-    response.assert_status(302);
-    let old: Value = app.get("/old").with_cookies_from(&response).await.assert_ok().json();
-    let old_text = old.to_string();
-    assert!(old_text.contains("not-an-email"), "kept email: {old_text}");
-    assert!(
-        !old_text.contains("LeakTopTaggedConfirm3c!"),
-        "leaked 3c tagged confirmation: {old_text}"
-    );
-
-    let response = app
-        .post("/top-untagged")
-        .header("referer", "/form")
-        .form([
+        ]),
+        &["not-an-email"],
+        &["LeakTopTaggedConfirm3c!"],
+    )
+    .await;
+    assert_scrubbed::<TopUntagged>(
+        Submit::Form(&[
             ("email", "not-an-email"),
             ("secret_pass", ""),
             ("secret_pass_confirmation", "LeakTopUntaggedConfirm3c!"),
-        ])
-        .await;
-    response.assert_status(302);
-    let old: Value = app.get("/old").with_cookies_from(&response).await.assert_ok().json();
-    let old_text = old.to_string();
-    assert!(old_text.contains("not-an-email"), "kept email: {old_text}");
-    assert!(
-        !old_text.contains("LeakTopUntaggedConfirm3c!"),
-        "leaked 3c untagged confirmation: {old_text}"
-    );
-
-    // None of the captured `Request::Debug` outputs may contain any leaked secret or confirmation.
-    let all_debug = debug_log.lock().unwrap().join("\n");
-    for secret in [
-        "LeakFlatten3a!",
-        "LeakFlattenConfirm3a!",
-        "LeakTagged3b!",
-        "LeakTaggedConfirm3b!",
-        "LeakUntagged3b!",
-        "LeakUntaggedConfirm3b!",
-        "LeakTopFlattenConfirm3c!",
-        "LeakTopTaggedConfirm3c!",
-        "LeakTopUntaggedConfirm3c!",
-    ] {
-        assert!(
-            !all_debug.contains(secret),
-            "Request::Debug leaked `{secret}`: {all_debug}"
-        );
-    }
+        ]),
+        &["not-an-email"],
+        &["LeakTopUntaggedConfirm3c!"],
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -6604,33 +6084,26 @@ async fn type_aliases_holding_non_known_value_kind_leaves_preserve_structural_sc
     let debug_log = Arc::new(Mutex::new(String::new()));
     let captured = debug_log.clone();
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_config(|config, _| {
-            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Memory;
-        })
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/alias", |Valid(_): Valid<AliasPayload>| async { "ok" });
+    let app = session_app(|routing: &mut Routing| {
+        routing.api(|route: &mut Router| {
+            route.post("/alias", |Valid(_): Valid<AliasPayload>| async { "ok" });
+        });
+        routing.web(move |route: &mut Router| {
+            route.post("/alias-web", move |request: Request| {
+                let captured = captured.clone();
+                async move {
+                    let result = request.validate::<AliasPayload>().await;
+                    *captured.lock().unwrap() = format!("{request:?}");
+                    result?;
+                    Ok::<_, laravel::Error>("ok")
+                }
             });
-            routing.web(move |route: &mut Router| {
-                route.post("/alias-web", move |request: Request| {
-                    let captured = captured.clone();
-                    async move {
-                        let result = request.validate::<AliasPayload>().await;
-                        *captured.lock().unwrap() = format!("{request:?}");
-                        result?;
-                        Ok::<_, laravel::Error>("ok")
-                    }
-                });
-                route.get("/old", |request: Request| async move {
-                    let session = request.session()?;
-                    Ok::<_, laravel::Error>(Json(session.get::<Value>("_old_input").unwrap_or(Value::Null)))
-                });
+            route.get("/old", |request: Request| async move {
+                let session = request.session()?;
+                Ok::<_, laravel::Error>(Json(session.get::<Value>("_old_input").unwrap_or(Value::Null)))
             });
-        })
-        .create();
+        });
+    });
 
     let lower = "550e8400-e29b-41d4-a716-446655440000";
     let upper = "550E8400-E29B-41D4-A716-446655440000";
@@ -6722,19 +6195,14 @@ async fn query_top_level_sometimes_option_preserves_present_none_vs_missing() {
         other: Option<String>,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.get("/sometimes", |Query(q): Query<PresentNoneQuery>| async move {
-                    Json(json!({
-                        "present_note_is_present": q.present_note.present().is_some(),
-                        "absent_note_is_present": q.absent_note.present().is_some(),
-                    }))
-                });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.get("/sometimes", |Query(q): Query<PresentNoneQuery>| async move {
+            Json(json!({
+                "present_note_is_present": q.present_note.present().is_some(),
+                "absent_note_is_present": q.absent_note.present().is_some(),
+            }))
+        });
+    });
 
     // Without `other` or `blocked`, `present_note` satisfies `present` via `Sometimes::Present(None)`
     // while `absent_note` stays `Sometimes::Missing`.
@@ -6768,14 +6236,9 @@ async fn query_top_level_sometimes_option_preserves_present_none_vs_missing() {
         blocked: String,
     }
 
-    let app2 = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.get("/blocked", |Query(_): Query<RequiredBlockedQuery>| async { "ok" });
-            });
-        })
-        .create();
+    let app2 = api_app(|route: &mut Router| {
+        route.get("/blocked", |Query(_): Query<RequiredBlockedQuery>| async { "ok" });
+    });
 
     let response = app2.get("/api/blocked?blocked=forbidden").await;
     response.assert_status(400);
@@ -6826,15 +6289,10 @@ async fn query_nested_unserializable_default_cannot_bypass_cross_field_rules() {
         inner: InnerUnreferenced,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.get("/guarded", |Query(_): Query<SearchWithInnerRule>| async { "ok" });
-                route.get("/unreferenced", |Query(_): Query<SearchUnreferenced>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.get("/guarded", |Query(_): Query<SearchWithInnerRule>| async { "ok" });
+        route.get("/unreferenced", |Query(_): Query<SearchUnreferenced>| async { "ok" });
+    });
 
     // Absent nested defaulted field referenced by `prohibited_if` without `Serialize` fails loudly
     // (500 operational error) instead of silently bypassing `prohibited_if`.
@@ -6886,14 +6344,9 @@ async fn recovered_untagged_password_too_long_inside_tagged_parent_does_not_pois
         action: Action,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/action", |Valid(_): Valid<ActionForm>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/action", |Valid(_): Valid<ActionForm>| async { "ok" });
+    });
 
     let overlong = "X".repeat(73);
 
@@ -7029,30 +6482,25 @@ async fn spoofed_serde_json_private_number_maps_are_rejected_across_direct_and_b
         }
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/direct", |Valid(d): Valid<DirectDecimal>| async move {
-                    d.amount.to_string()
-                });
-                route.post("/number", |Valid(d): Valid<DirectJsonNumber>| async move {
-                    d.amount.to_string()
-                });
-                route.post("/flat", |Valid(d): Valid<FlattenedDecimal>| async move {
-                    d.inner.amount.to_string()
-                });
-                route.post("/tagged", |Valid(d): Valid<TaggedDecimal>| async move {
-                    let TaggedDecimal::Pay { amount } = d;
-                    amount.to_string()
-                });
-                route.post("/untagged", |Valid(d): Valid<UntaggedDecimal>| async move {
-                    let UntaggedDecimal::Pay { amount } = d;
-                    amount.to_string()
-                });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/direct", |Valid(d): Valid<DirectDecimal>| async move {
+            d.amount.to_string()
+        });
+        route.post("/number", |Valid(d): Valid<DirectJsonNumber>| async move {
+            d.amount.to_string()
+        });
+        route.post("/flat", |Valid(d): Valid<FlattenedDecimal>| async move {
+            d.inner.amount.to_string()
+        });
+        route.post("/tagged", |Valid(d): Valid<TaggedDecimal>| async move {
+            let TaggedDecimal::Pay { amount } = d;
+            amount.to_string()
+        });
+        route.post("/untagged", |Valid(d): Valid<UntaggedDecimal>| async move {
+            let UntaggedDecimal::Pay { amount } = d;
+            amount.to_string()
+        });
+    });
 
     let raw_spoof = r#"{"amount":{"$serde_json::private::Number":"19.99"}}"#;
     let escaped_spoof = r#"{"amount":{"\u0024serde_json::private::Number":"19.99"}}"#;
@@ -7097,8 +6545,6 @@ async fn spoofed_serde_json_private_number_maps_are_rejected_across_direct_and_b
 
 #[tokio::test]
 async fn missing_or_null_password_fields_still_scrub_confirmation_from_old_input_and_debug() {
-    use std::sync::{Arc, Mutex};
-
     use laravel::hash::Password;
 
     #[derive(Deserialize, Validate)]
@@ -7120,62 +6566,26 @@ async fn missing_or_null_password_fields_still_scrub_confirmation_from_old_input
         nested: NestedSecrets,
     }
 
-    let debug_output = Arc::new(Mutex::new(String::new()));
-    let captured = debug_output.clone();
-
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_config(|config, _| {
-            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.session.driver = Driver::Memory;
-        })
-        .with_routing(|routing, _| {
-            routing.web(move |route: &mut Router| {
-                route.post("/secrets", move |request: Request| {
-                    let captured = captured.clone();
-                    async move {
-                        let result = request.validate::<ConfirmSecretsForm>().await;
-                        *captured.lock().unwrap() = format!("{request:?}");
-                        result?;
-                        Ok::<_, laravel::Error>("ok")
-                    }
-                });
-                route.get("/old", |request: Request| async move {
-                    let session = request.session()?;
-                    Ok::<_, laravel::Error>(Json(session.get::<Value>("_old_input").unwrap_or(Value::Null)))
-                });
-            });
-        })
-        .create();
-
     // Primary `secret` is missing, `opt_secret` is null/empty, and nested `secret` is missing:
     // none of their `*_confirmation` values may leak to `_old_input` or `Request::Debug`.
-    let response = app
-        .post("/secrets")
-        .header("referer", "/form")
-        .form([
+    assert_scrubbed::<ConfirmSecretsForm>(
+        Submit::Form(&[
             ("label", ""),
             ("secret_confirmation", "LEAK_MISSING_PRIMARY"),
             ("opt_secret", ""),
             ("opt_secret_confirmation", "LEAK_NULL_OPT"),
             ("nested[secret_confirmation]", "LEAK_NESTED_MISSING"),
             ("nested[opt_secret_confirmation]", "LEAK_NESTED_OPT"),
-        ])
-        .await;
-    response.assert_status(302);
-
-    let old_input = app.get("/old").with_cookies_from(&response).await.json().to_string();
-    let debug = debug_output.lock().unwrap().clone();
-
-    for secret in [
-        "LEAK_MISSING_PRIMARY",
-        "LEAK_NULL_OPT",
-        "LEAK_NESTED_MISSING",
-        "LEAK_NESTED_OPT",
-    ] {
-        assert!(!old_input.contains(secret), "old input leaked {secret}: {old_input}");
-        assert!(!debug.contains(secret), "Debug output leaked {secret}: {debug}");
-    }
+        ]),
+        &[],
+        &[
+            "LEAK_MISSING_PRIMARY",
+            "LEAK_NULL_OPT",
+            "LEAK_NESTED_MISSING",
+            "LEAK_NESTED_OPT",
+        ],
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -7209,14 +6619,9 @@ async fn unserializable_serde_defaults_compare_canonically_in_sets_lists_and_dif
         secondary: DefaultedMember,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/defaulted", |Valid(_): Valid<DefaultedCollections>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/defaulted", |Valid(_): Valid<DefaultedCollections>| async { "ok" });
+    });
 
     app.post("/api/defaulted")
         .json(json!({
@@ -7269,14 +6674,9 @@ async fn mixed_validated_and_plain_enum_tuples_behind_type_aliases_run_child_rul
         by_id: TaggedLineMap,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/mixed-tuple", |Valid(_): Valid<MixedTupleForm>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/mixed-tuple", |Valid(_): Valid<MixedTupleForm>| async { "ok" });
+    });
 
     let id = "550e8400-e29b-41d4-a716-446655440000";
     let id_upper = "550E8400-E29B-41D4-A716-446655440000";
@@ -7331,17 +6731,12 @@ async fn query_non_serialize_defaults_enforce_self_and_cross_field_rules_without
         secret_filter: Option<String>,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.get("/strict-default", |Query(_): Query<StrictDefaultQuery>| async { "ok" });
-                route.get("/cross-default", |Query(q): Query<CrossFieldNonSerQuery>| async move {
-                    format!("{:?}", q.secret_filter)
-                });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.get("/strict-default", |Query(_): Query<StrictDefaultQuery>| async { "ok" });
+        route.get("/cross-default", |Query(q): Query<CrossFieldNonSerQuery>| async move {
+            format!("{:?}", q.secret_filter)
+        });
+    });
 
     // Unsubmitted non-Serialize default fails its own `one_of("private")` rule with 400 (no Serialize bound!).
     app.get("/api/strict-default")
@@ -7374,14 +6769,9 @@ async fn wrapping_ulids_and_decimals_enforce_overflow_and_grammar() {
         amount: Wrapping<Decimal>,
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/wrapped-ulids", |Valid(_): Valid<WrappedTargets>| async { "ok" });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/wrapped-ulids", |Valid(_): Valid<WrappedTargets>| async { "ok" });
+    });
 
     let overflow = "80000000000000000000000000";
     let valid = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -7429,14 +6819,9 @@ async fn validates_request_rules_can_inspect_decoded_self_fields() {
         }
     }
 
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.api(|route: &mut Router| {
-                route.post("/webhooks", |Valid(w): Valid<WebhookInput>| async move { w.target });
-            });
-        })
-        .create();
+    let app = api_app(|route: &mut Router| {
+        route.post("/webhooks", |Valid(w): Valid<WebhookInput>| async move { w.target });
+    });
 
     app.post("/api/webhooks")
         .json(json!({ "kind": "http", "target": "http://insecure.example.com" }))
@@ -7468,12 +6853,10 @@ async fn validates_request_rules_can_inspect_decoded_self_fields() {
 mod decode_first_projection {
     use std::collections::{HashMap, HashSet};
 
-    use laravel::Application;
-    use laravel::config::Env;
-    use laravel::config::session::Driver;
-    use laravel::crypt::{Cipher, Encrypter};
+    use super::{Submit, assert_scrubbed, session_app};
+
     use laravel::http::{Json, Request};
-    use laravel::routing::Router;
+    use laravel::routing::{Router, Routing};
     use laravel::testing::MakesHttpRequests;
     use laravel::validation::{Validate, ValidatesRequest};
     use serde::Deserialize;
@@ -7481,21 +6864,14 @@ mod decode_first_projection {
     use serde_json::{Value, json};
 
     async fn submit<T: DeserializeOwned + ValidatesRequest + Send + 'static>(body: Value) -> (u16, Value) {
-        let app = Application::configure()
-            .replace_env(Env::default())
-            .with_config(|config, _| {
-                config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-                config.session.driver = Driver::Memory;
-            })
-            .with_routing(|routing, _| {
-                routing.api(|route: &mut Router| {
-                    route.post("/check", |request: Request| async move {
-                        request.validate::<T>().await?;
-                        Ok::<_, laravel::Error>(Json(json!("ok")))
-                    });
+        let app = session_app(|routing: &mut Routing| {
+            routing.api(|route: &mut Router| {
+                route.post("/check", |request: Request| async move {
+                    request.validate::<T>().await?;
+                    Ok::<_, laravel::Error>(Json(json!("ok")))
                 });
-            })
-            .create();
+            });
+        });
         let response = app.post("/api/check").json(&body).await;
         (response.status().as_u16(), response.json())
     }
@@ -7694,34 +7070,6 @@ mod decode_first_projection {
 
     #[tokio::test]
     async fn nested_enums_that_fail_to_decode_still_scrub_their_passwords() {
-        use std::sync::{Arc, Mutex};
-
-        let debug = Arc::new(Mutex::new(String::new()));
-        let captured = debug.clone();
-        let app = Application::configure()
-            .replace_env(Env::default())
-            .with_config(|config, _| {
-                config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-                config.session.driver = Driver::Memory;
-            })
-            .with_routing(move |routing, _| {
-                routing.web(move |route: &mut Router| {
-                    route.post("/login", move |request: Request| {
-                        let captured = captured.clone();
-                        async move {
-                            let result = request.validate::<Login>().await;
-                            *captured.lock().unwrap() = format!("{request:?}");
-                            result?;
-                            Ok::<_, laravel::Error>("ok")
-                        }
-                    });
-                    route.get("/old", |request: Request| async move {
-                        Ok::<_, laravel::Error>(Json(request.session()?.get::<Value>("_old_input")))
-                    });
-                });
-            })
-            .create();
-
         for (form, secret) in [
             (
                 vec![("internal[kind]", "bogus"), ("internal[secret]", "internal-bad-tag")],
@@ -7739,15 +7087,7 @@ mod decode_first_projection {
         ] {
             let mut form = form;
             form.push(("email", "not-an-email"));
-            let response = app.post("/login").header("referer", "/form").form(&form).await;
-            response.assert_status(302);
-            let old: Value = app.get("/old").with_cookies_from(&response).await.assert_ok().json();
-            assert_eq!(old["email"], "not-an-email");
-            assert!(!old.to_string().contains(secret), "old input leaked `{secret}`: {old}");
-            assert!(
-                !debug.lock().unwrap().contains(secret),
-                "Request::Debug leaked `{secret}`"
-            );
+            assert_scrubbed::<Login>(Submit::Form(&form), &["not-an-email"], &[secret]).await;
         }
     }
 
