@@ -78,7 +78,7 @@ struct UserAvatar {
 struct Profile {
     #[validate(required)]
     name: String,
-    #[validate(required, image, max_kilobytes = 1)]
+    #[validate(required, image, max_kilobytes(1))]
     avatar: UploadedFile,
 }
 
@@ -102,7 +102,7 @@ struct Document {
 #[validate(anyone)]
 struct AvatarChoice {
     avatar: Option<UploadedFile>,
-    #[validate(required_without("avatar"))]
+    #[validate(required_without(avatar))]
     avatar_url: Option<String>,
     #[validate(prohibited)]
     attachment: Option<UploadedFile>,
@@ -111,7 +111,7 @@ struct AvatarChoice {
 #[derive(serde::Deserialize, Validate)]
 #[validate(anyone)]
 struct Attachments {
-    #[validate(required, each(max_kilobytes = 1))]
+    #[validate(required, each(max_kilobytes(1)))]
     files: Vec<UploadedFile>,
 }
 
@@ -125,7 +125,7 @@ struct Listing {
 #[derive(serde::Deserialize, Validate)]
 #[validate(anyone)]
 struct Album {
-    #[validate(min_items = 2)]
+    #[validate(min_items(2))]
     items: Vec<AlbumItem>,
 }
 
@@ -147,7 +147,7 @@ struct Portrait {
 struct Cover {
     #[validate(required, image)]
     photo: UploadedFile,
-    #[validate(max_length = 5)]
+    #[validate(max_length(5))]
     caption: Option<String>,
 }
 

@@ -48,27 +48,24 @@ async fn decimal_places_and_exact_multiples_match_classic_and_explicit_json_poli
 #[validate(anyone)]
 struct Product {
     #[serde(alias = "cost")]
-    #[validate(bail, required, decimal(2), min_value = 0, label = "unit price")]
+    #[validate(bail, required, decimal(2), min_value(0), label = "unit price")]
     price: String,
-    #[validate(required, multiple_of = 12, label = "pack quantity")]
+    #[validate(required, multiple_of(12), label = "pack quantity")]
     quantity: u32,
     #[validate(decimal(2, 4))]
     measurement: Option<String>,
-    #[validate(multiple_of = 0.01)]
+    #[validate(multiple_of(0.01))]
     amount: Option<String>,
     #[serde(default)]
     #[validate(each(
         bail,
-        decimal(2),
-        messages(decimal = "Price :position needs :decimal decimal places.")
+        decimal(2).message("Price :position needs :decimal decimal places."),
     ))]
     prices: Vec<Option<String>>,
     #[serde(default)]
-    #[validate(each(
-        multiple_of = 0.05,
-        label = "increment",
-        messages(multiple_of = "Increment :position must be a multiple of :value.")
-    ))]
+    #[validate(
+        each(multiple_of(0.05).message("Increment :position must be a multiple of :value.")).label("increment")
+    )]
     increments: Vec<Option<f64>>,
 }
 
@@ -333,10 +330,9 @@ async fn divisibility_preserves_large_numbers_tiny_fractions_scientific_notation
 async fn invalid_parameters_and_values_use_rule_keys() {
     for divisor in [0.0, -0.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         for value in [json!(0), json!(12), json!("12.50"), json!(false)] {
-            let rules = Rules::new().field("value", [Rule::multiple_of(divisor)]).message(
+            let rules = Rules::new().field(
                 "value",
-                "multiple_of",
-                "Invalid increment :value.",
+                [Rule::multiple_of(divisor).message("Invalid increment :value.")],
             );
             assert_eq!(
                 errors(rules, json!({"value": value})).await,
@@ -358,10 +354,7 @@ async fn invalid_parameters_and_values_use_rule_keys() {
         (Rule::decimal(2), "Bad places."),
         (Rule::multiple_of(0.01), "Bad step."),
     ] {
-        let rules = Rules::new()
-            .field("value", [rule])
-            .message("value", "decimal", "Bad places.")
-            .message("value", "multiple_of", "Bad step.");
+        let rules = Rules::new().field("value", [rule.message(message)]);
         let failures = errors(rules, json!({"value": "text"})).await;
         assert_eq!(failures, json!({"value": [message]}));
     }

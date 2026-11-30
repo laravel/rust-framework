@@ -43,7 +43,7 @@ pub struct Register {
 #[derive(Deserialize, Validate, Fill)]
 #[fills(User)]
 pub struct UpdateProfile {
-    #[validate(required, max_length = 255)]
+    #[validate(required, max_length(255))]
     pub name: String,
     #[validate(required)]
     #[fill(column = "nickname")]

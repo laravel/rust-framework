@@ -153,7 +153,7 @@ use crate::models::{Post, User};
 #[laravel::input(fills = Post)]
 #[validate(authenticated)]
 pub struct NewPost {
-    #[validate(required, max_length = 255)]
+    #[validate(required, max_length(255))]
     pub title: String,
     #[validate(required)]
     pub body: String,

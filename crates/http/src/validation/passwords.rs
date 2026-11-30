@@ -106,6 +106,12 @@ impl PasswordRule {
         self
     }
 
+    /// Replaces the message this rule reports when a password misses any requirement.
+    #[must_use]
+    pub fn message(self, message: impl Into<String>) -> super::Rule {
+        super::Rule::from(self).message(message)
+    }
+
     /// The message of each requirement the field's value misses, in Laravel Classic's order.
     pub(super) fn failures(&self, field: &Field<'_>) -> Vec<Message> {
         // Laravel Classic's patterns, where `.` stops at a line break...
@@ -116,7 +122,7 @@ impl PasswordRule {
         static NUMBERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\pN").expect("valid pattern"));
 
         let Some(password) = field.value.and_then(InputValue::as_str) else {
-            return vec![Message::rule("string")];
+            return vec![Message::rule("string").implied_by_type()];
         };
         let length = password.chars().count();
         let mut failures = Vec::new();

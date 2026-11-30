@@ -17,7 +17,7 @@ use crate::support::Invalid;
 #[derive(Debug, Deserialize, Serialize, Validate)]
 #[validate(anyone)]
 struct NewUser {
-    #[validate(required, max_length = 5)]
+    #[validate(required, max_length(5))]
     name: String,
     #[validate(required)]
     email: String,
@@ -36,9 +36,9 @@ struct Address {
 #[derive(Deserialize, Validate)]
 #[validate(anyone)]
 struct EditProfile {
-    #[validate(required, max_length = 5)]
+    #[validate(required, max_length(5))]
     name: Sometimes<String>,
-    #[validate(max_length = 5)]
+    #[validate(max_length(5))]
     bio: Sometimes<Option<String>>,
     nickname: Sometimes<String>,
     age: Sometimes<u8>,
@@ -376,7 +376,7 @@ async fn rule_semantics_and_messages_match_classic_fixtures() {
 #[serde(rename_all = "camelCase")]
 #[expect(dead_code, reason = "only decoding is exercised")]
 struct Renamed {
-    #[validate(required, max_length = 2)]
+    #[validate(required, max_length(2))]
     first_name: String,
     #[serde(rename(deserialize = "display"), alias = "label")]
     #[validate(required)]
@@ -782,7 +782,7 @@ async fn inertia_pages_receive_a_forms_errors_under_its_name() {
 #[validate(anyone)]
 #[expect(dead_code, reason = "only validated")]
 struct ChangePassword {
-    #[validate(required, max_length = 5)]
+    #[validate(required, max_length(5))]
     name: String,
     #[validate(required, confirmed)]
     new_password: laravel::hash::Password,
@@ -930,7 +930,7 @@ impl laravel::auth::UserProvider for NoUsers {
 #[validate(anyone)]
 #[expect(dead_code, reason = "only validated")]
 struct ConfirmSecret {
-    #[validate(required, max_length = 5)]
+    #[validate(required, max_length(5))]
     name: String,
     #[validate(required, current_password)]
     existing_secret: String,
@@ -1000,14 +1000,14 @@ struct NewPost {
 
 #[derive(Debug, Deserialize, Validate)]
 struct Author {
-    #[validate(required, max_length = 5)]
+    #[validate(required, max_length(5))]
     name: String,
 }
 
 #[derive(Debug, Deserialize, Validate)]
 #[expect(dead_code, reason = "only validated")]
 struct Tag {
-    #[validate(max_length = 3)]
+    #[validate(max_length(3))]
     name: String,
 }
 
@@ -1086,10 +1086,10 @@ struct LenientFilters {
     priority: Option<Priority>,
     assignee: Option<i64>,
     #[default]
-    #[validate(max_length = 10)]
+    #[validate(max_length(10))]
     q: String,
     #[default = 1]
-    #[validate(min_value = 1)]
+    #[validate(min_value(1))]
     page: u32,
     #[serde(skip_serializing)]
     status: Sometimes<String>,
@@ -1108,9 +1108,9 @@ struct StrictFilters {
 #[derive(Serialize)]
 struct TaggedFilters {
     #[default]
-    #[validate(each(max_length = 1))]
+    #[validate(each(max_length(1)))]
     tags: Vec<String>,
-    #[validate(max_length = 3)]
+    #[validate(max_length(3))]
     q: Option<String>,
 }
 
@@ -1125,10 +1125,10 @@ struct SortedFilters {
 #[laravel::query]
 #[derive(Serialize)]
 struct CallbackQuery {
-    #[validate(min_length = 4)]
+    #[validate(min_length(4))]
     code: String,
     #[default = 1]
-    #[validate(min_value = 1)]
+    #[validate(min_value(1))]
     page: u32,
 }
 
@@ -1293,7 +1293,7 @@ struct TypedFormats {
     v4: Option<std::net::Ipv4Addr>,
     v6: std::net::Ipv6Addr,
     id: laravel::str::Uuid,
-    #[validate(uuid = 7)]
+    #[validate(uuid(7))]
     v7: laravel::str::Uuid,
     key: laravel::str::Ulid,
     starts_on: laravel::time::civil::Date,
@@ -1337,7 +1337,7 @@ async fn typed_fields_check_their_format_without_a_rule() {
 #[expect(dead_code, reason = "the test checks only the declared rules")]
 struct ShippingAddress {
     country_code: String,
-    #[validate(required_if("country_code", "US"))]
+    #[validate(required_if(country_code, "US"))]
     postal_code: Option<String>,
 }
 
@@ -1347,7 +1347,7 @@ struct ShippingAddress {
 #[expect(dead_code, reason = "the test checks only the declared rules")]
 struct CheckoutForm {
     shipping_address: ShippingAddress,
-    #[validate(required_if("shipping_address.country_code", "US"))]
+    #[validate(required_if(shipping_address.country_code, "US"))]
     phone_number: Option<String>,
 }
 
@@ -1366,19 +1366,70 @@ async fn field_references_name_rust_fields_and_reach_renamed_input() {
     );
 }
 
+mod nested_private_fields {
+    use laravel::validation::{Sometimes, Validate};
+    use serde::Deserialize;
+
+    #[derive(Deserialize, Validate)]
+    #[serde(rename_all = "camelCase")]
+    #[expect(dead_code, reason = "only derived rules are exercised")]
+    pub struct InnerAddress {
+        country_code: String,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[serde(rename_all = "camelCase")]
+    #[expect(dead_code, reason = "only derived rules are exercised")]
+    pub struct Wrapper<T> {
+        inner: Option<Box<Sometimes<T>>>,
+    }
+}
+
+#[tokio::test]
+async fn typed_field_paths_step_through_private_nested_wrappers_and_support_per_rule_messages() {
+    #[derive(Deserialize, Validate)]
+    #[serde(rename_all = "camelCase")]
+    #[expect(dead_code, reason = "only derived rules are exercised")]
+    struct Order {
+        shipping: nested_private_fields::Wrapper<nested_private_fields::InnerAddress>,
+        #[validate(
+            required_if(shipping.inner.country_code, "US").message("US orders need a phone."),
+            required_if(shipping.inner.country_code, "CA").message("Canadian orders need a phone."),
+        )]
+        phone: Option<String>,
+    }
+
+    assert_eq!(
+        errors(
+            Order::declared_rules(),
+            json!({ "shipping": { "inner": { "countryCode": "US" } } }),
+        )
+        .await,
+        json!({ "phone": ["US orders need a phone."] })
+    );
+    assert_eq!(
+        errors(
+            Order::declared_rules(),
+            json!({ "shipping": { "inner": { "countryCode": "CA" } } }),
+        )
+        .await,
+        json!({ "phone": ["Canadian orders need a phone."] })
+    );
+}
+
 #[derive(Deserialize, Validate)]
 #[validate(anyone)]
 #[expect(dead_code, reason = "the test checks only the validation errors")]
 struct Tickets {
-    #[validate(messages(invalid = "Enter a whole number of tickets."))]
+    #[validate(invalid = "Enter a whole number of tickets.")]
     quantity: u32,
-    #[validate(messages(invalid = "That event ID isn't valid."))]
+    #[validate(invalid = "That event ID isn't valid.")]
     event_id: laravel::str::Uuid,
-    #[validate(messages(invalid = "Choose at least one seat."))]
+    #[validate(invalid = "Choose at least one seat.")]
     seats: std::num::NonZeroU32,
-    #[validate(uuid = 7, messages(invalid = "Not this one."))]
+    #[validate(uuid(7), invalid = "Not this one.")]
     order_id: laravel::str::Uuid,
-    #[validate(messages(invalid = "Generic.", ip = "Enter an IP address."))]
+    #[validate(ip.message("Enter an IP address."), invalid = "Generic.")]
     address: std::net::IpAddr,
 }
 
@@ -1425,10 +1476,7 @@ fn app_with_tickets() -> Application {
 struct Register {
     #[validate(required, password, confirmed)]
     password: laravel::hash::Password,
-    #[validate(
-        password(min = 4, numbers),
-        messages(password_numbers = "The :attribute needs a digit.")
-    )]
+    #[validate(password(min = 4, numbers).message("The :attribute needs a digit."))]
     pin: Option<String>,
 }
 
@@ -1475,7 +1523,7 @@ async fn passwords_meet_the_applications_defaults_or_the_fields_own_requirements
                     "The password field must contain at least one letter.",
                     "The password field must contain at least one symbol.",
                 ],
-                "pin": ["The pin field must be at least 4 characters."],
+                "pin": ["The pin needs a digit."],
             }),
         );
     app.post("/api/register")
@@ -1500,13 +1548,13 @@ async fn dotted_map_keys_keep_cross_field_rules_and_confirmation_within_their_en
     #[expect(dead_code, reason = "only validated")]
     struct ScopedLine {
         kind: String,
-        #[validate(prohibited_if("kind", "free"))]
+        #[validate(prohibited_if(kind, "free"))]
         price: Option<u32>,
         #[validate(confirmed)]
         secret: Option<laravel::hash::Password>,
         #[validate(label = "item code")]
         code: Option<String>,
-        #[validate(same("code"))]
+        #[validate(same(code))]
         repeat_code: Option<String>,
     }
 
@@ -1588,7 +1636,7 @@ async fn dotted_map_keys_and_nested_containers_scrub_passwords_from_old_input_an
     #[validate(anyone)]
     #[expect(dead_code, reason = "only validated")]
     struct Vaults {
-        #[validate(max_length = 3)]
+        #[validate(max_length(3))]
         name: String,
         accounts: std::collections::BTreeMap<String, Account>,
         tokens: std::collections::BTreeMap<String, laravel::hash::Password>,
@@ -1682,7 +1730,7 @@ async fn nested_containers_and_type_aliases_run_child_rules() {
     #[derive(Debug, Deserialize, Validate)]
     #[expect(dead_code, reason = "only validated")]
     struct LineItem {
-        #[validate(required, min_length = 3)]
+        #[validate(required, min_length(3))]
         sku: String,
     }
 

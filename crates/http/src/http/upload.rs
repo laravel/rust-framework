@@ -29,7 +29,7 @@ use crate::http::client::Attachment;
 /// #[derive(serde::Deserialize, Validate)]
 /// #[validate(anyone)]
 /// struct UpdateAvatar {
-///     #[validate(required, max_kilobytes = 2048)]
+///     #[validate(required, max_kilobytes(2048))]
 ///     avatar: UploadedFile,
 /// }
 ///

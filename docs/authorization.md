@@ -376,7 +376,7 @@ use crate::policies::post::PostPolicy;
 #[laravel::input]
 #[validate(authorize(PostPolicy::update, route("post")))]
 pub struct UpdatePost {
-    #[validate(required, max_length = 255)]
+    #[validate(required, max_length(255))]
     title: String,
 }
 

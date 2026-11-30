@@ -3,7 +3,7 @@
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
 use syn::ext::IdentExt;
-use syn::parse::{Parse, ParseStream};
+use syn::parse::ParseStream;
 use syn::{Expr, LitStr, Token, Type};
 
 use super::builtins::{Arguments, BUILTINS, Builtin, check_identifier};
@@ -44,23 +44,41 @@ impl Target<'_> {
     }
 }
 
+/// Presentation settings chained onto `each` or `each(...)`, such as `.label("tag")` and
+/// `.invalid("Enter a valid tag.")`.
+#[derive(Default)]
+pub(super) struct ItemSettings {
+    pub(super) label: Option<LitStr>,
+    pub(super) invalid: Option<LitStr>,
+}
+
+impl ItemSettings {
+    pub(super) fn presentation(&self, name: &str) -> TokenStream {
+        let label = self.label.as_ref().map(|label| quote!(.item_label(#name, #label)));
+        let invalid = self
+            .invalid
+            .as_ref()
+            .map(|invalid| quote!(.item_invalid(#name, #invalid)));
+        quote!(#label #invalid)
+    }
+}
+
 /// What validates a field's children.
 pub(super) enum Children {
     /// `nested`: the field's type validates it as an object.
     Nested,
     /// `each`: the item type validates each item of the list.
-    Each,
+    Each(ItemSettings),
     /// `each(rule, ...)`: these rules validate each item of the list.
-    Values(Vec<Entry>),
+    Values(Vec<Entry>, ItemSettings),
 }
 
 pub(super) enum Entry {
     Builtin(&'static Builtin, syn::Ident, TokenStream),
-    Custom(Expr),
-    NamedCustom(syn::Ident, Expr),
+    Custom(Expr, Option<LitStr>),
     Children(Span, Children),
     Label(LitStr),
-    Messages(Vec<MessageEntry>),
+    Invalid(LitStr),
 }
 
 impl Entry {
@@ -86,11 +104,23 @@ impl Entry {
             let name = ident.to_string();
             if let Some(rule) = BUILTINS.iter().find(|rule| rule.name == name) {
                 input.call(syn::Ident::parse_any)?;
-                let tokens = rule.arguments.parse(&ident, input, target)?;
+                let mut tokens = rule.arguments.parse(&ident, input, target)?;
+                if let Some(message) = parse_chained_message(input)? {
+                    if rule.name == "bail" {
+                        return Err(syn::Error::new_spanned(message, "`bail` doesn't fail with a message"));
+                    }
+                    tokens = quote!(#tokens.message(#message));
+                }
                 return Ok(Self::Builtin(rule, ident, tokens));
             }
             if let Some(entry) = Self::parse_setting(&ident, input, target)? {
                 return Ok(entry);
+            }
+            if name == "messages" {
+                return Err(syn::Error::new(
+                    ident.span(),
+                    "attach `.message(\"...\")` to each rule, or use `invalid = \"...\"` for type errors",
+                ));
             }
             if STRUCT_SETTINGS.contains(&name.as_str()) {
                 return Err(syn::Error::new(
@@ -98,41 +128,30 @@ impl Entry {
                     format!("`{name}` configures the struct, so it belongs in `#[validate(..)]` above the struct"),
                 ));
             }
-            if lookahead.peek(Token![=]) && !lookahead.peek(Token![==]) {
-                if DECODING_MESSAGES.contains(&name.as_str()) {
-                    return Err(syn::Error::new_spanned(
-                        ident,
-                        format!("`{name}` is reserved and cannot name a custom validation rule"),
-                    ));
-                }
-                input.call(syn::Ident::parse_any)?;
-                input.parse::<Token![=]>()?;
-                let rule: Expr = input.parse()?;
-                // A literal is never a custom rule, so `length = 40` meant a built-in rule.
-                if matches!(rule, Expr::Lit(_)) {
-                    return Err(unknown_rule(&ident));
-                }
-                return Ok(Self::NamedCustom(ident, rule));
-            }
             // `in` is a keyword, so it can't start a custom rule's expression.
             if name == "in" {
                 return Err(unknown_rule(&ident));
             }
         }
         let expression: Expr = input.parse()?;
-        if let Some(name) = unknown_rule_name(&expression) {
-            return Err(unknown_rule(name));
-        }
         if let Expr::Assign(assign) = &expression {
             return Err(match unknown_rule_name(&assign.left) {
-                Some(name) => unknown_rule(name),
+                Some(name) if matches!(assign.right.as_ref(), Expr::Lit(_)) => unknown_rule(name),
+                Some(name) => syn::Error::new_spanned(
+                    name,
+                    "custom rules don't take a name; attach `.message(\"...\")` directly to the rule",
+                ),
                 None => syn::Error::new_spanned(
                     expression,
                     "custom rules must be Rust expressions, such as `Slug::new()`",
                 ),
             });
         }
-        Ok(Self::Custom(expression))
+        let (expression, message) = peel_custom_message(expression)?;
+        if let Some(name) = unknown_rule_name(&expression) {
+            return Err(unknown_rule(name));
+        }
+        Ok(Self::Custom(expression, message))
     }
 
     fn parse_setting(ident: &syn::Ident, input: ParseStream<'_>, target: Target<'_>) -> syn::Result<Option<Self>> {
@@ -145,6 +164,16 @@ impl Entry {
                     "use a validated item struct for nested `each` rules",
                 ));
             }
+            "label" if target.scope == Scope::Item => {
+                return Err(usage(
+                    "chain `.label(\"...\")` onto `each(...)`, as in `each(...).label(\"...\")`",
+                ));
+            }
+            "invalid" if target.scope == Scope::Item => {
+                return Err(usage(
+                    "chain `.invalid(\"...\")` onto `each(...)`, as in `each(...).invalid(\"...\")`",
+                ));
+            }
             "nested" => {
                 input.call(syn::Ident::parse_any)?;
                 if !bare(input) {
@@ -154,22 +183,29 @@ impl Entry {
             }
             "each" => {
                 input.call(syn::Ident::parse_any)?;
-                if !bare(input) && !input.peek(syn::token::Paren) {
+                if !bare(input) && !input.peek(syn::token::Paren) && !input.peek(Token![.]) {
                     return Err(usage("expected `each` or `each(rule, ...)`"));
                 }
                 let (_, item) = super::collection_item(target.ty)
                     .ok_or_else(|| syn::Error::new_spanned(target.field, "`each` requires a `Vec` or map field"))?;
-                if bare(input) {
-                    return Ok(Some(Self::Children(ident.span(), Children::Each)));
-                }
-                let content;
-                syn::parenthesized!(content in input);
-                let items = Target {
-                    scope: Scope::Item,
-                    ty: optional(item).1,
-                    ..target
+                let entries = if input.peek(syn::token::Paren) {
+                    let content;
+                    syn::parenthesized!(content in input);
+                    let items = Target {
+                        scope: Scope::Item,
+                        ty: optional(item).1,
+                        ..target
+                    };
+                    Some(Self::parse_list(&content, items)?)
+                } else {
+                    None
                 };
-                Self::Children(ident.span(), Children::Values(Self::parse_list(&content, items)?))
+                let settings = parse_item_settings(input)?;
+                let children = match entries {
+                    Some(entries) => Children::Values(entries, settings),
+                    None => Children::Each(settings),
+                };
+                Self::Children(ident.span(), children)
             }
             "label" => {
                 input.call(syn::Ident::parse_any)?;
@@ -181,20 +217,115 @@ impl Entry {
                         .map_err(|error: syn::Error| syn::Error::new(error.span(), expected))?,
                 )
             }
-            "messages" => {
+            "invalid" => {
                 input.call(syn::Ident::parse_any)?;
-                if !input.peek(syn::token::Paren) {
-                    return Err(usage("expected `messages(rule = \"...\", ...)`"));
-                }
-                let content;
-                syn::parenthesized!(content in input);
-                let messages = content.parse_terminated(MessageEntry::parse, Token![,])?;
-                Self::Messages(messages.into_iter().collect())
+                let expected = "expected `invalid = \"...\"`";
+                input.parse::<Token![=]>().map_err(|_| usage(expected))?;
+                Self::Invalid(
+                    input
+                        .parse()
+                        .map_err(|error: syn::Error| syn::Error::new(error.span(), expected))?,
+                )
             }
             _ => return Ok(None),
         };
         Ok(Some(entry))
     }
+}
+
+/// Parse an optional `.message("...")` chained onto a built-in rule.
+fn parse_chained_message(input: ParseStream<'_>) -> syn::Result<Option<LitStr>> {
+    let mut message = None;
+    while input.peek(Token![.]) {
+        input.parse::<Token![.]>()?;
+        let method = input.call(syn::Ident::parse_any)?.unraw();
+        if method != "message" {
+            return Err(syn::Error::new(method.span(), "expected `.message(\"...\")`"));
+        }
+        let expected = "expected `.message(\"...\")`";
+        if !input.peek(syn::token::Paren) {
+            return Err(syn::Error::new(method.span(), expected));
+        }
+        let content;
+        syn::parenthesized!(content in input);
+        let text: LitStr = content
+            .parse()
+            .map_err(|error: syn::Error| syn::Error::new(error.span(), expected))?;
+        content.parse::<Option<Token![,]>>()?;
+        if !content.is_empty() {
+            return Err(syn::Error::new(content.span(), expected));
+        }
+        if message.replace(text).is_some() {
+            return Err(syn::Error::new(method.span(), "duplicate validation message"));
+        }
+    }
+    Ok(message)
+}
+
+/// Parse optional `.label("...")` and `.invalid("...")` calls chained onto `each` or `each(...)`.
+fn parse_item_settings(input: ParseStream<'_>) -> syn::Result<ItemSettings> {
+    let mut settings = ItemSettings::default();
+    while input.peek(Token![.]) {
+        input.parse::<Token![.]>()?;
+        let method = input.call(syn::Ident::parse_any)?.unraw();
+        let expected = match method.to_string().as_str() {
+            "label" => "expected `.label(\"...\")`",
+            "invalid" => "expected `.invalid(\"...\")`",
+            _ => {
+                return Err(syn::Error::new(
+                    method.span(),
+                    "expected `.label(\"...\")` or `.invalid(\"...\")`",
+                ));
+            }
+        };
+        if !input.peek(syn::token::Paren) {
+            return Err(syn::Error::new(method.span(), expected));
+        }
+        let content;
+        syn::parenthesized!(content in input);
+        let text: LitStr = content
+            .parse()
+            .map_err(|error: syn::Error| syn::Error::new(error.span(), expected))?;
+        content.parse::<Option<Token![,]>>()?;
+        if !content.is_empty() {
+            return Err(syn::Error::new(content.span(), expected));
+        }
+        if method == "label" {
+            if settings.label.replace(text).is_some() {
+                return Err(syn::Error::new(method.span(), "duplicate validation label"));
+            }
+        } else if settings.invalid.replace(text).is_some() {
+            return Err(syn::Error::new(method.span(), "duplicate `invalid` message"));
+        }
+    }
+    Ok(settings)
+}
+
+/// Peel a trailing `.message("...")` off a custom rule expression so any `ValidationRule` can use
+/// `MyRule.message("...")` without implementing a `.message` method of its own.
+fn peel_custom_message(expression: Expr) -> syn::Result<(Expr, Option<LitStr>)> {
+    let Expr::MethodCall(call) = expression else {
+        return Ok((expression, None));
+    };
+    if call.method != "message" || call.turbofish.is_some() {
+        return Ok((Expr::MethodCall(call), None));
+    }
+    let expected = "expected `.message(\"...\")`";
+    if call.args.len() != 1 {
+        return Err(syn::Error::new_spanned(&call.method, expected));
+    }
+    let Some(Expr::Lit(syn::ExprLit {
+        lit: syn::Lit::Str(message),
+        ..
+    })) = call.args.into_iter().next()
+    else {
+        return Err(syn::Error::new_spanned(&call.method, expected));
+    };
+    let receiver = *call.receiver;
+    if matches!(&receiver, Expr::MethodCall(inner) if inner.method == "message" && inner.turbofish.is_none()) {
+        return Err(syn::Error::new_spanned(&call.method, "duplicate validation message"));
+    }
+    Ok((receiver, Some(message)))
 }
 
 fn unknown_rule_name(expression: &Expr) -> Option<&syn::Ident> {
@@ -262,54 +393,16 @@ fn distance(left: &str, right: &str) -> usize {
     rows[left.len()][right.len()]
 }
 
-pub(super) const FIELD_SETTINGS: [&str; 4] = ["nested", "each", "label", "messages"];
-
-pub(super) struct MessageEntry {
-    rule: syn::Ident,
-    text: LitStr,
-}
-
-pub(super) const DECODING_MESSAGES: [&str; 10] = [
-    "array",
-    "integer",
-    "between",
-    "numeric",
-    "finite",
-    "boolean",
-    "character",
-    "selected",
-    "invalid",
-    "max_bytes",
-];
-
-/// The messages of each requirement that the `password` rule checks.
-const PASSWORD_MESSAGES: [&str; 4] = [
-    "password_letters",
-    "password_mixed_case",
-    "password_numbers",
-    "password_symbols",
-];
-
-impl Parse for MessageEntry {
-    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        let rule = input.call(syn::Ident::parse_any)?.unraw();
-        let name = rule.to_string();
-        let usage = |span| syn::Error::new(span, format!("expected `{name} = \"...\"`"));
-        input.parse::<Token![=]>().map_err(|_| usage(rule.span()))?;
-        let text = input.parse().map_err(|error: syn::Error| usage(error.span()))?;
-        Ok(Self { rule, text })
-    }
-}
+pub(super) const FIELD_SETTINGS: [&str; 4] = ["nested", "each", "label", "invalid"];
 
 #[derive(Default)]
 pub(super) struct ParsedRules {
     rules: Vec<TokenStream>,
     pub(super) builtins: std::collections::HashSet<&'static str>,
-    custom_names: Vec<String>,
     required_position: usize,
     pub(super) children: Option<Children>,
     label: Option<LitStr>,
-    messages: Vec<MessageEntry>,
+    invalid: Option<LitStr>,
 }
 
 impl ParsedRules {
@@ -328,18 +421,11 @@ impl ParsedRules {
                         parsed.required_position = parsed.rules.len();
                     }
                 }
-                Entry::Custom(expression) => parsed
-                    .rules
-                    .push(quote!(::laravel::validation::Rule::custom(#expression))),
-                Entry::NamedCustom(ident, expression) => {
-                    let name = ident.to_string();
-                    if parsed.custom_names.contains(&name) {
-                        return Err(syn::Error::new_spanned(ident, "duplicate validation rule"));
-                    }
+                Entry::Custom(expression, message) => {
+                    let message = message.map(|message| quote!(.message(#message)));
                     parsed
                         .rules
-                        .push(quote!(::laravel::validation::Rule::custom_named(#name, #expression)));
-                    parsed.custom_names.push(name);
+                        .push(quote!(::laravel::validation::Rule::custom(#expression) #message));
                 }
                 Entry::Label(label) => {
                     if parsed.label.is_some() {
@@ -347,13 +433,11 @@ impl ParsedRules {
                     }
                     parsed.label = Some(label);
                 }
-                Entry::Messages(messages) => {
-                    for message in messages {
-                        if parsed.messages.iter().any(|existing| existing.rule == message.rule) {
-                            return Err(syn::Error::new_spanned(message.rule, "duplicate validation message"));
-                        }
-                        parsed.messages.push(message);
+                Entry::Invalid(invalid) => {
+                    if parsed.invalid.is_some() {
+                        return Err(syn::Error::new_spanned(invalid, "duplicate `invalid` message"));
                     }
+                    parsed.invalid = Some(invalid);
                 }
                 Entry::Children(span, children) => {
                     if parsed.children.is_some() {
@@ -366,34 +450,12 @@ impl ParsedRules {
                 }
             }
         }
-        parsed.check_messages()?;
         Ok(parsed)
     }
 
     /// Whether the entries declared nothing for the value.
     pub(super) fn is_empty(&self) -> bool {
-        self.rules.is_empty() && self.children.is_none() && self.label.is_none() && self.messages.is_empty()
-    }
-
-    fn check_messages(&self) -> syn::Result<()> {
-        for message in &self.messages {
-            let name = message.rule.to_string();
-            let rules = BUILTINS
-                .iter()
-                .map(|rule| rule.name)
-                .filter(|name| *name != "bail")
-                .chain(DECODING_MESSAGES)
-                .chain(PASSWORD_MESSAGES)
-                .chain(self.custom_names.iter().map(String::as_str));
-            if !rules.clone().any(|known| known == name) {
-                let help = closest(&name, rules).map_or_else(String::new, |known| format!("; did you mean `{known}`?"));
-                return Err(syn::Error::new_spanned(
-                    &message.rule,
-                    format!("unknown validation message `{name}`{help}"),
-                ));
-            }
-        }
-        Ok(())
+        self.rules.is_empty() && self.children.is_none() && self.label.is_none() && self.invalid.is_none()
     }
 
     /// The rules for a value of type `ty` as a list `Rules::field` accepts, with the type check that a `String`
@@ -423,18 +485,10 @@ impl ParsedRules {
         }
     }
 
-    pub(super) fn presentation(&self, name: &str, scope: Scope) -> TokenStream {
-        let (label_method, message_method) = match scope {
-            Scope::Field => (quote!(label), quote!(message)),
-            Scope::Item => (quote!(item_label), quote!(item_message)),
-        };
-        let label = self.label.as_ref().map(|label| quote!(.#label_method(#name, #label)));
-        let messages = self.messages.iter().map(|message| {
-            let rule = message.rule.to_string();
-            let text = &message.text;
-            quote!(.#message_method(#name, #rule, #text))
-        });
-        quote!(#label #(#messages)*)
+    pub(super) fn presentation(&self, name: &str) -> TokenStream {
+        let label = self.label.as_ref().map(|label| quote!(.label(#name, #label)));
+        let invalid = self.invalid.as_ref().map(|invalid| quote!(.invalid(#name, #invalid)));
+        quote!(#label #invalid)
     }
 }
 

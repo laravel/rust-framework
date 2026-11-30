@@ -423,7 +423,7 @@ use laravel::prelude::*;
 #[laravel::input]
 #[validate(authenticated)]
 pub struct UpdateAvatar {
-    #[validate(required, image, max_kilobytes = 2048)]
+    #[validate(required, image, max_kilobytes(2048))]
     avatar: UploadedFile,
 }
 

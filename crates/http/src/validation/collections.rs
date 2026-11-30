@@ -8,14 +8,14 @@ use crate::http::input::InputValue;
 
 pub(super) fn min_items(field: &Field<'_>, min: usize) -> Option<Message> {
     item_count(field).map_or_else(
-        || Some(Message::rule("array")),
+        || Some(Message::rule("array").implied_by_type()),
         |len| (len < min).then(|| Message::rule("min_items").with("min", min.to_string())),
     )
 }
 
 pub(super) fn max_items(field: &Field<'_>, max: usize) -> Option<Message> {
     item_count(field).map_or_else(
-        || Some(Message::rule("array")),
+        || Some(Message::rule("array").implied_by_type()),
         |len| (len > max).then(|| Message::rule("max_items").with("max", max.to_string())),
     )
 }

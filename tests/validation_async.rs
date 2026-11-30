@@ -54,7 +54,7 @@ impl ValidationRule for Available {
 struct User {
     tenant: String,
     #[serde(alias = "handle")]
-    #[validate(required, max_length = 5, Available, label = "user name")]
+    #[validate(required, max_length(5), Available, label = "user name")]
     name: String,
     age: u32,
 }
@@ -240,9 +240,9 @@ async fn operational_failure_aborts_validation_and_keeps_the_service_error() {
 #[validate(anyone)]
 struct BailUser {
     tenant: String,
-    #[validate(required, max_length = 5, Available, bail, messages(max_length = "Too long."))]
+    #[validate(required, max_length(5).message("Too long."), Available, bail)]
     name: String,
-    #[validate(max_length = 5, Available, bail)]
+    #[validate(max_length(5), Available, bail)]
     optional: Option<String>,
     #[validate(Available)]
     other: String,
@@ -282,10 +282,10 @@ async fn bail_applies_before_its_position_and_only_stops_its_own_field() {
 #[expect(dead_code, reason = "only validation is exercised")]
 struct BailLists {
     tenant: String,
-    #[validate(max_items = 1, bail)]
+    #[validate(max_items(1), bail)]
     #[validate]
     users: Vec<User>,
-    #[validate(each(max_length = 5, Available, bail))]
+    #[validate(each(max_length(5), Available, bail))]
     names: Vec<String>,
 }
 

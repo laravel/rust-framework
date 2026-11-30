@@ -62,7 +62,7 @@ mod package {
 #[derive(Debug, Deserialize, Serialize, Validate)]
 struct Item {
     #[serde(alias = "title")]
-    #[validate(required, max_length = 5, package::Slug)]
+    #[validate(required, max_length(5), package::Slug)]
     name: String,
     quantity: u32,
 }
@@ -73,7 +73,7 @@ struct Order {
     #[serde(alias = "products")]
     #[validate(required, each)]
     items: Vec<Item>,
-    #[validate(each(required, max_length = 5, package::Slug))]
+    #[validate(each(required, max_length(5), package::Slug))]
     tags: Vec<String>,
     #[validate(package::StartsWith::new().prefix("order-"))]
     reference: String,
@@ -177,9 +177,9 @@ async fn lists_accept_json_and_sparse_form_keys_with_aliases() {
 struct Optional {
     #[validate(each)]
     items: Option<Vec<Option<Item>>>,
-    #[validate(each(required, max_length = 2))]
+    #[validate(each(required, max_length(2)))]
     required_tags: Option<Vec<Option<String>>>,
-    #[validate(each(max_length = 2, package::Slug))]
+    #[validate(each(max_length(2), package::Slug))]
     tags: Option<Vec<Option<String>>>,
 }
 
@@ -217,7 +217,7 @@ async fn nullable_lists_and_entries_preserve_required_semantics() {
 #[derive(Debug, Deserialize, Validate)]
 #[expect(dead_code, reason = "only validation is exercised")]
 struct Node {
-    #[validate(required, max_length = 2)]
+    #[validate(required, max_length(2))]
     name: String,
     #[serde(default)]
     #[validate]

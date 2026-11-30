@@ -99,14 +99,9 @@ pub mod __private {
 
     pub trait ValidatedChildren {
         fn schema(&self, rules: Rules, name: &'static str) -> Rules;
-        fn input_path(&self, path: &str) -> String;
     }
 
     impl<T: Validate> ValidatedChildren for Children<T> {
-        fn input_path(&self, path: &str) -> String {
-            T::__input_path(path)
-        }
-
         fn schema(&self, rules: Rules, name: &'static str) -> Rules {
             rules.nested::<T>(name)
         }
@@ -114,16 +109,80 @@ pub mod __private {
 
     pub trait UnvalidatedChildren {
         fn schema(&self, rules: Rules, name: &'static str) -> Rules;
-        fn input_path(&self, path: &str) -> String;
     }
 
     impl<T> UnvalidatedChildren for &Children<T> {
-        fn input_path(&self, path: &str) -> String {
-            path.to_owned()
-        }
-
         fn schema(&self, rules: Rules, _: &'static str) -> Rules {
             rules
+        }
+    }
+
+    /// Collects serde-resolved input segments while walking a struct's typed field navigator.
+    #[derive(Debug, Default)]
+    pub struct FieldPath(Vec<&'static str>);
+
+    impl FieldPath {
+        pub const fn new() -> Self {
+            Self(Vec::new())
+        }
+
+        pub fn push(&mut self, segment: &'static str) {
+            self.0.push(segment);
+        }
+
+        pub fn finish(self) -> String {
+            self.0.join(".")
+        }
+    }
+
+    /// Typed cursor for a field of type `T`. `T` only needs [`ValidateFields`] when a rule steps
+    /// into one of `T`'s own fields via [`next`](Self::next).
+    #[derive(Debug)]
+    pub struct FieldNav<T>(PhantomData<fn() -> T>);
+
+    impl<T> FieldNav<T> {
+        pub const NEW: Self = Self(PhantomData);
+
+        pub fn next(self) -> T::Fields
+        where
+            T: ValidateFields,
+        {
+            T::fields()
+        }
+    }
+
+    #[diagnostic::on_unimplemented(
+        message = "cannot reference a nested field inside `{Self}`",
+        label = "`{Self}` doesn't derive `Validate`",
+        note = "mark `{Self}` with `#[laravel::input]` or `#[derive(Validate)]` to reference its fields in validation rules"
+    )]
+    pub trait ValidateFields {
+        type Fields;
+
+        fn fields() -> Self::Fields;
+    }
+
+    impl<T: ValidateFields> ValidateFields for Option<T> {
+        type Fields = T::Fields;
+
+        fn fields() -> Self::Fields {
+            T::fields()
+        }
+    }
+
+    impl<T: ValidateFields> ValidateFields for Box<T> {
+        type Fields = T::Fields;
+
+        fn fields() -> Self::Fields {
+            T::fields()
+        }
+    }
+
+    impl<T: ValidateFields> ValidateFields for super::Sometimes<T> {
+        type Fields = T::Fields;
+
+        fn fields() -> Self::Fields {
+            T::fields()
         }
     }
 }
@@ -151,15 +210,6 @@ pub trait Validate {
         "default"
     }
 
-    /// The input path of a path of Rust field names, such as `shippingAddress.postalCode` for
-    /// `shipping_address.postal_code` in a type with `#[serde(rename_all = "camelCase")]`. The derive
-    /// uses it to resolve the fields its rules name. A segment it doesn't know stays as written.
-    #[doc(hidden)]
-    #[must_use]
-    fn __input_path(path: &str) -> String {
-        path.to_owned()
-    }
-
     /// The recursive validation schema of this type. Structs validate as `Schema::Object`, while
     /// container types (`Vec`, `Option`, `Box`, `HashMap`, `BTreeMap`, `IndexMap`) wrap their
     /// inner type's schema.
@@ -178,10 +228,6 @@ impl<T: Validate> Validate for Box<T> {
         T::form()
     }
 
-    fn __input_path(path: &str) -> String {
-        T::__input_path(path)
-    }
-
     fn __schema() -> Schema {
         T::__schema()
     }
@@ -190,10 +236,6 @@ impl<T: Validate> Validate for Box<T> {
 impl<T: Validate> Validate for Option<T> {
     fn declared_rules() -> Rules {
         Rules::new()
-    }
-
-    fn __input_path(path: &str) -> String {
-        T::__input_path(path)
     }
 
     fn __schema() -> Schema {
@@ -273,7 +315,7 @@ impl Validate for crate::hash::Password {
 ///
 /// #[derive(serde::Deserialize, Validate)]
 /// struct UpdateTeam {
-///     #[validate(required, max_length = 255)]
+///     #[validate(required, max_length(255))]
 ///     name: String,
 /// }
 ///
@@ -353,7 +395,7 @@ pub struct Field<'a> {
     rules: &'a Rules,
     presentation: &'a Presentation,
     request: Option<&'a Request>,
-    message_key: Option<&'a str>,
+    message_override: Option<&'a str>,
     /// Whether the rule being checked is one the field's type implies, as for a `Uuid` field.
     from_type: bool,
 }
@@ -382,8 +424,8 @@ impl<'a> Field<'a> {
     /// Returns an error that rejects this field with a message template.
     ///
     /// The message fills in `:attribute`, `:index`, and `:position`. To fill in other
-    /// placeholders, pass a [`Message`]. Unknown placeholders stay as written. When the field sets
-    /// a message override for a named custom rule, the override replaces this template.
+    /// placeholders, pass a [`Message`]. Unknown placeholders stay as written. When the rule has a
+    /// custom message attached with [`Rule::message`], that template replaces this one.
     ///
     /// ```
     /// use laravel::validation::{Field, RuleError, ValidationRule};
@@ -397,11 +439,10 @@ impl<'a> Field<'a> {
     /// }
     /// ```
     pub fn reject(&self, message: impl Into<Message>) -> RuleError {
-        let overridden = self.message_key.and_then(|key| self.presentation.messages.get(key));
         RuleError::invalid(
             message
                 .into()
-                .render(self.name, self.presentation, overridden.map(String::as_str)),
+                .render(self.name, self.presentation, self.message_override),
         )
     }
 
@@ -410,9 +451,9 @@ impl<'a> Field<'a> {
             message
                 .clone()
                 .implied_by_type()
-                .render(self.name, self.presentation, None)
+                .render(self.name, self.presentation, self.message_override)
         } else {
-            message.render(self.name, self.presentation, None)
+            message.render(self.name, self.presentation, self.message_override)
         }
     }
 
@@ -545,7 +586,7 @@ impl Definition {
     }
 
     fn has_item_settings(&self) -> bool {
-        self.nullable_items || self.item_presentation.label.is_some() || !self.item_presentation.messages.is_empty()
+        self.nullable_items || self.item_presentation.label.is_some() || self.item_presentation.invalid.is_some()
     }
 
     fn resolved_schema(&self) -> Option<Schema> {
@@ -673,9 +714,8 @@ impl Rules {
     /// use serde_json::json;
     ///
     /// let rules = Rules::new()
-    ///     .field("email", [Rule::required()])
-    ///     .label("email", "email address")
-    ///     .message("email", "required", "Please enter your :attribute.");
+    ///     .field("email", [Rule::required().message("Please enter your :attribute.")])
+    ///     .label("email", "email address");
     ///
     /// let input = serde_json::from_value(json!({}))?;
     ///
@@ -693,31 +733,17 @@ impl Rules {
         self
     }
 
-    /// Overrides the message of a built-in rule, a decoding error, or a named custom rule for one
-    /// field. `rule` is the rule's name, such as `required` or `max_length`. The available
-    /// placeholders include `:attribute`, `:min`, `:max`, `:other`, and `:values`.
+    /// Replaces the message shown when a value doesn't fit the field's type, such as text for an
+    /// integer field or a malformed UUID. Failures of rules declared on the field keep their own
+    /// messages.
     #[must_use]
-    pub fn message(mut self, name: impl Into<String>, rule: impl Into<String>, message: impl Into<String>) -> Self {
-        self.0
-            .entry(name.into())
-            .or_default()
-            .presentation
-            .messages
-            .insert(rule.into(), message.into());
+    pub fn invalid(mut self, name: impl Into<String>, message: impl Into<String>) -> Self {
+        self.0.entry(name.into()).or_default().presentation.invalid = Some(message.into());
         self
     }
 
-    /// Sets the label that messages show for each entry of a list field. The list itself keeps its
-    /// own [`label`](Self::label).
-    #[must_use]
-    pub fn item_label(mut self, name: impl Into<String>, label: impl Into<String>) -> Self {
-        self.0.entry(name.into()).or_default().item_presentation.label = Some(label.into());
-        self
-    }
-
-    /// Overrides the message of a built-in rule or a named custom rule for each entry of a list
-    /// field. `:index` is the entry's zero-based index, and `:position` is its one-based position.
-    /// Both come from the first numeric segment of the input path.
+    /// Sets the label that messages show for each entry of a list or map field. The field itself
+    /// keeps its own [`label`](Self::label).
     ///
     /// ```
     /// # async fn example() -> laravel::Result<()> {
@@ -725,9 +751,8 @@ impl Rules {
     /// use serde_json::json;
     ///
     /// let rules = Rules::new()
-    ///     .each_value("tags", [Rule::required()])
-    ///     .item_label("tags", "tag")
-    ///     .item_message("tags", "required", "Tag #:position cannot be blank.");
+    ///     .each_value("tags", [Rule::required().message("Tag #:position cannot be blank.")])
+    ///     .item_label("tags", "tag");
     ///
     /// let input = serde_json::from_value(json!({ "tags": [""] }))?;
     ///
@@ -740,18 +765,15 @@ impl Rules {
     /// # }
     /// ```
     #[must_use]
-    pub fn item_message(
-        mut self,
-        name: impl Into<String>,
-        rule: impl Into<String>,
-        message: impl Into<String>,
-    ) -> Self {
-        self.0
-            .entry(name.into())
-            .or_default()
-            .item_presentation
-            .messages
-            .insert(rule.into(), message.into());
+    pub fn item_label(mut self, name: impl Into<String>, label: impl Into<String>) -> Self {
+        self.0.entry(name.into()).or_default().item_presentation.label = Some(label.into());
+        self
+    }
+
+    /// Replaces the message shown when an entry of a list or map doesn't fit its item type.
+    #[must_use]
+    pub fn item_invalid(mut self, name: impl Into<String>, message: impl Into<String>) -> Self {
+        self.0.entry(name.into()).or_default().item_presentation.invalid = Some(message.into());
         self
     }
 
@@ -827,7 +849,7 @@ impl Rules {
     ///
     /// #[derive(Validate)]
     /// struct LineItem {
-    ///     #[validate(required, max_length = 20)]
+    ///     #[validate(required, max_length(20))]
     ///     sku: String,
     /// }
     ///
@@ -965,7 +987,7 @@ impl Rules {
                 rules: self,
                 presentation: &definition.presentation,
                 request,
-                message_key: None,
+                message_override: None,
                 from_type: false,
             };
             if value.is_none() && definition.sometimes {
@@ -1106,7 +1128,7 @@ impl<'a> SchemaContext<'a> {
             rules: self.rules,
             presentation,
             request: self.request,
-            message_key: None,
+            message_override: None,
             from_type: false,
         }
     }
@@ -1301,7 +1323,7 @@ pub(crate) struct Validation {
 
 impl Validation {
     fn remember_presentation(&mut self, path: &str, presentation: &Presentation) {
-        if presentation.label.is_some() || !presentation.messages.is_empty() {
+        if presentation.label.is_some() || presentation.invalid.is_some() {
             self.presentations.insert(path.to_owned(), presentation.clone());
         }
     }
@@ -1466,7 +1488,11 @@ fn object_entries(items: &InputObject) -> Vec<(String, &InputValue)> {
 }
 
 fn shape_message(value: &InputValue) -> Message {
-    Message::rule(if value.is_null() { "required" } else { "array" })
+    if value.is_null() {
+        Message::rule("required")
+    } else {
+        Message::rule("array").implied_by_type()
+    }
 }
 
 async fn validate_rules(

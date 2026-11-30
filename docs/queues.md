@@ -453,7 +453,7 @@ use crate::jobs::ProcessPodcast;
 #[laravel::input]
 #[validate(anyone)]
 pub struct NewPodcast {
-    #[validate(required, max_length = 255)]
+    #[validate(required, max_length(255))]
     title: String,
 }
 

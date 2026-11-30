@@ -49,16 +49,16 @@ struct PriceRange {
     #[serde(alias = "low")]
     #[validate(required, label = "Minimum price")]
     minimum: u64,
-    #[validate(required, gte("minimum"), label = "Maximum price")]
+    #[validate(required, gte(minimum), label = "Maximum price")]
     maximum: u64,
-    #[validate(lte("maximum"))]
+    #[validate(lte(maximum))]
     discount: Option<f64>,
-    #[validate(gt("minimum"))]
+    #[validate(gt(minimum))]
     above: Option<f64>,
-    #[validate(lt("maximum"))]
+    #[validate(lt(maximum))]
     below: Option<f64>,
     #[serde(default)]
-    #[validate(each(gt("minimum"), messages(gt = "Entry :position must exceed :other (:value).")))]
+    #[validate(each(gt(minimum).message("Entry :position must exceed :other (:value).")))]
     samples: Vec<Option<f64>>,
 }
 
@@ -84,7 +84,7 @@ struct Offer {
     #[serde(alias = "prices")]
     #[validate]
     limits: Limits,
-    #[validate(gte("limits.floor"), messages(gte = ":attribute must meet :other (:value)."))]
+    #[validate(gte(limits.floor).message(":attribute must meet :other (:value)."))]
     amount: u64,
 }
 
@@ -93,7 +93,7 @@ struct Offer {
 struct DefaultRange {
     #[serde(default)]
     minimum: u64,
-    #[validate(gte("minimum"))]
+    #[validate(gte(minimum))]
     maximum: u64,
 }
 
@@ -289,9 +289,11 @@ async fn invalid_references_fail_without_becoming_zero_lengths_or_literal_bounds
             }
             let message = format!("{} requires Other amount.", rule);
             let rules = Rules::new()
-                .field("value", [comparison(rule, "other")])
-                .label("other", "Other amount")
-                .message("value", rule, format!("{rule} requires :value."));
+                .field(
+                    "value",
+                    [comparison(rule, "other").message(format!("{rule} requires :value."))],
+                )
+                .label("other", "Other amount");
             assert_eq!(errors(rules, input).await, json!({"value": [message]}));
         }
         let input = json!({"value": 5});

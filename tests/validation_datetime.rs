@@ -52,19 +52,15 @@ struct Appointment {
     #[serde(alias = "start")]
     #[validate(required, datetime, label = "start time")]
     starts_at: Timestamp,
-    #[validate(bail, required, datetime, after_or_equal("starts_at"), label = "end time")]
+    #[validate(bail, required, datetime, after_or_equal(starts_at), label = "end time")]
     ends_at: Timestamp,
-    #[validate(before("starts_at"))]
+    #[validate(before(starts_at))]
     reminder_at: Option<Timestamp>,
     #[serde(default)]
     #[validate(each(
         bail,
-        datetime,
-        after_or_equal("starts_at"),
-        messages(
-            datetime = "Slot :position needs an offset timestamp.",
-            after_or_equal = "Slot :position must be at or after :date (:other)."
-        )
+        datetime.message("Slot :position needs an offset timestamp."),
+        after_or_equal(starts_at).message("Slot :position must be at or after :date (:other)."),
     ))]
     slots: Vec<Option<Timestamp>>,
 }
@@ -91,7 +87,7 @@ struct Offer {
     #[serde(alias = "policy")]
     #[validate]
     limit: Deadline,
-    #[validate(before_or_equal("limit.at"))]
+    #[validate(before_or_equal(limit.at))]
     ends_at: Timestamp,
 }
 
@@ -208,10 +204,7 @@ async fn comparisons_reject_mixed_kinds_and_missing_or_malformed_references() {
             ("2024-02-29", "2024-02-29T00:00:00Z"),
             ("2024-02-29T00:00:00Z", "2024-02-29"),
         ] {
-            let rules =
-                Rules::new()
-                    .field("value", [comparison(name, "other")])
-                    .message("value", name, "Same kind required.");
+            let rules = Rules::new().field("value", [comparison(name, "other").message("Same kind required.")]);
             assert_eq!(
                 errors(rules, json!({"value": value, "other": other})).await,
                 json!({"value": ["Same kind required."]})
@@ -234,10 +227,12 @@ async fn comparisons_reject_mixed_kinds_and_missing_or_malformed_references() {
                 input["other"] = reference;
             }
             let rules = Rules::new()
-                .field("value", [comparison(name, "other")])
+                .field(
+                    "value",
+                    [comparison(name, "other").message("Compare with :date (:other).")],
+                )
                 .nullable("other")
-                .label("other", "reference time")
-                .message("value", name, "Compare with :date (:other).");
+                .label("other", "reference time");
             assert_eq!(
                 errors(rules, input).await,
                 json!({"value": ["Compare with reference time (reference time)."]})
@@ -351,7 +346,7 @@ async fn comparisons_alone_preserve_nanoseconds_and_validate_the_timestamp_range
     );
     let rules = Rules::new()
         .field("value", [Rule::before("other")])
-        .message("value", "date", "Invalid instant.");
+        .invalid("value", "Invalid instant.");
     assert_eq!(
         errors(rules, json!({"value": "9999-12-31T23:59:59Z", "other": maximum})).await,
         json!({"value": ["Invalid instant."]})
@@ -359,20 +354,18 @@ async fn comparisons_alone_preserve_nanoseconds_and_validate_the_timestamp_range
 }
 
 #[tokio::test]
-async fn datetime_has_its_own_message_key() {
+async fn datetime_rules_accept_inline_messages() {
     let rules = Rules::new()
-        .field("value", [Rule::datetime()])
-        .label("value", "appointment time")
-        .message("value", "datetime", "The :attribute needs an offset.");
+        .field("value", [Rule::datetime().message("The :attribute needs an offset.")])
+        .label("value", "appointment time");
     assert_eq!(
         errors(rules, json!({"value": "2024-02-29T00:00:00"})).await,
         json!({"value": ["The appointment time needs an offset."]})
     );
 
-    let rules =
-        Rules::new()
-            .field("value", [Rule::after("other")])
-            .message("value", "date", "Enter a date or timestamp.");
+    let rules = Rules::new()
+        .field("value", [Rule::after("other")])
+        .invalid("value", "Enter a date or timestamp.");
     assert_eq!(
         errors(rules, json!({"value": "bad", "other": "2024-02-29T00:00:00Z"})).await,
         json!({"value": ["Enter a date or timestamp."]})

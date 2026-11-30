@@ -1695,7 +1695,7 @@ async fn views_render_attached_old_input_without_leaking_passwords_or_files() {
     #[validate(anyone)]
     #[expect(dead_code, reason = "only validated")]
     struct PostForm {
-        #[validate(min_length = 10)]
+        #[validate(min_length(10))]
         title: String,
         password: Option<String>,
         secret: Option<String>,

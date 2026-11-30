@@ -251,7 +251,7 @@ pub struct ProductFilters {
     #[default]
     q: String,
     #[default = 1]
-    #[validate(min_value = 1)]
+    #[validate(min_value(1))]
     page: u32,
     status: Option<Status>,
     max_price: Option<f64>,
@@ -267,7 +267,7 @@ pub async fn index(Query(filters): Query<ProductFilters>) -> String {
 }
 ```
 
-`#[laravel::query]` is lenient for every field with a fallback (`Option<T>`, `#[default]`, or `#[default = value]`). When a user submits a blank search form (`?q=&page=`) or opens a stale bookmark (`?status=deleted&page=abc`), Laravel drops the bad parameter and uses `None` or the field's default instead of failing the page. You may also attach `#[validate(..)]` rules, such as `#[validate(min_value = 1)]` above, so `?page=0` falls back to `1`.
+`#[laravel::query]` is lenient for every field with a fallback (`Option<T>`, `#[default]`, or `#[default = value]`). When a user submits a blank search form (`?q=&page=`) or opens a stale bookmark (`?status=deleted&page=abc`), Laravel drops the bad parameter and uses `None` or the field's default instead of failing the page. You may also attach `#[validate(..)]` rules, such as `#[validate(min_value(1))]` above, so `?page=0` falls back to `1`.
 
 A field without `Option` or `#[default]` is required (for example, `code: String` on an OAuth callback). If a required parameter is missing, blank, or invalid, Laravel fails with a `400 Bad Request` error wrapping [`InvalidInput`](errors.md#invalid-input): API clients receive a `400` JSON response that lists each field's errors, and browsers receive a `400` error page rather than a redirect.
 
@@ -343,9 +343,9 @@ use laravel::prelude::*;
 #[laravel::input]
 #[validate(authenticated)]
 pub struct UpdateProfile {
-    #[validate(required, max_length = 255)]
+    #[validate(required, max_length(255))]
     name: String,
-    #[validate(image, max_kilobytes = 2048)]
+    #[validate(image, max_kilobytes(2048))]
     avatar: Option<UploadedFile>,
 }
 
@@ -388,7 +388,7 @@ use laravel::prelude::*;
 #[laravel::input]
 #[validate(authenticated)]
 pub struct ImportContacts {
-    #[validate(required, extensions("csv"), max_kilobytes = 1024)]
+    #[validate(required, extensions("csv"), max_kilobytes(1024))]
     contacts: UploadedFile,
 }
 
@@ -440,7 +440,7 @@ use laravel::prelude::*;
 #[laravel::input]
 #[validate(anyone)]
 pub struct NewUser {
-    #[validate(required, max_length = 100)]
+    #[validate(required, max_length(100))]
     name: String,
     #[validate(required, email)]
     email: String,

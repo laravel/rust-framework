@@ -129,7 +129,7 @@ impl PostPolicy {
 #[derive(Deserialize, Validate)]
 #[validate(authorize(PostPolicy::update, route("post")))]
 struct UpdatePost {
-    #[validate(required, max_length = 10)]
+    #[validate(required, max_length(10))]
     title: String,
 }
 

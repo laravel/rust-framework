@@ -17,8 +17,11 @@
 //! #[derive(Deserialize, Validate)]
 //! #[validate(anyone)]
 //! struct NewUser {
-//!     #[validate(required, max_length = 100, label = "display name",
-//!         messages(required = "Please enter your :attribute."))]
+//!     #[validate(
+//!         required.message("Please enter your :attribute."),
+//!         max_length(100),
+//!         label = "display name",
+//!     )]
 //!     name: String,
 //!     #[validate(required, email)]
 //!     email: String,
@@ -56,11 +59,12 @@
 //!
 //! Rules that name another field, such as `required_if`, `gte`, and `after`, resolve the name
 //! relative to the object that declares the rule. In a list of objects, the name stays within the
-//! same entry. A dotted name reaches into a child object, and a wildcard doesn't expand.
+//! same entry.
 //!
-//! In `#[validate(..)]`, name fields by their Rust names. The derive resolves each name to the
-//! field's input name, after serde renames, and a name that isn't a field of the struct doesn't
-//! compile. [`Rules`] that you build by hand name fields by their input names.
+//! In `#[validate(..)]`, reference fields by their Rust names without quotes, such as
+//! `required_if(shipping.country, "US")` or `after(starts_at)`. Every segment is checked at
+//! compile time and resolves to the field's input name after serde renames. [`Rules`] that you
+//! build by hand name fields by their input names.
 //!
 //! `required_if` does nothing when the other field is missing. The other value conditions treat a
 //! missing field as null. Numeric and date comparisons fail when the other field is missing, null,
@@ -132,25 +136,14 @@ pub use laravel_http::validation::{
 /// }
 /// ```
 ///
-/// `messages(..)` may also override the errors that come from decoding a field's type:
-///
-/// - `integer`, `numeric`, `boolean`, `string`, `character`, and `array`, for a value of the wrong
-///   type.
-/// - `between`, for an integer outside its type's bounds.
-/// - `finite`, for a number that overflows `f32`.
-/// - `max_bytes`, for a `Password` over 72 bytes.
-/// - `required`, for a missing field that isn't optional.
-/// - `selected`, for an unknown enum choice.
-/// - `prohibited`, for an unknown field that serde rejects.
-/// - `invalid`, for any other decoding failure.
+/// Chain `.message("...")` onto any rule to replace its failure message, set `label = "..."` on a
+/// field to change its `:attribute` name, and set `invalid = "..."` to replace the message for a
+/// value that doesn't fit the field's type (such as text for a `u32`, a malformed `Uuid`, `IpAddr`,
+/// `Date`, or `Timestamp`, or a `Password` over 72 bytes). Rules declared on the field, such as
+/// `required` or `uuid(7)`, keep their own messages. For lists and maps, chain `.label("...")` and
+/// `.invalid("...")` onto `each(...)`.
 ///
 /// When a field has both a rule error and a decoding error, the rule error is reported.
-///
-/// `messages(invalid = ..)` also sets the message of every check that the field's type implies,
-/// unless the field overrides that check's own message. Those checks are the type errors above,
-/// except `required`, `prohibited`, and `max_bytes`, and the format rules that the derive infers
-/// from types such as `Uuid`, `IpAddr`, `Date`, and `Timestamp`. A rule that the field declares,
-/// such as `uuid = 7`, keeps its own message.
 ///
 /// A bare `#[validate]` requires the field's type to implement `Validate`, such as a field whose
 /// type is a generic type parameter:
@@ -165,6 +158,34 @@ pub use laravel_http::validation::{
 ///     city: String,
 /// }
 /// ```
+///
+/// Nested field references check every segment at compile time, so a misspelled nested field fails
+/// to compile:
+///
+/// ```compile_fail
+/// #[derive(laravel::validation::Validate)]
+/// struct Address {
+///     country: String,
+/// }
+///
+/// #[derive(laravel::validation::Validate)]
+/// struct StoreOrder {
+///     shipping: Address,
+///     #[validate(required_if(shipping.contry, "US"))]
+///     phone: Option<String>,
+/// }
+/// ```
+///
+/// Stepping into a field whose type doesn't derive `Validate` also fails to compile:
+///
+/// ```compile_fail
+/// #[derive(laravel::validation::Validate)]
+/// struct StoreOrder {
+///     country: String,
+///     #[validate(required_if(country.code, "US"))]
+///     phone: Option<String>,
+/// }
+/// ```
 pub use laravel_rust_validation_macros::Validate;
 
 #[doc(hidden)]
@@ -175,7 +196,9 @@ pub use self::database::{DatabaseRules, Exists, Unique};
 
 #[doc(hidden)]
 pub mod __private {
-    pub use laravel_http::validation::__private::{Children, UnvalidatedChildren, ValidatedChildren, serde, value};
+    pub use laravel_http::validation::__private::{
+        Children, FieldNav, FieldPath, UnvalidatedChildren, ValidateFields, ValidatedChildren, serde, value,
+    };
     pub use laravel_http::validation::Lenient;
     pub use laravel_rust_validation_macros::QueryInput;
 

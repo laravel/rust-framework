@@ -107,9 +107,9 @@ pub struct Profile {
 #[laravel::input(fills = Profile)]
 #[validate(anyone)]
 pub struct EditProfile {
-    #[validate(required, max_length = 20)]
+    #[validate(required, max_length(20))]
     pub name: Sometimes<String>,
-    #[validate(max_length = 20)]
+    #[validate(max_length(20))]
     pub bio: Sometimes<Option<String>>,
 }
 

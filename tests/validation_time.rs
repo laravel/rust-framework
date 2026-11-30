@@ -18,7 +18,7 @@ struct Appointment {
     #[serde(alias = "start")]
     #[validate(datetime, label = "start time")]
     starts_at: Timestamp,
-    #[validate(date_equals("starts_at"))]
+    #[validate(date_equals(starts_at))]
     confirmed_at: Timestamp,
     #[validate(date_format("%d/%m/%Y", "%Y-%m-%d"), label = "birthday")]
     birthday: String,
@@ -31,7 +31,7 @@ struct Appointment {
 struct Schedule {
     #[validate]
     appointments: Vec<Appointment>,
-    #[validate(each(timezone, messages(timezone = "Zone :position is invalid.")))]
+    #[validate(each(timezone.message("Zone :position is invalid.")))]
     zones: Vec<String>,
     #[validate(each(date_format("%Y-%m-%d")))]
     dates: Vec<String>,

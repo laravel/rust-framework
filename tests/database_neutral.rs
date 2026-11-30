@@ -802,11 +802,11 @@ async fn unsigned_contract(connection: &AnyConnection) -> laravel::Result<()> {
 struct NewPayment {
     #[validate(required)]
     id: u32,
-    #[validate(required, decimal(2), min_value = 0)]
+    #[validate(required, decimal(2), min_value(0))]
     amount: Decimal,
     #[validate(decimal(2))]
     optional_amount: Option<Decimal>,
-    #[validate(required, min_value = 1)]
+    #[validate(required, min_value(1))]
     quantity: u32,
     optional_quantity: Option<u64>,
 }

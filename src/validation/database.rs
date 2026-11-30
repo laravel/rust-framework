@@ -65,6 +65,7 @@ struct Lookup {
     bind: fn(&InputValue) -> Option<db::Value<'static>>,
     /// Where the application declared the rule, which its errors point to.
     declared: &'static Location<'static>,
+    message: Option<String>,
 }
 
 /// A `filter = ..` condition that reads the request's route models, as `#[validate]` writes it.
@@ -211,6 +212,13 @@ impl Unique {
         self
     }
 
+    /// Replaces the message this rule reports when the value is already taken.
+    #[must_use]
+    pub fn message(mut self, message: impl Into<String>) -> Self {
+        self.lookup.message = Some(message.into());
+        self
+    }
+
     #[doc(hidden)]
     #[must_use]
     pub fn __filter_route(mut self, condition: RouteCondition) -> Self {
@@ -273,6 +281,13 @@ impl Exists {
         self
     }
 
+    /// Replaces the message this rule reports when no matching row exists.
+    #[must_use]
+    pub fn message(mut self, message: impl Into<String>) -> Self {
+        self.0.message = Some(message.into());
+        self
+    }
+
     #[doc(hidden)]
     #[must_use]
     pub fn __filter_route(mut self, condition: RouteCondition) -> Self {
@@ -311,6 +326,7 @@ impl Lookup {
             route_filters: Vec::new(),
             bind: |value| crate::validation::typed::deserialize::<T>(value).ok().map(Into::into),
             declared: Location::caller(),
+            message: None,
         }
     }
 
@@ -628,13 +644,23 @@ impl DatabaseRule for Exists {
 }
 
 impl From<Unique> for Rule {
-    fn from(rule: Unique) -> Self {
-        Self::__database(rule)
+    fn from(mut rule: Unique) -> Self {
+        let message = rule.lookup.message.take();
+        let rule = Self::__database(rule);
+        match message {
+            Some(message) => rule.message(message),
+            None => rule,
+        }
     }
 }
 
 impl From<Exists> for Rule {
-    fn from(rule: Exists) -> Self {
-        Self::__database(rule)
+    fn from(mut rule: Exists) -> Self {
+        let message = rule.0.message.take();
+        let rule = Self::__database(rule);
+        match message {
+            Some(message) => rule.message(message),
+            None => rule,
+        }
     }
 }

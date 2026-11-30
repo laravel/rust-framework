@@ -55,7 +55,7 @@ impl Request {
     /// #[derive(serde::Deserialize, laravel::validation::Validate)]
     /// #[validate(anyone)]
     /// struct StorePost {
-    ///     #[validate(bail, required, max_length = 255)]
+    ///     #[validate(bail, required, max_length(255))]
     ///     title: String,
     /// }
     ///
@@ -88,7 +88,7 @@ impl Request {
     /// #[derive(serde::Deserialize, Validate)]
     /// #[validate(anyone)]
     /// struct UpdateTeam {
-    ///     #[validate(required, max_length = 255)]
+    ///     #[validate(required, max_length(255))]
     ///     name: String,
     /// }
     ///

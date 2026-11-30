@@ -28,12 +28,13 @@ async fn collection_shapes_match_classic_error_maps_and_unexpected_key_messages(
             "required_keys" => Rule::required_keys(keys),
             _ => unreachable!(),
         };
+        let rule = match fixture["message"].as_str() {
+            Some(message) => rule.message(message),
+            None => rule,
+        };
         let mut rules = Rules::new().field("value", [rule]).label("value", "Preferences");
         if fixture["nullable"] == true {
             rules = rules.nullable("value");
-        }
-        if let Some(message) = fixture["message"].as_str() {
-            rules = rules.message("value", name, message);
         }
         assert_eq!(errors(&rules, &fixture["input"]).await, fixture["errors"], "{fixture}");
     }
@@ -59,10 +60,10 @@ struct Tags {
     #[validate(
         bail,
         list,
-        min_items = 1,
-        max_items = 3,
+        min_items(1),
+        max_items(3),
         label = "tags",
-        each(required, label = "tag")
+        each(required).label("tag")
     )]
     tags: Vec<String>,
     #[serde(default)]
@@ -81,13 +82,9 @@ struct LiteralKeys {
 struct Group {
     #[serde(alias = "settings")]
     #[validate(
-        allowed_keys("theme", "locale"),
-        required_keys("theme"),
+        allowed_keys("theme", "locale").message("Group :position rejects :unexpected. Allowed: :values."),
+        required_keys("theme").message("Group :position needs :values."),
         label = "preferences",
-        messages(
-            allowed_keys = "Group :position rejects :unexpected. Allowed: :values.",
-            required_keys = "Group :position needs :values."
-        )
     )]
     preferences: Option<BTreeMap<String, Value>>,
 }
@@ -102,7 +99,7 @@ struct Groups {
 #[derive(Deserialize, Serialize, Validate)]
 #[validate(anyone)]
 struct Buckets {
-    #[validate(each(list, label = "bucket", messages(list = "Bucket :position must be a list.")))]
+    #[validate(each(list.message("Bucket :position must be a list.")).label("bucket"))]
     buckets: Vec<Vec<Option<String>>>,
 }
 
@@ -122,13 +119,13 @@ struct UserInput {
 #[derive(Deserialize, Validate)]
 #[validate(anyone)]
 struct Gallery {
-    #[validate(required, min_items = 2, max_items = 3, image)]
+    #[validate(required, min_items(2), max_items(3), image)]
     photos: Vec<UploadedFile>,
 }
 
 #[derive(Deserialize, Validate)]
 struct Line {
-    #[validate(required, max_length = 3)]
+    #[validate(required, max_length(3))]
     sku: String,
 }
 
@@ -138,7 +135,7 @@ struct Catalog {
     #[serde(default)]
     lines: BTreeMap<String, Line>,
     #[serde(default)]
-    #[validate(each(max_length = 5))]
+    #[validate(each(max_length(5)))]
     labels: HashMap<String, String>,
     #[serde(default)]
     #[validate(each(image))]

@@ -213,9 +213,9 @@ pub use laravel_rust_macros::test;
 /// #[laravel::input]
 /// #[validate(anyone)]
 /// pub struct EditProfile {
-///     #[validate(required, max_length = 255)]
+///     #[validate(required, max_length(255))]
 ///     pub name: Sometimes<String>,
-///     #[validate(max_length = 1000)]
+///     #[validate(max_length(1000))]
 ///     pub bio: Sometimes<Option<String>>,
 /// }
 ///
@@ -249,7 +249,7 @@ pub use laravel_rust_http_macros::input;
 ///     #[default]
 ///     pub q: String,
 ///     #[default = 1]
-///     #[validate(min_value = 1)]
+///     #[validate(min_value(1))]
 ///     pub page: u32,
 ///     pub tag: Option<String>,
 /// }

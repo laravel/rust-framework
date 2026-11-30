@@ -12,11 +12,11 @@ use crate::support::Invalid;
 
 #[derive(Debug, Deserialize, Serialize, Validate)]
 struct Address {
-    #[validate(required, max_length = 5)]
+    #[validate(required, max_length(5))]
     city: String,
     #[serde(alias = "nation")]
     country: Option<String>,
-    #[validate(required_if("country", "US"), max_length = 5)]
+    #[validate(required_if(country, "US"), max_length(5))]
     postal_code: Option<String>,
 }
 
@@ -26,22 +26,22 @@ struct Shipment {
     #[serde(default)]
     quantity: u32,
     #[serde(alias = "destination")]
-    #[validate(required_if("delivery", "ship"), nested)]
+    #[validate(required_if(delivery, "ship"), nested)]
     address: Option<Address>,
-    #[validate(prohibited_if("delivery", "pickup"))]
+    #[validate(prohibited_if(delivery, "pickup"))]
     instructions: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, Validate)]
 #[validate(anyone)]
 struct Checkout {
-    #[validate(min_items = 1, max_items = 2, each)]
+    #[validate(min_items(1), max_items(2), each)]
     shipments: Vec<Shipment>,
-    #[validate(max_items = 3, distinct, each(required))]
+    #[validate(max_items(3), distinct, each(required))]
     tags: Vec<String>,
     phone: Option<String>,
     contact_name: Option<String>,
-    #[validate(required_with("phone", "contact_name"), max_length = 5)]
+    #[validate(required_with(phone, contact_name), max_length(5))]
     contact_code: Option<String>,
     #[validate(confirmed)]
     password: Option<String>,
@@ -220,11 +220,11 @@ struct BareProfile {
     delivery: String,
     #[serde(alias = "location")]
     #[validate]
-    #[validate(required_if("delivery", "ship"))]
+    #[validate(required_if(delivery, "ship"))]
     address: Option<Address>,
     #[serde(alias = "places")]
     #[validate]
-    #[validate(max_items = 2)]
+    #[validate(max_items(2))]
     previous_addresses: Option<Vec<Option<Address>>>,
 }
 
@@ -310,11 +310,11 @@ async fn required_nested_empty_object_stops_child_rules() {
 struct ConditionalScalars {
     enabled: bool,
     count: u32,
-    #[validate(required_if("enabled", false))]
+    #[validate(required_if(enabled, false))]
     fallback: Option<String>,
-    #[validate(required_if("enabled", true))]
+    #[validate(required_if(enabled, true))]
     label: Option<String>,
-    #[validate(required_if("count", 2))]
+    #[validate(required_if(count, 2))]
     explanation: Option<String>,
 }
 

@@ -1,19 +1,17 @@
-use indexmap::IndexMap;
-
 use crate::http::input::InputValue;
 use crate::str::Str;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Presentation {
     pub label: Option<String>,
-    pub messages: IndexMap<String, String>,
+    pub invalid: Option<String>,
 }
 
 /// A validation message template and its placeholder replacements.
 ///
 /// Pass a message to [`Field::reject`](super::Field::reject), which fills in the field's label and
-/// applies a named rule's message override. A replacement value is inserted as written, so
-/// placeholders inside it stay as they are.
+/// applies any message attached to the rule with [`Rule::message`](super::Rule::message). A
+/// replacement value is inserted as written, so placeholders inside it stay as they are.
 ///
 /// ```
 /// use laravel::validation::Message;
@@ -75,20 +73,29 @@ impl Message {
         self
     }
 
+    pub(super) fn extend_replacements(&mut self, other: Self) {
+        self.replacements.extend(other.replacements);
+    }
+
     pub(crate) fn default_message(&self, path: &str) -> String {
         self.render(path, &Presentation::default(), None)
     }
 
-    /// Render the message for the field at `path`. An `overridden` template wins over the message's own.
+    /// Render the message for the field at `path`. An `overridden` template wins over the message's
+    /// own template, except for type-prerequisite failures (`from_type`), which use the field's
+    /// `invalid` message or the default type message instead of a rule-specific message.
     pub(super) fn render(&self, path: &str, presentation: &Presentation, overridden: Option<&str>) -> String {
-        let template = overridden.unwrap_or_else(|| match &self.template {
-            Template::Text(text) => text,
-            Template::Rule(rule) => presentation
-                .messages
-                .get(*rule)
-                .or_else(|| self.from_type.then(|| presentation.messages.get("invalid")).flatten())
-                .map_or_else(|| default(rule), String::as_str),
-        });
+        let template = match &self.template {
+            Template::Text(text) => overridden.unwrap_or(text),
+            Template::Rule(rule) if self.from_type => presentation.invalid.as_deref().unwrap_or_else(|| default(rule)),
+            Template::Rule(rule) => overridden
+                .or_else(|| {
+                    (*rule == "invalid")
+                        .then_some(presentation.invalid.as_deref())
+                        .flatten()
+                })
+                .unwrap_or_else(|| default(rule)),
+        };
         render(template, path, presentation, &self.replacements)
     }
 }

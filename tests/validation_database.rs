@@ -143,7 +143,7 @@ struct Invitation {
 #[derive(Deserialize, Validate)]
 #[validate(anyone)]
 struct RenameTeam {
-    #[validate(required, max_length = 10)]
+    #[validate(required, max_length(10))]
     name: String,
 }
 

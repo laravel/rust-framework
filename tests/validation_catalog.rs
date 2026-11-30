@@ -127,7 +127,7 @@ use crate::support::Invalid;
 #[derive(Debug, Deserialize, Serialize, Validate)]
 #[validate(anyone)]
 struct Signup {
-    #[validate(required, ascii, alpha_dash, lowercase, min_length = 3, max_length = 20)]
+    #[validate(required, ascii, alpha_dash, lowercase, min_length(3), max_length(20))]
     username: String,
     #[validate(accepted, label = "terms of service")]
     terms: bool,
@@ -135,16 +135,15 @@ struct Signup {
     marketing: bool,
     #[validate(one_of("ship", "pickup"))]
     delivery: String,
-    #[validate(required_unless("delivery", "pickup"), starts_with("Street ", "Road "))]
+    #[validate(required_unless(delivery, "pickup"), starts_with("Street ", "Road "))]
     address: Option<String>,
     #[validate(
         present,
         each(
             bail,
-            ascii,
+            ascii.message("Tag :position must be ASCII."),
             alpha_num,
-            min_length = 2,
-            messages(ascii = "Tag :position must be ASCII.")
+            min_length(2),
         )
     )]
     tags: Option<Vec<String>>,
@@ -209,16 +208,16 @@ struct Shipment {
     #[serde(rename = "delivery", alias = "method")]
     #[validate(label = "delivery method", one_of("ship", "pickup"))]
     mode: String,
-    #[validate(required_if_accepted("insured"), digits_between(2, 4))]
+    #[validate(required_if_accepted(insured), digits_between(2, 4))]
     insurance_code: Option<String>,
     insured: Option<bool>,
-    #[validate(required_unless("mode", "pickup"), label = "shipping address")]
+    #[validate(required_unless(mode, "pickup"), label = "shipping address")]
     address: Option<String>,
-    #[validate(present_with("mode"))]
+    #[validate(present_with(mode))]
     instructions: Option<String>,
-    #[validate(missing_with("instructions"))]
+    #[validate(missing_with(instructions))]
     internal_note: Option<Value>,
-    #[validate(same("address"))]
+    #[validate(same(address))]
     repeated_address: Option<String>,
 }
 
@@ -255,122 +254,113 @@ async fn references_resolve_aliases_in_each_sparse_entry_and_use_labels() {
 #[expect(dead_code, reason = "compile coverage for every built-in attribute and message name")]
 struct Catalog {
     other: Option<Value>,
-    #[validate(filled, messages(filled = "Custom :attribute."))]
+    #[validate(filled.message("Custom :attribute."))]
     filled: Option<Value>,
-    #[validate(present, messages(present = "Custom :attribute."))]
+    #[validate(present.message("Custom :attribute."))]
     present: Option<Value>,
-    #[validate(missing, messages(missing = "Custom :attribute."))]
+    #[validate(missing.message("Custom :attribute."))]
     missing: Option<Value>,
-    #[validate(prohibited, messages(prohibited = "Custom :attribute."))]
+    #[validate(prohibited.message("Custom :attribute."))]
     prohibited: Option<Value>,
-    #[validate(accepted, messages(accepted = "Custom :attribute."))]
+    #[validate(accepted.message("Custom :attribute."))]
     accepted: Option<Value>,
-    #[validate(declined, messages(declined = "Custom :attribute."))]
+    #[validate(declined.message("Custom :attribute."))]
     declined: Option<Value>,
-    #[validate(ascii, messages(ascii = "Custom :attribute."))]
+    #[validate(ascii.message("Custom :attribute."))]
     ascii: Option<Value>,
-    #[validate(alpha, messages(alpha = "Custom :attribute."))]
+    #[validate(alpha.message("Custom :attribute."))]
     alpha: Option<Value>,
-    #[validate(alpha_dash, messages(alpha_dash = "Custom :attribute."))]
+    #[validate(alpha_dash.message("Custom :attribute."))]
     alpha_dash: Option<Value>,
-    #[validate(alpha_num, messages(alpha_num = "Custom :attribute."))]
+    #[validate(alpha_num.message("Custom :attribute."))]
     alpha_num: Option<Value>,
-    #[validate(lowercase, messages(lowercase = "Custom :attribute."))]
+    #[validate(lowercase.message("Custom :attribute."))]
     lowercase: Option<Value>,
-    #[validate(uppercase, messages(uppercase = "Custom :attribute."))]
+    #[validate(uppercase.message("Custom :attribute."))]
     uppercase: Option<Value>,
-    #[validate(hex_color, messages(hex_color = "Custom :attribute."))]
+    #[validate(hex_color.message("Custom :attribute."))]
     hex_color: Option<Value>,
-    #[validate(ip, messages(ip = "Custom :attribute."))]
+    #[validate(ip.message("Custom :attribute."))]
     ip: Option<Value>,
-    #[validate(ipv4, messages(ipv4 = "Custom :attribute."))]
+    #[validate(ipv4.message("Custom :attribute."))]
     ipv4: Option<Value>,
-    #[validate(ipv6, messages(ipv6 = "Custom :attribute."))]
+    #[validate(ipv6.message("Custom :attribute."))]
     ipv6: Option<Value>,
-    #[validate(mac_address, messages(mac_address = "Custom :attribute."))]
+    #[validate(mac_address.message("Custom :attribute."))]
     mac_address: Option<Value>,
-    #[validate(json, messages(json = "Custom :attribute."))]
+    #[validate(json.message("Custom :attribute."))]
     json: Option<Value>,
-    #[validate(uuid, messages(uuid = "Custom :attribute."))]
+    #[validate(uuid.message("Custom :attribute."))]
     uuid: Option<Value>,
-    #[validate(ulid, messages(ulid = "Custom :attribute."))]
+    #[validate(ulid.message("Custom :attribute."))]
     ulid: Option<Value>,
-    #[validate(base64, messages(base64 = "Custom :attribute."))]
+    #[validate(base64.message("Custom :attribute."))]
     base64: Option<Value>,
-    #[validate(min_length = 3, messages(min_length = "Custom :attribute."))]
+    #[validate(min_length(3).message("Custom :attribute."))]
     min_length: Option<Value>,
-    #[validate(digits = 3, messages(digits = "Custom :attribute."))]
+    #[validate(digits(3).message("Custom :attribute."))]
     digits: Option<Value>,
-    #[validate(min_digits = 3, messages(min_digits = "Custom :attribute."))]
+    #[validate(min_digits(3).message("Custom :attribute."))]
     min_digits: Option<Value>,
-    #[validate(max_digits = 3, messages(max_digits = "Custom :attribute."))]
+    #[validate(max_digits(3).message("Custom :attribute."))]
     max_digits: Option<Value>,
-    #[validate(accepted_if("other", "value"), messages(accepted_if = "Custom :attribute."))]
+    #[validate(accepted_if(other, "value").message("Custom :attribute."))]
     accepted_if: Option<Value>,
-    #[validate(declined_if("other", "value"), messages(declined_if = "Custom :attribute."))]
+    #[validate(declined_if(other, "value").message("Custom :attribute."))]
     declined_if: Option<Value>,
-    #[validate(present_if("other", "value"), messages(present_if = "Custom :attribute."))]
+    #[validate(present_if(other, "value").message("Custom :attribute."))]
     present_if: Option<Value>,
-    #[validate(present_unless("other", "value"), messages(present_unless = "Custom :attribute."))]
+    #[validate(present_unless(other, "value").message("Custom :attribute."))]
     present_unless: Option<Value>,
-    #[validate(missing_if("other", "value"), messages(missing_if = "Custom :attribute."))]
+    #[validate(missing_if(other, "value").message("Custom :attribute."))]
     missing_if: Option<Value>,
-    #[validate(missing_unless("other", "value"), messages(missing_unless = "Custom :attribute."))]
+    #[validate(missing_unless(other, "value").message("Custom :attribute."))]
     missing_unless: Option<Value>,
-    #[validate(required_unless("other", "value"), messages(required_unless = "Custom :attribute."))]
+    #[validate(required_unless(other, "value").message("Custom :attribute."))]
     required_unless: Option<Value>,
-    #[validate(
-        prohibited_unless("other", "value"),
-        messages(prohibited_unless = "Custom :attribute.")
-    )]
+    #[validate(prohibited_unless(other, "value").message("Custom :attribute."))]
     prohibited_unless: Option<Value>,
-    #[validate(required_if_accepted("other"), messages(required_if_accepted = "Custom :attribute."))]
+    #[validate(required_if_accepted(other).message("Custom :attribute."))]
     required_if_accepted: Option<Value>,
-    #[validate(required_if_declined("other"), messages(required_if_declined = "Custom :attribute."))]
+    #[validate(required_if_declined(other).message("Custom :attribute."))]
     required_if_declined: Option<Value>,
-    #[validate(
-        prohibited_if_accepted("other"),
-        messages(prohibited_if_accepted = "Custom :attribute.")
-    )]
+    #[validate(prohibited_if_accepted(other).message("Custom :attribute."))]
     prohibited_if_accepted: Option<Value>,
-    #[validate(
-        prohibited_if_declined("other"),
-        messages(prohibited_if_declined = "Custom :attribute.")
-    )]
+    #[validate(prohibited_if_declined(other).message("Custom :attribute."))]
     prohibited_if_declined: Option<Value>,
-    #[validate(same("other"), messages(same = "Custom :attribute."))]
+    #[validate(same(other).message("Custom :attribute."))]
     same: Option<Value>,
-    #[validate(different("other"), messages(different = "Custom :attribute."))]
+    #[validate(different(other).message("Custom :attribute."))]
     different: Option<Value>,
-    #[validate(required_with_all("other"), messages(required_with_all = "Custom :attribute."))]
+    #[validate(required_with_all(other).message("Custom :attribute."))]
     required_with_all: Option<Value>,
-    #[validate(required_without("other"), messages(required_without = "Custom :attribute."))]
+    #[validate(required_without(other).message("Custom :attribute."))]
     required_without: Option<Value>,
-    #[validate(required_without_all("other"), messages(required_without_all = "Custom :attribute."))]
+    #[validate(required_without_all(other).message("Custom :attribute."))]
     required_without_all: Option<Value>,
-    #[validate(present_with("other"), messages(present_with = "Custom :attribute."))]
+    #[validate(present_with(other).message("Custom :attribute."))]
     present_with: Option<Value>,
-    #[validate(present_with_all("other"), messages(present_with_all = "Custom :attribute."))]
+    #[validate(present_with_all(other).message("Custom :attribute."))]
     present_with_all: Option<Value>,
-    #[validate(missing_with("other"), messages(missing_with = "Custom :attribute."))]
+    #[validate(missing_with(other).message("Custom :attribute."))]
     missing_with: Option<Value>,
-    #[validate(missing_with_all("other"), messages(missing_with_all = "Custom :attribute."))]
+    #[validate(missing_with_all(other).message("Custom :attribute."))]
     missing_with_all: Option<Value>,
-    #[validate(prohibits("other"), messages(prohibits = "Custom :attribute."))]
+    #[validate(prohibits(other).message("Custom :attribute."))]
     prohibits: Option<Value>,
-    #[validate(starts_with("other"), messages(starts_with = "Custom :attribute."))]
+    #[validate(starts_with("other").message("Custom :attribute."))]
     starts_with: Option<Value>,
-    #[validate(ends_with("other"), messages(ends_with = "Custom :attribute."))]
+    #[validate(ends_with("other").message("Custom :attribute."))]
     ends_with: Option<Value>,
-    #[validate(doesnt_start_with("other"), messages(doesnt_start_with = "Custom :attribute."))]
+    #[validate(doesnt_start_with("other").message("Custom :attribute."))]
     doesnt_start_with: Option<Value>,
-    #[validate(doesnt_end_with("other"), messages(doesnt_end_with = "Custom :attribute."))]
+    #[validate(doesnt_end_with("other").message("Custom :attribute."))]
     doesnt_end_with: Option<Value>,
-    #[validate(one_of("other"), messages(one_of = "Custom :attribute."))]
+    #[validate(one_of("other").message("Custom :attribute."))]
     one_of: Option<Value>,
-    #[validate(not_one_of("other"), messages(not_one_of = "Custom :attribute."))]
+    #[validate(not_one_of("other").message("Custom :attribute."))]
     not_one_of: Option<Value>,
-    #[validate(digits_between(2, 4), messages(digits_between = "Custom :attribute."))]
+    #[validate(digits_between(2, 4).message("Custom :attribute."))]
     digits_between: Option<Value>,
 }
 

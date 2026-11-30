@@ -1,11 +1,12 @@
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{format_ident, quote};
 use syn::parse::ParseStream;
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Fields, Type};
 
 use crate::syntax::{option_inner, serde_default, sometimes_inner, type_argument};
-use entries::{Children, Entry, ParsedRules, Scope, Target};
+use builtins::field_method_ident;
+use entries::{Children, Entry, ItemSettings, ParsedRules, Scope, Target};
 use names::{names, rename};
 use settings::{Settings, settings};
 
@@ -29,29 +30,78 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             "`Validate` requires a struct with named fields",
         ));
     };
-    // Every input field's Rust name, input name, and type, so rules may name other fields by Rust
-    // name and reach into nested structs...
+    // Every input field's Rust identifier, Rust name, input name, and type, so rules may reference
+    // other fields by Rust name and step into nested structs at compile time...
     let mut paths = Vec::new();
     for field in &fields.named {
         let names_field = names(&field.attrs)?;
         if names_field.skip {
             continue;
         }
-        let original = field
-            .ident
-            .as_ref()
-            .expect("named field")
-            .to_string()
-            .trim_start_matches("r#")
-            .to_owned();
+        let ident = field.ident.as_ref().expect("named field");
+        let original = ident.to_string().trim_start_matches("r#").to_owned();
         let input_name = match names_field.rename {
             Some(name) => name,
             None => rename(&original, container.rename_all.as_ref())?,
         };
-        let (_, ty) = optional(sometimes_inner(&field.ty).unwrap_or(&field.ty));
-        paths.push((original, input_name, ty));
+        paths.push((ident, original, input_name, &field.ty));
     }
-    let rust_names: Vec<String> = paths.iter().map(|(original, _, _)| original.clone()).collect();
+    let rust_names: Vec<String> = paths.iter().map(|(_, original, _, _)| original.clone()).collect();
+    let field_methods = paths
+        .iter()
+        .map(|(ident, _, input_name, field_ty)| {
+            let method = field_method_ident(ident)?;
+            Ok(quote! {
+                pub fn #method(
+                    self,
+                    __laravel_path: &mut ::laravel::validation::__private::FieldPath,
+                ) -> ::laravel::validation::__private::FieldNav<#field_ty> {
+                    __laravel_path.push(#input_name);
+                    ::laravel::validation::__private::FieldNav::NEW
+                }
+            })
+        })
+        .collect::<syn::Result<Vec<_>>>()?;
+    let name = &input.ident;
+    let fields_ident = format_ident!("{name}Fields");
+    let fields_impl = {
+        let (fields_impl_generics, fields_ty_generics, fields_where_clause) = input.generics.split_for_impl();
+        quote! {
+            const _: () = {
+                #[allow(dead_code, non_camel_case_types, private_interfaces)]
+                pub struct #fields_ident #fields_impl_generics (
+                    ::core::marker::PhantomData<fn() -> #name #fields_ty_generics>,
+                ) #fields_where_clause;
+
+                #[allow(private_interfaces)]
+                impl #fields_impl_generics ::core::fmt::Debug for #fields_ident #fields_ty_generics #fields_where_clause {
+                    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                        f.write_str(::core::stringify!(#fields_ident))
+                    }
+                }
+
+                #[allow(
+                    dead_code,
+                    non_snake_case,
+                    private_interfaces,
+                    clippy::unused_self,
+                    clippy::wrong_self_convention
+                )]
+                impl #fields_impl_generics #fields_ident #fields_ty_generics #fields_where_clause {
+                    #(#field_methods)*
+                }
+
+                #[allow(private_interfaces)]
+                impl #fields_impl_generics ::laravel::validation::__private::ValidateFields for #name #fields_ty_generics #fields_where_clause {
+                    type Fields = #fields_ident #fields_ty_generics;
+
+                    fn fields() -> Self::Fields {
+                        #fields_ident(::core::marker::PhantomData)
+                    }
+                }
+            };
+        }
+    };
 
     let mut declarations = Vec::new();
     let mut validated_only = Vec::new();
@@ -72,7 +122,7 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
         for attr in field.attrs.iter().filter(|attr| attr.path().is_ident("validate")) {
             if matches!(&attr.meta, syn::Meta::Path(_)) {
                 let children = if item.is_some() {
-                    Children::Each
+                    Children::Each(ItemSettings::default())
                 } else {
                     Children::Nested
                 };
@@ -116,7 +166,7 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
                 format!("`{lookup}` checks one value; check each entry of a list or map with `each({lookup}(..))`"),
             ));
         }
-        let presentation = parsed.presentation(&field_name, Scope::Field);
+        let presentation = parsed.presentation(&field_name);
         let rules = parsed.rule_list(ty);
         let nullable = nullable.then(|| quote!(.nullable(#field_name)));
         let sometimes = sometimes_field.is_some().then(|| quote!(.sometimes(#field_name)));
@@ -141,20 +191,21 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
                 add_bound(ty, &input.ident, &mut input.generics);
                 quote!(let rules = #field_rules .nested::<#ty>(#field_name) #presentation;)
             }
-            (Some(Children::Each), Some((_, item))) => {
+            (Some(Children::Each(item_settings)), Some((_, item))) => {
+                let item_presentation = item_settings.presentation(&field_name);
                 add_bound(item, &input.ident, &mut input.generics);
-                quote!(let rules = #field_rules #keyed .each::<#item>(#field_name) #nullable_items #presentation;)
+                quote!(let rules = #field_rules #keyed .each::<#item>(#field_name) #item_presentation #nullable_items #presentation;)
             }
-            (Some(Children::Values(entries)), Some((_, item))) => {
+            (Some(Children::Values(entries, item_settings)), Some((_, item))) => {
                 let entries = ParsedRules::new(entries)?;
-                let item_presentation = entries.presentation(&field_name, Scope::Item);
+                let item_presentation = item_settings.presentation(&field_name);
                 let item_rules = entries.rule_list(item);
                 quote! {
                     let rules = #field_rules #keyed .each_value(#field_name, #item_rules) #item_presentation
                         #nullable_items #presentation;
                 }
             }
-            (Some(Children::Each | Children::Values(_)), None) => unreachable!("`each` parses only on a list"),
+            (Some(Children::Each(_) | Children::Values(_, _)), None) => unreachable!("`each` parses only on a list"),
         });
     }
     // A current password field is often only validated, so validating it counts as reading it.
@@ -165,37 +216,6 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             use ::laravel::validation::__private::{ValidatedChildren as _, UnvalidatedChildren as _};
         )
     });
-    let input_arms: Vec<_> = paths
-        .iter()
-        .map(|(original, input_name, ty)| {
-            quote! {
-                #original => (
-                    #input_name,
-                    rest.map(|rest| (&::laravel::validation::__private::Children::<#ty>::NEW).input_path(rest)),
-                ),
-            }
-        })
-        .collect();
-    let input_path = (!input_arms.is_empty()).then(|| {
-        quote! {
-                fn __input_path(path: &str) -> ::std::string::String {
-                    use ::laravel::validation::__private::{ValidatedChildren as _, UnvalidatedChildren as _};
-                    let (first, rest) = match path.split_once('.') {
-                        ::std::option::Option::Some((first, rest)) => (first, ::std::option::Option::Some(rest)),
-                        ::std::option::Option::None => (path, ::std::option::Option::None),
-                    };
-                    let (name, rest) = match first {
-                        #(#input_arms)*
-                        _ => return path.to_owned(),
-                    };
-                    match rest {
-                        ::std::option::Option::Some(rest) => ::std::format!("{name}.{rest}"),
-                        ::std::option::Option::None => name.to_owned(),
-                    }
-                }
-        }
-    });
-    let name = &input.ident;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
     let authorize = authorize.map(|authorize| authorize.implementation(&input));
     Ok(quote! {
@@ -209,9 +229,9 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             }
 
             #form
-
-            #input_path
         }
+
+        #fields_impl
 
         #authorize
     })

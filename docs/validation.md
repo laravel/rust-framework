@@ -72,7 +72,7 @@ use crate::models::Post;
 #[laravel::input(fills = Post)]
 #[validate(anyone)]
 pub struct StorePost {
-    #[validate(required, max_length = 255, unique(Post::title))]
+    #[validate(required, max_length(255), unique(Post::title))]
     title: String,
     #[validate(required)]
     body: String,
@@ -133,7 +133,7 @@ If the user may leave a field empty, such as the date a post should be published
 ```rust
 #[laravel::input]
 pub struct StorePost {
-    #[validate(required, max_length = 255)]
+    #[validate(required, max_length(255))]
     title: String,
     #[validate(date)]
     publish_on: Option<laravel::time::civil::Date>,
@@ -155,9 +155,9 @@ use laravel::validation::Sometimes;
 #[laravel::input]
 #[validate(authenticated)]
 pub struct EditProfile {
-    #[validate(required, max_length = 255)]
+    #[validate(required, max_length(255))]
     pub name: Sometimes<String>,
-    #[validate(max_length = 1000)]
+    #[validate(max_length(1000))]
     pub bio: Sometimes<Option<String>>,
 }
 ```
@@ -179,7 +179,7 @@ In the handler, match on the field or use its helpers. `present()` returns the s
 Sometimes you'll want to stop checking a field after its first failure, such as to skip a database query for a title that's already too long. To do so, add `bail` to the field's rules. In this example, if the title is longer than 255 characters, the `unique` rule never queries the database:
 
 ```rust
-#[validate(bail, required, max_length = 255, unique(Post::title))]
+#[validate(bail, required, max_length(255), unique(Post::title))]
 title: String,
 ```
 
@@ -305,7 +305,7 @@ use laravel::validation::{Rule, Rules, ValidatesRequest};
 
 #[laravel::input]
 pub struct UpdateTeam {
-    #[validate(required, max_length = 255)]
+    #[validate(required, max_length(255))]
     name: String,
 }
 
@@ -336,21 +336,21 @@ pub async fn update(Valid(team): Valid<UpdateTeam>) -> laravel::Result<Redirect>
 }
 ```
 
-`authorize` is required, and `rules` is optional. If you leave out `rules`, Laravel validates with the rules declared on the struct's fields. When you do write `rules`, its `rules` argument already holds the rules declared on the struct. Calling `rules.field("name", ..)` adds more rules to the `name` field rather than replacing the ones it has. So in this example, a team's name must still pass `required` and `max_length = 255` from the struct, and then the limit for the user's plan.
+`authorize` is required, and `rules` is optional. If you leave out `rules`, Laravel validates with the rules declared on the struct's fields. When you do write `rules`, its `rules` argument already holds the rules declared on the struct. Calling `rules.field("name", ..)` adds more rules to the `name` field rather than replacing the ones it has. So in this example, a team's name must still pass `required` and `max_length(255)` from the struct, and then the limit for the user's plan.
 
 Only the struct your handler validates needs `ValidatesRequest`. A [nested struct](#nested-objects) or [list item](#validating-lists) always uses the rules declared on its own fields. For example, if the team form also takes the team's billing address, only `UpdateTeam` implements `ValidatesRequest`. Laravel checks `billing_address` with the rules on `Address`'s fields:
 
 ```rust
 #[laravel::input]
 pub struct UpdateTeam {
-    #[validate(required, max_length = 255)]
+    #[validate(required, max_length(255))]
     name: String,
     billing_address: Address,
 }
 
 #[laravel::input]
 pub struct Address {
-    #[validate(required, max_length = 255)]
+    #[validate(required, max_length(255))]
     street: String,
     #[validate(required)]
     city: String,
@@ -388,7 +388,7 @@ You may skip writing `authorize` for the two most common answers:
 #[laravel::input]
 #[validate(authenticated)]
 pub struct UpdateProfile {
-    #[validate(required, max_length = 255)]
+    #[validate(required, max_length(255))]
     name: String,
 }
 ```
@@ -422,7 +422,7 @@ use crate::policies::PostPolicy;
 #[laravel::input]
 #[validate(authorize(PostPolicy::update, route("post")))]
 pub struct UpdatePost {
-    #[validate(required, max_length = 255)]
+    #[validate(required, max_length(255))]
     title: String,
 }
 ```
@@ -442,7 +442,7 @@ use crate::models::Product;
 
 #[laravel::input]
 pub struct StoreOrder {
-    #[validate(required, min_value = 1)]
+    #[validate(required, min_value(1))]
     quantity: u32,
 }
 
@@ -520,7 +520,7 @@ use crate::models::Team;
 #[laravel::input]
 #[validate(anyone)]
 pub struct RenameTeam {
-    #[validate(required, max_length = 255)]
+    #[validate(required, max_length(255))]
     name: String,
 }
 
@@ -564,7 +564,7 @@ pub struct StoreBooking {
     room_id: i64,
     #[validate(required, label = "arrival date")]
     starts_on: Date,
-    #[validate(required, after("starts_on"), label = "departure date")]
+    #[validate(required, after(starts_on), label = "departure date")]
     ends_on: Date,
 }
 
@@ -660,10 +660,10 @@ pub struct IssueFilters {
     priority: Option<Priority>,
     assignee: Option<i64>,
     #[default]
-    #[validate(max_length = 100)]
+    #[validate(max_length(100))]
     q: String,
     #[default = 1]
-    #[validate(min_value = 1)]
+    #[validate(min_value(1))]
     page: u32,
     #[default]
     labels: Vec<i64>,
@@ -688,7 +688,7 @@ The sections below list every rule Laravel includes, grouped by the kind of valu
 ```rust
 #[laravel::input]
 pub struct StorePost {
-    #[validate(required, max_length = 100)]
+    #[validate(required, max_length(100))]
     title: String,
     #[validate(required, one_of("draft", "published"))]
     status: String,
@@ -711,13 +711,13 @@ Most rules skip missing fields and blank strings. Add `required` to a field that
 | Attribute | Passes when the value is |
 | --- | --- |
 | `string` | Text. `String` fields have this rule already |
-| `min_length = 3` | Text of at least 3 characters |
-| `max_length = 255` | Text of at most 255 characters |
+| `min_length(3)` | Text of at least 3 characters |
+| `max_length(255)` | Text of at most 255 characters |
 | `one_of("draft", "published")` | One of the choices |
 | `not_one_of("admin", "root")` | None of the choices |
 | `confirmed` | The same as the `<name>_confirmation` field, such as `password_confirmation` |
-| `same("email")` | The same as another field |
-| `different("username")` | Different from another field |
+| `same(email)` | The same as another field |
+| `different(username)` | Different from another field |
 | `alpha` | Letters only, from any language, such as `José` |
 | `alpha_num` | Letters from any language, and numbers |
 | `alpha_dash` | Letters from any language, numbers, dashes, and underscores |
@@ -728,10 +728,10 @@ Most rules skip missing fields and blank strings. Add `required` to a field that
 | `ends_with(".jpg", ".png")` | Ends with one of the suffixes |
 | `doesnt_start_with("_")` | Starts with none of the prefixes |
 | `doesnt_end_with(".exe")` | Ends with none of the suffixes |
-| `digits = 4` | Exactly 4 digits |
+| `digits(4)` | Exactly 4 digits |
 | `digits_between(4, 6)` | Between 4 and 6 digits |
-| `min_digits = 4` | At least 4 digits |
-| `max_digits = 6` | At most 6 digits |
+| `min_digits(4)` | At least 4 digits |
+| `max_digits(6)` | At most 6 digits |
 
 Lengths count characters, not bytes, and limits are inclusive.
 
@@ -740,23 +740,23 @@ Lengths count characters, not bytes, and limits are inclusive.
 
 | Attribute | Passes when the value is |
 | --- | --- |
-| `min_value = 1` | At least 1 |
-| `max_value = 100` | At most 100 |
+| `min_value(1)` | At least 1 |
+| `max_value(100)` | At most 100 |
 | `between(0.0, 5.0)` | From 0 to 5, inclusive |
-| `gt("minimum")` | Greater than another field |
-| `gte("minimum")` | Greater than or equal to another field |
-| `lt("price")` | Less than another field |
-| `lte("price")` | Less than or equal to another field |
+| `gt(minimum)` | Greater than another field |
+| `gte(minimum)` | Greater than or equal to another field |
+| `lt(price)` | Less than another field |
+| `lte(price)` | Less than or equal to another field |
 | `decimal(2)` | A number with exactly 2 decimal places |
 | `decimal(2, 4)` | A number with 2 to 4 decimal places |
-| `multiple_of = 12` | A multiple of 12 |
+| `multiple_of(12)` | A multiple of 12 |
 
 These rules compare numbers, not text lengths, and they accept numbers sent as text, such as a form's `"12.50"`. For example, this form accepts an order of 1 to 100 items, and an optional rating from 0 to 5:
 
 ```rust
 #[laravel::input]
 pub struct StoreOrder {
-    #[validate(required, min_value = 1, max_value = 100)]
+    #[validate(required, min_value(1), max_value(100))]
     quantity: u32,
     #[validate(between(0.0, 5.0))]
     rating: Option<f64>,
@@ -769,9 +769,9 @@ pub struct StoreOrder {
 ```rust
 #[laravel::input]
 pub struct PriceRange {
-    #[validate(required, min_value = 0, label = "minimum price")]
+    #[validate(required, min_value(0), label = "minimum price")]
     minimum: u64,
-    #[validate(required, gte("minimum"), label = "maximum price")]
+    #[validate(required, gte(minimum), label = "maximum price")]
     maximum: u64,
 }
 ```
@@ -779,16 +779,16 @@ pub struct PriceRange {
 <a name="decimal-places-and-multiples"></a>
 #### Decimal places and multiples
 
-`decimal` counts the decimal places the user wrote. With `decimal(2)`, `"12.50"` passes, while `"12"`, `"12.5"`, and `"12.500"` fail. Add `min_value = 0` if a price can't be negative:
+`decimal` counts the decimal places the user wrote. With `decimal(2)`, `"12.50"` passes, while `"12"`, `"12.5"`, and `"12.500"` fail. Add `min_value(0)` if a price can't be negative:
 
 ```rust
 use laravel::numeric::Decimal;
 
 #[laravel::input]
 pub struct StoreProduct {
-    #[validate(required, decimal(2), min_value = 0)]
+    #[validate(required, decimal(2), min_value(0))]
     price: Decimal,
-    #[validate(required, multiple_of = 12)]
+    #[validate(required, multiple_of(12))]
     quantity: u32,
 }
 ```
@@ -804,11 +804,11 @@ For money and other exact amounts, use `laravel::numeric::Decimal` rather than `
 | `datetime` | A timestamp with a UTC offset, such as `2024-02-29T09:30:00Z` |
 | `date_format("%d/%m/%Y")` | Text in one of the formats |
 | `timezone` | A time zone name, such as `America/Chicago` |
-| `after("starts_on")` | After another field's date or time |
-| `after_or_equal("starts_on")` | On or after another field's date or time |
-| `before("ends_on")` | Before another field's date or time |
-| `before_or_equal("ends_on")` | On or before another field's date or time |
-| `date_equals("starts_on")` | The same as another field's date or time |
+| `after(starts_on)` | After another field's date or time |
+| `after_or_equal(starts_on)` | On or after another field's date or time |
+| `before(ends_on)` | Before another field's date or time |
+| `before_or_equal(ends_on)` | On or before another field's date or time |
+| `date_equals(starts_on)` | The same as another field's date or time |
 | `after_today` | A date after today |
 | `today_or_after` | Today or a later date |
 | `before_today` | A date before today |
@@ -823,7 +823,7 @@ use laravel::time::civil::Date;
 pub struct StoreBooking {
     #[validate(required, today_or_after, label = "arrival date")]
     starts_on: Date,
-    #[validate(required, after_or_equal("starts_on"), label = "departure date")]
+    #[validate(required, after_or_equal(starts_on), label = "departure date")]
     ends_on: Date,
 }
 ```
@@ -844,7 +844,7 @@ use laravel::time::Timestamp;
 pub struct StoreAppointment {
     #[validate(required, label = "start time")]
     starts_at: Timestamp,
-    #[validate(required, after("starts_at"), label = "end time")]
+    #[validate(required, after(starts_at), label = "end time")]
     ends_at: Timestamp,
 }
 ```
@@ -890,7 +890,7 @@ The date comparison rules, such as `after` and `today_or_after`, only understand
 | `url` | An `http` or `https` URL |
 | `url("https", "wss")` | A URL with one of the schemes |
 | `uuid` | A UUID in its hyphenated form |
-| `uuid = 7` | A UUID of version 7 |
+| `uuid(7)` | A UUID of version 7 |
 | `ulid` | A ULID |
 | `ip` | An IPv4 or IPv6 address |
 | `ipv4` | An IPv4 address |
@@ -899,8 +899,8 @@ The date comparison rules, such as `after` and `today_or_after`, only understand
 | `hex_color` | A color such as `#1e90ff` |
 | `json` | JSON text |
 | `base64` | Padded Base64 text |
-| `regex = r"\A[A-Z]{3}\z"` | Text that matches the pattern |
-| `not_regex = r"(?i)admin"` | Text that doesn't match the pattern |
+| `regex(r"\A[A-Z]{3}\z")` | Text that matches the pattern |
+| `not_regex(r"(?i)admin")` | Text that doesn't match the pattern |
 
 For example, this form checks a contact's email address, an optional website, and a callback URL that must use HTTPS:
 
@@ -911,7 +911,7 @@ pub struct UpdateContact {
     email: String,
     #[validate(url)]
     website: Option<String>,
-    #[validate(url("https"), messages(url = "Please enter an HTTPS callback URL."))]
+    #[validate(url("https").message("Please enter an HTTPS callback URL."))]
     callback: Option<String>,
 }
 ```
@@ -930,7 +930,7 @@ pub struct StoreDevice {
 }
 ```
 
-Use the rules on `String` fields, or to require a UUID version, as in `uuid = 7`.
+Use the rules on `String` fields, or to require a UUID version, as in `uuid(7)`.
 
 <a name="regular-expressions"></a>
 #### Regular expressions
@@ -940,7 +940,7 @@ Patterns use [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax), wi
 ```rust
 #[laravel::input]
 pub struct StoreProduct {
-    #[validate(required, regex = r"\A[A-Z]{3}-[0-9]{4}\z")]
+    #[validate(required, regex(r"\A[A-Z]{3}-[0-9]{4}\z"))]
     sku: String,
 }
 ```
@@ -990,11 +990,11 @@ use crate::models::{Category, Post, Tag};
 
 #[laravel::input]
 pub struct StorePost {
-    #[validate(required, max_length = 255, unique(Post::slug))]
+    #[validate(required, max_length(255), unique(Post::slug))]
     slug: String,
     #[validate(required, exists(Category::id))]
     category_id: i64,
-    #[validate(bail, max_items = 20, each(exists(Tag::id)))]
+    #[validate(bail, max_items(20), each(exists(Tag::id)))]
     tag_ids: Vec<i64>,
 }
 ```
@@ -1077,11 +1077,11 @@ use crate::models::{Label, Project};
 #[laravel::input]
 #[validate(authenticated)]
 pub struct StoreIssue {
-    #[validate(required, max_length = 255)]
+    #[validate(required, max_length(255))]
     title: String,
     #[serde(default)]
     #[validate(
-        max_items = 10,
+        max_items(10),
         each(exists(Label::id, filter = Label::project_id.eq(route::<Project>("project")))),
     )]
     label_ids: Vec<i64>,
@@ -1209,11 +1209,11 @@ use laravel::prelude::*;
 #[laravel::input]
 #[validate(authenticated)]
 pub struct UpdateProfile {
-    #[validate(required, max_length = 255)]
+    #[validate(required, max_length(255))]
     name: String,
-    #[validate(required, image, max_kilobytes = 2048)]
+    #[validate(required, image, max_kilobytes(2048))]
     avatar: UploadedFile,
-    #[validate(mimes("pdf"), max_kilobytes = 10240)]
+    #[validate(mimes("pdf"), max_kilobytes(10240))]
     resume: Option<UploadedFile>,
 }
 
@@ -1234,8 +1234,8 @@ Use `Option<UploadedFile>` for an optional file. For an `<input type="file" mult
 | `image` | A JPEG, PNG, GIF, BMP, or WebP image |
 | `mimes("pdf", "video/*")` | A file of one of these types, named by extension, such as `pdf`, or by MIME type, such as `video/*` for any video |
 | `extensions("csv")` | A file whose name has one of these extensions |
-| `min_kilobytes = 10` | A file of at least 10 kilobytes |
-| `max_kilobytes = 2048` | A file of at most 2,048 kilobytes |
+| `min_kilobytes(10)` | A file of at least 10 kilobytes |
+| `max_kilobytes(2048)` | A file of at most 2,048 kilobytes |
 
 `image` and `mimes` check the file's contents, not the name the user gave it, so a renamed text file fails `image`. SVG fails `image`, because an SVG can carry scripts.
 
@@ -1253,30 +1253,30 @@ Some fields matter only when another field has a certain value. A shipping addre
 pub struct StoreShipment {
     #[validate(required, one_of("ship", "pickup"))]
     delivery: String,
-    #[validate(required_if("delivery", "ship"))]
+    #[validate(required_if(delivery, "ship"))]
     address: Option<String>,
-    #[validate(prohibited_if("delivery", "ship"))]
+    #[validate(prohibited_if(delivery, "ship"))]
     pickup_notes: Option<String>,
 }
 ```
 
 | Attribute | The field is required, or must be empty |
 | --- | --- |
-| `required_if("delivery", "ship")` | Required when `delivery` is `ship` |
-| `required_unless("delivery", "pickup")` | Required unless `delivery` is `pickup` |
-| `required_with("phone", "email")` | Required when any of the fields isn't empty |
-| `required_with_all("phone", "email")` | Required when none of the fields is empty |
-| `required_without("phone", "email")` | Required when any of the fields is empty |
-| `required_without_all("phone", "email")` | Required when all of the fields are empty |
-| `required_if_accepted("terms")` | Required when the field is [accepted](#presence-and-acceptance) |
-| `required_if_declined("terms")` | Required when the field is declined |
-| `prohibited_if("delivery", "pickup")` | Empty when `delivery` is `pickup` |
-| `prohibited_unless("delivery", "ship")` | Empty unless `delivery` is `ship` |
-| `prohibited_if_accepted("terms")` | Empty when the field is accepted |
-| `prohibited_if_declined("terms")` | Empty when the field is declined |
-| `prohibits("phone", "email")` | The other fields must be empty when this one isn't |
-| `accepted_if("delivery", "ship")` | Accepted when `delivery` is `ship` |
-| `declined_if("delivery", "ship")` | Declined when `delivery` is `ship` |
+| `required_if(delivery, "ship")` | Required when `delivery` is `ship` |
+| `required_unless(delivery, "pickup")` | Required unless `delivery` is `pickup` |
+| `required_with(phone, email)` | Required when any of the fields isn't empty |
+| `required_with_all(phone, email)` | Required when none of the fields is empty |
+| `required_without(phone, email)` | Required when any of the fields is empty |
+| `required_without_all(phone, email)` | Required when all of the fields are empty |
+| `required_if_accepted(terms)` | Required when the field is [accepted](#presence-and-acceptance) |
+| `required_if_declined(terms)` | Required when the field is declined |
+| `prohibited_if(delivery, "pickup")` | Empty when `delivery` is `pickup` |
+| `prohibited_unless(delivery, "ship")` | Empty unless `delivery` is `ship` |
+| `prohibited_if_accepted(terms)` | Empty when the field is accepted |
+| `prohibited_if_declined(terms)` | Empty when the field is declined |
+| `prohibits(phone, email)` | The other fields must be empty when this one isn't |
+| `accepted_if(delivery, "ship")` | Accepted when `delivery` is `ship` |
+| `declined_if(delivery, "ship")` | Declined when `delivery` is `ship` |
 
 To check whether a field was submitted regardless of its value, use `present_if`, `present_unless`, `present_with`, `present_with_all`, `missing_if`, `missing_unless`, `missing_with`, or `missing_with_all`.
 
@@ -1293,39 +1293,39 @@ pub struct StoreShipments {
 pub struct Address {
     #[validate(required)]
     country: String,
-    #[validate(required_if("country", "US"))]
+    #[validate(required_if(country, "US"))]
     state: Option<String>,
 }
 ```
 
-To check a field inside a nested struct, name it with "dot" notation. For example, this order requires a phone number when its shipping address is in the US:
+To check a field inside a nested struct, reference it through the struct's field path. For example, this order requires a phone number when its shipping address is in the US:
 
 ```rust
 #[laravel::input]
 pub struct StoreOrder {
     shipping: Address,
-    #[validate(required_if("shipping.country", "US"))]
+    #[validate(required_if(shipping.country, "US"))]
     phone: Option<String>,
 }
 ```
 
-A conditional rule names the other field by its Rust name, even when the request sends it under another name. For example, a JavaScript client might send `shippingCountry` and `phoneNumber`, which `#[serde(rename_all = "camelCase")]` maps to the struct's `shipping_country` and `phone_number` fields. The rule still names `shipping_country`, and if you mistype the name, your application won't compile:
+A conditional rule references the other field by its Rust name, even when the request sends it under another name. For example, a JavaScript client might send `shippingCountry` and `phoneNumber`, which `#[serde(rename_all = "camelCase")]` maps to the struct's `shipping_country` and `phone_number` fields. The rule still writes `shipping_country`, and every segment of a field path is checked at compile time, so a misspelled field won't compile:
 
 ```rust
 #[laravel::input]
 #[serde(rename_all = "camelCase")]
 pub struct StoreOrder {
     shipping_country: String,
-    #[validate(required_if("shipping_country", "US"))]
+    #[validate(required_if(shipping_country, "US"))]
     phone_number: Option<String>,
 }
 ```
 
 Rules you add in code, such as in a [`rules` function](#adding-rules-from-the-request), work on the request's input directly, so they name fields as the request sends them, such as `"phoneNumber"`.
 
-The value a rule compares with must match exactly, so `required_if("country", "US")` doesn't apply when the request sends `"us"`.
+The value a rule compares with must match exactly, so `required_if(country, "US")` doesn't apply when the request sends `"us"`.
 
-Booleans and numbers are more forgiving. HTML forms send every value as text, so a checked checkbox arrives as `"on"` rather than `true`. Laravel accounts for this, so `required_if("enabled", true)` applies whether a JSON client sends `true` or a form sends `"on"`. In the same way, `required_if("count", 2)` matches both `2` and `"2"`.
+Booleans and numbers are more forgiving. HTML forms send every value as text, so a checked checkbox arrives as `"on"` rather than `true`. Laravel accounts for this, so `required_if(enabled, true)` applies whether a JSON client sends `true` or a form sends `"on"`. In the same way, `required_if(count, 2)` matches both `2` and `"2"`.
 
 <a name="nested-objects"></a>
 ## Nested objects
@@ -1343,12 +1343,12 @@ pub struct StoreOrder {
 
 #[laravel::input]
 pub struct Address {
-    #[validate(required, max_length = 255)]
+    #[validate(required, max_length(255))]
     street: String,
     #[validate(required)]
     city: String,
     country: String,
-    #[validate(required_if("country", "US"))]
+    #[validate(required_if(country, "US"))]
     postal_code: Option<String>,
 }
 ```
@@ -1378,7 +1378,7 @@ use std::collections::HashMap;
 #[laravel::input]
 #[validate(anyone)]
 pub struct StorePost {
-    #[validate(required, each(required, max_length = 255))]
+    #[validate(required, each(required, max_length(255)))]
     titles: HashMap<String, String>,
 }
 ```
@@ -1395,9 +1395,9 @@ use crate::models::Product;
 
 #[laravel::input]
 pub struct StoreOrder {
-    #[validate(required, max_items = 50)]
+    #[validate(required, max_items(50))]
     items: Vec<OrderItem>,
-    #[validate(max_items = 10, distinct, each(required, max_length = 50))]
+    #[validate(max_items(10), distinct, each(required, max_length(50)))]
     tags: Vec<String>,
 }
 
@@ -1405,7 +1405,7 @@ pub struct StoreOrder {
 pub struct OrderItem {
     #[validate(required, exists(Product::id))]
     product_id: i64,
-    #[validate(required, min_value = 1)]
+    #[validate(required, min_value(1))]
     quantity: u32,
 }
 ```
@@ -1414,8 +1414,8 @@ Rules outside `each(...)` apply to the list itself, so `required` rejects an emp
 
 | Attribute | Passes when the list |
 | --- | --- |
-| `min_items = 1` | Has at least 1 item |
-| `max_items = 10` | Has at most 10 items |
+| `min_items(1)` | Has at least 1 item |
+| `max_items(10)` | Has at most 10 items |
 | `distinct` | Has no duplicate items |
 | `contains("editor")` | Includes every one of the listed values |
 | `doesnt_contain("admin")` | Includes none of the listed values |
@@ -1439,16 +1439,15 @@ pub struct UpdateRoles {
 <a name="custom-messages-and-labels"></a>
 ## Custom messages and labels
 
-Every built-in rule has an English message with the field's name filled in, such as "The email field is required." To show a different name in the messages, such as "email address" instead of "email", set the field's `label`. To replace a rule's message entirely, use `messages(...)`:
+Every built-in rule has an English message with the field's name filled in, such as "The email field is required." To show a different name in the messages, such as "email address" instead of "email", set the field's `label`. To replace a rule's message, chain `.message(...)` directly onto the rule:
 
 ```rust
 #[laravel::input]
 pub struct StoreUser {
     #[validate(
-        required,
+        required.message("Please enter your :attribute."),
         email,
         label = "email address",
-        messages(required = "Please enter your :attribute.")
     )]
     email: String,
 }
@@ -1456,17 +1455,20 @@ pub struct StoreUser {
 
 A missing email now reads "Please enter your email address.", and an invalid one reads "The email address field must be a valid email address." Labels change only the message, not the field's key in `errors`.
 
-When a rule's message mentions another field, it uses that field's label too. For example, if `starts_on` has the label "arrival date", and `ends_on` has the label "departure date", the `after("starts_on")` rule on `ends_on` fails with "The departure date field must be a date after arrival date."
+When a rule's message mentions another field, it uses that field's label too. For example, if `starts_on` has the label "arrival date", and `ends_on` has the label "departure date", the `after(starts_on)` rule on `ends_on` fails with "The departure date field must be a date after arrival date."
 
-For a list, put the list's settings on the field and the items' settings inside `each(...)`:
+For a list, put the list's rules and settings on the field, chain `.message(...)` onto each item rule inside `each(...)`, and chain `.label(...)` onto `each(...)`:
 
 ```rust
 #[laravel::input]
 pub struct StoreArticle {
     #[validate(
-        max_items = 10,
-        messages(max_items = "Choose at most :max tags."),
-        each(required, label = "tag", messages(required = "Tag #:position can't be blank."))
+        max_items(10).message("Choose at most :max tags."),
+        each(
+            required.message("Tag #:position can't be blank."),
+            distinct.message("Tag #:position is listed twice."),
+        )
+        .label("tag"),
     )]
     tags: Vec<String>,
 }
@@ -1484,16 +1486,16 @@ Messages may use these placeholders:
 | `:format` | The formats of `date_format` |
 | `:index`, `:position` | The list item's index, from 0, or its position, from 1 |
 
-A field's type checks its value too, even without a rule. For example, a `u32` field rejects `"two"`, and a `Uuid` field rejects text that isn't a UUID. To change the message for that check, set the field's `invalid` message:
+A field's type checks its value too, even without a rule. For example, a `u32` field rejects `"two"`, and a `Uuid` field rejects text that isn't a UUID. To replace the message for that check, set `invalid` on the field (or chain `.invalid(...)` onto `each(...)` for list items):
 
 ```rust
 use laravel::str::Uuid;
 
 #[laravel::input]
 pub struct StoreTickets {
-    #[validate(messages(invalid = "Enter a whole number of tickets."))]
+    #[validate(invalid = "Enter a whole number of tickets.")]
     quantity: u32,
-    #[validate(messages(invalid = "That event ID isn't valid."))]
+    #[validate(invalid = "That event ID isn't valid.")]
     event_id: Uuid,
 }
 ```
@@ -1521,7 +1523,7 @@ impl ValidationRule for Slug {
 
 #[laravel::input]
 pub struct StoreArticle {
-    #[validate(required, max_length = 100, Slug)]
+    #[validate(required, max_length(100), Slug)]
     slug: String,
 }
 ```
@@ -1570,10 +1572,10 @@ return Err(field.reject(
 
 So for a Canadian address, the message reads "The postal code doesn't match the format for CA."
 
-To let users replace your rule's message, give the rule a name. Then `messages(...)` can name it, as for a built-in rule, and the replacement may use your placeholders too:
+To replace a custom rule's message for one field, chain `.message(...)` onto the rule, just as you would for a built-in rule. The replacement may use your rule's placeholders too:
 
 ```rust
-#[validate(required, slug = Slug, messages(slug = "Choose a valid :attribute."))]
+#[validate(required, Slug.message("Choose a valid :attribute."))]
 slug: String,
 ```
 

@@ -37,7 +37,10 @@ use super::{Field, InputValue, Number, RuleError, ValidationRule};
 ///     .field("delivery", [Rule::one_of(["ship", "pickup"])]);
 /// ```
 #[derive(Clone, Debug)]
-pub struct Rule(Kind);
+pub struct Rule {
+    kind: Kind,
+    message: Option<String>,
+}
 
 /// A value that conditional and membership rules compare with, such as the `"ship"` in
 /// `Rule::required_if("delivery", "ship")`. Booleans, numbers, strings, JSON values, lists, and
@@ -242,114 +245,148 @@ enum Kind {
 }
 
 impl Rule {
+    const fn new(kind: Kind) -> Self {
+        Self { kind, message: None }
+    }
+
+    /// Replaces the message this rule reports when it fails.
+    ///
+    /// The message may use the rule's placeholders, such as `:attribute`, `:min`, `:max`, `:other`,
+    /// `:value`, `:index`, and `:position`. For a custom rule, the replacement applies when the
+    /// rule rejects input with [`Field::reject`].
+    ///
+    /// ```
+    /// # async fn example() -> laravel::Result<()> {
+    /// use laravel::validation::{Rule, Rules, ValidationError};
+    /// use serde_json::json;
+    ///
+    /// let rules = Rules::new()
+    ///     .field("email", [Rule::required().message("Please enter your :attribute.")])
+    ///     .label("email", "email address");
+    ///
+    /// let input = serde_json::from_value(json!({}))?;
+    /// let Err(ValidationError::Invalid(errors)) = rules.validate(&input).await else {
+    ///     unreachable!();
+    /// };
+    ///
+    /// assert_eq!(errors.errors()["email"], ["Please enter your email address."]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn message(mut self, message: impl Into<String>) -> Self {
+        self.message = Some(message.into());
+        self
+    }
+
     /// Stops validating this field and its children after the field's first failed rule. The rule
     /// takes effect wherever it appears in the field's rule list.
     #[must_use]
     pub const fn bail() -> Self {
-        Self(Kind::Bail)
+        Self::new(Kind::Bail)
     }
 
     /// Requires a string without converting numbers or booleans to text.
     #[must_use]
     pub const fn string() -> Self {
-        Self(Kind::String)
+        Self::new(Kind::String)
     }
 
     /// Requires at least this many Unicode scalar values in a string.
     #[must_use]
     pub const fn min_length(min: usize) -> Self {
-        Self(Kind::MinLength(min))
+        Self::new(Kind::MinLength(min))
     }
 
     /// Allows at most this many Unicode scalar values in a string.
     #[must_use]
     pub const fn max_length(max: usize) -> Self {
-        Self(Kind::MaxLength(max))
+        Self::new(Kind::MaxLength(max))
     }
 
     /// Requires a scalar whose text representation is one of these choices.
     pub fn one_of(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::OneOf(values.into_iter().map(Into::into).collect()))
+        Self::new(Kind::OneOf(values.into_iter().map(Into::into).collect()))
     }
 
     /// Rejects scalars whose text representation is one of these choices.
     pub fn not_one_of(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::NotOneOf(values.into_iter().map(Into::into).collect()))
+        Self::new(Kind::NotOneOf(values.into_iter().map(Into::into).collect()))
     }
 
     /// Requires the same submitted value in `<name>_confirmation`, such as `password_confirmation`
     /// for `password`. The values compare without converting types.
     #[must_use]
     pub const fn confirmed() -> Self {
-        Self(Kind::Confirmed)
+        Self::new(Kind::Confirmed)
     }
 
     /// Requires the same submitted value as another field, compared without converting types, so
     /// `1` and `"1"` differ. A missing field counts as null.
     pub fn same(field: impl Into<String>) -> Self {
-        Self(Kind::Same(field.into()))
+        Self::new(Kind::Same(field.into()))
     }
 
     /// Requires a different submitted value from another field. The rule passes when the other
     /// field is missing.
     pub fn different(field: impl Into<String>) -> Self {
-        Self(Kind::Different(field.into()))
+        Self::new(Kind::Different(field.into()))
     }
 
     /// Requires a string containing only Unicode letters and combining marks.
     #[must_use]
     pub const fn alpha() -> Self {
-        Self(Kind::Alpha)
+        Self::new(Kind::Alpha)
     }
 
     /// Requires a string or number made of Unicode letters, marks, or numbers.
     #[must_use]
     pub const fn alpha_num() -> Self {
-        Self(Kind::AlphaNum)
+        Self::new(Kind::AlphaNum)
     }
 
     /// Requires a string or number made of Unicode letters, marks, numbers, dashes, or underscores.
     #[must_use]
     pub const fn alpha_dash() -> Self {
-        Self(Kind::AlphaDash)
+        Self::new(Kind::AlphaDash)
     }
 
     /// Requires a string containing only ASCII characters, including control characters.
     #[must_use]
     pub const fn ascii() -> Self {
-        Self(Kind::Ascii)
+        Self::new(Kind::Ascii)
     }
 
     /// Requires a string that Unicode lowercasing leaves unchanged.
     #[must_use]
     pub const fn lowercase() -> Self {
-        Self(Kind::Lowercase)
+        Self::new(Kind::Lowercase)
     }
 
     /// Requires a string that Unicode uppercasing leaves unchanged.
     #[must_use]
     pub const fn uppercase() -> Self {
-        Self(Kind::Uppercase)
+        Self::new(Kind::Uppercase)
     }
 
     /// Requires a string that starts with one of these prefixes.
     pub fn starts_with(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::StartsWith(values.into_iter().map(Into::into).collect()))
+        Self::new(Kind::StartsWith(values.into_iter().map(Into::into).collect()))
     }
 
     /// Requires a string that ends with one of these suffixes.
     pub fn ends_with(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::EndsWith(values.into_iter().map(Into::into).collect()))
+        Self::new(Kind::EndsWith(values.into_iter().map(Into::into).collect()))
     }
 
     /// Rejects a string that starts with one of these prefixes.
     pub fn doesnt_start_with(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::DoesntStartWith(values.into_iter().map(Into::into).collect()))
+        Self::new(Kind::DoesntStartWith(values.into_iter().map(Into::into).collect()))
     }
 
     /// Rejects a string that ends with one of these suffixes.
     pub fn doesnt_end_with(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::DoesntEndWith(values.into_iter().map(Into::into).collect()))
+        Self::new(Kind::DoesntEndWith(values.into_iter().map(Into::into).collect()))
     }
 
     /// Requires exactly this many ASCII digits.
@@ -360,26 +397,26 @@ impl Rule {
     /// ```
     #[must_use]
     pub const fn digits(count: usize) -> Self {
-        Self(Kind::Digits(count))
+        Self::new(Kind::Digits(count))
     }
 
     /// Requires a number of ASCII digits from `min` through `max`. A reversed range fails
     /// validation.
     #[must_use]
     pub const fn digits_between(min: usize, max: usize) -> Self {
-        Self(Kind::DigitsBetween(min, max))
+        Self::new(Kind::DigitsBetween(min, max))
     }
 
     /// Requires at least this many ASCII digits.
     #[must_use]
     pub const fn min_digits(min: usize) -> Self {
-        Self(Kind::MinDigits(min))
+        Self::new(Kind::MinDigits(min))
     }
 
     /// Allows at most this many ASCII digits.
     #[must_use]
     pub const fn max_digits(max: usize) -> Self {
-        Self(Kind::MaxDigits(max))
+        Self::new(Kind::MaxDigits(max))
     }
 
     /// Requires a number greater than or equal to `min`. The value may be a JSON number or a
@@ -390,7 +427,7 @@ impl Rule {
     /// let rules = Rules::new().field("quantity", [Rule::min_value(1)]);
     /// ```
     pub fn min_value(min: impl Into<Number>) -> Self {
-        Self(Kind::MinValue(min.into()))
+        Self::new(Kind::MinValue(min.into()))
     }
 
     /// Requires a number less than or equal to `max`. The value may be a JSON number or a numeric
@@ -401,7 +438,7 @@ impl Rule {
     /// let rules = Rules::new().field("count", [Rule::max_value(u64::MAX)]);
     /// ```
     pub fn max_value(max: impl Into<Number>) -> Self {
-        Self(Kind::MaxValue(max.into()))
+        Self::new(Kind::MaxValue(max.into()))
     }
 
     /// Requires a number from `min` through `max`.
@@ -414,7 +451,7 @@ impl Rule {
     /// let rules = Rules::new().field("rating", [Rule::between(0.0, 5.0)]);
     /// ```
     pub fn between(min: impl Into<Number>, max: impl Into<Number>) -> Self {
-        Self(Kind::Between {
+        Self::new(Kind::Between {
             min: min.into(),
             max: max.into(),
         })
@@ -431,7 +468,7 @@ impl Rule {
     /// let rules = Rules::new().field("maximum", [Rule::gt("minimum")]);
     /// ```
     pub fn gt(field: impl Into<String>) -> Self {
-        Self(Kind::Gt(field.into()))
+        Self::new(Kind::Gt(field.into()))
     }
 
     /// Requires a number greater than or equal to another submitted field.
@@ -443,7 +480,7 @@ impl Rule {
     /// let rules = Rules::new().field("maximum", [Rule::gte("minimum")]);
     /// ```
     pub fn gte(field: impl Into<String>) -> Self {
-        Self(Kind::Gte(field.into()))
+        Self::new(Kind::Gte(field.into()))
     }
 
     /// Requires a number less than another submitted field.
@@ -455,7 +492,7 @@ impl Rule {
     /// let rules = Rules::new().field("discount", [Rule::lt("price")]);
     /// ```
     pub fn lt(field: impl Into<String>) -> Self {
-        Self(Kind::Lt(field.into()))
+        Self::new(Kind::Lt(field.into()))
     }
 
     /// Requires a number less than or equal to another submitted field.
@@ -467,7 +504,7 @@ impl Rule {
     /// let rules = Rules::new().field("discount", [Rule::lte("price")]);
     /// ```
     pub fn lte(field: impl Into<String>) -> Self {
-        Self(Kind::Lte(field.into()))
+        Self::new(Kind::Lte(field.into()))
     }
 
     /// Requires exactly this many written decimal places in a numeric value.
@@ -489,7 +526,7 @@ impl Rule {
     /// ```
     #[must_use]
     pub const fn decimal(places: usize) -> Self {
-        Self(Kind::Decimal(places))
+        Self::new(Kind::Decimal(places))
     }
 
     /// Requires a number of written decimal places from `min` through `max`. A reversed range fails
@@ -503,7 +540,7 @@ impl Rule {
     /// ```
     #[must_use]
     pub const fn decimal_between(min: usize, max: usize) -> Self {
-        Self(Kind::DecimalBetween(min, max))
+        Self::new(Kind::DecimalBetween(min, max))
     }
 
     /// Requires an exact multiple of `divisor`. The rule compares decimal digits, so it doesn't
@@ -525,7 +562,7 @@ impl Rule {
     /// # }
     /// ```
     pub fn multiple_of(divisor: impl Into<Number>) -> Self {
-        Self(Kind::MultipleOf(divisor.into()))
+        Self::new(Kind::MultipleOf(divisor.into()))
     }
 
     /// Requires a real calendar date in `YYYY-MM-DD`, with a year from 0001 through 9999.
@@ -546,7 +583,7 @@ impl Rule {
     /// ```
     #[must_use]
     pub const fn date() -> Self {
-        Self(Kind::Date)
+        Self::new(Kind::Date)
     }
 
     /// Requires an RFC 3339 timestamp with seconds and an explicit UTC offset.
@@ -568,7 +605,7 @@ impl Rule {
     /// ```
     #[must_use]
     pub const fn datetime() -> Self {
-        Self(Kind::DateTime)
+        Self::new(Kind::DateTime)
     }
 
     /// Requires submitted text that matches one of these `strftime` formats exactly, such as
@@ -601,7 +638,7 @@ impl Rule {
             let sample = jiff::fmt::strtime::format(format, jiff::Timestamp::UNIX_EPOCH)?;
             super::dates::formatted(format, &sample)?;
         }
-        Ok(Self(Kind::DateFormat(formats)))
+        Ok(Self::new(Kind::DateFormat(formats)))
     }
 
     /// Requires an IANA timezone name, such as `America/Chicago`. The rule looks the name up in the
@@ -614,7 +651,7 @@ impl Rule {
     /// ```
     #[must_use]
     pub const fn timezone() -> Self {
-        Self(Kind::Timezone)
+        Self::new(Kind::Timezone)
     }
 
     /// Requires a date or timestamp after another submitted field of the same kind.
@@ -631,7 +668,7 @@ impl Rule {
     /// let rules = Rules::new().field("ends_on", [Rule::after("starts_on")]);
     /// ```
     pub fn after(field: impl Into<String>) -> Self {
-        Self(Kind::After(field.into()))
+        Self::new(Kind::After(field.into()))
     }
 
     /// Requires a date or timestamp on or after another submitted field of the same kind.
@@ -643,7 +680,7 @@ impl Rule {
     /// let rules = Rules::new().field("ends_on", [Rule::after_or_equal("starts_on")]);
     /// ```
     pub fn after_or_equal(field: impl Into<String>) -> Self {
-        Self(Kind::AfterOrEqual(field.into()))
+        Self::new(Kind::AfterOrEqual(field.into()))
     }
 
     /// Requires a date after today. Today is the current date in UTC, as
@@ -657,7 +694,7 @@ impl Rule {
     /// ```
     #[must_use]
     pub const fn after_today() -> Self {
-        Self(Kind::AfterToday)
+        Self::new(Kind::AfterToday)
     }
 
     /// Requires today's date or a later one, compared as [`Rule::after_today`] compares.
@@ -668,7 +705,7 @@ impl Rule {
     /// ```
     #[must_use]
     pub const fn today_or_after() -> Self {
-        Self(Kind::TodayOrAfter)
+        Self::new(Kind::TodayOrAfter)
     }
 
     /// Requires a date before today, compared as [`Rule::after_today`] compares.
@@ -679,7 +716,7 @@ impl Rule {
     /// ```
     #[must_use]
     pub const fn before_today() -> Self {
-        Self(Kind::BeforeToday)
+        Self::new(Kind::BeforeToday)
     }
 
     /// Requires today's date or an earlier one, compared as [`Rule::after_today`] compares.
@@ -690,7 +727,7 @@ impl Rule {
     /// ```
     #[must_use]
     pub const fn today_or_before() -> Self {
-        Self(Kind::TodayOrBefore)
+        Self::new(Kind::TodayOrBefore)
     }
 
     /// Requires a date or timestamp before another submitted field of the same kind.
@@ -702,7 +739,7 @@ impl Rule {
     /// let rules = Rules::new().field("starts_on", [Rule::before("ends_on")]);
     /// ```
     pub fn before(field: impl Into<String>) -> Self {
-        Self(Kind::Before(field.into()))
+        Self::new(Kind::Before(field.into()))
     }
 
     /// Requires a date or timestamp on or before another submitted field of the same kind.
@@ -714,7 +751,7 @@ impl Rule {
     /// let rules = Rules::new().field("starts_on", [Rule::before_or_equal("ends_on")]);
     /// ```
     pub fn before_or_equal(field: impl Into<String>) -> Self {
-        Self(Kind::BeforeOrEqual(field.into()))
+        Self::new(Kind::BeforeOrEqual(field.into()))
     }
 
     /// Requires a date or timestamp equal to another submitted field of the same kind.
@@ -727,7 +764,7 @@ impl Rule {
     /// let rules = Rules::new().field("confirmed_at", [Rule::date_equals("starts_at")]);
     /// ```
     pub fn date_equals(field: impl Into<String>) -> Self {
-        Self(Kind::DateEquals(field.into()))
+        Self::new(Kind::DateEquals(field.into()))
     }
 
     /// Requires a single email address, including international local parts and domains.
@@ -742,7 +779,7 @@ impl Rule {
     /// ```
     #[must_use]
     pub const fn email() -> Self {
-        Self(Kind::Email)
+        Self::new(Kind::Email)
     }
 
     /// Requires an absolute URL with a host and one of these schemes.
@@ -757,7 +794,7 @@ impl Rule {
     ///     .field("callback", [Rule::url(["https"])]);
     /// ```
     pub fn url(schemes: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::UrlSchemes(schemes.into_iter().map(Into::into).collect()))
+        Self::new(Kind::UrlSchemes(schemes.into_iter().map(Into::into).collect()))
     }
 
     /// Requires a UUID in canonical form, of this version. Pass a version from 1 through 8, or 0
@@ -769,7 +806,7 @@ impl Rule {
     ///
     /// #[derive(serde::Deserialize, Validate)]
     /// struct Account {
-    ///     #[validate(required, uuid = 7)]
+    ///     #[validate(required, uuid(7))]
     ///     id: uuid::Uuid,
     /// }
     ///
@@ -779,55 +816,55 @@ impl Rule {
     /// ```
     #[must_use]
     pub fn uuid(version: impl Into<Option<u8>>) -> Self {
-        Self(Kind::Uuid(version.into()))
+        Self::new(Kind::Uuid(version.into()))
     }
 
     /// Requires a ULID in canonical form, in either case.
     #[must_use]
     pub const fn ulid() -> Self {
-        Self(Kind::Ulid)
+        Self::new(Kind::Ulid)
     }
 
     /// Requires an IPv4 or IPv6 address.
     #[must_use]
     pub const fn ip() -> Self {
-        Self(Kind::Ip)
+        Self::new(Kind::Ip)
     }
 
     /// Requires an IPv4 address.
     #[must_use]
     pub const fn ipv4() -> Self {
-        Self(Kind::Ipv4)
+        Self::new(Kind::Ipv4)
     }
 
     /// Requires an IPv6 address.
     #[must_use]
     pub const fn ipv6() -> Self {
-        Self(Kind::Ipv6)
+        Self::new(Kind::Ipv6)
     }
 
     /// Requires a MAC address whose groups are separated by colons, hyphens, or dots.
     #[must_use]
     pub const fn mac_address() -> Self {
-        Self(Kind::MacAddress)
+        Self::new(Kind::MacAddress)
     }
 
     /// Requires a `#` followed by 3, 4, 6, or 8 hexadecimal digits.
     #[must_use]
     pub const fn hex_color() -> Self {
-        Self(Kind::HexColor)
+        Self::new(Kind::HexColor)
     }
 
     /// Requires a string that holds valid JSON, including a scalar such as `null` or `12`.
     #[must_use]
     pub const fn json() -> Self {
-        Self(Kind::Json)
+        Self::new(Kind::Json)
     }
 
     /// Requires a string in canonical padded Base64 encoding.
     #[must_use]
     pub const fn base64() -> Self {
-        Self(Kind::Base64)
+        Self::new(Kind::Base64)
     }
 
     /// Compiles a [regex](https://docs.rs/regex) that a submitted string or number must match.
@@ -851,7 +888,7 @@ impl Rule {
     /// ```compile_fail
     /// #[derive(laravel::validation::Validate)]
     /// struct Coupon {
-    ///     #[validate(regex = "[")]
+    ///     #[validate(regex("["))]
     ///     code: String,
     /// }
     /// ```
@@ -874,7 +911,7 @@ impl Rule {
     /// # Ok::<(), laravel::validation::regex::Error>(())
     /// ```
     pub fn not_regex(pattern: impl AsRef<str>) -> Result<Self, regex::Error> {
-        regex::Regex::new(pattern.as_ref()).map(|pattern| Self(Kind::NotRegex(pattern)))
+        regex::Regex::new(pattern.as_ref()).map(|pattern| Self::new(Kind::NotRegex(pattern)))
     }
 
     /// Requires a value that is present, not null, and not empty. Zero and `false` pass.
@@ -885,50 +922,50 @@ impl Rule {
     /// ```
     #[must_use]
     pub const fn required() -> Self {
-        Self(Kind::Required)
+        Self::new(Kind::Required)
     }
 
     /// Requires a nonempty value when the field is submitted. The rule passes when the field is
     /// missing.
     #[must_use]
     pub const fn filled() -> Self {
-        Self(Kind::Filled)
+        Self::new(Kind::Filled)
     }
 
     /// Requires the field to be submitted. A submitted null or empty value passes.
     #[must_use]
     pub const fn present() -> Self {
-        Self(Kind::Present)
+        Self::new(Kind::Present)
     }
 
     /// Requires the field to be missing. A submitted null fails.
     #[must_use]
     pub const fn missing() -> Self {
-        Self(Kind::Missing)
+        Self::new(Kind::Missing)
     }
 
     /// Requires the field to be missing or empty.
     #[must_use]
     pub const fn prohibited() -> Self {
-        Self(Kind::Prohibited)
+        Self::new(Kind::Prohibited)
     }
 
     /// Requires `"yes"`, `"on"`, `"1"`, `1`, `true`, or `"true"`.
     #[must_use]
     pub const fn accepted() -> Self {
-        Self(Kind::Accepted)
+        Self::new(Kind::Accepted)
     }
 
     /// Requires `"no"`, `"off"`, `"0"`, `0`, `false`, or `"false"`.
     #[must_use]
     pub const fn declined() -> Self {
-        Self(Kind::Declined)
+        Self::new(Kind::Declined)
     }
 
     /// A rule that queries the database, such as the `unique` and `exists` rules.
     #[doc(hidden)]
     pub fn __database(rule: impl DatabaseRule) -> Self {
-        Self(Kind::Database(Arc::new(rule)))
+        Self::new(Kind::Database(Arc::new(rule)))
     }
 
     /// Requires the logged-in user's password, such as on a form that changes it. Guests fail.
@@ -943,7 +980,7 @@ impl Rule {
     /// ```
     #[must_use]
     pub const fn current_password() -> Self {
-        Self(Kind::CurrentPassword)
+        Self::new(Kind::CurrentPassword)
     }
 
     /// Requires a password that meets the application's [`PasswordRule`](super::PasswordRule), such
@@ -959,7 +996,7 @@ impl Rule {
     /// ```
     #[must_use]
     pub const fn password() -> Self {
-        Self(Kind::StrongPassword(None))
+        Self::new(Kind::StrongPassword(None))
     }
 
     /// Requires an uploaded file.
@@ -974,14 +1011,14 @@ impl Rule {
     /// ```
     #[must_use]
     pub const fn file() -> Self {
-        Self(Kind::File)
+        Self::new(Kind::File)
     }
 
     /// Requires an uploaded JPEG, PNG, GIF, BMP, or WebP image. The rule reads the file's content,
     /// not its name. It rejects SVG, because an SVG file can carry scripts.
     #[must_use]
     pub const fn image() -> Self {
-        Self(Kind::Image)
+        Self::new(Kind::Image)
     }
 
     /// Requires an uploaded file whose content is one of these types.
@@ -997,7 +1034,7 @@ impl Rule {
     /// let rules = Rules::new().field("attachment", [Rule::required(), Rule::mimes(["pdf", "image/*"])]);
     /// ```
     pub fn mimes(types: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::Mimes(types.into_iter().map(Into::into).collect()))
+        Self::new(Kind::Mimes(types.into_iter().map(Into::into).collect()))
     }
 
     /// Requires an uploaded file whose name on the user's computer ends with one of these
@@ -1009,21 +1046,21 @@ impl Rule {
     /// let rules = Rules::new().field("contacts", [Rule::required(), Rule::extensions(["csv", "txt"])]);
     /// ```
     pub fn extensions(extensions: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::Extensions(extensions.into_iter().map(Into::into).collect()))
+        Self::new(Kind::Extensions(extensions.into_iter().map(Into::into).collect()))
     }
 
     /// Requires an uploaded file of at least this many kilobytes, of 1,024 bytes each. For a list,
     /// every file must pass.
     #[must_use]
     pub const fn min_kilobytes(min: usize) -> Self {
-        Self(Kind::MinKilobytes(min))
+        Self::new(Kind::MinKilobytes(min))
     }
 
     /// Allows an uploaded file of at most this many kilobytes, of 1,024 bytes each. For a list,
     /// every file must pass.
     #[must_use]
     pub const fn max_kilobytes(max: usize) -> Self {
-        Self(Kind::MaxKilobytes(max))
+        Self::new(Kind::MaxKilobytes(max))
     }
 
     /// Requires a nonempty value when another field has a given value.
@@ -1048,126 +1085,126 @@ impl Rule {
     /// # }
     /// ```
     pub fn required_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::RequiredIf(field.into(), value.into().0))
+        Self::new(Kind::RequiredIf(field.into(), value.into().0))
     }
 
     /// Requires a nonempty value unless another field has a given value. The values compare as for
     /// [`Rule::required_if`].
     pub fn required_unless(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::RequiredUnless(field.into(), value.into().0))
+        Self::new(Kind::RequiredUnless(field.into(), value.into().0))
     }
 
     /// Requires a nonempty value when any of the named fields has a nonempty value.
     pub fn required_with(fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::RequiredWith(fields.into_iter().map(Into::into).collect()))
+        Self::new(Kind::RequiredWith(fields.into_iter().map(Into::into).collect()))
     }
 
     /// Requires a nonempty value when all of the named fields have nonempty values.
     pub fn required_with_all(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::RequiredWithAll(values.into_iter().map(Into::into).collect()))
+        Self::new(Kind::RequiredWithAll(values.into_iter().map(Into::into).collect()))
     }
 
     /// Requires a nonempty value when any of the named fields is empty or missing.
     pub fn required_without(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::RequiredWithout(values.into_iter().map(Into::into).collect()))
+        Self::new(Kind::RequiredWithout(values.into_iter().map(Into::into).collect()))
     }
 
     /// Requires a nonempty value when all of the named fields are empty or missing.
     pub fn required_without_all(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::RequiredWithoutAll(values.into_iter().map(Into::into).collect()))
+        Self::new(Kind::RequiredWithoutAll(values.into_iter().map(Into::into).collect()))
     }
 
     /// Requires a nonempty value when another field is accepted, as [`Rule::accepted`] checks.
     pub fn required_if_accepted(field: impl Into<String>) -> Self {
-        Self(Kind::RequiredIfAccepted(field.into()))
+        Self::new(Kind::RequiredIfAccepted(field.into()))
     }
 
     /// Requires a nonempty value when another field is declined, as [`Rule::declined`] checks.
     pub fn required_if_declined(field: impl Into<String>) -> Self {
-        Self(Kind::RequiredIfDeclined(field.into()))
+        Self::new(Kind::RequiredIfDeclined(field.into()))
     }
 
     /// Rejects a nonempty value when another field has a given value. The values compare as for
     /// [`Rule::required_if`].
     pub fn prohibited_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::ProhibitedIf(field.into(), value.into().0))
+        Self::new(Kind::ProhibitedIf(field.into(), value.into().0))
     }
 
     /// Requires an empty value unless another field has a given value. The values compare as for
     /// [`Rule::required_if`].
     pub fn prohibited_unless(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::ProhibitedUnless(field.into(), value.into().0))
+        Self::new(Kind::ProhibitedUnless(field.into(), value.into().0))
     }
 
     /// Requires an empty value when another field is accepted.
     pub fn prohibited_if_accepted(field: impl Into<String>) -> Self {
-        Self(Kind::ProhibitedIfAccepted(field.into()))
+        Self::new(Kind::ProhibitedIfAccepted(field.into()))
     }
 
     /// Requires an empty value when another field is declined.
     pub fn prohibited_if_declined(field: impl Into<String>) -> Self {
-        Self(Kind::ProhibitedIfDeclined(field.into()))
+        Self::new(Kind::ProhibitedIfDeclined(field.into()))
     }
 
     /// Requires the named fields to be empty when this field has a nonempty value.
     pub fn prohibits(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::Prohibits(values.into_iter().map(Into::into).collect()))
+        Self::new(Kind::Prohibits(values.into_iter().map(Into::into).collect()))
     }
 
     /// Requires an accepted value, as [`Rule::accepted`] checks, when another field has a given
     /// value. The values compare as for [`Rule::required_if`].
     pub fn accepted_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::AcceptedIf(field.into(), value.into().0))
+        Self::new(Kind::AcceptedIf(field.into(), value.into().0))
     }
 
     /// Requires a declined value, as [`Rule::declined`] checks, when another field has a given
     /// value. The values compare as for [`Rule::required_if`].
     pub fn declined_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::DeclinedIf(field.into(), value.into().0))
+        Self::new(Kind::DeclinedIf(field.into(), value.into().0))
     }
 
     /// Requires the field to be submitted when another field has a given value. The values compare
     /// as for [`Rule::required_if`].
     pub fn present_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::PresentIf(field.into(), value.into().0))
+        Self::new(Kind::PresentIf(field.into(), value.into().0))
     }
 
     /// Requires the field to be submitted unless another field has a given value. The values
     /// compare as for [`Rule::required_if`].
     pub fn present_unless(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::PresentUnless(field.into(), value.into().0))
+        Self::new(Kind::PresentUnless(field.into(), value.into().0))
     }
 
     /// Requires the field to be submitted when any of the named fields is submitted.
     pub fn present_with(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::PresentWith(values.into_iter().map(Into::into).collect()))
+        Self::new(Kind::PresentWith(values.into_iter().map(Into::into).collect()))
     }
 
     /// Requires the field to be submitted when all of the named fields are submitted.
     pub fn present_with_all(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::PresentWithAll(values.into_iter().map(Into::into).collect()))
+        Self::new(Kind::PresentWithAll(values.into_iter().map(Into::into).collect()))
     }
 
     /// Requires the field to be missing when another field has a given value. The values compare
     /// as for [`Rule::required_if`].
     pub fn missing_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::MissingIf(field.into(), value.into().0))
+        Self::new(Kind::MissingIf(field.into(), value.into().0))
     }
 
     /// Requires the field to be missing unless another field has a given value. The values compare
     /// as for [`Rule::required_if`].
     pub fn missing_unless(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
-        Self(Kind::MissingUnless(field.into(), value.into().0))
+        Self::new(Kind::MissingUnless(field.into(), value.into().0))
     }
 
     /// Requires the field to be missing when any of the named fields is submitted.
     pub fn missing_with(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::MissingWith(values.into_iter().map(Into::into).collect()))
+        Self::new(Kind::MissingWith(values.into_iter().map(Into::into).collect()))
     }
 
     /// Requires the field to be missing when all of the named fields are submitted.
     pub fn missing_with_all(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::MissingWithAll(values.into_iter().map(Into::into).collect()))
+        Self::new(Kind::MissingWithAll(values.into_iter().map(Into::into).collect()))
     }
 
     /// Requires at least this many entries in an array or object, or this many uploaded files. Other
@@ -1179,14 +1216,14 @@ impl Rule {
     /// ```
     #[must_use]
     pub const fn min_items(min: usize) -> Self {
-        Self(Kind::MinItems(min))
+        Self::new(Kind::MinItems(min))
     }
 
     /// Allows at most this many entries in an array or object, or this many uploaded files. Other
     /// values fail with the `array` message.
     #[must_use]
     pub const fn max_items(max: usize) -> Self {
-        Self(Kind::MaxItems(max))
+        Self::new(Kind::MaxItems(max))
     }
 
     /// Requires the values of a submitted array or object to differ from each other. The comparison
@@ -1194,7 +1231,7 @@ impl Rule {
     /// value fails with the `array` message.
     #[must_use]
     pub const fn distinct() -> Self {
-        Self(Kind::Distinct)
+        Self::new(Kind::Distinct)
     }
 
     /// Requires a submitted array or object to contain every one of these values.
@@ -1210,7 +1247,7 @@ impl Rule {
     /// let numbers = Rules::new().field("values", [Rule::contains([1, 2])]);
     /// ```
     pub fn contains(values: impl IntoIterator<Item = impl Into<RuleValue>>) -> Self {
-        Self(Kind::Contains(values.into_iter().map(RuleValue::into_input).collect()))
+        Self::new(Kind::Contains(values.into_iter().map(RuleValue::into_input).collect()))
     }
 
     /// Rejects a submitted array or object that contains any of these values.
@@ -1223,7 +1260,7 @@ impl Rule {
     /// let rules = Rules::new().field("roles", [Rule::doesnt_contain(["admin", "root"])]);
     /// ```
     pub fn doesnt_contain(values: impl IntoIterator<Item = impl Into<RuleValue>>) -> Self {
-        Self(Kind::DoesntContain(
+        Self::new(Kind::DoesntContain(
             values.into_iter().map(RuleValue::into_input).collect(),
         ))
     }
@@ -1246,7 +1283,7 @@ impl Rule {
     /// ```
     #[must_use]
     pub const fn list() -> Self {
-        Self(Kind::List)
+        Self::new(Kind::List)
     }
 
     /// Allows only these keys in a submitted object or array.
@@ -1260,7 +1297,7 @@ impl Rule {
     /// let rules = Rules::new().field("preferences", [Rule::allowed_keys(["theme", "locale"])]);
     /// ```
     pub fn allowed_keys(keys: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::AllowedKeys(keys.into_iter().map(Into::into).collect()))
+        Self::new(Kind::AllowedKeys(keys.into_iter().map(Into::into).collect()))
     }
 
     /// Requires a submitted object or array to have each of these keys.
@@ -1274,7 +1311,7 @@ impl Rule {
     /// let rules = Rules::new().field("preferences", [Rule::required(), Rule::required_keys(["theme"])]);
     /// ```
     pub fn required_keys(keys: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self(Kind::RequiredKeys(keys.into_iter().map(Into::into).collect()))
+        Self::new(Kind::RequiredKeys(keys.into_iter().map(Into::into).collect()))
     }
 
     /// Wraps an application or package rule so a [`Rules`](super::Rules) builder can list it with
@@ -1297,39 +1334,7 @@ impl Rule {
     /// let rules = Rules::new().field("slug", [Rule::bail(), Rule::string(), Rule::custom(Slug)]);
     /// ```
     pub fn custom(rule: impl ValidationRule + 'static) -> Self {
-        Self(Kind::Custom(CustomRule {
-            rule: Arc::new(rule),
-            name: None,
-        }))
-    }
-
-    /// Wraps a custom rule under a name, so [`Rules::message`](super::Rules::message) can override
-    /// its message.
-    ///
-    /// The override applies only when the rule rejects input with [`Field::reject`]. In a derive
-    /// attribute, write `phone = PhoneNumberRule` to name a rule. When a named rule wraps another
-    /// named rule, the outer name takes precedence.
-    ///
-    /// ```
-    /// use laravel::validation::{Field, Rule, RuleError, Rules, ValidationRule};
-    ///
-    /// struct Available;
-    ///
-    /// impl ValidationRule for Available {
-    ///     async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
-    ///         Err(field.reject("The :attribute is unavailable."))
-    ///     }
-    /// }
-    ///
-    /// let rules = Rules::new()
-    ///     .field("username", [Rule::custom_named("available", Available)])
-    ///     .message("username", "available", "Choose another :attribute.");
-    /// ```
-    pub fn custom_named(name: &'static str, rule: impl ValidationRule + 'static) -> Self {
-        Self(Kind::Custom(CustomRule {
-            rule: Arc::new(rule),
-            name: Some(name),
-        }))
+        Self::new(Kind::Custom(CustomRule(Arc::new(rule))))
     }
 
     /// The type check the derive gives a `String` field without a `string` rule. It leaves null to
@@ -1337,7 +1342,7 @@ impl Rule {
     #[doc(hidden)]
     #[must_use]
     pub const fn __string_type() -> Self {
-        Self(Kind::StringType)
+        Self::new(Kind::StringType)
     }
 
     /// The check the derive gives a [`Password`](crate::hash::Password) field: a string of at most
@@ -1346,36 +1351,55 @@ impl Rule {
     #[doc(hidden)]
     #[must_use]
     pub const fn __password() -> Self {
-        Self(Kind::Password)
+        Self::new(Kind::Password)
     }
 
     /// The derive's form of a rule that a field's type implies, such as `uuid` for a `Uuid` field.
-    /// The field's `invalid` message words the rule's failure, unless the field overrides the rule's
-    /// own message.
+    /// The field's `invalid` message words the rule's failure.
     #[doc(hidden)]
     #[must_use]
     pub fn __implied_by_type(self) -> Self {
-        Self(Kind::FromType(Box::new(self.0)))
+        Self {
+            kind: Kind::FromType(Box::new(self.kind)),
+            message: self.message,
+        }
     }
 
     pub(super) const fn is_bail(&self) -> bool {
-        matches!(self.0, Kind::Bail)
+        matches!(self.kind, Kind::Bail)
     }
 
     /// Whether this rule marks the field's input as a password, so `Debug` redacts it and a
     /// redirect doesn't flash it as old input.
     pub(super) const fn is_password(&self) -> bool {
-        matches!(self.0, Kind::Password | Kind::StrongPassword(_) | Kind::CurrentPassword)
+        matches!(
+            self.kind,
+            Kind::Password | Kind::StrongPassword(_) | Kind::CurrentPassword
+        )
     }
 
     /// The messages of the field's failures: one for most rules, and one per missed requirement for
-    /// a password's strength.
+    /// a password's strength unless a custom message is attached.
     pub(super) async fn failures(&self, field: &Field<'_>) -> crate::Result<Vec<String>> {
-        if let Kind::StrongPassword(rule) = &self.0 {
-            let failures = super::passwords::strength(field, *rule).boxed().await?;
+        let field = Field {
+            message_override: self.message.as_deref().or(field.message_override),
+            ..*field
+        };
+        if let Kind::StrongPassword(rule) = &self.kind {
+            let failures = super::passwords::strength(&field, *rule).boxed().await?;
+            if field.message_override.is_some() {
+                let mut iter = failures.into_iter();
+                if let Some(mut combined) = iter.next() {
+                    for extra in iter {
+                        combined.extend_replacements(extra);
+                    }
+                    return Ok(vec![field.message(&combined)]);
+                }
+                return Ok(Vec::new());
+            }
             return Ok(failures.iter().map(|failure| field.message(failure)).collect());
         }
-        match self.0.validate(field).await {
+        match self.kind.validate(&field).await {
             Ok(()) => Ok(Vec::new()),
             Err(RuleError::Invalid(message)) => Ok(vec![message]),
             Err(RuleError::Failed(error)) => Err(error),
@@ -1383,21 +1407,25 @@ impl Rule {
     }
 
     pub(super) const fn queries_database(&self) -> bool {
-        matches!(self.0, Kind::Database(_))
+        matches!(self.kind, Kind::Database(_))
     }
 
     pub(super) fn stops_on_failure(&self) -> bool {
-        !matches!(self, Self(Kind::Custom(_))) && ValidationRule::implicit(self)
+        !matches!(self.kind, Kind::Custom(_)) && ValidationRule::implicit(self)
     }
 }
 
 impl ValidationRule for Rule {
     async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
-        self.0.validate(field).await
+        let field = Field {
+            message_override: self.message.as_deref().or(field.message_override),
+            ..*field
+        };
+        self.kind.validate(&field).await
     }
 
     fn implicit(&self) -> bool {
-        self.0.implicit()
+        self.kind.implicit()
     }
 }
 
@@ -1422,7 +1450,7 @@ pub trait DatabaseRule: fmt::Debug + Send + Sync + 'static {
 /// ```
 impl From<super::PasswordRule> for Rule {
     fn from(rule: super::PasswordRule) -> Self {
-        Self(Kind::StrongPassword(Some(rule)))
+        Self::new(Kind::StrongPassword(Some(rule)))
     }
 }
 
@@ -1441,7 +1469,7 @@ impl From<super::PasswordRule> for Rule {
 /// [`Regex`]: regex::Regex
 impl From<regex::Regex> for Rule {
     fn from(pattern: regex::Regex) -> Self {
-        Self(Kind::Regex(pattern))
+        Self::new(Kind::Regex(pattern))
     }
 }
 
@@ -1454,13 +1482,7 @@ impl Kind {
         use super::{collections, dates, files, numeric, presence, text};
         let failure = match self {
             Self::Bail => None,
-            Self::Custom(rule) => {
-                let field = Field {
-                    message_key: field.message_key.or(rule.name),
-                    ..*field
-                };
-                return rule.rule.validate(&field).await;
-            }
+            Self::Custom(rule) => return rule.0.validate(field).await,
             Self::FromType(rule) => {
                 let field = Field {
                     from_type: true,
@@ -1528,7 +1550,9 @@ impl Kind {
 
             Self::String => (!field.value.is_some_and(InputValue::is_string)).then(|| Message::rule("string")),
             Self::StringType => text::string_type(field).map(Message::implied_by_type),
-            Self::Password => text::string_type(field).or_else(|| text::password(field)),
+            Self::Password => text::string_type(field)
+                .or_else(|| text::password(field))
+                .map(Message::implied_by_type),
             Self::MinLength(min) => text::min_length(field, *min),
             Self::MaxLength(max) => text::max_length(field, *max),
             Self::Ascii => text::string(field, "ascii", str::is_ascii),
@@ -1618,7 +1642,7 @@ impl Kind {
 
     fn implicit(&self) -> bool {
         match self {
-            Self::Custom(rule) => rule.rule.implicit(),
+            Self::Custom(rule) => rule.0.implicit(),
             Self::FromType(rule) => rule.implicit(),
             Self::Required
             | Self::RequiredIf(..)
@@ -1733,10 +1757,7 @@ impl Kind {
 }
 
 #[derive(Clone)]
-struct CustomRule {
-    rule: Arc<dyn ErasedRule>,
-    name: Option<&'static str>,
-}
+struct CustomRule(Arc<dyn ErasedRule>);
 
 trait ErasedRule: Send + Sync {
     fn validate<'a>(&'a self, field: &'a Field<'_>) -> BoxFuture<'a, Result<(), RuleError>>;

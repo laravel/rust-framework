@@ -15,40 +15,29 @@ use crate::support::Invalid;
 struct Input {
     #[serde(alias = "email")]
     #[validate(
-        required,
-        max_length = 2,
+        required.message("Please enter your :attribute."),
+        max_length(2).message("Your :attribute allows :max characters."),
         label = "email address",
-        messages(
-            required = "Please enter your :attribute.",
-            max_length = "Your :attribute allows :max characters."
-        )
     )]
     name: String,
     #[validate(
-        max_items = 1,
+        max_items(1).message("Choose at most :max :attribute."),
         label = "tag list",
-        messages(max_items = "Choose at most :max :attribute.", array = "Send a :attribute."),
+        invalid = "Send a :attribute.",
         each(
-            required,
-            max_length = 2,
-            label = "tag",
-            messages(
-                required = "Tag #:position cannot be blank.",
-                max_length = ":Attribute #:position allows :max characters."
-            )
+            required.message("Tag #:position cannot be blank."),
+            max_length(2).message(":Attribute #:position allows :max characters."),
         )
+        .label("tag")
     )]
     tags: Option<Vec<Option<String>>>,
-    #[validate(
-        label = "age in years",
-        messages(integer = "Enter a whole :attribute.", between = ":attribute must be :min–:max.")
-    )]
+    #[validate(label = "age in years", invalid = "Enter a whole :attribute.")]
     age: Option<u8>,
     #[validate(label = "delivery method")]
     delivery: Option<String>,
-    #[validate(required_if("delivery", "ship"), label = "shipping address")]
+    #[validate(required_if(delivery, "ship"), label = "shipping address")]
     address: Option<String>,
-    #[validate(required_with("delivery", "address"), label = "contact number")]
+    #[validate(required_with(delivery, address), label = "contact number")]
     contact: Option<String>,
 }
 
@@ -56,9 +45,8 @@ struct Input {
 struct Child {
     #[serde(alias = "nickname")]
     #[validate(
-        required,
+        required.message(":Attribute #:position is required."),
         label = "display name",
-        messages(required = ":Attribute #:position is required.")
     )]
     name: String,
     #[validate(label = "item count")]
@@ -66,9 +54,9 @@ struct Child {
     #[serde(alias = "kind")]
     #[validate(label = "shipping mode")]
     mode: Option<String>,
-    #[validate(required_if("mode", "ship"), label = "street address")]
+    #[validate(required_if(mode, "ship"), label = "street address")]
     street: Option<String>,
-    #[validate(each(required, messages(required = "Tag #:position is required.")))]
+    #[validate(each(required.message("Tag #:position is required.")))]
     tags: Option<Vec<String>>,
 }
 
@@ -141,7 +129,7 @@ async fn labels_apply_to_default_messages_and_conditional_references() {
     assert_eq!(
         response.json()["errors"],
         json!({
-            "tags": ["Send a tag list."], "age": ["age in years must be 0–255."]
+            "tags": ["Send a tag list."], "age": ["Enter a whole age in years."]
         })
     );
 }
@@ -224,13 +212,13 @@ async fn decoding_messages_use_metadata_but_parse_keeps_its_defaults() {
     #[validate(anyone)]
     #[expect(dead_code, reason = "only validation is exercised")]
     struct Decode {
-        #[validate(label = "account number", messages(required = "Supply your :attribute."))]
+        #[validate(required.message("Supply your :attribute."), label = "account number")]
         number: u32,
-        #[validate(messages(boolean = "Pick yes or no.", required = "Pick something."))]
+        #[validate(required.message("Pick something."), invalid = "Pick yes or no.")]
         enabled: bool,
-        #[validate(messages(string = "Send text."))]
+        #[validate(invalid = "Send text.")]
         text: String,
-        #[validate(each(label = "score", messages(integer = ":Attribute #:position must be whole.")))]
+        #[validate(each().label("score").invalid(":Attribute #:position must be whole."))]
         scores: Vec<u32>,
     }
 
@@ -267,14 +255,13 @@ async fn labels_and_parameters_are_literal_and_custom_errors_keep_their_wording(
             Err(RuleError::invalid(format!("{}: literal :attribute", field.label())))
         }
     }
-    let rules = Rules::new()
-        .label("name", "name :max")
-        .field("name", [Rule::max_length(1), Rule::custom(Custom)])
-        .message(
-            "name",
-            "max_length",
-            ":Attribute / :ATTRIBUTE / :attribute / :max / :unknown",
-        );
+    let rules = Rules::new().label("name", "name :max").field(
+        "name",
+        [
+            Rule::max_length(1).message(":Attribute / :ATTRIBUTE / :attribute / :max / :unknown"),
+            Rule::custom(Custom),
+        ],
+    );
     assert_eq!(
         rules
             .validate(json!({"name": "long"}).as_object().unwrap())
@@ -309,9 +296,8 @@ async fn parent_and_entry_required_overrides_do_not_leak_or_change_nullable_beha
     #[expect(dead_code, reason = "only rules are exercised")]
     struct Tags {
         #[validate(
-            required,
-            messages(required = "Choose tags."),
-            each(required, messages(required = "Fill tag #:position."))
+            required.message("Choose tags."),
+            each(required.message("Fill tag #:position."))
         )]
         tags: Option<Vec<Option<String>>>,
     }
@@ -349,26 +335,60 @@ async fn parent_and_entry_required_overrides_do_not_leak_or_change_nullable_beha
 async fn builtin_message_overrides_and_labels_match_classic_fixtures() {
     let fixtures: Vec<Value> = serde_json::from_str(include_str!("fixtures/validation-messages.json")).unwrap();
     for fixture in fixtures {
+        let with_message = |rule: Rule, key: &str| {
+            fixture["messages"]
+                .as_object()
+                .and_then(|messages| messages.get(key))
+                .and_then(Value::as_str)
+                .map_or(rule.clone(), |message| rule.message(message))
+        };
         let mut rules = match fixture["kind"].as_str().unwrap() {
-            "scalar" => Rules::new()
+            "scalar" => Rules::new().nullable("value").field(
+                "value",
+                [
+                    with_message(Rule::required(), "value.required"),
+                    with_message(Rule::string(), "value.string"),
+                    with_message(Rule::max_length(2), "value.max"),
+                ],
+            ),
+            "string" => Rules::new()
                 .nullable("value")
-                .field("value", [Rule::required(), Rule::string(), Rule::max_length(2)]),
-            "string" => Rules::new().nullable("value").field("value", [Rule::string()]),
-            "if" => Rules::new()
+                .field("value", [with_message(Rule::string(), "value.string")]),
+            "if" => Rules::new().nullable("value").field(
+                "value",
+                [with_message(Rule::required_if("other", "ship"), "value.required_if")],
+            ),
+            "with" => Rules::new().nullable("value").field(
+                "value",
+                [with_message(
+                    Rule::required_with(["other", "second"]),
+                    "value.required_with",
+                )],
+            ),
+            "min" => Rules::new()
+                .nullable("tags")
+                .field("tags", [with_message(Rule::min_items(2), "tags.min")]),
+            "prohibited" => Rules::new().nullable("value").field(
+                "value",
+                [with_message(
+                    Rule::prohibited_if("other", "ship"),
+                    "value.prohibited_if",
+                )],
+            ),
+            "confirmed" => Rules::new()
                 .nullable("value")
-                .field("value", [Rule::required_if("other", "ship")]),
-            "with" => Rules::new()
-                .nullable("value")
-                .field("value", [Rule::required_with(["other", "second"])]),
-            "min" => Rules::new().nullable("tags").field("tags", [Rule::min_items(2)]),
-            "prohibited" => Rules::new()
-                .nullable("value")
-                .field("value", [Rule::prohibited_if("other", "ship")]),
-            "confirmed" => Rules::new().nullable("value").field("value", [Rule::confirmed()]),
+                .field("value", [with_message(Rule::confirmed(), "value.confirmed")]),
             "list" => Rules::new()
                 .nullable("tags")
-                .field("tags", [Rule::max_items(1)])
-                .each_value("tags", [Rule::required(), Rule::string(), Rule::max_length(2)])
+                .field("tags", [with_message(Rule::max_items(1), "tags.max")])
+                .each_value(
+                    "tags",
+                    [
+                        with_message(Rule::required(), "tags.*.required"),
+                        with_message(Rule::string(), "tags.*.string"),
+                        with_message(Rule::max_length(2), "tags.*.max"),
+                    ],
+                )
                 .nullable_items("tags"),
             _ => unreachable!(),
         };
@@ -378,23 +398,6 @@ async fn builtin_message_overrides_and_labels_match_classic_fixtures() {
                     rules.item_label(name, label.as_str().unwrap())
                 } else {
                     rules.label(name, label.as_str().unwrap())
-                };
-            }
-        }
-        if let Some(messages) = fixture["messages"].as_object() {
-            for (key, message) in messages {
-                let (name, rule) = key.rsplit_once('.').unwrap();
-                let rule = if rule == "min" {
-                    "min_items"
-                } else if rule == "max" {
-                    if name == "tags" { "max_items" } else { "max_length" }
-                } else {
-                    rule
-                };
-                rules = if let Some(name) = name.strip_suffix(".*") {
-                    rules.item_message(name, rule, message.as_str().unwrap())
-                } else {
-                    rules.message(name, rule, message.as_str().unwrap())
                 };
             }
         }
@@ -414,7 +417,7 @@ async fn builtin_message_overrides_and_labels_match_classic_fixtures() {
 }
 
 #[tokio::test]
-async fn inferred_decoder_failures_keep_their_message_identities_on_replay() {
+async fn inferred_decoder_failures_use_invalid_and_required_messages_on_replay() {
     #[derive(Debug, Deserialize)]
     enum Choice {
         Yes,
@@ -423,17 +426,17 @@ async fn inferred_decoder_failures_keep_their_message_identities_on_replay() {
     #[validate(anyone)]
     #[expect(dead_code, reason = "only validation is exercised")]
     struct Decode {
-        #[validate(messages(character = "One character, please."))]
+        #[validate(invalid = "One character, please.")]
         letter: char,
-        #[validate(messages(numeric = "Send a number."))]
+        #[validate(invalid = "Send a number.")]
         amount: f64,
-        #[validate(messages(finite = "Number is too large."))]
+        #[validate(invalid = "Number is too large.")]
         small: f32,
-        #[validate(messages(selected = "Choose yes."))]
+        #[validate(invalid = "Choose yes.")]
         choice: Choice,
-        #[validate(messages(invalid = "Choose a nonzero value."))]
+        #[validate(invalid = "Choose a nonzero value.")]
         nonzero: std::num::NonZeroU32,
-        #[validate(messages(required = "Pick something."))]
+        #[validate(required.message("Pick something."))]
         enabled: bool,
     }
     let mut request = Request::from_http(
@@ -598,7 +601,7 @@ async fn wildcard_names_keep_submitted_spelling_for_rules_decoding_and_reference
         #[serde(rename = "deliveryMode")]
         _delivery_mode: Option<String>,
         #[serde(rename = "street_address")]
-        #[validate(required_if("_delivery_mode", "ship"))]
+        #[validate(required_if(_delivery_mode, "ship"))]
         _street_address: Option<String>,
     }
 
@@ -670,8 +673,8 @@ async fn custom_templates_support_defaults_overrides_and_scoped_references() {
         #[serde(alias = "company")]
         #[validate(
             label = "company name",
-            messages(company = "Entry :position: :attribute needs :other = :value."),
-            company = RequiredFor { other: "_account_type", when: "business" }
+            RequiredFor { other: "_account_type", when: "business" }
+                .message("Entry :position: :attribute needs :other = :value."),
         )]
         _company_name: Option<String>,
         #[validate(RequiredFor { other: "_account_type", when: "business" }, label = "tax number")]
@@ -749,12 +752,11 @@ async fn custom_item_messages_preserve_literals_and_rule_identity() {
         #[validate(
             label = "collection",
             each(
-                first = prefix_rule(),
-                second = Rule::custom_named("inner", Prefix("b")),
+                prefix_rule().message(":Attribute #:position needs :prefix (:unknown)."),
+                Rule::custom(Prefix("b")).message("Second :prefix."),
                 Prefix("c"),
-                label = "tag :prefix",
-                messages(first = ":Attribute #:position needs :prefix (:unknown).", second = "Second :prefix.")
             )
+            .label("tag :prefix")
         )]
         _tags: Vec<String>,
     }
@@ -783,9 +785,11 @@ async fn custom_item_messages_preserve_literals_and_rule_identity() {
     );
 
     let rules = Rules::new()
-        .field("phone", [Rule::custom_named("phone", Prefix("+44"))])
-        .label("phone", "mobile number")
-        .message("phone", "phone", "Send a :attribute starting with :prefix.");
+        .field(
+            "phone",
+            [Rule::custom(Prefix("+44")).message("Send a :attribute starting with :prefix.")],
+        )
+        .label("phone", "mobile number");
     let errors = rules
         .validate(json!({"phone": "123"}).as_object().unwrap())
         .await
@@ -801,7 +805,7 @@ async fn custom_item_messages_preserve_literals_and_rule_identity() {
 
 #[derive(Deserialize, Validate)]
 struct Login {
-    #[validate(required, messages(max_bytes = "Use at most :max bytes."))]
+    #[validate(required, invalid = "Use at most :max bytes.")]
     #[expect(dead_code, reason = "only the derived rules are under test")]
     password: laravel::hash::Password,
 }

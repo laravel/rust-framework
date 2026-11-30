@@ -130,7 +130,7 @@ impl ValidatesRequest for Login {
 struct UpdatePassword {
     #[validate(required, current_password)]
     current_password: Password,
-    #[validate(required, min_length = 8)]
+    #[validate(required, min_length(8))]
     password: Password,
 }
 
@@ -158,7 +158,7 @@ struct ResetPassword {
     token: String,
     #[validate(required, email)]
     email: String,
-    #[validate(required, min_length = 8)]
+    #[validate(required, min_length(8))]
     password: Password,
 }
 

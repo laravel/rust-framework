@@ -905,7 +905,7 @@ use crate::models::{Post, User};
 #[laravel::input(fills = Post)]
 #[validate(authenticated)]
 pub struct NewPost {
-    #[validate(required, max_length = 255)]
+    #[validate(required, max_length(255))]
     pub title: String,
     #[validate(required)]
     pub body: String,
@@ -936,11 +936,11 @@ use crate::models::Tag;
 #[laravel::input(fills = Post)]
 #[validate(authenticated)]
 pub struct NewPost {
-    #[validate(required, max_length = 255)]
+    #[validate(required, max_length(255))]
     pub title: String,
     #[fill(skip)]
     #[serde(default)]
-    #[validate(max_items = 10, each(exists(Tag::id)))]
+    #[validate(max_items(10), each(exists(Tag::id)))]
     pub tag_ids: Vec<i64>,
 }
 
@@ -1195,7 +1195,7 @@ use crate::models::Post;
 #[laravel::input(fills = Post)]
 #[validate(anyone)]
 pub struct EditPost {
-    #[validate(required, max_length = 255)]
+    #[validate(required, max_length(255))]
     pub title: String,
 }
 
@@ -1230,9 +1230,9 @@ use crate::models::User;
 #[laravel::input(fills = User)]
 #[validate(authenticated)]
 pub struct EditProfile {
-    #[validate(required, max_length = 255)]
+    #[validate(required, max_length(255))]
     pub name: Sometimes<String>,
-    #[validate(max_length = 1000)]
+    #[validate(max_length(1000))]
     pub bio: Sometimes<Option<String>>,
 }
 

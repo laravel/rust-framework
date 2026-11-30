@@ -172,14 +172,14 @@ impl Arguments {
     fn usage(self, name: &str) -> String {
         match self {
             Self::Bare => format!("`{name}` takes no arguments"),
-            Self::Uuid => format!("expected `{name}` or `{name} = 7`"),
-            Self::Pattern => format!("expected `{name} = r\"...\"`"),
+            Self::Uuid => format!("expected `{name}` or `{name}(7)`"),
+            Self::Pattern => format!("expected `{name}(r\"...\")`"),
             Self::DateFormats => format!("expected `{name}(\"%Y-%m-%d\", ...)`"),
-            Self::Count | Self::Number => format!("expected `{name} = 10`"),
+            Self::Count | Self::Number => format!("expected `{name}(10)`"),
             Self::Range => format!("expected `{name}(2, 4)`"),
-            Self::Conditional => format!("expected `{name}(\"other_field\", value)`"),
-            Self::Reference => format!("expected `{name}(\"other_field\")`"),
-            Self::References => format!("expected `{name}(\"other_field\", ...)`"),
+            Self::Conditional => format!("expected `{name}(other_field, value)`"),
+            Self::Reference => format!("expected `{name}(other_field)`"),
+            Self::References => format!("expected `{name}(other_field, ...)`"),
             Self::Choices => format!("expected `{name}(\"value\", ...)`"),
             Self::Values => format!("expected `{name}(value, ...)`"),
             Self::Schemes => format!("expected `{name}` or `{name}(\"https\", ...)`"),
@@ -214,16 +214,24 @@ impl Arguments {
             (Self::Bare, Shape::Bare) => quote!(#rule::#ident()),
             (Self::Bare, _) => return Err(usage(span)),
             (Self::Uuid, Shape::Bare) => quote!(#rule::uuid(::core::option::Option::None)),
-            (Self::Uuid, Shape::Assigned) => {
-                let version: LitInt = input.parse().map_err(fix)?;
+            (Self::Uuid, Shape::Listed(content)) => {
+                let version: LitInt = content.parse().map_err(fix)?;
+                content.parse::<Option<Token![,]>>()?;
+                if !content.is_empty() {
+                    return Err(usage(span));
+                }
                 let version: u8 = version.base10_parse().map_err(fix)?;
                 if version > 8 {
                     return Err(syn::Error::new(ident.span(), "expected UUID version 0 through 8"));
                 }
                 quote!(#rule::uuid(#version))
             }
-            (Self::Pattern, Shape::Assigned) => {
-                let pattern: LitStr = input.parse().map_err(fix)?;
+            (Self::Pattern, Shape::Listed(content)) => {
+                let pattern: LitStr = content.parse().map_err(fix)?;
+                content.parse::<Option<Token![,]>>()?;
+                if !content.is_empty() {
+                    return Err(usage(span));
+                }
                 regex::Regex::new(&pattern.value())
                     .map_err(|error| syn::Error::new_spanned(&pattern, error.to_string()))?;
                 quote!({
@@ -234,13 +242,21 @@ impl Arguments {
                     RULE.clone()
                 })
             }
-            (Self::Count, Shape::Assigned) => {
-                let count: LitInt = input.parse().map_err(fix)?;
+            (Self::Count, Shape::Listed(content)) => {
+                let count: LitInt = content.parse().map_err(fix)?;
+                content.parse::<Option<Token![,]>>()?;
+                if !content.is_empty() {
+                    return Err(usage(span));
+                }
                 let count: usize = count.base10_parse().map_err(fix)?;
                 quote!(#rule::#ident(#count))
             }
-            (Self::Number, Shape::Assigned) => {
-                let value = numeric_literal(input)?;
+            (Self::Number, Shape::Listed(content)) => {
+                let value = numeric_literal(&content)?;
+                content.parse::<Option<Token![,]>>()?;
+                if !content.is_empty() {
+                    return Err(usage(span));
+                }
                 quote!(#rule::#ident(#value))
             }
             (Self::Schemes, Shape::Bare) => quote!(#rule::url(["http", "https"])),
@@ -267,13 +283,26 @@ impl Arguments {
                 })
             }
             (Self::Reference, Shape::Listed(content)) => {
-                let [other] = strings(&content).map_err(fix)?.try_into().map_err(|_| usage(span))?;
+                if content.is_empty() {
+                    return Err(usage(span));
+                }
+                let other = parse_field_ref(&content, &usage)?;
+                content.parse::<Option<Token![,]>>()?;
+                if !content.is_empty() {
+                    return Err(usage(span));
+                }
                 let other = reference(&other, target.fields)?;
                 quote!(#rule::#ident(#other))
             }
             (Self::References, Shape::Listed(content)) => {
-                let others = strings(&content).map_err(fix)?;
-                if others.is_empty() {
+                let mut others = Vec::new();
+                while !content.is_empty() {
+                    others.push(parse_field_ref(&content, &usage)?);
+                    if content.parse::<Option<Token![,]>>()?.is_none() {
+                        break;
+                    }
+                }
+                if others.is_empty() || !content.is_empty() {
                     return Err(usage(span));
                 }
                 let others = others
@@ -291,7 +320,10 @@ impl Arguments {
             }
             (Self::Conditional, Shape::Listed(content)) => {
                 let whole = |_| usage(span);
-                let other: LitStr = content.parse().map_err(whole)?;
+                if content.is_empty() {
+                    return Err(usage(span));
+                }
+                let other = parse_field_ref(&content, &usage)?;
                 content.parse::<Token![,]>().map_err(whole)?;
                 let value: Expr = content.parse().map_err(whole)?;
                 content.parse::<Option<Token![,]>>()?;
@@ -443,7 +475,7 @@ impl Arguments {
     }
 }
 
-/// How a rule's arguments are written: not at all, as `= value`, or as `(a, b)`.
+/// How a rule's arguments are written: not at all, as `(a, b)`, or (invalidly) as `= value`.
 enum Shape<'a> {
     Bare,
     Assigned,
@@ -701,34 +733,73 @@ fn check_date_format(format: &LitStr) -> syn::Result<()> {
     check().map_err(|error| syn::Error::new_spanned(format, error.to_string()))
 }
 
+/// A dot-separated path of Rust field identifiers, such as `country` or `shipping.country`.
+fn parse_field_ref(
+    input: ParseStream<'_>,
+    usage: &impl Fn(proc_macro2::Span) -> syn::Error,
+) -> syn::Result<Vec<syn::Ident>> {
+    if input.peek(LitStr) {
+        let literal: LitStr = input.parse()?;
+        return Err(syn::Error::new_spanned(
+            literal,
+            "name the field without quotes, as in `country` or `shipping.country`",
+        ));
+    }
+    let mut segments = vec![input.call(syn::Ident::parse_any).map_err(|error| usage(error.span()))?];
+    while input.peek(Token![.]) {
+        input.parse::<Token![.]>()?;
+        segments.push(input.call(syn::Ident::parse_any).map_err(|error| usage(error.span()))?);
+    }
+    Ok(segments)
+}
+
+/// The method identifier on the generated field navigator for a struct field name.
+pub(super) fn field_method_ident(ident: &syn::Ident) -> syn::Result<syn::Ident> {
+    let name = ident.to_string();
+    let raw = name.trim_start_matches("r#");
+    if matches!(raw, "self" | "Self" | "super" | "crate") {
+        return Err(syn::Error::new(
+            ident.span(),
+            format!("`{raw}` isn't a valid field name"),
+        ));
+    }
+    Ok(if syn::parse_str::<syn::Ident>(raw).is_ok() {
+        syn::Ident::new(raw, ident.span())
+    } else {
+        syn::Ident::new_raw(raw, ident.span())
+    })
+}
+
 /// A rule's reference to another field: a path of Rust field names, starting with a field of this
-/// struct. It becomes the field's input path when the rules are built, after any serde renames.
-fn reference(name: &LitStr, fields: &[String]) -> syn::Result<TokenStream> {
-    check_reference(name)?;
-    let path = name.value();
-    let first = path.split('.').next().unwrap_or_default();
+/// struct. Every segment is verified at compile time through the generated field navigators and
+/// resolves to the field's input path after any serde renames.
+fn reference(segments: &[syn::Ident], fields: &[String]) -> syn::Result<TokenStream> {
+    let first_ident = &segments[0];
+    let first = first_ident.to_string();
+    let first = first.trim_start_matches("r#");
     if !fields.iter().any(|field| field == first) {
         let help = closest(first, fields.iter().map(String::as_str))
             .map_or_else(String::new, |field| format!("; did you mean `{field}`?"));
-        return Err(syn::Error::new_spanned(
-            name,
+        return Err(syn::Error::new(
+            first_ident.span(),
             format!("`{first}` isn't a field of this struct; name the Rust field{help}"),
         ));
     }
+    let steps = segments
+        .iter()
+        .map(|segment| {
+            let method = field_method_ident(segment)?;
+            Ok(quote_spanned! {segment.span()=>
+                let __laravel_field = __laravel_field.next().#method(&mut __laravel_path);
+            })
+        })
+        .collect::<syn::Result<Vec<_>>>()?;
 
-    Ok(quote!(<Self as ::laravel::validation::Validate>::__input_path(#name)))
-}
-
-fn check_reference(name: &LitStr) -> syn::Result<()> {
-    let value = name.value();
-    if value
-        .split('.')
-        .any(|segment| segment.is_empty() || segment.contains('*'))
-    {
-        return Err(syn::Error::new_spanned(
-            name,
-            "use a concrete input path relative to the current object",
-        ));
-    }
-    Ok(())
+    Ok(quote!({
+        let mut __laravel_path = ::laravel::validation::__private::FieldPath::new();
+        let __laravel_field = ::laravel::validation::__private::FieldNav::<Self>::NEW;
+        #(#steps)*
+        let _ = __laravel_field;
+        __laravel_path.finish()
+    }))
 }

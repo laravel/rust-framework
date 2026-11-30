@@ -218,7 +218,7 @@ pub(super) fn compare(
 }
 
 fn numeric(field: &Field<'_>, check: impl FnOnce(Decimal) -> Option<Message>) -> Option<Message> {
-    Decimal::from_value(field.value).map_or_else(|| Some(Message::rule("numeric")), check)
+    Decimal::from_value(field.value).map_or_else(|| Some(Message::rule("numeric").implied_by_type()), check)
 }
 
 fn at_least(value: &Decimal, bound: &Number) -> bool {

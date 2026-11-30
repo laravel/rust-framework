@@ -18,14 +18,14 @@ static ALPHA_DASH: LazyLock<Regex> =
 
 pub(super) fn min_length(field: &Field<'_>, min: usize) -> Option<Message> {
     field.value.and_then(InputValue::as_str).map_or_else(
-        || Some(Message::rule("string")),
+        || Some(Message::rule("string").implied_by_type()),
         |text| (text.chars().count() < min).then(|| Message::rule("min_length").with("min", min.to_string())),
     )
 }
 
 pub(super) fn max_length(field: &Field<'_>, max: usize) -> Option<Message> {
     field.value.and_then(InputValue::as_str).map_or_else(
-        || Some(Message::rule("string")),
+        || Some(Message::rule("string").implied_by_type()),
         |text| (text.chars().count() > max).then(|| Message::rule("max_length").with("max", max.to_string())),
     )
 }

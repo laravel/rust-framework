@@ -88,12 +88,12 @@ pub use laravel_database::model::{
 /// # #[model] pub struct User { pub id: i64, pub name: String, pub email: String, #[serde(skip)] pub password: PasswordHash }
 /// #[laravel::input(fills = User)]
 /// pub struct Register {
-///     #[validate(required, max_length = 255)]
+///     #[validate(required, max_length(255))]
 ///     pub name: String,
 ///     #[validate(required, email)]
 ///     #[fill(column = "email")]
 ///     pub address: String,
-///     #[validate(required, min_length = 8)]
+///     #[validate(required, min_length(8))]
 ///     pub password: String,
 ///     #[fill(skip)]
 ///     pub newsletter: bool,

@@ -152,7 +152,7 @@ pub(super) fn compare(
     expected: fn(Ordering) -> bool,
 ) -> Option<Message> {
     let Some(value) = Temporal::parse(field.value) else {
-        return Some(Message::rule("date"));
+        return Some(Message::rule("date").implied_by_type());
     };
     let order = Temporal::parse(field.get(other)).and_then(|other| value.compare(other));
     (!order.is_some_and(expected)).then(|| {
@@ -166,7 +166,7 @@ pub(super) fn against_today(field: &Field<'_>, rule: &'static str, expected: fn(
     let date = match Temporal::parse(field.value) {
         Some(Temporal::Calendar(date)) => date,
         Some(Temporal::Instant(timestamp)) => jiff::tz::Offset::UTC.to_datetime(timestamp).date(),
-        None => return Some(Message::rule("date")),
+        None => return Some(Message::rule("date").implied_by_type()),
     };
 
     (!expected(date.cmp(&crate::time::today()))).then(|| Message::rule(rule))
