@@ -7,7 +7,7 @@ use regex::Regex;
 use serde::Deserialize;
 
 use super::Field;
-use super::decoded::{Decoded, OpaqueValue};
+use super::decoded::{Decoded, incomparable_error};
 use super::messages::{Message, float_text};
 use crate::http::input::InputValue;
 
@@ -62,7 +62,7 @@ pub(super) fn password(field: &Field<'_>) -> Option<Message> {
 
 pub(super) fn json(field: &Field<'_>) -> Option<Message> {
     let text = match field.decoded {
-        Decoded::Raw(raw) | Decoded::Submitted(raw) => raw_scalar_text(raw),
+        Decoded::Raw(raw) | Decoded::Submitted(_, raw) => raw_scalar_text(raw),
         Decoded::Json(value) => match value {
             serde_json::Value::String(text) => Some(Cow::Borrowed(text.as_str())),
             serde_json::Value::Number(number) => Some(Cow::Owned(if number.is_f64() {
@@ -157,12 +157,8 @@ fn same_as_other(field: &Field<'_>, other: &str) -> crate::Result<bool> {
     };
     let right_ref = field.other_is_present(other).then(|| field.other_decoded(other));
     let right: &Decoded<'_> = right_ref.as_deref().unwrap_or(&Decoded::Null);
-    for side in [left, right] {
-        if let Decoded::Opaque(OpaqueValue::Uncomparable { type_name }) = side {
-            return Err(crate::error::fail(format!(
-                "default value of type `{type_name}` can't be compared: derive `PartialEq` on its type so validation rules can check it"
-            )));
-        }
+    if let Some(type_name) = left.incomparable_type(false).or_else(|| right.incomparable_type(false)) {
+        return Err(incomparable_error(type_name));
     }
     Ok(left == right)
 }
@@ -178,7 +174,7 @@ pub(super) fn confirmed(field: &Field<'_>) -> crate::Result<Option<Message>> {
         return Ok(Some(Message::rule("confirmed")));
     };
     if let Some(confirm_ops) = field.confirm {
-        let (matched, passwords) = confirm_ops.confirm(confirmation);
+        let (matched, passwords) = confirm_ops.confirm(confirmation)?;
         if let Some(request) = field.request
             && !passwords.is_empty()
             && let Some(confirm_path) = field.confirmation_segments()

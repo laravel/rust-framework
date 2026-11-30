@@ -4432,7 +4432,7 @@ async fn opaque_type_aliases_newtypes_and_enums_containing_password_scrub_and_en
 
     use laravel::hash::Password;
 
-    #[derive(Deserialize)]
+    #[derive(Deserialize, PartialEq, Eq, Hash)]
     #[serde(rename_all = "snake_case")]
     enum Role {
         Admin,
@@ -7500,11 +7500,31 @@ mod decode_first_projection {
         (response.status().as_u16(), response.json())
     }
 
-    #[derive(Debug, Deserialize)]
+    #[derive(Debug, Deserialize, PartialEq, Eq, Hash)]
     #[serde(rename_all = "snake_case")]
     enum Plain {
         A,
+        #[serde(alias = "b2")]
         B,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Unordered {
+        #[serde(alias = "r")]
+        Red,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    struct Compared {
+        #[validate(distinct)]
+        colors: Option<Vec<Unordered>>,
+        #[validate(not_one_of("red"))]
+        color: Option<Unordered>,
+        other: Option<(Unordered, u32)>,
+        #[validate(different(other))]
+        pair: Option<(Unordered, u32)>,
     }
 
     #[derive(Debug, Deserialize)]
@@ -7596,6 +7616,25 @@ mod decode_first_projection {
     async fn distinct_names_item_types_without_hash_instead_of_comparing_every_pair() {
         let (status, _) = submit::<Amounts>(json!({"amounts": [1, 2]})).await;
         assert_eq!(status, 500);
+    }
+
+    #[tokio::test]
+    async fn rules_that_compare_values_need_partial_eq_on_their_type() {
+        // An alias such as "r" decodes to the same value as "red", which no input comparison sees...
+        for body in [
+            json!({"colors": ["red", "r"]}),
+            json!({"color": "r"}),
+            json!({"other": ["red", 1], "pair": ["r", 1]}),
+        ] {
+            let (status, _) = submit::<Compared>(body).await;
+            assert_eq!(status, 500);
+        }
+        let (status, body) = submit::<Opaque>(json!({
+            "triples": [["b", 1, 1], ["b2", 1, 1]],
+            "tags": [], "named": {}, "code": "abc", "codes": [],
+        }))
+        .await;
+        assert_eq!((status, errors(&body)), (422, vec!["triples".to_owned()]));
     }
 
     #[tokio::test]

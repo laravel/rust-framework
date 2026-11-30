@@ -107,8 +107,9 @@ pub enum Decoded<'a> {
     /// Untyped input, compared as strict JSON (for [`Rules`] without a struct).
     Raw(&'a InputValue),
     /// The submitted input of a type without `PartialEq`, such as a plain enum or a tuple holding
-    /// one. Equality compares the input the way decoding reads it, so `"1"` equals `1`.
-    Submitted(&'a InputValue),
+    /// one. Rules can read the input, but no rule can compare the value, since input spelled
+    /// differently (such as a serde alias) may decode to the same value.
+    Submitted(&'static str, &'a InputValue),
 }
 
 impl fmt::Debug for Decoded<'_> {
@@ -144,7 +145,7 @@ impl fmt::Debug for Decoded<'_> {
             Self::Tuple(items) => f.debug_tuple("Tuple").field(items).finish(),
             Self::Opaque(op) => f.debug_tuple("Opaque").field(op).finish(),
             Self::Raw(v) => f.debug_tuple("Raw").field(v).finish(),
-            Self::Submitted(v) => f.debug_tuple("Submitted").field(v).finish(),
+            Self::Submitted(type_name, v) => f.debug_tuple("Submitted").field(type_name).field(v).finish(),
         }
     }
 }
@@ -192,7 +193,7 @@ pub struct DecodedMap<'a> {
 
 /// Type-erased confirmation check that decodes `<field>_confirmation` as the exact field type `T`.
 pub trait ConfirmOps: Send + Sync {
-    fn confirm(&self, confirmation: &InputValue) -> (bool, Vec<Vec<String>>);
+    fn confirm(&self, confirmation: &InputValue) -> crate::Result<(bool, Vec<Vec<String>>)>;
 }
 
 /// Type-erased operations for user types that don't implement [`Project`].
@@ -299,25 +300,25 @@ struct TypedConfirm<'a, T: DeserializeOwned + Sync + 'static> {
 }
 
 impl<T: DeserializeOwned + Sync + 'static> ConfirmOps for TypedConfirm<'_, T> {
-    fn confirm(&self, confirmation: &InputValue) -> (bool, Vec<Vec<String>>) {
+    fn confirm(&self, confirmation: &InputValue) -> crate::Result<(bool, Vec<Vec<String>>)> {
         let (decoded, passwords) = typed::deserialize_value_with_passwords::<T>(confirmation);
         let matched = decoded.is_ok_and(|other| (self.eq)(self.value, &other));
-        (matched, passwords)
+        Ok((matched, passwords))
     }
 }
 
 struct ProjectConfirm<'a, T: Project + DeserializeOwned + Sync + 'static>(&'a T);
 
 impl<T: Project + DeserializeOwned + Sync + 'static> ConfirmOps for ProjectConfirm<'_, T> {
-    fn confirm(&self, confirmation: &InputValue) -> (bool, Vec<Vec<String>>) {
+    fn confirm(&self, confirmation: &InputValue) -> crate::Result<(bool, Vec<Vec<String>>)> {
         let (decoded, passwords) = typed::deserialize_value_with_passwords::<T>(confirmation);
         let ctx = ProjectContext { has_confirmed: false };
-        let matched = decoded.is_ok_and(|other| {
-            let left = self.0.project(None, "", &ctx);
-            let right = other.project(Some(confirmation), "", &ctx);
-            left == right
-        });
-        (matched, passwords)
+        let left = self.0.project(None, "", &ctx);
+        if let Some(type_name) = left.incomparable_type(false) {
+            return Err(incomparable_error(type_name));
+        }
+        let matched = decoded.is_ok_and(|other| left == other.project(Some(confirmation), "", &ctx));
+        Ok((matched, passwords))
     }
 }
 
@@ -388,22 +389,29 @@ impl<'a> Decoded<'a> {
             Self::Opaque(OpaqueValue::Uncomparable { type_name }) => {
                 Decoded::Opaque(OpaqueValue::Uncomparable { type_name })
             }
-            Self::Raw(raw) | Self::Submitted(raw) => Decoded::Json(raw.to_json().unwrap_or(Value::Null)),
+            Self::Raw(raw) => Decoded::Json(raw.to_json().unwrap_or(Value::Null)),
+            Self::Submitted(type_name, _) => Decoded::Opaque(OpaqueValue::Uncomparable { type_name }),
         }
     }
 
-    /// The first type inside this value that implements `PartialEq` but not `Hash`, which
-    /// `distinct` can only compare pair by pair.
-    pub(crate) fn unhashable_type(&self) -> Option<&'static str> {
+    /// The first type inside this value that rules can't compare: one without `PartialEq`, or,
+    /// when `hashing`, one without `Hash`, which `distinct` could only compare pair by pair.
+    pub(crate) fn incomparable_type(&self, hashing: bool) -> Option<&'static str> {
         match self {
-            Self::Opaque(OpaqueValue::Comparable { ops, .. }) => (!ops.is_hashable()).then(|| ops.type_name()),
-            Self::Struct(s) => s.fields.values().find_map(|field| field.value.unhashable_type()),
-            Self::List(items) | Self::Tuple(items) => items.iter().find_map(Self::unhashable_type),
-            Self::Set(set) => set.items.iter().find_map(Self::unhashable_type),
-            Self::Map(map) => map
-                .entries
-                .iter()
-                .find_map(|(_, key, value)| key.unhashable_type().or_else(|| value.unhashable_type())),
+            Self::Submitted(type_name, _) | Self::Opaque(OpaqueValue::Uncomparable { type_name }) => Some(type_name),
+            Self::Opaque(OpaqueValue::Comparable { ops, .. }) => {
+                (hashing && !ops.is_hashable()).then(|| ops.type_name())
+            }
+            Self::Struct(s) => s
+                .fields
+                .values()
+                .find_map(|field| field.value.incomparable_type(hashing)),
+            Self::List(items) | Self::Tuple(items) => items.iter().find_map(|item| item.incomparable_type(hashing)),
+            Self::Set(set) => set.items.iter().find_map(|item| item.incomparable_type(hashing)),
+            Self::Map(map) => map.entries.iter().find_map(|(_, key, value)| {
+                key.incomparable_type(hashing)
+                    .or_else(|| value.incomparable_type(hashing))
+            }),
             _ => None,
         }
     }
@@ -411,7 +419,7 @@ impl<'a> Decoded<'a> {
     pub(crate) fn is_null(&self) -> bool {
         matches!(
             self,
-            Self::Null | Self::Json(Value::Null) | Self::Raw(InputValue::Null) | Self::Submitted(InputValue::Null)
+            Self::Null | Self::Json(Value::Null) | Self::Raw(InputValue::Null) | Self::Submitted(_, InputValue::Null)
         )
     }
 
@@ -435,7 +443,7 @@ impl<'a> Decoded<'a> {
                 Value::Object(map) => !map.is_empty(),
                 _ => true,
             },
-            Self::Raw(value) | Self::Submitted(value) => super::presence::raw_filled(Some(value)),
+            Self::Raw(value) | Self::Submitted(_, value) => super::presence::raw_filled(Some(value)),
             Self::Opaque(OpaqueValue::Comparable { raw: Some(raw), .. }) => super::presence::raw_filled(Some(raw)),
             _ => true,
         }
@@ -445,7 +453,7 @@ impl<'a> Decoded<'a> {
         match self {
             Self::String(text) => Some(text),
             Self::Json(Value::String(text)) => Some(text),
-            Self::Raw(InputValue::String(text)) | Self::Submitted(InputValue::String(text)) => Some(text),
+            Self::Raw(InputValue::String(text)) | Self::Submitted(_, InputValue::String(text)) => Some(text),
             Self::Opaque(OpaqueValue::Comparable {
                 raw: Some(InputValue::String(text)),
                 ..
@@ -471,7 +479,7 @@ impl<'a> Decoded<'a> {
                 | Self::Path(_)
                 | Self::Json(Value::String(_))
                 | Self::Raw(InputValue::String(_))
-                | Self::Submitted(InputValue::String(_))
+                | Self::Submitted(_, InputValue::String(_))
         )
     }
 
@@ -492,7 +500,7 @@ impl<'a> Decoded<'a> {
             Self::SignedDuration(value) => Some(Cow::Owned(value.to_string())),
             Self::Path(value) => value.to_str().map(Cow::Borrowed),
             Self::Json(Value::String(text)) => Some(Cow::Borrowed(text)),
-            Self::Raw(InputValue::String(text)) | Self::Submitted(InputValue::String(text)) => {
+            Self::Raw(InputValue::String(text)) | Self::Submitted(_, InputValue::String(text)) => {
                 Some(Cow::Borrowed(text))
             }
             Self::Opaque(OpaqueValue::Comparable {
@@ -523,7 +531,7 @@ impl<'a> Decoded<'a> {
             } else {
                 n.to_string()
             })),
-            Self::Raw(InputValue::Number(n)) | Self::Submitted(InputValue::Number(n)) => {
+            Self::Raw(InputValue::Number(n)) | Self::Submitted(_, InputValue::Number(n)) => {
                 Some(Cow::Owned(if n.is_f64() {
                     super::messages::float_text(n.as_f64()?)
                 } else {
@@ -541,7 +549,7 @@ impl<'a> Decoded<'a> {
             Self::Int(0) | Self::UInt(0) => Some(false),
             Self::String(text) => parse_bool_str(text),
             Self::Json(value) => parse_bool(&InputValue::from(value.clone())),
-            Self::Raw(value) | Self::Submitted(value) => parse_bool(value),
+            Self::Raw(value) | Self::Submitted(_, value) => parse_bool(value),
             Self::Opaque(OpaqueValue::Comparable { raw: Some(raw), .. }) => parse_bool(raw),
             _ => None,
         }
@@ -557,7 +565,7 @@ impl<'a> Decoded<'a> {
             Self::String(text) => RuleDecimal::parse(text),
             Self::Json(Value::Number(n)) => RuleDecimal::parse(n.as_str()),
             Self::Json(Value::String(text)) => RuleDecimal::parse(text),
-            Self::Raw(value) | Self::Submitted(value) => RuleDecimal::from_value(Some(value)),
+            Self::Raw(value) | Self::Submitted(_, value) => RuleDecimal::from_value(Some(value)),
             Self::Opaque(OpaqueValue::Comparable { raw: Some(raw), .. }) => RuleDecimal::from_value(Some(raw)),
             _ => None,
         }
@@ -590,7 +598,7 @@ impl<'a> Decoded<'a> {
             Self::Path(p) => p.display().to_string(),
             Self::File(f) => f.client_name().to_owned(),
             Self::Json(v) => super::messages::display_value(&InputValue::from(v.clone())),
-            Self::Raw(v) | Self::Submitted(v) => super::messages::display_value(v),
+            Self::Raw(v) | Self::Submitted(_, v) => super::messages::display_value(v),
             Self::Struct(_) | Self::List(_) | Self::Set(_) | Self::Map(_) | Self::Tuple(_) => "array".to_owned(),
             Self::Opaque(_) => "value".to_owned(),
         }
@@ -640,11 +648,10 @@ impl<'a> Decoded<'a> {
                 .matches_input(&InputValue::String(expected.to_owned()))
                 .unwrap_or(false),
             Self::Opaque(OpaqueValue::Uncomparable { type_name }) => {
-                return Err(uncomparable_default_error(type_name));
+                return Err(incomparable_error(type_name));
             }
-            Self::Raw(raw) | Self::Submitted(raw) => {
-                super::text::raw_scalar_text(raw).is_some_and(|text| text == expected)
-            }
+            Self::Raw(raw) => super::text::raw_scalar_text(raw).is_some_and(|text| text == expected),
+            Self::Submitted(type_name, _) => return Err(incomparable_error(type_name)),
             Self::Json(value) => {
                 let input = InputValue::from(value.clone());
                 super::text::raw_scalar_text(&input).is_some_and(|text| text == expected)
@@ -667,9 +674,12 @@ impl<'a> Decoded<'a> {
             return Ok(ops.matches_input(&input).unwrap_or(false));
         }
         if let Self::Opaque(OpaqueValue::Uncomparable { type_name }) = self {
-            return Err(uncomparable_default_error(type_name));
+            return Err(incomparable_error(type_name));
         }
-        if let Self::Raw(raw) | Self::Submitted(raw) = self {
+        if let Self::Submitted(type_name, _) = self {
+            return Err(incomparable_error(type_name));
+        }
+        if let Self::Raw(raw) = self {
             return Ok(raw_matches_condition(raw, expected));
         }
         if let Self::Json(json) = self {
@@ -785,11 +795,11 @@ impl<'a> Decoded<'a> {
     pub(crate) fn matches_member(&self, expected: &InputValue) -> crate::Result<bool> {
         match self {
             Self::Raw(raw) => Ok(raw_strict_eq(raw, expected)),
-            Self::Submitted(raw) => Ok(Loose::of(raw) == Loose::of(expected)),
+            Self::Submitted(type_name, _) => Err(incomparable_error(type_name)),
             Self::Json(json) => Ok(raw_strict_eq(&InputValue::from(json.clone()), expected)),
             Self::String(actual) => Ok(expected.as_str() == Some(actual.as_str())),
             Self::Opaque(OpaqueValue::Comparable { ops, .. }) => Ok(ops.matches_input(expected).unwrap_or(false)),
-            Self::Opaque(OpaqueValue::Uncomparable { type_name }) => Err(uncomparable_default_error(type_name)),
+            Self::Opaque(OpaqueValue::Uncomparable { type_name }) => Err(incomparable_error(type_name)),
             other => match expected.to_json() {
                 Some(json) => other.matches_condition(&json),
                 None => match (other, expected) {
@@ -804,7 +814,7 @@ impl<'a> Decoded<'a> {
     pub(crate) fn matches_confirmation(&self, confirmation: &InputValue) -> crate::Result<bool> {
         match self {
             Self::Raw(raw) => Ok(raw_strict_eq(raw, confirmation)),
-            Self::Submitted(raw) => Ok(Loose::of(raw) == Loose::of(confirmation)),
+            Self::Submitted(type_name, _) => Err(incomparable_error(type_name)),
             Self::Json(json) => Ok(raw_strict_eq(&InputValue::from(json.clone()), confirmation)),
             Self::String(actual) => Ok(confirmation.as_str() == Some(actual.as_str())),
             Self::File(actual) => Ok(confirmation.as_file().is_some_and(|other| actual.same(other))),
@@ -852,42 +862,9 @@ impl<'a> Decoded<'a> {
     }
 }
 
-/// Submitted input in the form decoding reads it: numbers, numeric strings, and boolean words such
-/// as `"on"` all become a canonical decimal, so input that decodes to the same value compares equal.
-#[derive(PartialEq, Eq, Hash)]
-enum Loose {
-    Null,
-    Number(String),
-    Text(String),
-    List(Vec<Self>),
-    Object(Vec<(String, Self)>),
-    File(String, u64),
-}
-
-impl Loose {
-    fn of(value: &InputValue) -> Self {
-        let number = |text: &str| RuleDecimal::parse(text).and_then(|d| d.canonical_text());
-        match value {
-            InputValue::Null => Self::Null,
-            InputValue::Bool(b) => Self::Number(u8::from(*b).to_string()),
-            InputValue::Number(n) => number(n.as_str()).map_or_else(|| Self::Text(n.to_string()), Self::Number),
-            InputValue::String(text) => number(text)
-                .or_else(|| parse_bool_str(text).map(|b| u8::from(b).to_string()))
-                .map_or_else(|| Self::Text(text.clone()), Self::Number),
-            InputValue::Array(items) => Self::List(items.iter().map(Self::of).collect()),
-            InputValue::Object(map) => {
-                let mut entries: Vec<_> = map.iter().map(|(k, v)| (k.clone(), Self::of(v))).collect();
-                entries.sort_by(|a, b| a.0.cmp(&b.0));
-                Self::Object(entries)
-            }
-            InputValue::File(file) => Self::File(file.client_name().to_owned(), file.size()),
-        }
-    }
-}
-
-fn uncomparable_default_error(type_name: &str) -> crate::Error {
+pub(crate) fn incomparable_error(type_name: &str) -> crate::Error {
     crate::error::fail(format!(
-        "default value of type `{type_name}` can't be compared: derive `PartialEq` on its type so validation rules can check it"
+        "values of type `{type_name}` can't be compared: derive `PartialEq`, `Eq`, and `Hash` on it so validation rules can check them"
     ))
 }
 
@@ -1010,7 +987,6 @@ impl PartialEq for Decoded<'_> {
             (Self::File(a), Self::File(b)) => a.same(b),
             (Self::Json(a), Self::Json(b)) => raw_strict_eq(&InputValue::from(a.clone()), &InputValue::from(b.clone())),
             (Self::Raw(a), Self::Raw(b)) => raw_strict_eq(a, b),
-            (Self::Submitted(a), Self::Submitted(b)) => Loose::of(a) == Loose::of(b),
             (Self::Struct(a), Self::Struct(b)) => {
                 a.fields.len() == b.fields.len()
                     && a.fields
@@ -1123,9 +1099,9 @@ impl Hash for Decoded<'_> {
                 19_u8.hash(state);
                 hash_raw_input(v, state);
             }
-            Self::Submitted(v) => {
+            Self::Submitted(type_name, _) => {
                 27_u8.hash(state);
-                Loose::of(v).hash(state);
+                type_name.hash(state);
             }
             Self::Struct(s) => {
                 20_u8.hash(state);
@@ -2289,7 +2265,7 @@ fn project_any_leaf<'a, T: ?Sized>(raw: Option<&'a InputValue>) -> Decoded<'a> {
         Decoded::Opaque(OpaqueValue::Uncomparable {
             type_name: std::any::type_name::<T>(),
         }),
-        Decoded::Submitted,
+        |raw| Decoded::Submitted(std::any::type_name::<T>(), raw),
     )
 }
 

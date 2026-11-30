@@ -166,7 +166,7 @@ pub mod __private {
             Decoded::SignedDuration(d) => Some(InputValue::String(d.to_string())),
             Decoded::Path(p) => p.to_str().map(|s| InputValue::String(s.to_owned())),
             Decoded::Json(v) => Some(InputValue::from(v.clone())),
-            Decoded::Raw(raw) | Decoded::Submitted(raw) => Some((*raw).clone()),
+            Decoded::Raw(raw) | Decoded::Submitted(_, raw) => Some((*raw).clone()),
             _ => None,
         }
     }
@@ -2594,7 +2594,7 @@ fn validate_decoded_children<'a>(
                 }
                 Ok(())
             }
-            Decoded::Raw(raw_val) | Decoded::Submitted(raw_val) => {
+            Decoded::Raw(raw_val) | Decoded::Submitted(_, raw_val) => {
                 let Some(schema) = fallback_schema else {
                     return Ok(());
                 };

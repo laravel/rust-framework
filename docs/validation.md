@@ -1435,6 +1435,24 @@ pub struct UpdateRoles {
 }
 ```
 
+Rules that compare a field's value, such as `distinct`, `same`, `different`, `one_of`, `contains`, and `confirmed`, compare the decoded values of your own types too. For that, the type needs `PartialEq`, `Eq`, and `Hash`, so a value spelled two ways, such as an enum variant and its serde `alias`, still counts as one value. When a compared type lacks them, the request fails with a `500` error that names the type:
+
+```rust
+#[derive(Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Member,
+    #[serde(alias = "administrator")]
+    Admin,
+}
+
+#[laravel::input]
+pub struct UpdateRoles {
+    #[validate(required, distinct)]
+    roles: Vec<Role>,
+}
+```
+
 <a name="custom-messages-and-labels"></a>
 ## Custom messages and labels
 

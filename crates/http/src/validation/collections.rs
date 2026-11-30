@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use super::Field;
-use super::decoded::{Decoded, raw_strict_eq};
+use super::decoded::{Decoded, incomparable_error, raw_strict_eq};
 use super::messages::{Message, display_value};
 use crate::http::input::InputValue;
 
@@ -106,14 +106,7 @@ pub(super) fn contains(field: &Field<'_>, values: &[InputValue]) -> crate::Resul
             .iter()
             .all(|expected| items.iter().any(|item| raw_strict_eq(item, expected))))
         .then(|| Message::rule("contains"))),
-        Decoded::Submitted(InputValue::Array(items)) => Ok((!values
-            .iter()
-            .all(|expected| items.iter().any(|item| submitted_eq(item, expected))))
-        .then(|| Message::rule("contains"))),
-        Decoded::Submitted(InputValue::Object(map)) => Ok((!values
-            .iter()
-            .all(|expected| map.values().any(|item| submitted_eq(item, expected))))
-        .then(|| Message::rule("contains"))),
+        Decoded::Submitted(type_name, _) => Err(incomparable_error(type_name)),
         Decoded::Raw(InputValue::Object(map)) => Ok((!values
             .iter()
             .all(|expected| map.values().any(|item| raw_strict_eq(item, expected))))
@@ -178,14 +171,7 @@ pub(super) fn doesnt_contain(field: &Field<'_>, values: &[InputValue]) -> crate:
             .iter()
             .any(|expected| items.iter().any(|item| raw_strict_eq(item, expected)))
             .then(failure)),
-        Decoded::Submitted(InputValue::Array(items)) => Ok(values
-            .iter()
-            .any(|expected| items.iter().any(|item| submitted_eq(item, expected)))
-            .then(failure)),
-        Decoded::Submitted(InputValue::Object(map)) => Ok(values
-            .iter()
-            .any(|expected| map.values().any(|item| submitted_eq(item, expected)))
-            .then(failure)),
+        Decoded::Submitted(type_name, _) => Err(incomparable_error(type_name)),
         Decoded::Raw(InputValue::Object(map)) => Ok(values
             .iter()
             .any(|expected| map.values().any(|item| raw_strict_eq(item, expected)))
@@ -211,9 +197,9 @@ pub(super) fn doesnt_contain(field: &Field<'_>, values: &[InputValue]) -> crate:
 pub(super) fn distinct(field: &Field<'_>) -> crate::Result<Option<Message>> {
     // Without `Hash`, finding duplicates takes a comparison per pair of items, which input can
     // make arbitrarily slow...
-    if let Some(type_name) = field.decoded.unhashable_type() {
+    if let Some(type_name) = field.decoded.incomparable_type(true) {
         return Err(crate::error::fail(format!(
-            "`distinct` can't check items of type `{type_name}`: derive `Hash` and `Eq` on its type"
+            "`distinct` can't check items of type `{type_name}`: derive `PartialEq`, `Eq`, and `Hash` on it"
         )));
     }
     Ok(match field.decoded {
@@ -246,19 +232,6 @@ pub(super) fn distinct(field: &Field<'_>) -> crate::Result<Option<Message>> {
             let mut seen = HashSet::with_capacity(map.len());
             map.values()
                 .any(|item| !seen.insert(Decoded::Raw(item)))
-                .then(|| Message::rule("distinct"))
-        }
-        Decoded::Submitted(InputValue::Array(items)) => {
-            let mut seen = HashSet::with_capacity(items.len());
-            items
-                .iter()
-                .any(|item| !seen.insert(Decoded::Submitted(item)))
-                .then(|| Message::rule("distinct"))
-        }
-        Decoded::Submitted(InputValue::Object(map)) => {
-            let mut seen = HashSet::with_capacity(map.len());
-            map.values()
-                .any(|item| !seen.insert(Decoded::Submitted(item)))
                 .then(|| Message::rule("distinct"))
         }
         Decoded::Json(serde_json::Value::Array(items)) => {
@@ -299,8 +272,8 @@ fn decoded_item_count(field: &Field<'_>) -> Option<usize> {
         Decoded::List(items) | Decoded::Tuple(items) => Some(items.len()),
         Decoded::Set(set) => Some(set.len),
         Decoded::Map(map) => Some(map.len),
-        Decoded::Raw(InputValue::Array(items)) | Decoded::Submitted(InputValue::Array(items)) => Some(items.len()),
-        Decoded::Raw(InputValue::Object(items)) | Decoded::Submitted(InputValue::Object(items)) => Some(items.len()),
+        Decoded::Raw(InputValue::Array(items)) | Decoded::Submitted(_, InputValue::Array(items)) => Some(items.len()),
+        Decoded::Raw(InputValue::Object(items)) | Decoded::Submitted(_, InputValue::Object(items)) => Some(items.len()),
         Decoded::Json(serde_json::Value::Array(items)) => Some(items.len()),
         Decoded::Json(serde_json::Value::Object(items)) => Some(items.len()),
         _ => None,
@@ -331,8 +304,4 @@ fn collection_keys<'a>(field: &'a Field<'a>) -> Option<Vec<Cow<'a, str>>> {
         Decoded::Map(map) => Some(map.entries.iter().map(|(k, _, _)| Cow::Borrowed(k.as_str())).collect()),
         _ => None,
     }
-}
-
-fn submitted_eq(item: &InputValue, expected: &InputValue) -> bool {
-    Decoded::Submitted(item).matches_member(expected).unwrap_or(false)
 }
