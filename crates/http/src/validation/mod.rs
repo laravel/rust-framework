@@ -128,7 +128,7 @@ pub mod __private {
     pub use super::decoded::{
         ConfirmOf, ConfirmTier0, ConfirmTier1, ConfirmTier2, Decoded, DecodedStructBuilder, Project, ProjectContext,
         ProjectOf, ProjectTier0, ProjectTier1, ProjectTier2, ProjectTier3, ProjectTier4, ProjectTier5, ProjectTier6,
-        ProjectTier7, ProjectTier8, ProjectTier9, project_validated,
+        ProjectTier7, ProjectTier8, ProjectTier9, ProjectTier10, project_validated,
     };
 
     /// A `contains(..)` argument, as JSON...
@@ -166,7 +166,7 @@ pub mod __private {
             Decoded::SignedDuration(d) => Some(InputValue::String(d.to_string())),
             Decoded::Path(p) => p.to_str().map(|s| InputValue::String(s.to_owned())),
             Decoded::Json(v) => Some(InputValue::from(v.clone())),
-            Decoded::Raw(raw) => Some((*raw).clone()),
+            Decoded::Raw(raw) | Decoded::Submitted(raw) => Some((*raw).clone()),
             _ => None,
         }
     }
@@ -668,7 +668,7 @@ impl<T: Validate> Validate for LinkedList<T> {
     }
 }
 
-impl<T: Validate, S> Validate for HashSet<T, S> {
+impl<T: Validate + DeserializeOwned + Eq + Hash, S: BuildHasher> Validate for HashSet<T, S> {
     fn declared_rules() -> Rules {
         Rules::new()
     }
@@ -677,12 +677,19 @@ impl<T: Validate, S> Validate for HashSet<T, S> {
         Schema::List(Box::new(T::__schema()))
     }
 
-    fn __project<'a>(&'a self, _: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        decoded::project_set(self.len(), self.iter(), path, |item, p| item.__project(None, p, ctx))
+    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        decoded::project_set(
+            self.len(),
+            self.iter(),
+            |item| self.get(item),
+            raw,
+            path,
+            |item, r, p| item.__project(r, p, ctx),
+        )
     }
 }
 
-impl<T: Validate> Validate for BTreeSet<T> {
+impl<T: Validate + DeserializeOwned + Ord> Validate for BTreeSet<T> {
     fn declared_rules() -> Rules {
         Rules::new()
     }
@@ -691,12 +698,19 @@ impl<T: Validate> Validate for BTreeSet<T> {
         Schema::List(Box::new(T::__schema()))
     }
 
-    fn __project<'a>(&'a self, _: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        decoded::project_set(self.len(), self.iter(), path, |item, p| item.__project(None, p, ctx))
+    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        decoded::project_set(
+            self.len(),
+            self.iter(),
+            |item| self.get(item),
+            raw,
+            path,
+            |item, r, p| item.__project(r, p, ctx),
+        )
     }
 }
 
-impl<T: Validate, S> Validate for IndexSet<T, S> {
+impl<T: Validate + DeserializeOwned + Eq + Hash, S: BuildHasher> Validate for IndexSet<T, S> {
     fn declared_rules() -> Rules {
         Rules::new()
     }
@@ -705,8 +719,15 @@ impl<T: Validate, S> Validate for IndexSet<T, S> {
         Schema::List(Box::new(T::__schema()))
     }
 
-    fn __project<'a>(&'a self, _: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        decoded::project_set(self.len(), self.iter(), path, |item, p| item.__project(None, p, ctx))
+    fn __project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        decoded::project_set(
+            self.len(),
+            self.iter(),
+            |item| self.get(item),
+            raw,
+            path,
+            |item, r, p| item.__project(r, p, ctx),
+        )
     }
 }
 
@@ -2379,21 +2400,14 @@ fn validate_decoded_children<'a>(
                 Ok(())
             }
             Decoded::Set(set) => {
-                if let Some(raw_entries) = raw.and_then(list_entries) {
-                    for (position, (entry_key, entry_raw)) in raw_entries.into_iter().enumerate() {
+                // A set projects one item per submitted entry in this order (see `project_set`).
+                if let Some(raw_entries) = raw.and_then(sorted_list_entries) {
+                    for (entry_val, (entry_key, entry_raw)) in set.items.iter().zip(raw_entries) {
                         if validation.errors.is_full() {
                             return Ok(());
                         }
                         let entry_path = format!("{path}.{entry_key}");
                         validation.remember_presentation(&entry_path, item_presentation);
-                        let Some(entry_val) = set
-                            .items
-                            .iter()
-                            .find(|item| item.matches_submitted_raw(entry_raw))
-                            .or_else(|| set.items.get(position))
-                        else {
-                            continue;
-                        };
                         let mut entry_segments = segments.to_vec();
                         entry_segments.push(entry_key);
                         validate_decoded_entry(
@@ -2578,7 +2592,7 @@ fn validate_decoded_children<'a>(
                 }
                 Ok(())
             }
-            Decoded::Raw(raw_val) => {
+            Decoded::Raw(raw_val) | Decoded::Submitted(raw_val) => {
                 let Some(schema) = fallback_schema else {
                     return Ok(());
                 };

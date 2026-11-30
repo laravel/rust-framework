@@ -62,7 +62,7 @@ pub(super) fn password(field: &Field<'_>) -> Option<Message> {
 
 pub(super) fn json(field: &Field<'_>) -> Option<Message> {
     let text = match field.decoded {
-        Decoded::Raw(raw) => raw_scalar_text(raw),
+        Decoded::Raw(raw) | Decoded::Submitted(raw) => raw_scalar_text(raw),
         Decoded::Json(value) => match value {
             serde_json::Value::String(text) => Some(Cow::Borrowed(text.as_str())),
             serde_json::Value::Number(number) => Some(Cow::Owned(if number.is_f64() {
@@ -158,7 +158,7 @@ fn same_as_other(field: &Field<'_>, other: &str) -> crate::Result<bool> {
     let right_ref = field.other_is_present(other).then(|| field.other_decoded(other));
     let right: &Decoded<'_> = right_ref.as_deref().unwrap_or(&Decoded::Null);
     for side in [left, right] {
-        if let Decoded::Opaque(OpaqueValue::Uncomparable { type_name, raw: None }) = side {
+        if let Decoded::Opaque(OpaqueValue::Uncomparable { type_name }) = side {
             return Err(crate::error::fail(format!(
                 "default value of type `{type_name}` can't be compared: derive `PartialEq` on its type so validation rules can check it"
             )));

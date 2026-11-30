@@ -231,7 +231,7 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             ProjectMode::Autoderef => {
                 uses_project_of = true;
                 quote! {
-                    let __laravel_val = (&&&&&&&&&&::laravel::validation::__private::ProjectOf::<#full_ty>::NEW)
+                    let __laravel_val = (&&&&&&&&&&&::laravel::validation::__private::ProjectOf::<#full_ty>::NEW)
                         .project(&self.#ident, __laravel_raw, &__laravel_path, __laravel_ctx);
                     let __laravel_confirm = if __laravel_ctx.has_confirmed() {
                         (&&&::laravel::validation::__private::ConfirmOf::<#full_ty>::NEW).confirm(&self.#ident)
@@ -333,7 +333,7 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             use ::laravel::validation::__private::{
                 ConfirmTier0 as _, ConfirmTier1 as _, ConfirmTier2 as _, ProjectTier0 as _, ProjectTier1 as _,
                 ProjectTier2 as _, ProjectTier3 as _, ProjectTier4 as _, ProjectTier5 as _, ProjectTier6 as _,
-                ProjectTier7 as _, ProjectTier8 as _, ProjectTier9 as _,
+                ProjectTier7 as _, ProjectTier8 as _, ProjectTier9 as _, ProjectTier10 as _,
             };
         )
     });

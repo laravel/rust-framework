@@ -7436,3 +7436,153 @@ async fn validates_request_rules_can_inspect_decoded_self_fields() {
     resp.assert_ok();
     assert_eq!(resp.text(), "billing-events");
 }
+
+mod decode_first_projection {
+    use std::collections::{HashMap, HashSet};
+
+    use laravel::Application;
+    use laravel::config::Env;
+    use laravel::config::session::Driver;
+    use laravel::crypt::{Cipher, Encrypter};
+    use laravel::http::{Json, Request};
+    use laravel::routing::Router;
+    use laravel::testing::MakesHttpRequests;
+    use laravel::validation::{Validate, ValidatesRequest};
+    use serde::Deserialize;
+    use serde::de::DeserializeOwned;
+    use serde_json::{Value, json};
+
+    async fn submit<T: DeserializeOwned + ValidatesRequest + Send + 'static>(body: Value) -> (u16, Value) {
+        let app = Application::configure()
+            .replace_env(Env::default())
+            .with_config(|config, _| {
+                config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+                config.session.driver = Driver::Memory;
+            })
+            .with_routing(|routing, _| {
+                routing.api(|route: &mut Router| {
+                    route.post("/check", |request: Request| async move {
+                        request.validate::<T>().await?;
+                        Ok::<_, laravel::Error>(Json(json!("ok")))
+                    });
+                });
+            })
+            .create();
+        let response = app.post("/api/check").json(&body).await;
+        (response.status().as_u16(), response.json())
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Plain {
+        A,
+        B,
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct Tag(#[expect(dead_code, reason = "only validation runs")] String);
+
+    #[derive(Debug, Deserialize, PartialEq, Eq, Hash)]
+    struct Code(String);
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct Amount(u32);
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    struct Opaque {
+        #[validate(distinct, max_items(2))]
+        triples: Vec<(Plain, u32, u32)>,
+        #[validate(each(min_length(3)))]
+        tags: Vec<Tag>,
+        #[validate(each(min_length(3)))]
+        named: HashMap<String, Tag>,
+        #[validate(min_length(3), one_of("abc", "abcd"))]
+        code: Code,
+        #[validate(each(min_length(3)))]
+        codes: HashSet<Code>,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    struct Amounts {
+        #[validate(distinct)]
+        amounts: Vec<Amount>,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    struct Groups {
+        #[validate(distinct)]
+        sets: Vec<HashSet<u32>>,
+        #[validate(distinct)]
+        maps: Vec<HashMap<String, u32>>,
+        set: HashSet<u32>,
+    }
+
+    fn errors(body: &Value) -> Vec<String> {
+        let mut keys: Vec<String> = body["errors"]
+            .as_object()
+            .map(|e| e.keys().cloned().collect())
+            .unwrap_or_default();
+        keys.sort();
+        keys
+    }
+
+    #[tokio::test]
+    async fn opaque_items_keep_their_container_shape_and_text_rules_read_their_input() {
+        let _ = Plain::B;
+        let valid = json!({
+            "triples": [["a", 1, 1], ["b", 2, 2]],
+            "tags": ["abcd"],
+            "named": {"x": "abcd"},
+            "code": "abc",
+            "codes": ["abcd", "efgh"],
+        });
+        assert_eq!(submit::<Opaque>(valid).await, (200, json!("ok")));
+
+        let (status, body) = submit::<Opaque>(json!({
+            "triples": [["a", 1, 1], ["a", "1", 1]],
+            "tags": ["ab"],
+            "named": {"x": "ab"},
+            "code": "ab",
+            "codes": ["abcd", "ab"],
+        }))
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(errors(&body), ["code", "codes.1", "named.x", "tags.0", "triples"]);
+        assert_eq!(
+            body["errors"]["triples"],
+            json!(["The triples field has a duplicate value."])
+        );
+        assert_eq!(
+            body["errors"]["code"],
+            json!([
+                "The code field must be at least 3 characters.",
+                "The selected code is invalid."
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn distinct_names_item_types_without_hash_instead_of_comparing_every_pair() {
+        let (status, _) = submit::<Amounts>(json!({"amounts": [1, 2]})).await;
+        assert_eq!(status, 500);
+    }
+
+    #[tokio::test]
+    async fn large_sets_and_maps_validate_in_linear_time() {
+        let items: Vec<u32> = (0..20_000).collect();
+        let map: serde_json::Map<String, Value> = items.iter().map(|i| (format!("k{i}"), json!(i))).collect();
+        let started = std::time::Instant::now();
+        let (status, body) = submit::<Groups>(json!({
+            "sets": [items, items],
+            "maps": [map, map],
+            "set": items,
+        }))
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(errors(&body), ["maps", "sets"]);
+        assert!(started.elapsed().as_secs() < 10, "took {:?}", started.elapsed());
+    }
+}

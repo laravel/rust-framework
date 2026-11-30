@@ -1659,7 +1659,7 @@ impl Kind {
             Self::RequiredKeys(keys) => collections::required_keys(field, keys),
             Self::Contains(values) => collections::contains(field, values)?,
             Self::DoesntContain(values) => collections::doesnt_contain(field, values)?,
-            Self::Distinct => collections::distinct(field),
+            Self::Distinct => collections::distinct(field)?,
 
             Self::File => files::file(field),
             Self::Image => files::image(field),

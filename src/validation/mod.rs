@@ -217,8 +217,9 @@ pub mod __private {
     pub use laravel_http::validation::__private::{
         Children, ConfirmOf, ConfirmTier0, ConfirmTier1, ConfirmTier2, Decoded, DecodedStructBuilder, FieldNav,
         FieldPath, Project, ProjectContext, ProjectOf, ProjectTier0, ProjectTier1, ProjectTier2, ProjectTier3,
-        ProjectTier4, ProjectTier5, ProjectTier6, ProjectTier7, ProjectTier8, ProjectTier9, UnvalidatedChildren,
-        ValidateFields, ValidatedChildren, field_path, project_validated, serde, submitted_field_raw, value,
+        ProjectTier4, ProjectTier5, ProjectTier6, ProjectTier7, ProjectTier8, ProjectTier9, ProjectTier10,
+        UnvalidatedChildren, ValidateFields, ValidatedChildren, field_path, project_validated, serde,
+        submitted_field_raw, value,
     };
     pub use laravel_http::validation::{Lenient, Schema};
     pub use laravel_rust_validation_macros::QueryInput;

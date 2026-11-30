@@ -104,7 +104,11 @@ pub enum Decoded<'a> {
     Map(DecodedMap<'a>),
     Tuple(Vec<Decoded<'a>>),
     Opaque(OpaqueValue<'a>),
+    /// Untyped input, compared as strict JSON (for [`Rules`] without a struct).
     Raw(&'a InputValue),
+    /// The submitted input of a type without `PartialEq`, such as a plain enum or a tuple holding
+    /// one. Equality compares the input the way decoding reads it, so `"1"` equals `1`.
+    Submitted(&'a InputValue),
 }
 
 impl fmt::Debug for Decoded<'_> {
@@ -140,6 +144,7 @@ impl fmt::Debug for Decoded<'_> {
             Self::Tuple(items) => f.debug_tuple("Tuple").field(items).finish(),
             Self::Opaque(op) => f.debug_tuple("Opaque").field(op).finish(),
             Self::Raw(v) => f.debug_tuple("Raw").field(v).finish(),
+            Self::Submitted(v) => f.debug_tuple("Submitted").field(v).finish(),
         }
     }
 }
@@ -196,23 +201,29 @@ pub trait OpaqueOps: Send + Sync {
     fn as_any(&self) -> &dyn Any;
     fn eq_other(&self, other: &dyn OpaqueOps) -> Option<bool>;
     fn hash_into(&self, state: &mut dyn Hasher) -> bool;
+    fn is_hashable(&self) -> bool;
     fn matches_input(&self, input: &InputValue) -> Option<bool>;
     fn key_string(&self) -> Option<String>;
 }
 
+/// A value of a user type that doesn't implement [`Project`].
 pub enum OpaqueValue<'a> {
-    Comparable(Box<dyn OpaqueOps + 'a>),
-    Uncomparable {
-        type_name: &'static str,
+    /// A type with `PartialEq`, compared through its own equality. Text and number rules read the
+    /// submitted `raw` value, since the type itself has no text form.
+    Comparable {
+        ops: Box<dyn OpaqueOps + 'a>,
         raw: Option<&'a InputValue>,
     },
+    /// A default value of a type without `PartialEq`, which no rule can compare. A submitted value
+    /// of such a type projects as [`Decoded::Submitted`] instead.
+    Uncomparable { type_name: &'static str },
 }
 
 impl fmt::Debug for OpaqueValue<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Comparable(ops) => write!(f, "Comparable({})", ops.type_name()),
-            Self::Uncomparable { type_name, .. } => write!(f, "Uncomparable({type_name})"),
+            Self::Comparable { ops, .. } => write!(f, "Comparable({})", ops.type_name()),
+            Self::Uncomparable { type_name } => write!(f, "Uncomparable({type_name})"),
         }
     }
 }
@@ -234,6 +245,10 @@ impl<T: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static> OpaqueOps for
 
     fn hash_into(&self, mut state: &mut dyn Hasher) -> bool {
         self.0.hash(&mut state);
+        true
+    }
+
+    fn is_hashable(&self) -> bool {
         true
     }
 
@@ -262,6 +277,10 @@ impl<T: PartialEq + DeserializeOwned + Sync + 'static> OpaqueOps for PartialEqOp
     }
 
     fn hash_into(&self, _state: &mut dyn Hasher) -> bool {
+        false
+    }
+
+    fn is_hashable(&self) -> bool {
         false
     }
 
@@ -363,19 +382,37 @@ impl<'a> Decoded<'a> {
                 has_colliding_keys: map.has_colliding_keys,
             }),
             Self::Tuple(items) => Decoded::Tuple(items.into_iter().map(Self::into_static).collect()),
-            Self::Opaque(OpaqueValue::Comparable(ops)) => Decoded::Opaque(OpaqueValue::Uncomparable {
+            Self::Opaque(OpaqueValue::Comparable { ops, .. }) => Decoded::Opaque(OpaqueValue::Uncomparable {
                 type_name: ops.type_name(),
-                raw: None,
             }),
-            Self::Opaque(OpaqueValue::Uncomparable { type_name, .. }) => {
-                Decoded::Opaque(OpaqueValue::Uncomparable { type_name, raw: None })
+            Self::Opaque(OpaqueValue::Uncomparable { type_name }) => {
+                Decoded::Opaque(OpaqueValue::Uncomparable { type_name })
             }
-            Self::Raw(raw) => Decoded::Json(raw.to_json().unwrap_or(Value::Null)),
+            Self::Raw(raw) | Self::Submitted(raw) => Decoded::Json(raw.to_json().unwrap_or(Value::Null)),
+        }
+    }
+
+    /// The first type inside this value that implements `PartialEq` but not `Hash`, which
+    /// `distinct` can only compare pair by pair.
+    pub(crate) fn unhashable_type(&self) -> Option<&'static str> {
+        match self {
+            Self::Opaque(OpaqueValue::Comparable { ops, .. }) => (!ops.is_hashable()).then(|| ops.type_name()),
+            Self::Struct(s) => s.fields.values().find_map(|field| field.value.unhashable_type()),
+            Self::List(items) | Self::Tuple(items) => items.iter().find_map(Self::unhashable_type),
+            Self::Set(set) => set.items.iter().find_map(Self::unhashable_type),
+            Self::Map(map) => map
+                .entries
+                .iter()
+                .find_map(|(_, key, value)| key.unhashable_type().or_else(|| value.unhashable_type())),
+            _ => None,
         }
     }
 
     pub(crate) fn is_null(&self) -> bool {
-        matches!(self, Self::Null | Self::Json(Value::Null) | Self::Raw(InputValue::Null))
+        matches!(
+            self,
+            Self::Null | Self::Json(Value::Null) | Self::Raw(InputValue::Null) | Self::Submitted(InputValue::Null)
+        )
     }
 
     pub(crate) fn is_missing(&self) -> bool {
@@ -398,8 +435,8 @@ impl<'a> Decoded<'a> {
                 Value::Object(map) => !map.is_empty(),
                 _ => true,
             },
-            Self::Raw(value) => super::presence::raw_filled(Some(value)),
-            Self::Opaque(OpaqueValue::Uncomparable { raw: Some(raw), .. }) => super::presence::raw_filled(Some(raw)),
+            Self::Raw(value) | Self::Submitted(value) => super::presence::raw_filled(Some(value)),
+            Self::Opaque(OpaqueValue::Comparable { raw: Some(raw), .. }) => super::presence::raw_filled(Some(raw)),
             _ => true,
         }
     }
@@ -408,8 +445,8 @@ impl<'a> Decoded<'a> {
         match self {
             Self::String(text) => Some(text),
             Self::Json(Value::String(text)) => Some(text),
-            Self::Raw(InputValue::String(text)) => Some(text),
-            Self::Opaque(OpaqueValue::Uncomparable {
+            Self::Raw(InputValue::String(text)) | Self::Submitted(InputValue::String(text)) => Some(text),
+            Self::Opaque(OpaqueValue::Comparable {
                 raw: Some(InputValue::String(text)),
                 ..
             }) => Some(text),
@@ -434,6 +471,7 @@ impl<'a> Decoded<'a> {
                 | Self::Path(_)
                 | Self::Json(Value::String(_))
                 | Self::Raw(InputValue::String(_))
+                | Self::Submitted(InputValue::String(_))
         )
     }
 
@@ -454,8 +492,10 @@ impl<'a> Decoded<'a> {
             Self::SignedDuration(value) => Some(Cow::Owned(value.to_string())),
             Self::Path(value) => value.to_str().map(Cow::Borrowed),
             Self::Json(Value::String(text)) => Some(Cow::Borrowed(text)),
-            Self::Raw(InputValue::String(text)) => Some(Cow::Borrowed(text)),
-            Self::Opaque(OpaqueValue::Uncomparable {
+            Self::Raw(InputValue::String(text)) | Self::Submitted(InputValue::String(text)) => {
+                Some(Cow::Borrowed(text))
+            }
+            Self::Opaque(OpaqueValue::Comparable {
                 raw: Some(InputValue::String(text)),
                 ..
             }) => Some(Cow::Borrowed(text)),
@@ -483,11 +523,13 @@ impl<'a> Decoded<'a> {
             } else {
                 n.to_string()
             })),
-            Self::Raw(InputValue::Number(n)) => Some(Cow::Owned(if n.is_f64() {
-                super::messages::float_text(n.as_f64()?)
-            } else {
-                n.to_string()
-            })),
+            Self::Raw(InputValue::Number(n)) | Self::Submitted(InputValue::Number(n)) => {
+                Some(Cow::Owned(if n.is_f64() {
+                    super::messages::float_text(n.as_f64()?)
+                } else {
+                    n.to_string()
+                }))
+            }
             other => other.text_representation(),
         }
     }
@@ -499,8 +541,8 @@ impl<'a> Decoded<'a> {
             Self::Int(0) | Self::UInt(0) => Some(false),
             Self::String(text) => parse_bool_str(text),
             Self::Json(value) => parse_bool(&InputValue::from(value.clone())),
-            Self::Raw(value) => parse_bool(value),
-            Self::Opaque(OpaqueValue::Uncomparable { raw: Some(raw), .. }) => parse_bool(raw),
+            Self::Raw(value) | Self::Submitted(value) => parse_bool(value),
+            Self::Opaque(OpaqueValue::Comparable { raw: Some(raw), .. }) => parse_bool(raw),
             _ => None,
         }
     }
@@ -515,8 +557,8 @@ impl<'a> Decoded<'a> {
             Self::String(text) => RuleDecimal::parse(text),
             Self::Json(Value::Number(n)) => RuleDecimal::parse(n.as_str()),
             Self::Json(Value::String(text)) => RuleDecimal::parse(text),
-            Self::Raw(value) => RuleDecimal::from_value(Some(value)),
-            Self::Opaque(OpaqueValue::Uncomparable { raw: Some(raw), .. }) => RuleDecimal::from_value(Some(raw)),
+            Self::Raw(value) | Self::Submitted(value) => RuleDecimal::from_value(Some(value)),
+            Self::Opaque(OpaqueValue::Comparable { raw: Some(raw), .. }) => RuleDecimal::from_value(Some(raw)),
             _ => None,
         }
     }
@@ -548,7 +590,7 @@ impl<'a> Decoded<'a> {
             Self::Path(p) => p.display().to_string(),
             Self::File(f) => f.client_name().to_owned(),
             Self::Json(v) => super::messages::display_value(&InputValue::from(v.clone())),
-            Self::Raw(v) => super::messages::display_value(v),
+            Self::Raw(v) | Self::Submitted(v) => super::messages::display_value(v),
             Self::Struct(_) | Self::List(_) | Self::Set(_) | Self::Map(_) | Self::Tuple(_) => "array".to_owned(),
             Self::Opaque(_) => "value".to_owned(),
         }
@@ -594,16 +636,15 @@ impl<'a> Decoded<'a> {
             Self::ZonedDateTime(actual) => expected.parse::<jiff::ZonedDateTime>().ok().as_ref() == Some(actual),
             Self::SignedDuration(actual) => expected.parse::<jiff::SignedDuration>().ok() == Some(*actual),
             Self::Path(actual) => Path::new(expected) == actual.as_path(),
-            Self::Opaque(OpaqueValue::Comparable(ops)) => ops
+            Self::Opaque(OpaqueValue::Comparable { ops, .. }) => ops
                 .matches_input(&InputValue::String(expected.to_owned()))
                 .unwrap_or(false),
-            Self::Opaque(OpaqueValue::Uncomparable { raw: Some(raw), .. }) => {
-                super::text::raw_scalar_text(raw).is_some_and(|text| text == expected)
-            }
-            Self::Opaque(OpaqueValue::Uncomparable { type_name, raw: None }) => {
+            Self::Opaque(OpaqueValue::Uncomparable { type_name }) => {
                 return Err(uncomparable_default_error(type_name));
             }
-            Self::Raw(raw) => super::text::raw_scalar_text(raw).is_some_and(|text| text == expected),
+            Self::Raw(raw) | Self::Submitted(raw) => {
+                super::text::raw_scalar_text(raw).is_some_and(|text| text == expected)
+            }
             Self::Json(value) => {
                 let input = InputValue::from(value.clone());
                 super::text::raw_scalar_text(&input).is_some_and(|text| text == expected)
@@ -621,17 +662,14 @@ impl<'a> Decoded<'a> {
     /// Checks whether this decoded value matches a rule condition value (`required_if`, `prohibited_if`,
     /// `contains`, `doesnt_contain`, etc.).
     pub(crate) fn matches_condition(&self, expected: &Value) -> crate::Result<bool> {
-        if let Self::Opaque(OpaqueValue::Comparable(ops)) = self {
+        if let Self::Opaque(OpaqueValue::Comparable { ops, .. }) = self {
             let input = InputValue::from(expected.clone());
             return Ok(ops.matches_input(&input).unwrap_or(false));
         }
-        if let Self::Opaque(OpaqueValue::Uncomparable { type_name, raw: None }) = self {
+        if let Self::Opaque(OpaqueValue::Uncomparable { type_name }) = self {
             return Err(uncomparable_default_error(type_name));
         }
-        if let Self::Opaque(OpaqueValue::Uncomparable { raw: Some(raw), .. }) = self {
-            return Ok(raw_matches_condition(raw, expected));
-        }
-        if let Self::Raw(raw) = self {
+        if let Self::Raw(raw) | Self::Submitted(raw) = self {
             return Ok(raw_matches_condition(raw, expected));
         }
         if let Self::Json(json) = self {
@@ -747,13 +785,11 @@ impl<'a> Decoded<'a> {
     pub(crate) fn matches_member(&self, expected: &InputValue) -> crate::Result<bool> {
         match self {
             Self::Raw(raw) => Ok(raw_strict_eq(raw, expected)),
+            Self::Submitted(raw) => Ok(Loose::of(raw) == Loose::of(expected)),
             Self::Json(json) => Ok(raw_strict_eq(&InputValue::from(json.clone()), expected)),
             Self::String(actual) => Ok(expected.as_str() == Some(actual.as_str())),
-            Self::Opaque(OpaqueValue::Comparable(ops)) => Ok(ops.matches_input(expected).unwrap_or(false)),
-            Self::Opaque(OpaqueValue::Uncomparable { raw: Some(raw), .. }) => Ok(raw_strict_eq(raw, expected)),
-            Self::Opaque(OpaqueValue::Uncomparable { type_name, raw: None }) => {
-                Err(uncomparable_default_error(type_name))
-            }
+            Self::Opaque(OpaqueValue::Comparable { ops, .. }) => Ok(ops.matches_input(expected).unwrap_or(false)),
+            Self::Opaque(OpaqueValue::Uncomparable { type_name }) => Err(uncomparable_default_error(type_name)),
             other => match expected.to_json() {
                 Some(json) => other.matches_condition(&json),
                 None => match (other, expected) {
@@ -768,44 +804,11 @@ impl<'a> Decoded<'a> {
     pub(crate) fn matches_confirmation(&self, confirmation: &InputValue) -> crate::Result<bool> {
         match self {
             Self::Raw(raw) => Ok(raw_strict_eq(raw, confirmation)),
+            Self::Submitted(raw) => Ok(Loose::of(raw) == Loose::of(confirmation)),
             Self::Json(json) => Ok(raw_strict_eq(&InputValue::from(json.clone()), confirmation)),
             Self::String(actual) => Ok(confirmation.as_str() == Some(actual.as_str())),
             Self::File(actual) => Ok(confirmation.as_file().is_some_and(|other| actual.same(other))),
             other => other.matches_member(confirmation),
-        }
-    }
-
-    /// Best-effort check whether this decoded item corresponds to a submitted raw item (used to
-    /// pair unordered `HashSet` / `BTreeSet` elements back to their submitted array index).
-    pub(crate) fn matches_submitted_raw(&self, raw: &InputValue) -> bool {
-        match (self, raw) {
-            (Self::Struct(s), InputValue::Object(obj)) => {
-                let rules = (s.rules)();
-                obj.iter().all(|(k, v)| {
-                    let primary = rules.primary_name(k);
-                    s.fields
-                        .get(primary)
-                        .or_else(|| s.fields.get(k.as_str()))
-                        .is_none_or(|field| field.value.matches_submitted_raw(v))
-                })
-            }
-            (Self::List(items) | Self::Tuple(items), InputValue::Array(raw_items)) => {
-                items.len() == raw_items.len()
-                    && items
-                        .iter()
-                        .zip(raw_items)
-                        .all(|(item, raw_item)| item.matches_submitted_raw(raw_item))
-            }
-            (Self::Set(set), InputValue::Array(raw_items)) => raw_items
-                .iter()
-                .all(|raw_item| set.items.iter().any(|item| item.matches_submitted_raw(raw_item))),
-            (Self::Map(map), InputValue::Object(raw_map)) => raw_map.iter().all(|(k, v)| {
-                map.entries
-                    .iter()
-                    .find(|(mk, _, _)| mk == k)
-                    .is_none_or(|(_, _, mv)| mv.matches_submitted_raw(v))
-            }),
-            _ => self.matches_member(raw).unwrap_or(false),
         }
     }
 
@@ -845,6 +848,39 @@ impl<'a> Decoded<'a> {
                 .find(|(key, _, _)| key == segment)
                 .map(|(_, _, val)| (val, false, false)),
             _ => None,
+        }
+    }
+}
+
+/// Submitted input in the form decoding reads it: numbers, numeric strings, and boolean words such
+/// as `"on"` all become a canonical decimal, so input that decodes to the same value compares equal.
+#[derive(PartialEq, Eq, Hash)]
+enum Loose {
+    Null,
+    Number(String),
+    Text(String),
+    List(Vec<Self>),
+    Object(Vec<(String, Self)>),
+    File(String, u64),
+}
+
+impl Loose {
+    fn of(value: &InputValue) -> Self {
+        let number = |text: &str| RuleDecimal::parse(text).and_then(|d| d.canonical_text());
+        match value {
+            InputValue::Null => Self::Null,
+            InputValue::Bool(b) => Self::Number(u8::from(*b).to_string()),
+            InputValue::Number(n) => number(n.as_str()).map_or_else(|| Self::Text(n.to_string()), Self::Number),
+            InputValue::String(text) => number(text)
+                .or_else(|| parse_bool_str(text).map(|b| u8::from(b).to_string()))
+                .map_or_else(|| Self::Text(text.clone()), Self::Number),
+            InputValue::Array(items) => Self::List(items.iter().map(Self::of).collect()),
+            InputValue::Object(map) => {
+                let mut entries: Vec<_> = map.iter().map(|(k, v)| (k.clone(), Self::of(v))).collect();
+                entries.sort_by(|a, b| a.0.cmp(&b.0));
+                Self::Object(entries)
+            }
+            InputValue::File(file) => Self::File(file.client_name().to_owned(), file.size()),
         }
     }
 }
@@ -974,6 +1010,7 @@ impl PartialEq for Decoded<'_> {
             (Self::File(a), Self::File(b)) => a.same(b),
             (Self::Json(a), Self::Json(b)) => raw_strict_eq(&InputValue::from(a.clone()), &InputValue::from(b.clone())),
             (Self::Raw(a), Self::Raw(b)) => raw_strict_eq(a, b),
+            (Self::Submitted(a), Self::Submitted(b)) => Loose::of(a) == Loose::of(b),
             (Self::Struct(a), Self::Struct(b)) => {
                 a.fields.len() == b.fields.len()
                     && a.fields
@@ -981,20 +1018,19 @@ impl PartialEq for Decoded<'_> {
                         .all(|(k, fa)| b.fields.get(k).is_some_and(|fb| fa.value == fb.value))
             }
             (Self::List(a), Self::List(b)) | (Self::Tuple(a), Self::Tuple(b)) => a == b,
-            (Self::Set(a), Self::Set(b)) => a.len == b.len && a.items.iter().all(|item| b.items.contains(item)),
-            (Self::Map(a), Self::Map(b)) => {
-                a.len == b.len
-                    && a.entries
-                        .iter()
-                        .all(|(_, ka, va)| b.entries.iter().any(|(_, kb, vb)| ka == kb && va == vb))
+            // Hash lookups keep comparing large sets and maps linear...
+            (Self::Set(a), Self::Set(b)) => {
+                let items: HashSet<&Decoded<'_>> = b.items.iter().collect();
+                a.len == b.len && a.items.iter().all(|item| items.contains(item))
             }
-            (Self::Opaque(OpaqueValue::Comparable(a)), Self::Opaque(OpaqueValue::Comparable(b))) => {
-                a.eq_other(&**b).unwrap_or(false)
+            (Self::Map(a), Self::Map(b)) => {
+                let entries: HashSet<(&Decoded<'_>, &Decoded<'_>)> = b.entries.iter().map(|(_, k, v)| (k, v)).collect();
+                a.len == b.len && a.entries.iter().all(|(_, k, v)| entries.contains(&(k, v)))
             }
             (
-                Self::Opaque(OpaqueValue::Uncomparable { raw: Some(a), .. }),
-                Self::Opaque(OpaqueValue::Uncomparable { raw: Some(b), .. }),
-            ) => raw_strict_eq(a, b),
+                Self::Opaque(OpaqueValue::Comparable { ops: a, .. }),
+                Self::Opaque(OpaqueValue::Comparable { ops: b, .. }),
+            ) => a.eq_other(&**b).unwrap_or(false),
             _ => false,
         }
     }
@@ -1087,6 +1123,10 @@ impl Hash for Decoded<'_> {
                 19_u8.hash(state);
                 hash_raw_input(v, state);
             }
+            Self::Submitted(v) => {
+                27_u8.hash(state);
+                Loose::of(v).hash(state);
+            }
             Self::Struct(s) => {
                 20_u8.hash(state);
                 let mut entries: Vec<_> = s.fields.iter().collect();
@@ -1128,7 +1168,7 @@ impl Hash for Decoded<'_> {
                 24_u8.hash(state);
                 items.hash(state);
             }
-            Self::Opaque(OpaqueValue::Comparable(ops)) => {
+            Self::Opaque(OpaqueValue::Comparable { ops, .. }) => {
                 25_u8.hash(state);
                 ops.type_name().hash(state);
                 let mut h = DefaultHasher::new();
@@ -1136,12 +1176,9 @@ impl Hash for Decoded<'_> {
                     h.finish().hash(state);
                 }
             }
-            Self::Opaque(OpaqueValue::Uncomparable { type_name, raw }) => {
+            Self::Opaque(OpaqueValue::Uncomparable { type_name }) => {
                 26_u8.hash(state);
                 type_name.hash(state);
-                if let Some(raw) = raw {
-                    hash_raw_input(raw, state);
-                }
             }
             Self::Int(_) | Self::UInt(_) | Self::F32(_) | Self::F64(_) | Self::Decimal(_) => {
                 unreachable!("handled by numeric branch above")
@@ -1602,37 +1639,74 @@ impl<T: Project> Project for BinaryHeap<T> {
     }
 }
 
-pub(crate) fn project_set<'a, T: 'a>(
+/// Projects a set with one item per submitted entry, in submission order, so each entry's rules
+/// see the stored item it decoded into. Decoding the entry again and looking it up with `get` keeps
+/// this linear in the number of entries. Without input, such as for a default, the items are the
+/// stored ones.
+pub(crate) fn project_set<'a, T: DeserializeOwned + 'a>(
     len: usize,
-    items: impl Iterator<Item = &'a T>,
+    stored: impl Iterator<Item = &'a T>,
+    get: impl Fn(&T) -> Option<&'a T>,
+    raw: Option<&'a InputValue>,
     path: &str,
-    mut project_item: impl FnMut(&'a T, &str) -> Decoded<'a>,
+    mut project_item: impl FnMut(&'a T, Option<&'a InputValue>, &str) -> Decoded<'a>,
 ) -> Decoded<'a> {
-    let projected = items
-        .enumerate()
-        .map(|(index, item)| {
-            let entry_path = child_path(path, &index.to_string());
-            project_item(item, &entry_path)
-        })
-        .collect();
-    Decoded::Set(DecodedSet { len, items: projected })
+    let items = match raw.and_then(sorted_list_entries) {
+        Some(entries) => entries
+            .into_iter()
+            .map(|(key, entry)| {
+                typed::deserialize_value::<T>(entry)
+                    .ok()
+                    .and_then(|item| get(&item))
+                    .map_or(Decoded::Missing, |item| {
+                        project_item(item, Some(entry), &child_path(path, &key))
+                    })
+            })
+            .collect(),
+        None => stored
+            .enumerate()
+            .map(|(index, item)| project_item(item, None, &child_path(path, &index.to_string())))
+            .collect(),
+    };
+    Decoded::Set(DecodedSet { len, items })
 }
 
-impl<T: Project, S> Project for HashSet<T, S> {
-    fn project<'a>(&'a self, _: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_set(self.len(), self.iter(), path, |item, p| item.project(None, p, ctx))
+impl<T: Project + DeserializeOwned + Eq + Hash, S: BuildHasher> Project for HashSet<T, S> {
+    fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        project_set(
+            self.len(),
+            self.iter(),
+            |item| self.get(item),
+            raw,
+            path,
+            |item, r, p| item.project(r, p, ctx),
+        )
     }
 }
 
-impl<T: Project> Project for BTreeSet<T> {
-    fn project<'a>(&'a self, _: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_set(self.len(), self.iter(), path, |item, p| item.project(None, p, ctx))
+impl<T: Project + DeserializeOwned + Ord> Project for BTreeSet<T> {
+    fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        project_set(
+            self.len(),
+            self.iter(),
+            |item| self.get(item),
+            raw,
+            path,
+            |item, r, p| item.project(r, p, ctx),
+        )
     }
 }
 
-impl<T: Project, S> Project for IndexSet<T, S> {
-    fn project<'a>(&'a self, _: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_set(self.len(), self.iter(), path, |item, p| item.project(None, p, ctx))
+impl<T: Project + DeserializeOwned + Eq + Hash, S: BuildHasher> Project for IndexSet<T, S> {
+    fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        project_set(
+            self.len(),
+            self.iter(),
+            |item| self.get(item),
+            raw,
+            path,
+            |item, r, p| item.project(r, p, ctx),
+        )
     }
 }
 
@@ -1658,7 +1732,10 @@ where
                 valid_keys += 1;
                 entries.push((
                     raw_key.clone(),
-                    Decoded::Opaque(OpaqueValue::Comparable(Box::new(EqHashOpaque(k_ref)))),
+                    Decoded::Opaque(OpaqueValue::Comparable {
+                        ops: Box::new(EqHashOpaque(k_ref)),
+                        raw: None,
+                    }),
                     project_val(v_ref, Some(raw_val), &entry_path),
                 ));
             }
@@ -1677,7 +1754,10 @@ where
             let entry_path = child_path(path, &key_str);
             (
                 key_str,
-                Decoded::Opaque(OpaqueValue::Comparable(Box::new(ops))),
+                Decoded::Opaque(OpaqueValue::Comparable {
+                    ops: Box::new(ops),
+                    raw: None,
+                }),
                 project_val(v_ref, None, &entry_path),
             )
         })
@@ -1710,7 +1790,10 @@ where
                 valid_keys += 1;
                 entries.push((
                     raw_key.clone(),
-                    Decoded::Opaque(OpaqueValue::Comparable(Box::new(PartialEqOpaque(k_ref)))),
+                    Decoded::Opaque(OpaqueValue::Comparable {
+                        ops: Box::new(PartialEqOpaque(k_ref)),
+                        raw: None,
+                    }),
                     project_val(v_ref, Some(raw_val), &entry_path),
                 ));
             }
@@ -1729,7 +1812,10 @@ where
             let entry_path = child_path(path, &key_str);
             (
                 key_str,
-                Decoded::Opaque(OpaqueValue::Comparable(Box::new(ops))),
+                Decoded::Opaque(OpaqueValue::Comparable {
+                    ops: Box::new(ops),
+                    raw: None,
+                }),
                 project_val(v_ref, None, &entry_path),
             )
         })
@@ -1763,7 +1849,10 @@ where
                 valid_keys += 1;
                 entries.push((
                     raw_key.clone(),
-                    Decoded::Opaque(OpaqueValue::Comparable(Box::new(EqHashOpaque(k_ref)))),
+                    Decoded::Opaque(OpaqueValue::Comparable {
+                        ops: Box::new(EqHashOpaque(k_ref)),
+                        raw: None,
+                    }),
                     project_val(v_ref, Some(raw_val), &entry_path),
                 ));
             }
@@ -1782,7 +1871,10 @@ where
             let entry_path = child_path(path, &key_str);
             (
                 key_str,
-                Decoded::Opaque(OpaqueValue::Comparable(Box::new(ops))),
+                Decoded::Opaque(OpaqueValue::Comparable {
+                    ops: Box::new(ops),
+                    raw: None,
+                }),
                 project_val(v_ref, None, &entry_path),
             )
         })
@@ -1906,7 +1998,7 @@ pub trait ProjectTier0<T: ?Sized> {
     fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a>;
 }
 
-impl<T: Project + ?Sized> ProjectTier0<T> for &&&&&&&&&ProjectOf<T> {
+impl<T: Project + ?Sized> ProjectTier0<T> for &&&&&&&&&&ProjectOf<T> {
     fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
         value.project(raw, path, ctx)
     }
@@ -1949,7 +2041,7 @@ impl<T0: Project, T1: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static>
             raw,
             path,
             |a, r, p| a.project(r, p, ctx),
-            |b, _, _| Decoded::Opaque(OpaqueValue::Comparable(Box::new(EqHashOpaque(b)))),
+            |b, r, _| project_eq_hash_leaf(b, r),
         )
     }
 }
@@ -1971,27 +2063,42 @@ macro_rules! impl_container_tier {
             }
         }
 
-        impl<T: $helper_trait, S> $helper_trait for HashSet<T, S> {
-            fn $method<'a>(&'a self, _: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-                project_set(self.len(), self.iter(), path, |item, p| {
-                    item.$method(None, p, ctx)
-                })
+        impl<T: $helper_trait + DeserializeOwned + Eq + Hash, S: BuildHasher> $helper_trait for HashSet<T, S> {
+            fn $method<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+                project_set(
+                    self.len(),
+                    self.iter(),
+                    |item| self.get(item),
+                    raw,
+                    path,
+                    |item, r, p| item.$method(r, p, ctx),
+                )
             }
         }
 
-        impl<T: $helper_trait> $helper_trait for BTreeSet<T> {
-            fn $method<'a>(&'a self, _: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-                project_set(self.len(), self.iter(), path, |item, p| {
-                    item.$method(None, p, ctx)
-                })
+        impl<T: $helper_trait + DeserializeOwned + Ord> $helper_trait for BTreeSet<T> {
+            fn $method<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+                project_set(
+                    self.len(),
+                    self.iter(),
+                    |item| self.get(item),
+                    raw,
+                    path,
+                    |item, r, p| item.$method(r, p, ctx),
+                )
             }
         }
 
-        impl<T: $helper_trait, S> $helper_trait for IndexSet<T, S> {
-            fn $method<'a>(&'a self, _: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-                project_set(self.len(), self.iter(), path, |item, p| {
-                    item.$method(None, p, ctx)
-                })
+        impl<T: $helper_trait + DeserializeOwned + Eq + Hash, S: BuildHasher> $helper_trait for IndexSet<T, S> {
+            fn $method<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+                project_set(
+                    self.len(),
+                    self.iter(),
+                    |item| self.get(item),
+                    raw,
+                    path,
+                    |item, r, p| item.$method(r, p, ctx),
+                )
             }
         }
 
@@ -2031,7 +2138,7 @@ macro_rules! impl_container_tier {
     };
 }
 
-impl_container_tier!(ProjectTier1, LeftEqHashPair, project_lh, &&&&&&&&ProjectOf<T>);
+impl_container_tier!(ProjectTier1, LeftEqHashPair, project_lh, &&&&&&&&&ProjectOf<T>);
 
 /// Tier 2: Mixed 2-tuples `(Eq+Hash, Project)` (such as `(Role, Uuid)` or `(Role, Password)`) and containers of them.
 pub trait ProjectTier2<T: ?Sized> {
@@ -2048,13 +2155,13 @@ impl<T0: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static, T1: Project>
             self,
             raw,
             path,
-            |a, _, _| Decoded::Opaque(OpaqueValue::Comparable(Box::new(EqHashOpaque(a)))),
+            |a, r, _| project_eq_hash_leaf(a, r),
             |b, r, p| b.project(r, p, ctx),
         )
     }
 }
 
-impl_container_tier!(ProjectTier2, RightEqHashPair, project_rh, &&&&&&&ProjectOf<T>);
+impl_container_tier!(ProjectTier2, RightEqHashPair, project_rh, &&&&&&&&ProjectOf<T>);
 
 /// Tier 3: Mixed 2-tuples `(Project, Any)` (such as `(LineItem, PlainEnum)` without `PartialEq`) and containers of them.
 pub trait ProjectTier3<T: ?Sized> {
@@ -2072,17 +2179,12 @@ impl<T0: Project, T1> LeftAnyPair for (T0, T1) {
             raw,
             path,
             |a, r, p| a.project(r, p, ctx),
-            |_, r, _| {
-                Decoded::Opaque(OpaqueValue::Uncomparable {
-                    type_name: std::any::type_name::<T1>(),
-                    raw: r,
-                })
-            },
+            |_, r, _| project_any_leaf::<T1>(r),
         )
     }
 }
 
-impl_container_tier!(ProjectTier3, LeftAnyPair, project_la, &&&&&&ProjectOf<T>);
+impl_container_tier!(ProjectTier3, LeftAnyPair, project_la, &&&&&&&ProjectOf<T>);
 
 /// Tier 4: Mixed 2-tuples `(Any, Project)` and containers of them.
 pub trait ProjectTier4<T: ?Sized> {
@@ -2099,18 +2201,13 @@ impl<T0, T1: Project> RightAnyPair for (T0, T1) {
             self,
             raw,
             path,
-            |_, r, _| {
-                Decoded::Opaque(OpaqueValue::Uncomparable {
-                    type_name: std::any::type_name::<T0>(),
-                    raw: r,
-                })
-            },
+            |_, r, _| project_any_leaf::<T0>(r),
             |b, r, p| b.project(r, p, ctx),
         )
     }
 }
 
-impl_container_tier!(ProjectTier4, RightAnyPair, project_ra, &&&&&ProjectOf<T>);
+impl_container_tier!(ProjectTier4, RightAnyPair, project_ra, &&&&&&ProjectOf<T>);
 
 /// Tier 5: Nested containers holding [`OpaqueLeafContainer`] (e.g. `Vec<HashSet<Role>>`,
 /// `HashMap<String, HashMap<Uuid, Role>>`).
@@ -2159,7 +2256,7 @@ impl<K: DeserializeOwned + Eq + Hash + Sync + 'static, V: OpaqueLeafContainer, S
     }
 }
 
-impl<T: NestedOpaqueContainer> ProjectTier5<T> for &&&&ProjectOf<T> {
+impl<T: NestedOpaqueContainer> ProjectTier5<T> for &&&&&ProjectOf<T> {
     fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
         value.project_noc(raw, path, ctx)
     }
@@ -2175,14 +2272,31 @@ pub trait OpaqueLeafContainer {
     fn project_olc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a>;
 }
 
-fn project_eq_hash_leaf<'a, T: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static>(value: &'a T) -> Decoded<'a> {
-    Decoded::Opaque(OpaqueValue::Comparable(Box::new(EqHashOpaque(value))))
+fn project_eq_hash_leaf<'a, T: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static>(
+    value: &'a T,
+    raw: Option<&'a InputValue>,
+) -> Decoded<'a> {
+    Decoded::Opaque(OpaqueValue::Comparable {
+        ops: Box::new(EqHashOpaque(value)),
+        raw,
+    })
+}
+
+/// Projects a value of a type without `PartialEq` as its submitted input, which rules can still
+/// check and compare. Only a default value, which has no input, stays uncomparable.
+fn project_any_leaf<'a, T: ?Sized>(raw: Option<&'a InputValue>) -> Decoded<'a> {
+    raw.map_or(
+        Decoded::Opaque(OpaqueValue::Uncomparable {
+            type_name: std::any::type_name::<T>(),
+        }),
+        Decoded::Submitted,
+    )
 }
 
 impl<T: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static> OpaqueLeafContainer for Option<T> {
-    fn project_olc<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
+    fn project_olc<'a>(&'a self, raw: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
         match self {
-            Some(inner) => project_eq_hash_leaf(inner),
+            Some(inner) => project_eq_hash_leaf(inner, raw),
             None => Decoded::Null,
         }
     }
@@ -2190,25 +2304,50 @@ impl<T: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static> OpaqueLeafCon
 
 impl<T: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static> OpaqueLeafContainer for Vec<T> {
     fn project_olc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, _: &ProjectContext) -> Decoded<'a> {
-        project_seq(self.iter(), raw, path, |item, _, _| project_eq_hash_leaf(item))
+        project_seq(self.iter(), raw, path, |item, r, _| project_eq_hash_leaf(item, r))
     }
 }
 
-impl<T: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static, S> OpaqueLeafContainer for HashSet<T, S> {
-    fn project_olc<'a>(&'a self, _: Option<&'a InputValue>, path: &str, _: &ProjectContext) -> Decoded<'a> {
-        project_set(self.len(), self.iter(), path, |item, _| project_eq_hash_leaf(item))
+impl<T: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static, S: BuildHasher> OpaqueLeafContainer
+    for HashSet<T, S>
+{
+    fn project_olc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, _: &ProjectContext) -> Decoded<'a> {
+        project_set(
+            self.len(),
+            self.iter(),
+            |item| self.get(item),
+            raw,
+            path,
+            |item, r, _| project_eq_hash_leaf(item, r),
+        )
     }
 }
 
-impl<T: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static> OpaqueLeafContainer for BTreeSet<T> {
-    fn project_olc<'a>(&'a self, _: Option<&'a InputValue>, path: &str, _: &ProjectContext) -> Decoded<'a> {
-        project_set(self.len(), self.iter(), path, |item, _| project_eq_hash_leaf(item))
+impl<T: PartialEq + Eq + Hash + Ord + DeserializeOwned + Sync + 'static> OpaqueLeafContainer for BTreeSet<T> {
+    fn project_olc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, _: &ProjectContext) -> Decoded<'a> {
+        project_set(
+            self.len(),
+            self.iter(),
+            |item| self.get(item),
+            raw,
+            path,
+            |item, r, _| project_eq_hash_leaf(item, r),
+        )
     }
 }
 
-impl<T: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static, S> OpaqueLeafContainer for IndexSet<T, S> {
-    fn project_olc<'a>(&'a self, _: Option<&'a InputValue>, path: &str, _: &ProjectContext) -> Decoded<'a> {
-        project_set(self.len(), self.iter(), path, |item, _| project_eq_hash_leaf(item))
+impl<T: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static, S: BuildHasher> OpaqueLeafContainer
+    for IndexSet<T, S>
+{
+    fn project_olc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, _: &ProjectContext) -> Decoded<'a> {
+        project_set(
+            self.len(),
+            self.iter(),
+            |item| self.get(item),
+            raw,
+            path,
+            |item, r, _| project_eq_hash_leaf(item, r),
+        )
     }
 }
 
@@ -2219,7 +2358,7 @@ impl<
 > OpaqueLeafContainer for HashMap<K, V, S>
 {
     fn project_olc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_hash_map(self, raw, path, ctx, |v, _, _| project_eq_hash_leaf(v))
+        project_hash_map(self, raw, path, ctx, |v, r, _| project_eq_hash_leaf(v, r))
     }
 }
 
@@ -2227,7 +2366,7 @@ impl<K: DeserializeOwned + Ord + Sync + 'static, V: PartialEq + Eq + Hash + Dese
     OpaqueLeafContainer for BTreeMap<K, V>
 {
     fn project_olc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_btree_map(self, raw, path, ctx, |v, _, _| project_eq_hash_leaf(v))
+        project_btree_map(self, raw, path, ctx, |v, r, _| project_eq_hash_leaf(v, r))
     }
 }
 
@@ -2238,49 +2377,109 @@ impl<
 > OpaqueLeafContainer for IndexMap<K, V, S>
 {
     fn project_olc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
-        project_index_map(self, raw, path, ctx, |v, _, _| project_eq_hash_leaf(v))
+        project_index_map(self, raw, path, ctx, |v, r, _| project_eq_hash_leaf(v, r))
     }
 }
 
-impl<T: OpaqueLeafContainer> ProjectTier6<T> for &&&ProjectOf<T> {
+impl<T: OpaqueLeafContainer> ProjectTier6<T> for &&&&ProjectOf<T> {
     fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
         value.project_olc(raw, path, ctx)
     }
 }
 
-/// Tier 7: Opaque user leaf implementing `PartialEq + Eq + Hash + DeserializeOwned`.
+/// Tier 7: Lists, options, and map values holding opaque leaves with only `PartialEq`
+/// (`Vec<Money>`, `HashMap<String, Money>`), so item rules still see each item.
 pub trait ProjectTier7<T: ?Sized> {
     fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a>;
 }
 
-impl<T: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static> ProjectTier7<T> for &&ProjectOf<T> {
-    fn project<'a>(&self, value: &'a T, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
-        Decoded::Opaque(OpaqueValue::Comparable(Box::new(EqHashOpaque(value))))
+pub trait PartialEqLeafContainer {
+    fn project_pelc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a>;
+}
+
+fn project_partial_eq_leaf<'a, T: PartialEq + DeserializeOwned + Sync + 'static>(
+    value: &'a T,
+    raw: Option<&'a InputValue>,
+) -> Decoded<'a> {
+    Decoded::Opaque(OpaqueValue::Comparable {
+        ops: Box::new(PartialEqOpaque(value)),
+        raw,
+    })
+}
+
+impl<T: PartialEq + DeserializeOwned + Sync + 'static> PartialEqLeafContainer for Option<T> {
+    fn project_pelc<'a>(&'a self, raw: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
+        self.as_ref()
+            .map_or(Decoded::Null, |inner| project_partial_eq_leaf(inner, raw))
     }
 }
 
-/// Tier 8: Opaque user leaf implementing `PartialEq + DeserializeOwned`.
+impl<T: PartialEq + DeserializeOwned + Sync + 'static> PartialEqLeafContainer for Vec<T> {
+    fn project_pelc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, _: &ProjectContext) -> Decoded<'a> {
+        project_seq(self.iter(), raw, path, |item, r, _| project_partial_eq_leaf(item, r))
+    }
+}
+
+impl<K: DeserializeOwned + Eq + Hash + Sync + 'static, V: PartialEq + DeserializeOwned + Sync + 'static, S: BuildHasher>
+    PartialEqLeafContainer for HashMap<K, V, S>
+{
+    fn project_pelc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        project_hash_map(self, raw, path, ctx, |v, r, _| project_partial_eq_leaf(v, r))
+    }
+}
+
+impl<K: DeserializeOwned + Ord + Sync + 'static, V: PartialEq + DeserializeOwned + Sync + 'static>
+    PartialEqLeafContainer for BTreeMap<K, V>
+{
+    fn project_pelc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        project_btree_map(self, raw, path, ctx, |v, r, _| project_partial_eq_leaf(v, r))
+    }
+}
+
+impl<K: DeserializeOwned + Eq + Hash + Sync + 'static, V: PartialEq + DeserializeOwned + Sync + 'static, S: BuildHasher>
+    PartialEqLeafContainer for IndexMap<K, V, S>
+{
+    fn project_pelc<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        project_index_map(self, raw, path, ctx, |v, r, _| project_partial_eq_leaf(v, r))
+    }
+}
+
+impl<T: PartialEqLeafContainer> ProjectTier7<T> for &&&ProjectOf<T> {
+    fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
+        value.project_pelc(raw, path, ctx)
+    }
+}
+
+/// Tier 8: Opaque user leaf implementing `PartialEq + Eq + Hash + DeserializeOwned`.
 pub trait ProjectTier8<T: ?Sized> {
     fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a>;
 }
 
-impl<T: PartialEq + DeserializeOwned + Sync + 'static> ProjectTier8<T> for &ProjectOf<T> {
-    fn project<'a>(&self, value: &'a T, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
-        Decoded::Opaque(OpaqueValue::Comparable(Box::new(PartialEqOpaque(value))))
+impl<T: PartialEq + Eq + Hash + DeserializeOwned + Sync + 'static> ProjectTier8<T> for &&ProjectOf<T> {
+    fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
+        project_eq_hash_leaf(value, raw)
     }
 }
 
-/// Tier 9: Fallback for any opaque user type without `PartialEq` (or `!Sync`).
+/// Tier 9: Opaque user leaf implementing `PartialEq + DeserializeOwned`.
 pub trait ProjectTier9<T: ?Sized> {
     fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a>;
 }
 
-impl<T: ?Sized> ProjectTier9<T> for ProjectOf<T> {
+impl<T: PartialEq + DeserializeOwned + Sync + 'static> ProjectTier9<T> for &ProjectOf<T> {
+    fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
+        project_partial_eq_leaf(value, raw)
+    }
+}
+
+/// Tier 10: Fallback for any opaque user type without `PartialEq` (or `!Sync`).
+pub trait ProjectTier10<T: ?Sized> {
+    fn project<'a>(&self, value: &'a T, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a>;
+}
+
+impl<T: ?Sized> ProjectTier10<T> for ProjectOf<T> {
     fn project<'a>(&self, _: &'a T, raw: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
-        Decoded::Opaque(OpaqueValue::Uncomparable {
-            type_name: std::any::type_name::<T>(),
-            raw,
-        })
+        project_any_leaf::<T>(raw)
     }
 }
 
