@@ -323,12 +323,10 @@ impl Driver for RedisDriver {
 
 fn dispatched_at(payload: &str) -> Option<jiff::Timestamp> {
     #[derive(serde::Deserialize)]
-    struct Dispatched {
-        dispatched_at: i64,
-    }
+    struct Dispatched(#[serde(with = "super::payload::dispatch_time")] jiff::Timestamp);
 
     let dispatched: Dispatched = serde_json::from_str(payload).ok()?;
-    jiff::Timestamp::from_second(dispatched.dispatched_at).ok()
+    Some(dispatched.0)
 }
 
 pub(crate) struct RedisJob {

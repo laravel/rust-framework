@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use jiff::Timestamp;
 use serde_json::Value;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -10,7 +11,7 @@ use tracing::Instrument;
 use super::database::{self, FailedJob};
 use super::events::{JobFailed, JobInfo, JobOutcome, JobProcessed};
 use super::job::__Registration;
-use super::payload::{ContextValues, Outcome, Payload, Place, Ran, unix_now};
+use super::payload::{ContextValues, Outcome, Payload, Place, Ran};
 use super::{ErasedDriver, ErasedJob, Failed, HEARTBEAT, JobId, JobOptions, JobTimedOut, QueueManager, Reservation};
 use crate::context::{Context, Internals};
 use crate::errors::panic;
@@ -451,9 +452,14 @@ fn expired(payload: &Payload, options: &JobOptions) -> bool {
 /// fail it when it comes back.
 fn expires_within(payload: &Payload, options: &JobOptions, delay: Duration) -> bool {
     options.retry_for.is_some_and(|window| {
-        let window = i64::try_from(window.as_secs()).unwrap_or(i64::MAX);
-        let delay = i64::try_from(delay.as_secs()).unwrap_or(i64::MAX);
-        payload.dispatched_at.saturating_add(window) <= unix_now().saturating_add(delay)
+        let deadline = payload
+            .dispatched_at
+            .checked_add(Duration::from(window))
+            .unwrap_or(Timestamp::MAX);
+        let next_attempt = crate::clock::system_timestamp()
+            .checked_add(delay)
+            .unwrap_or(Timestamp::MAX);
+        next_attempt >= deadline
     })
 }
 

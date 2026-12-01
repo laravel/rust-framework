@@ -10,7 +10,7 @@ use crate::console::{Commands, Console, clap};
 use crate::container::Inject;
 use crate::queue::QueueManager;
 use crate::queue::database::{Failed, FailedJob};
-use crate::queue::payload::{Payload, unix_now};
+use crate::queue::payload::Payload;
 
 pub(super) fn register(commands: &mut Commands) {
     commands
@@ -177,7 +177,7 @@ fn report_retry(id: impl std::fmt::Display, retried: &Result<()>, console: &mut 
 /// Push a failed job's payload back to its queue as though it were just dispatched.
 async fn requeue(manager: &QueueManager, connection: &str, queue: &str, payload: &str) -> Result<()> {
     let mut payload = Payload::decode(payload)?;
-    payload.dispatched_at = unix_now();
+    payload.dispatched_at = crate::clock::system_timestamp();
     payload.deduplication_id = None;
 
     manager.push(connection, queue, &payload, Duration::ZERO).await

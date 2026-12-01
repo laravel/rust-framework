@@ -2,6 +2,7 @@ use super::QueueManagerInternals as _;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tracing::Instrument;
@@ -33,7 +34,8 @@ pub struct Payload {
     pub(crate) context: Map<String, Value>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub(crate) hidden_context: Map<String, Value>,
-    pub(crate) dispatched_at: i64,
+    #[serde(flatten, with = "dispatch_time")]
+    pub(crate) dispatched_at: Timestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) group: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -95,7 +97,7 @@ impl Payload {
             data: job.data,
             context: values.logged.clone(),
             hidden_context: values.hidden().clone(),
-            dispatched_at: unix_now(),
+            dispatched_at: crate::clock::system_timestamp(),
             group: None,
             deduplication_id: None,
             debounce_id: job.debounce_id,
@@ -380,6 +382,37 @@ pub enum Outcome {
     },
     /// The job failed for good, and already dealt with the failure, so the queue only deletes it.
     Settled(Error),
+}
+
+/// Keep the version 1 payload's Unix seconds readable by older workers. Payloads they wrote
+/// have no fractional part.
+pub(super) mod dispatch_time {
+    use jiff::Timestamp;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Deserialize, Serialize)]
+    struct Parts {
+        dispatched_at: i64,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        dispatched_at_nanos: i32,
+    }
+
+    fn is_zero(nanos: &i32) -> bool {
+        *nanos == 0
+    }
+
+    pub(crate) fn serialize<S: Serializer>(time: &Timestamp, serializer: S) -> Result<S::Ok, S::Error> {
+        Parts {
+            dispatched_at: time.as_second(),
+            dispatched_at_nanos: time.subsec_nanosecond(),
+        }
+        .serialize(serializer)
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Timestamp, D::Error> {
+        let parts = Parts::deserialize(deserializer)?;
+        Timestamp::new(parts.dispatched_at, parts.dispatched_at_nanos).map_err(serde::de::Error::custom)
+    }
 }
 
 pub(crate) fn unix_now() -> i64 {
