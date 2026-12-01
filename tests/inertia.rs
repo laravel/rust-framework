@@ -436,6 +436,33 @@ async fn failed_submissions_redirect_back_with_flash_data_and_errors() {
 }
 
 #[tokio::test]
+async fn failed_submissions_from_other_sites_redirect_back_within_the_app() {
+    let app = app();
+    let response = app
+        .post("/")
+        .header("x-inertia", "true")
+        .header("referer", "https://evil.example/phish")
+        .await;
+    response.assert_header("location", "http://localhost/");
+
+    app.get("/")
+        .header("x-inertia", "true")
+        .header("x-inertia-version", "1")
+        .with_cookies_from(&response)
+        .await
+        .assert_inertia()
+        .equals("errors", serde_json::json!({ "name": "Required." }));
+
+    let visit = app.get("/about").await;
+    app.post("/")
+        .with_cookies_from(&visit)
+        .header("x-inertia", "true")
+        .header("referer", "https://evil.example/phish")
+        .await
+        .assert_header("location", "http://localhost/about");
+}
+
+#[tokio::test]
 async fn shared_props_named_status_and_message_keep_their_values_on_the_error_page() {
     let app = app();
     let requested = app.post("/admin/request").header("x-inertia", "true").await;

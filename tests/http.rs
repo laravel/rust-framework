@@ -457,6 +457,59 @@ async fn redirects_back_home_without_a_referer() {
     app.post("/back").await.assert_redirect_to("/");
 }
 
+#[rstest]
+#[case::another_site("https://evil.example/phish")]
+#[case::a_longer_host("http://localhost.evil.example/phish")]
+#[case::user_info("http://localhost@evil.example/phish")]
+#[case::user_info_on_this_host("http://evil.example@localhost/phish")]
+#[case::another_scheme("https://localhost/users/1")]
+#[case::another_port("http://localhost:8080/users/1")]
+#[case::protocol_relative("//evil.example/phish")]
+#[case::backslash("/\\evil.example/phish")]
+#[case::tab("/\t/evil.example/phish")]
+#[case::javascript("javascript:alert(1)")]
+#[case::blob("blob:http://localhost/users/1")]
+#[tokio::test]
+async fn redirects_back_home_from_other_sites(#[case] referer: &str) {
+    let app = app(false, &Trace::default());
+
+    app.post("/back")
+        .header("referer", referer)
+        .await
+        .assert_header("location", "http://localhost/");
+}
+
+#[rstest]
+#[case::another_site("https://evil.example/phish")]
+#[case::empty("")]
+#[case::blank(" ")]
+#[tokio::test]
+async fn redirects_back_to_the_sessions_last_page_from_other_sites(#[case] referer: &str) {
+    let app = app(false, &Trace::default());
+    let visit = app.get("/users/1").await;
+
+    app.post("/back")
+        .with_cookies_from(&visit)
+        .header("referer", referer)
+        .await
+        .assert_header("location", "http://localhost/users/1");
+}
+
+#[rstest]
+#[case::the_request_origin("http://app.localhost:8000/users/1", "http://app.localhost:8000/users/1")]
+#[case::the_app_url("http://localhost/users/1", "http://localhost/users/1")]
+#[case::a_path("/users/1?tab=posts#bio", "http://app.localhost:8000/users/1?tab=posts#bio")]
+#[tokio::test]
+async fn redirects_back_to_pages_of_the_app(#[case] referer: &str, #[case] location: &str) {
+    let app = app(false, &Trace::default());
+
+    app.post("/back")
+        .header("host", "app.localhost:8000")
+        .header("referer", referer)
+        .await
+        .assert_header("location", location);
+}
+
 #[tokio::test]
 async fn errors_hide_their_details_in_production() {
     let app = app(false, &Trace::default());

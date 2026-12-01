@@ -412,7 +412,8 @@ impl TestRequest {
         let url = match app_url(&self.application) {
             Some(app_url) if !page.contains("://") => {
                 let host = self.headers.get(header::HOST).and_then(|host| host.to_str().ok());
-                let root = format!("{}://{}", app_url.scheme(), host.unwrap_or("localhost"));
+                let scheme = self.uri.scheme_str().unwrap_or(app_url.scheme());
+                let root = format!("{scheme}://{}", host.unwrap_or("localhost"));
                 Url::parse(&root)
                     .and_then(|root| root.join(page))
                     .map_or_else(|_| page.to_owned(), String::from)

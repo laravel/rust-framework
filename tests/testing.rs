@@ -1243,6 +1243,10 @@ async fn redirects_back_go_to_the_page_the_request_came_from() {
         .await
         .assert_redirect_back_without_errors()
         .assert_redirect_contains("page=2");
+    app.post("https://app.localhost/back")
+        .from("/posts/1/edit")
+        .await
+        .assert_redirect_back();
 
     let elsewhere = app.get("/redirect/slash").from("/posts/1/edit").await;
     let other_page = failure(|| {

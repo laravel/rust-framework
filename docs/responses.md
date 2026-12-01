@@ -285,6 +285,8 @@ pub async fn update() -> Redirect {
 }
 ```
 
+`Redirect::back()` goes to the page in the request's `Referer` header when that page belongs to your application, meaning it has the request's scheme, host, and port, or those of `APP_URL`. Otherwise, it goes to the last page in the user's [session](session.md), or else to your home page. Behind a load balancer that handles HTTPS, [trust it](deployment.md#behind-a-load-balancer), so the request's scheme is `https` too.
+
 You don't need to redirect back yourself when a submitted form is invalid. [Validation](validation.md#validation-responses) handles that for you by redirecting the user back to the form with the validation errors and their previous input.
 
 <a name="redirecting-to-routes"></a>
