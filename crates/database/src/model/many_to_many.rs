@@ -251,11 +251,14 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
         related: K,
     ) -> impl Future<Output = Result<u64>> + Send + use<P, N, J, K> {
         let location = Location::caller();
-        let keys = join_rows(related).keys();
-        let rows = (!keys.is_empty()).then(|| self.rows_of(&keys, location));
+        let keys = self.in_relation(join_rows(related).keys(), location);
+        let relation = self.clone();
         async move {
-            let Some(rows) = rows else { return Ok(0) };
-            rows.delete().await
+            let keys = keys.await?;
+            if keys.is_empty() {
+                return Ok(0);
+            }
+            relation.rows_of(&keys, location).delete().await
         }
     }
 
@@ -350,13 +353,15 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
     ) -> impl Future<Output = Result<u64>> + Send + use<P, N, J, K, V> {
         let location = Location::caller();
         let values = J::__values(values.into());
-        let rows = (values.len() > 0)
-            .then(|| join_rows(related).keys())
-            .filter(|keys| !keys.is_empty())
-            .map(|keys| self.rows_of(&keys, location));
+        let keys = (values.len() > 0).then(|| self.in_relation(join_rows(related).keys(), location));
+        let relation = self.clone();
         async move {
-            let Some(rows) = rows else { return Ok(0) };
-            rows.update(values).await
+            let Some(keys) = keys else { return Ok(0) };
+            let keys = keys.await?;
+            if keys.is_empty() {
+                return Ok(0);
+            }
+            relation.rows_of(&keys, location).update(values).await
         }
     }
 
@@ -367,6 +372,7 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
             Some(_) => self
                 .query
                 .clone()
+                .use_write_connection()
                 .called_at(location)
                 .order_by(N::META.key)
                 .pluck(N::META.key),
@@ -374,6 +380,21 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
                 .table(location)
                 .order_by(self.table.related_column)
                 .pluck::<N::Key>(self.table.related_column),
+        }
+    }
+
+    /// Narrow a filtered write to its linked keys before binding them. The write still applies
+    /// the relation filter to each join row, since several rows can share a related key.
+    fn in_relation(
+        &self,
+        keys: Vec<N::Key>,
+        location: &'static Location<'static>,
+    ) -> impl Future<Output = Result<Vec<N::Key>>> + Send + use<P, N, J> {
+        let linked = (self.filter.is_some() && !keys.is_empty()).then(|| self.linked(location));
+        async move {
+            let Some(linked) = linked else { return Ok(keys) };
+            let mut linked: HashSet<N::Key> = linked.await?.into_iter().collect();
+            Ok(keys.into_iter().filter(|key| linked.remove(key)).collect())
         }
     }
 

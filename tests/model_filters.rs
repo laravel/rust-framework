@@ -579,6 +579,30 @@ async fn filtered_writes_distinguish_memberships_for_the_same_role(app: Applicat
     .await
 }
 
+async fn bulk_filtered_writes_ignore_unrelated_role_ids(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        seed().await?;
+        let taylor = User::find_or_fail(1).await?;
+        taylor.admin_roles().attach(2).await?;
+        let role_ids: Vec<i64> = (2..=40_001).collect();
+
+        assert_eq!(taylor.admin_roles().detach(&role_ids).await?, 1);
+        assert_eq!(levels(&taylor).await?, ["1:admin", "2:member"]);
+
+        taylor.admin_roles().attach(2).await?;
+        let updated = taylor
+            .admin_roles()
+            .update_join_row(&role_ids, joined!(Membership { level: "owner" }))
+            .await?;
+        assert_eq!(updated, 1);
+        let mut remaining = levels(&taylor).await?;
+        remaining.sort();
+        assert_eq!(remaining, ["1:admin", "2:member", "2:owner"]);
+        Ok(())
+    })
+    .await
+}
+
 /// Each of `user`'s join rows, as the role's key and the row's level, such as `1:admin`.
 async fn levels(user: &User) -> laravel::Result<Vec<String>> {
     let rows = db::table("role_user")
@@ -646,6 +670,7 @@ on_each_database! {
     creating_through_a_filtered_relation_sets_its_equalities => "laravel_filter_create",
     a_filtered_belongs_to_many_reads_and_writes_only_its_join_rows => "laravel_filter_join_rows",
     filtered_writes_distinguish_memberships_for_the_same_role => "laravel_filter_memberships",
+    bulk_filtered_writes_ignore_unrelated_role_ids => "laravel_filter_bulk_memberships",
     a_filtered_belongs_to_holds_only_a_parent_that_meets_it => "laravel_filter_belongs_to",
     nested_bindings_scope_through_the_filter => "laravel_filter_bindings",
 }
