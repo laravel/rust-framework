@@ -1,3 +1,5 @@
+use std::convert::Infallible;
+use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::task::{self, Poll};
@@ -5,11 +7,11 @@ use std::time::Instant;
 
 use axum::body::{Body, Bytes};
 use axum::extract::DefaultBodyLimit;
-use axum::middleware::Next;
 use axum::response::Html;
 use axum::response::{IntoResponse, Response};
 use http::{HeaderValue, Method, StatusCode, header};
 use http_body::{Body as HttpBody, Frame, SizeHint};
+use tower::Service;
 use tracing::{Instrument, Span};
 
 use super::telemetry::REQUEST_TARGET;
@@ -18,7 +20,7 @@ use crate::errors::{Handled, ResponseBoundary};
 use crate::http::middleware::TrustProxies;
 use crate::http::request::origin;
 use crate::http::request_id;
-use crate::http::{RequestId, shared};
+use crate::http::{Around, AroundLayer, RequestId, call_next};
 use crate::session::Flash;
 
 pub(super) struct Kernel {
@@ -27,33 +29,62 @@ pub(super) struct Kernel {
     pub(super) health: Option<String>,
 }
 
+/// Wrap the router in the kernel. The kernel's parts make one layer, so a request pays for one boxed
+/// service instead of one per part.
 pub(super) fn wrap(router: axum::Router, kernel: Kernel, boundary: ResponseBoundary) -> axum::Router {
     let kernel = Arc::new(kernel);
-    let app = Arc::clone(&kernel.app);
+    let services = WithServices(Arc::clone(&kernel.app));
 
-    router
-        .layer(shared(axum::middleware::from_fn(
-            move |request: axum::extract::Request, next: Next| with_services(request, next, Arc::clone(&app)),
-        )))
-        // Enforce LimitBody and LimitUploads for framework input and Axum extractors, not Axum's default limit...
-        .layer(DefaultBodyLimit::disable())
-        .layer(shared(boundary))
-        .layer(shared(axum::middleware::from_fn(
-            move |request: axum::extract::Request, next: Next| handle(request, next, Arc::clone(&kernel)),
-        )))
+    router.layer(
+        tower::ServiceBuilder::new()
+            .layer(AroundLayer(Handle(kernel)))
+            .layer(boundary)
+            // Enforce LimitBody and LimitUploads for framework input and Axum extractors, not Axum's default limit...
+            .layer(DefaultBodyLimit::disable())
+            .layer(AroundLayer(services))
+            .into_inner(),
+    )
 }
 
-async fn with_services(mut request: axum::extract::Request, next: Next, app: Arc<App>) -> Response {
-    match app.part::<super::Boot>().run().await {
-        Ok(()) => {
-            request.extensions_mut().insert(app.services.clone());
-            next.run(request).await
+/// Boots the application, then gives the request its services.
+#[derive(Clone)]
+struct WithServices(Arc<App>);
+
+impl Around for WithServices {
+    async fn around<S>(self, mut request: axum::extract::Request, next: S) -> Response
+    where
+        S: Service<axum::extract::Request, Response = Response, Error = Infallible> + Send + 'static,
+        S::Future: Send,
+    {
+        match self.0.part::<super::Boot>().run().await {
+            Ok(()) => {
+                request.extensions_mut().insert(self.0.services.clone());
+                call_next(next, request).await
+            }
+            Err(error) => error.into_response(),
         }
-        Err(error) => error.into_response(),
     }
 }
 
-async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Kernel>) -> Response {
+/// The request's span, context, and log line, around everything else.
+#[derive(Clone)]
+struct Handle(Arc<Kernel>);
+
+impl Around for Handle {
+    fn around<S>(self, request: axum::extract::Request, next: S) -> impl Future<Output = Response> + Send + 'static
+    where
+        S: Service<axum::extract::Request, Response = Response, Error = Infallible> + Send + 'static,
+        S::Future: Send,
+    {
+        handle(request, next, self.0)
+    }
+}
+
+async fn handle<S>(mut request: axum::extract::Request, next: S, kernel: Arc<Kernel>) -> Response
+where
+    S: Service<axum::extract::Request, Response = Response, Error = Infallible> + Send + 'static,
+    S::Future: Send,
+{
     kernel.proxies.apply(&mut request);
     trim_trailing_slashes(&mut request, &kernel.app.config).await;
     request.extensions_mut().insert(Arc::clone(&kernel.app.config));
@@ -104,7 +135,7 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
         Some(crate::view::reload::stream(&context))
     } else {
         let cut_off = context.cutting_off();
-        let handled = context.clone().scope(next.run(request)).instrument(span.clone());
+        let handled = context.clone().scope(call_next(next, request)).instrument(span.clone());
 
         tokio::select! {
             biased;

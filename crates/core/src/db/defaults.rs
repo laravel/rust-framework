@@ -1,5 +1,9 @@
+use std::sync::Arc;
+
+/// The default connection each database manager uses in this scope, by manager ID. Every context clones
+/// it, so it's shared rather than copied.
 #[derive(Debug, Clone, Default)]
-pub struct Defaults(Vec<(u64, String)>);
+pub struct Defaults(Arc<[(u64, String)]>);
 
 tokio::task_local! {
     static CURRENT: Defaults;
@@ -23,10 +27,14 @@ pub fn name(manager: u64) -> Option<String> {
 }
 
 pub async fn using<F: Future>(manager: u64, name: String, future: F) -> F::Output {
-    let mut defaults = current();
-    defaults.0.retain(|(id, _)| *id != manager);
-    defaults.0.push((manager, name));
-    scope(defaults, future).await
+    let defaults = current()
+        .0
+        .iter()
+        .filter(|(id, _)| *id != manager)
+        .cloned()
+        .chain([(manager, name)])
+        .collect();
+    scope(Defaults(defaults), future).await
 }
 
 pub fn scope<F: Future>(defaults: Defaults, future: F) -> impl Future<Output = F::Output> {

@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use axum::extract::rejection::RawPathParamsRejection;
 use axum::extract::{FromRequestParts, RawPathParams};
-use axum::middleware::Next;
 use axum::response::IntoResponse;
 use axum::routing::{MethodFilter, MethodRouter};
 use futures_util::future::BoxFuture;
@@ -27,7 +26,7 @@ use crate::context::Context;
 use crate::error::{Error, Result, abort};
 use crate::head::Head;
 use crate::http::middleware::limits::{self, Limits, RouteLimits};
-use crate::http::{MiddlewareConfig, MiddlewareGroup, shared};
+use crate::http::{Around, AroundLayer, MiddlewareConfig, MiddlewareGroup, call_next};
 
 /// The middleware group a route file's routes belong to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -729,29 +728,54 @@ fn compile_route(route: &Route, middleware: &MiddlewareConfig, serving: &Serving
     let group_middleware = group_middleware(route, middleware);
     let limits = route.middleware.limits().or(group_middleware.limits());
 
-    let handler = route
-        .handler
-        .clone()
-        .layer(shared(axum::middleware::from_fn(limits::enforce)));
+    let handler = route.handler.clone().layer(AroundLayer(limits::Enforce));
     let handler = route
         .middleware
         .apply_to_route((serving.boundary)(handler), serving.boundary);
 
     group_middleware
         .apply_to_route(handler, serving.boundary)
-        .route_layer(shared(axum::middleware::from_fn(
-            move |request: axum::extract::Request, next: Next| {
-                with_current_route(request, next, Arc::clone(&identity), limits)
-            },
-        )))
+        .route_layer(AroundLayer(WithCurrentRoute {
+            route: identity,
+            limits,
+        }))
 }
 
-async fn with_current_route(
-    request: axum::extract::Request,
-    next: Next,
+/// Records the route that matched, and its parameters, before the route's middleware run.
+#[derive(Clone)]
+struct WithCurrentRoute {
     route: Arc<RouteIdentity>,
     limits: Limits,
-) -> axum::response::Response {
+}
+
+impl Around for WithCurrentRoute {
+    fn around<S>(
+        self,
+        request: axum::extract::Request,
+        next: S,
+    ) -> impl Future<Output = axum::response::Response> + Send + 'static
+    where
+        S: tower::Service<
+                axum::extract::Request,
+                Response = axum::response::Response,
+                Error = std::convert::Infallible,
+            > + Send
+            + 'static,
+        S::Future: Send,
+    {
+        with_current_route(request, next, self.route, self.limits)
+    }
+}
+
+async fn with_current_route<S>(
+    request: axum::extract::Request,
+    next: S,
+    route: Arc<RouteIdentity>,
+    limits: Limits,
+) -> axum::response::Response
+where
+    S: tower::Service<axum::extract::Request, Response = axum::response::Response, Error = std::convert::Infallible>,
+{
     let (mut parts, body) = request.into_parts();
     let mut params: Vec<_> = match RawPathParams::from_request_parts(&mut parts, &()).await {
         Ok(params) => params
@@ -790,7 +814,7 @@ async fn with_current_route(
         return error.into_response();
     }
 
-    next.run(axum::extract::Request::from_parts(parts, body)).await
+    call_next(next, axum::extract::Request::from_parts(parts, body)).await
 }
 
 /// The paths a route matches, or `None` when it can't be registered, after recording why.
