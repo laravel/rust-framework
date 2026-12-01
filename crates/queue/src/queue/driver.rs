@@ -199,7 +199,7 @@ pub trait ReservedJob: Send + Sync + 'static {
     /// all count.
     fn attempts(&self) -> u32;
 
-    /// Prepare a release and return the time the job will become available. The worker runs the
+    /// Prepare a release and return the time the driver plans to make the job available. The worker runs the
     /// returned future only if that time fits within the retry window. Drivers that round or cap
     /// delays can use the same schedule for the check and the release. If a later send would
     /// make the job available at or after `deadline`, return [`RetryWindowExpired`].
@@ -209,19 +209,7 @@ pub trait ReservedJob: Send + Sync + 'static {
         delay: ReleaseDelay,
         deadline: Option<Timestamp>,
     ) -> (Timestamp, impl Future<Output = Result<Released>> + Send) {
-        let at = now.checked_add(delay.remaining(now)).unwrap_or(Timestamp::MAX);
-        (at, async move {
-            let now = crate::clock::system_timestamp();
-            let delay = delay.remaining(now);
-            let available_at = now.checked_add(delay).unwrap_or(Timestamp::MAX);
-            if deadline.is_some_and(|end| available_at >= end) {
-                return Err(RetryWindowExpired.into());
-            }
-            Ok(Released {
-                reservation: self.release(delay).await?,
-                available_at,
-            })
-        })
+        prepare_timed_release(now, delay, deadline, 9, |_, delay| self.release(delay))
     }
 
     /// Extend the reservation to [`LEASE`] from now, and return whether the job is still this
@@ -429,6 +417,39 @@ impl<J: ReservedJob> ErasedJob for J {
 
 pub(crate) type Factory =
     Arc<dyn Fn(Container, ConnectionDefinition) -> BoxFuture<'static, Result<Arc<dyn ErasedDriver>>> + Send + Sync>;
+
+/// Check the requested availability at the backend's precision when the release future runs.
+pub(super) fn prepare_timed_release<F: Future<Output = Result<Reservation>> + Send>(
+    now: Timestamp,
+    delay: ReleaseDelay,
+    deadline: Option<Timestamp>,
+    precision: u8,
+    release: impl FnOnce(Timestamp, Duration) -> F + Send,
+) -> (Timestamp, impl Future<Output = Result<Released>> + Send) {
+    let at = available_at(now, delay.remaining(now), precision);
+    (at, async move {
+        let now = crate::clock::system_timestamp();
+        let delay = delay.remaining(now);
+        let available_at = available_at(now, delay, precision);
+        if deadline.is_some_and(|end| available_at >= end) {
+            return Err(RetryWindowExpired.into());
+        }
+        Ok(Released {
+            reservation: release(available_at, delay).await?,
+            available_at,
+        })
+    })
+}
+
+/// The first timestamp the queue can store at or after a nonzero delay.
+pub(super) fn available_at(now: Timestamp, delay: Duration, precision: u8) -> Timestamp {
+    if delay.is_zero() {
+        return now;
+    }
+    let nanos = now.checked_add(delay).unwrap_or(Timestamp::MAX).as_nanosecond();
+    let step = 10_i128.pow(u32::from(9_u8.saturating_sub(precision)));
+    Timestamp::from_nanosecond(nanos + (-nanos).rem_euclid(step)).unwrap_or(Timestamp::MAX)
+}
 
 pub struct Factories(pub(super) HashMap<String, Factory>);
 

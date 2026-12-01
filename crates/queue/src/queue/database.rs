@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 
-use super::{Driver, JobId, LEASE, QueueSizes, Reservation, ReservedJob};
+use super::{Driver, JobId, LEASE, QueueSizes, ReleaseDelay, Released, Reservation, ReservedJob};
 use crate::clock::system_timestamp;
 use crate::config::queue::{DatabaseFailedJobs, DatabaseQueue};
 use crate::container::{Container, ContainerInternals as _};
@@ -31,7 +31,11 @@ impl Jobs {
     }
 
     fn table(&self) -> Result<Builder> {
-        Ok(connection(&self.database, self.connection.as_deref())?.table(self.table.as_str()))
+        Ok(self.connection()?.table(self.table.as_str()))
+    }
+
+    fn connection(&self) -> Result<AnyConnection> {
+        connection(&self.database, self.connection.as_deref())
     }
 }
 
@@ -48,7 +52,11 @@ impl Driver for Jobs {
     }
 
     async fn reserve(&self, queues: &[String]) -> Result<Option<Reserved>> {
-        let table = Table(self.table()?);
+        let connection = self.connection()?;
+        let table = Table {
+            jobs: connection.table(self.table.as_str()),
+            precision: connection.configuration().time_precision,
+        };
         for queue in queues {
             if let Some(job) = table.reserve(queue).await? {
                 return Ok(Some(job));
@@ -124,20 +132,25 @@ fn later(now: Timestamp, delay: Duration) -> Timestamp {
 }
 
 #[derive(Clone)]
-struct Table(Builder);
+struct Table {
+    jobs: Builder,
+    precision: u8,
+}
 
 impl Table {
     /// The job with `id`, while it's on its `attempts`th attempt. A worker that claims it moves it to the next
     /// attempt, so a stale reservation matches nothing.
     fn attempt(&self, id: i64, attempts: i64) -> Builder {
-        self.0.clone().filter(col("id").eq(id) & col("attempts").eq(attempts))
+        self.jobs
+            .clone()
+            .filter(col("id").eq(id) & col("attempts").eq(attempts))
     }
 
     async fn reserve(&self, queue: &str) -> Result<Option<Reserved>> {
         loop {
             let now = system_timestamp();
             let candidates: Vec<(i64, i64)> = self
-                .0
+                .jobs
                 .clone()
                 .select(["id", "attempts"])
                 .filter(col("queue").eq(queue) & available(now))
@@ -200,6 +213,14 @@ impl Reserved {
     fn reservation(&self) -> Builder {
         self.table.attempt(self.id, i64::from(self.attempts))
     }
+
+    async fn release_at(&self, at: Timestamp) -> Result<Reservation> {
+        let released = self
+            .reservation()
+            .update(values! { reserved_at: None::<Expr>, available_at: at })
+            .await?;
+        Ok(Reservation::held_if(released > 0))
+    }
 }
 
 impl ReservedJob for Reserved {
@@ -213,6 +234,15 @@ impl ReservedJob for Reserved {
 
     fn attempts(&self) -> u32 {
         self.attempts
+    }
+
+    fn prepare_release(
+        &self,
+        now: Timestamp,
+        delay: ReleaseDelay,
+        deadline: Option<Timestamp>,
+    ) -> (Timestamp, impl Future<Output = Result<Released>> + Send) {
+        super::driver::prepare_timed_release(now, delay, deadline, self.table.precision, |at, _| self.release_at(at))
     }
 
     async fn renew(&self) -> Result<Reservation> {
@@ -232,15 +262,10 @@ impl ReservedJob for Reserved {
     }
 
     async fn release(&self, delay: Duration) -> Result<Reservation> {
-        let released = self
-            .reservation()
-            .update(values! {
-                reserved_at: None::<Expr>,
-                available_at: later(system_timestamp(), delay),
-            })
-            .await?;
-
-        Ok(Reservation::held_if(released > 0))
+        self.prepare_release(system_timestamp(), delay.into(), None)
+            .1
+            .await
+            .map(|released| released.reservation)
     }
 }
 
@@ -384,9 +409,19 @@ mod tests {
 
         jobs.push("default", "{}".into(), Duration::ZERO).await.unwrap();
         let reserved = jobs.reserve(&queues).await.unwrap().unwrap();
+        let now = system_timestamp().checked_add(Duration::from_secs(60)).unwrap();
+        let slot = now.checked_add(Duration::from_secs(600)).unwrap();
+        let (at, release) = reserved.prepare_release(now, ReleaseDelay::At(slot), None);
         assert_eq!(
-            reserved.release(Duration::from_secs(600)).await.unwrap(),
-            Reservation::Held
+            release.await.unwrap(),
+            Released {
+                reservation: Reservation::Held,
+                available_at: at
+            }
+        );
+        assert_eq!(
+            jobs.table().unwrap().value::<Timestamp>("available_at").await.unwrap(),
+            Some(at)
         );
 
         assert_eq!(

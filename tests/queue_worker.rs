@@ -234,13 +234,13 @@ async fn application_with(url: impl Into<String>, configure: impl FnOnce(&mut Co
     let app = Application::configure()
         .replace_env(Env::default())
         .with_config(move |config, _| {
-            configure(config);
             config.queue.default = "database".into();
             config.database.default = "primary".into();
             config
                 .database
                 .connections
                 .insert("primary".into(), ConnectionConfig::new(url));
+            configure(config);
         })
         .with_services({
             let reported = reported.clone();
@@ -825,6 +825,26 @@ mod sqlite {
         let failures = failed(&app).await;
         assert_eq!(failures.len(), 1);
         assert!(failures[0].error.ends_with("so it won't be retried: try again"));
+    }
+
+    #[tokio::test]
+    async fn retry_windows_account_for_the_precision_of_the_jobs_table() {
+        let (_directory, url) = sqlite("queue-retry-precision");
+        let app = application_with(url, |config| {
+            config.database.connections.get_mut("primary").unwrap().time_precision = 0;
+        })
+        .await;
+        dispatch(&app, RetryForHalfASecond).await;
+        work(&app, "").await.assert_error_output_contains(" failed  ");
+        assert_eq!(records(&app).await, ["ran attempt 1"]);
+
+        app.travel(650.milliseconds());
+        dispatch(&app, RetryForHalfASecond).await;
+        work(&app, "").await.assert_error_output_contains(" retrying  ");
+        assert_eq!(rows(&app).await, [row("default", 1, 1)]);
+        app.travel(350.milliseconds());
+        work(&app, "").await.assert_error_output_contains(" failed  ");
+        assert_eq!(records(&app).await, ["ran attempt 1", "ran attempt 1", "ran attempt 2"]);
     }
 
     #[tokio::test]
