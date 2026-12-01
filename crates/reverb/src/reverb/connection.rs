@@ -395,7 +395,7 @@ impl Window {
     }
 
     fn allows(&mut self, now: Instant) -> bool {
-        if now >= self.started + *self.limit.decay {
+        if self.attempts == 0 || now >= self.started + *self.limit.decay {
             self.started = now;
             self.attempts = 0;
         }
@@ -469,5 +469,20 @@ mod tests {
         assert!(window.allows(start + Duration::from_secs(1)));
         assert!(!window.allows(start + Duration::from_secs(59)));
         assert!(window.allows(start + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn the_rate_limit_window_starts_with_the_first_message() {
+        let limit = RateLimit {
+            max_attempts: 1,
+            decay: Duration::from_secs(60).into(),
+            terminate: false,
+        };
+        let mut window = Window::new(limit);
+        let first = window.started + Duration::from_secs(50);
+
+        assert!(window.allows(first));
+        assert!(!window.allows(first + Duration::from_secs(20)));
+        assert!(window.allows(first + Duration::from_secs(60)));
     }
 }
