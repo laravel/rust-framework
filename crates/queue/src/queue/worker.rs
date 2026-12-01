@@ -284,12 +284,9 @@ impl Run<'_> {
             return self.fail(error, context).await;
         }
         let deadline = retry_deadline(self.payload, &self.options);
-        let limited = error
-            .downcast_ref::<TooManyAttempts>()
-            .map(|too_many| Duration::from(too_many.retry_after()));
-        if let Some(delay) = limited {
+        if let Some(limited) = error.downcast_ref::<TooManyAttempts>() {
             let now = system_timestamp();
-            let slot = now.checked_add(delay).unwrap_or(Timestamp::MAX);
+            let slot = limited.retry_at();
             let (at, release) = self.job.prepare_release(now, ReleaseDelay::At(slot), deadline);
             if deadline.is_some_and(|end| slot.max(at) >= end) {
                 return self.fail(error, context).await;

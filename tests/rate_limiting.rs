@@ -588,6 +588,9 @@ async fn check_hit_and_clear_count_only_the_attempts_the_caller_chooses() -> lar
         let too_many = rate_limit::check("login:taylor", limit).await?.unwrap_err();
         assert_eq!(too_many.limit(), 3);
         assert_eq!(too_many.retry_after().as_secs(), 20);
+        let reset = laravel::now().timestamp().checked_add(Duration::from_secs(20)).unwrap();
+        app.travel(1.second());
+        assert_eq!(too_many.retry_at(), reset);
         assert!(rate_limit::check("login:other", limit).await?.is_ok());
 
         rate_limit::clear("login:taylor").await?;

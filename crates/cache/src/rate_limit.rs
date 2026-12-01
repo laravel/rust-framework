@@ -135,6 +135,7 @@ impl Quota {
 pub struct TooManyAttempts {
     limit: u32,
     retry_after: Duration,
+    retry_at: jiff::Timestamp,
 }
 
 impl TooManyAttempts {
@@ -148,6 +149,12 @@ impl TooManyAttempts {
     #[must_use]
     pub fn retry_after(&self) -> ExactDuration {
         self.retry_after.into()
+    }
+
+    /// The instant the bucket allows the next attempt.
+    #[must_use]
+    pub const fn retry_at(&self) -> jiff::Timestamp {
+        self.retry_at
     }
 
     /// The headers of the error's response.
@@ -302,7 +309,7 @@ impl Bucket {
             let full_at = taken.then(|| self.rate.after_taking(stored, now));
             let outcome = decision
                 .map(|()| self.rate.quota(full_at.or(stored), now))
-                .map_err(|wait| self.too_many(wait));
+                .map_err(|wait| self.too_many(now, wait));
 
             (full_at, outcome)
         })
@@ -354,10 +361,12 @@ impl Bucket {
         )))
     }
 
-    fn too_many(&self, wait: u64) -> TooManyAttempts {
+    fn too_many(&self, now: u64, wait: u64) -> TooManyAttempts {
         TooManyAttempts {
             limit: self.rate.max,
             retry_after: Duration::from_nanos(wait),
+            retry_at: jiff::Timestamp::from_nanosecond(i128::from(now) + i128::from(wait))
+                .unwrap_or(jiff::Timestamp::MAX),
         }
     }
 }
