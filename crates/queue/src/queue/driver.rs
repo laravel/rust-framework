@@ -199,6 +199,31 @@ pub trait ReservedJob: Send + Sync + 'static {
     /// all count.
     fn attempts(&self) -> u32;
 
+    /// Prepare a release and return the time the job will become available. The worker runs the
+    /// returned future only if that time fits within the retry window. Drivers that round or cap
+    /// delays can use the same schedule for the check and the release. If a later send would
+    /// make the job available at or after `deadline`, return [`RetryWindowExpired`].
+    fn prepare_release(
+        &self,
+        now: Timestamp,
+        delay: ReleaseDelay,
+        deadline: Option<Timestamp>,
+    ) -> (Timestamp, impl Future<Output = Result<Released>> + Send) {
+        let at = now.checked_add(delay.remaining(now)).unwrap_or(Timestamp::MAX);
+        (at, async move {
+            let now = crate::clock::system_timestamp();
+            let delay = delay.remaining(now);
+            let available_at = now.checked_add(delay).unwrap_or(Timestamp::MAX);
+            if deadline.is_some_and(|end| available_at >= end) {
+                return Err(RetryWindowExpired.into());
+            }
+            Ok(Released {
+                reservation: self.release(delay).await?,
+                available_at,
+            })
+        })
+    }
+
     /// Extend the reservation to [`LEASE`] from now, and return whether the job is still this
     /// worker's.
     ///
@@ -261,6 +286,46 @@ impl Reservation {
     }
 }
 
+/// When a released job should become available again.
+#[derive(Debug, Clone, Copy)]
+pub enum ReleaseDelay {
+    /// Back off for this duration from the release.
+    After(Duration),
+    /// Resume at this instant, such as a rate limit's reset time.
+    At(Timestamp),
+}
+
+impl ReleaseDelay {
+    /// The delay still needed at the time the release is sent.
+    #[must_use]
+    pub fn remaining(self, now: Timestamp) -> Duration {
+        match self {
+            Self::After(delay) => delay,
+            Self::At(at) => Duration::try_from(at.duration_since(now)).unwrap_or(Duration::ZERO),
+        }
+    }
+}
+
+impl From<Duration> for ReleaseDelay {
+    fn from(delay: Duration) -> Self {
+        Self::After(delay)
+    }
+}
+
+/// The result of a prepared release, including when the backend scheduled the next attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Released {
+    /// Whether the worker still owned the job when it released it.
+    pub reservation: Reservation,
+    /// The expected availability time from the release sent to the backend.
+    pub available_at: Timestamp,
+}
+
+/// A prepared release could no longer fit within the job's retry window when it was sent.
+#[derive(Debug, thiserror::Error)]
+#[error("the retry window expired before the job could be released")]
+pub struct RetryWindowExpired;
+
 /// What became of a job that failed for good, as [`ReservedJob::fail`] reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -310,6 +375,12 @@ pub trait ErasedJob: Send + Sync {
     fn queue(&self) -> &str;
     fn payload(&self) -> &str;
     fn attempts(&self) -> u32;
+    fn prepare_release(
+        &self,
+        now: Timestamp,
+        delay: ReleaseDelay,
+        deadline: Option<Timestamp>,
+    ) -> (Timestamp, BoxFuture<'_, Result<Released>>);
     fn renew(&self) -> BoxFuture<'_, Result<Reservation>>;
     fn delete(&self) -> BoxFuture<'_, Result<Reservation>>;
     fn release(&self, delay: Duration) -> BoxFuture<'_, Result<Reservation>>;
@@ -327,6 +398,16 @@ impl<J: ReservedJob> ErasedJob for J {
 
     fn attempts(&self) -> u32 {
         ReservedJob::attempts(self)
+    }
+
+    fn prepare_release(
+        &self,
+        now: Timestamp,
+        delay: ReleaseDelay,
+        deadline: Option<Timestamp>,
+    ) -> (Timestamp, BoxFuture<'_, Result<Released>>) {
+        let (at, release) = ReservedJob::prepare_release(self, now, delay, deadline);
+        (at, Box::pin(release))
     }
 
     fn renew(&self) -> BoxFuture<'_, Result<Reservation>> {

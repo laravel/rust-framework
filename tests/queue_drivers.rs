@@ -161,6 +161,34 @@ impl ReservedJob for MemoryJob {
     }
 }
 
+#[tokio::test]
+async fn a_custom_driver_rechecks_a_relative_delay_when_the_release_runs() {
+    let app = Application::configure().create();
+    app.freeze_time();
+    app.scope(async || {
+        let job = MemoryJob {
+            memory: Arc::default(),
+            queue: "default".into(),
+            payload: String::new(),
+            attempts: 1,
+        };
+        let now = laravel::now().timestamp();
+        let delay = Duration::from_millis(250);
+        let deadline = Some(now.checked_add(Duration::from_millis(500)).unwrap());
+        let (_, first) = job.prepare_release(now, delay.into(), deadline);
+        let (_, late) = job.prepare_release(now, delay.into(), deadline);
+        app.travel(100.milliseconds());
+        assert_eq!(
+            first.await.unwrap().available_at,
+            laravel::now().timestamp().checked_add(delay).unwrap()
+        );
+        app.travel(150.milliseconds());
+        assert!(late.await.unwrap_err().is::<laravel::queue::RetryWindowExpired>());
+        assert_eq!(job.memory.jobs.lock().unwrap().len(), 1);
+    })
+    .await;
+}
+
 #[derive(Debug)]
 struct MemorySettings {
     queue: &'static str,

@@ -12,7 +12,11 @@ use super::database::{self, FailedJob};
 use super::events::{JobFailed, JobInfo, JobOutcome, JobProcessed};
 use super::job::__Registration;
 use super::payload::{ContextValues, Outcome, Payload, Place, Ran};
-use super::{ErasedDriver, ErasedJob, Failed, HEARTBEAT, JobId, JobOptions, JobTimedOut, QueueManager, Reservation};
+use super::{
+    ErasedDriver, ErasedJob, Failed, HEARTBEAT, JobId, JobOptions, JobTimedOut, QueueManager, ReleaseDelay, Released,
+    Reservation, RetryWindowExpired,
+};
+use crate::clock::system_timestamp;
 use crate::context::{Context, Internals};
 use crate::errors::panic;
 use crate::foundation::telemetry::untraced;
@@ -276,33 +280,70 @@ impl Run<'_> {
     /// Retry a failed attempt after its backoff, or fail the job for good. A rate-limited attempt
     /// waits out its limit instead.
     async fn retry_or_fail(&self, error: Error, retry: bool, context: Option<&ContextValues>) -> Result<JobOutcome> {
+        if !retry {
+            return self.fail(error, context).await;
+        }
+        let deadline = retry_deadline(self.payload, &self.options);
         let limited = error
             .downcast_ref::<TooManyAttempts>()
             .map(|too_many| Duration::from(too_many.retry_after()));
-        if retry && let Some(delay) = limited {
-            if expires_within(self.payload, &self.options, delay) {
+        if let Some(delay) = limited {
+            let now = system_timestamp();
+            let slot = now.checked_add(delay).unwrap_or(Timestamp::MAX);
+            let (at, release) = self.job.prepare_release(now, ReleaseDelay::At(slot), deadline);
+            if deadline.is_some_and(|end| slot.max(at) >= end) {
                 return self.fail(error, context).await;
             }
-            return self.release(delay, JobOutcome::Released).await;
+            match release.instrument(untraced()).await {
+                Err(expired) if expired.is::<RetryWindowExpired>() => return self.fail(error, context).await,
+                result => self.worker.finish(result?.reservation),
+            };
+            return Ok(JobOutcome::Released);
         }
 
         // A job reports its error once, when it fails for good, so an attempt that will be
         // retried only warns. A retry that would come back past `retry_for` fails now, so the
         // failed job keeps this attempt's error rather than one saying the window has passed...
-        let delay = backoff(&self.options.backoff, self.job.attempts());
-        if retry && expires_within(self.payload, &self.options, delay) {
-            let job = &self.payload.job;
-            let error = error.context(format!(
-                "`{job}` has run out of its `retry_for`, so it won't be retried"
-            ));
+        if self.options.retry_for.is_none() && self.job.attempts() >= self.options.tries.unwrap_or(DEFAULT_TRIES) {
             return self.fail(error, context).await;
         }
-        if !retry || self.out_of_retries().instrument(untraced()).await {
-            return self.fail(error, context).await;
+        let delay = ReleaseDelay::After(backoff(&self.options.backoff, self.job.attempts()));
+        let mut prepared = self.job.prepare_release(system_timestamp(), delay, deadline);
+        if let Some(errors) = &self.errors
+            && deadline.is_none_or(|end| prepared.0 < end)
+        {
+            if errors.exceeded().instrument(untraced()).await {
+                return self.fail(error, context).await;
+            }
+            prepared = self.job.prepare_release(system_timestamp(), delay, deadline);
         }
-
+        let (at, release) = prepared;
         let (job, attempt) = (&self.payload.job, self.job.attempts());
-        let retry_in_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
+        let released = if deadline.is_some_and(|end| at >= end) {
+            Err(RetryWindowExpired.into())
+        } else {
+            release.instrument(untraced()).await
+        };
+        let (message, retry_in_ms) = match &released {
+            Err(expired) if expired.is::<RetryWindowExpired>() => {
+                let error = error.context(format!(
+                    "`{job}` has run out of its `retry_for`, so it won't be retried"
+                ));
+                return self.fail(error, context).await;
+            }
+            Ok(Released {
+                reservation: Reservation::Held,
+                available_at,
+            }) => (
+                "The job failed and will be retried",
+                Some(
+                    u64::try_from(available_at.duration_since(system_timestamp()).as_millis().max(0))
+                        .unwrap_or(u64::MAX),
+                ),
+            ),
+            Ok(_) => ("The job failed after its reservation lapsed", None),
+            Err(_) => ("The job failed and could not be released for retry", None),
+        };
         self.payload
             .in_context_with(context, async {
                 crate::errors::report::log_rendered(|| {
@@ -312,14 +353,15 @@ impl Run<'_> {
                             job = %job,
                             attempt,
                             retry_in_ms,
-                            "The job failed and will be retried: {error}"
+                            "{message}: {error}"
                         );
                     });
                 });
             })
             .await;
+        self.worker.finish(released?.reservation);
 
-        self.release(delay, JobOutcome::Retrying).await
+        Ok(JobOutcome::Retrying)
     }
 
     async fn delete(&self, outcome: JobOutcome) -> Result<JobOutcome> {
@@ -333,21 +375,6 @@ impl Run<'_> {
             .finish(self.job.release(delay).instrument(untraced()).await?);
 
         Ok(outcome)
-    }
-
-    async fn out_of_retries(&self) -> bool {
-        let out_of_tries = match self.options.retry_for {
-            Some(_) => expired(self.payload, &self.options),
-            None => self.job.attempts() >= self.options.tries.unwrap_or(DEFAULT_TRIES),
-        };
-        if out_of_tries {
-            return true;
-        }
-
-        match &self.errors {
-            Some(errors) => errors.exceeded().await,
-            None => false,
-        }
     }
 
     async fn fail(&self, error: Error, context: Option<&ContextValues>) -> Result<JobOutcome> {
@@ -414,7 +441,7 @@ impl<T> Drop for AbortOnDrop<T> {
 
 async fn exhausted(job: &Reserved, payload: &Payload, options: &JobOptions, errors: Option<&Errors>) -> Option<Error> {
     let tries = options.tries.unwrap_or(DEFAULT_TRIES);
-    if expired(payload, options) {
+    if retry_deadline(payload, options).is_some_and(|end| system_timestamp() >= end) {
         return Some(crate::error::fail(format!(
             "`{}` has run past its `retry_for`",
             payload.job
@@ -444,22 +471,12 @@ async fn exhausted(job: &Reserved, payload: &Payload, options: &JobOptions, erro
     })
 }
 
-fn expired(payload: &Payload, options: &JobOptions) -> bool {
-    expires_within(payload, options, Duration::ZERO)
-}
-
-/// Whether the job's `retry_for` ends within `delay` from now, so a release for `delay` would only
-/// fail it when it comes back.
-fn expires_within(payload: &Payload, options: &JobOptions, delay: Duration) -> bool {
-    options.retry_for.is_some_and(|window| {
-        let deadline = payload
+fn retry_deadline(payload: &Payload, options: &JobOptions) -> Option<Timestamp> {
+    options.retry_for.map(|window| {
+        payload
             .dispatched_at
             .checked_add(Duration::from(window))
-            .unwrap_or(Timestamp::MAX);
-        let next_attempt = crate::clock::system_timestamp()
-            .checked_add(delay)
-            .unwrap_or(Timestamp::MAX);
-        next_attempt >= deadline
+            .unwrap_or(Timestamp::MAX)
     })
 }
 
