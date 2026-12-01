@@ -986,6 +986,11 @@ impl TwitterImage {
         self.alt = Some(alt.into());
         self
     }
+
+    /// The image without its description.
+    pub(crate) fn without_alt(self) -> Self {
+        Self { alt: None, ..self }
+    }
 }
 
 /// Converts text, such as a URL, into each value type that's built from text.

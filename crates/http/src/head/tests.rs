@@ -255,6 +255,30 @@ fn twitter_falls_back_to_open_graph_then_to_the_document() {
 }
 
 #[test]
+fn an_explicit_twitter_image_alt_wins_over_the_open_graph_alt() {
+    let head = Head::new()
+        .og_image(OgImage::new("https://example.com/a.jpg").alt("A sunrise"))
+        .twitter_card(TwitterCard::Summary)
+        .meta("twitter:image:alt", "A card");
+
+    let html = html(Head::new(), head);
+    let twitter: Vec<_> = lines(&html)
+        .into_iter()
+        .filter(|line| line.contains("twitter:"))
+        .collect();
+
+    assert_eq!(
+        twitter,
+        [
+            r#"<meta name="twitter:card" content="summary">"#,
+            r#"<meta name="twitter:image:alt" content="A card">"#,
+            r#"<meta name="twitter:title" content="Laravel">"#,
+            r#"<meta name="twitter:image" content="https://example.com/a.jpg">"#,
+        ]
+    );
+}
+
+#[test]
 fn explicit_values_win_over_fallbacks_even_from_the_defaults() {
     let defaults = suffixed()
         .og_title("Laravel, the site")

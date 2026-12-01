@@ -154,7 +154,15 @@ impl Source {
             Self::Meta(name) => elements
                 .find_map(|element| element.meta_content(name))
                 .map(|content| Element::from_meta(Meta::auto(target, content))),
-            Self::FirstOgImage => elements.find_map(Element::og_image).map(Element::TwitterImage),
+            Self::FirstOgImage => {
+                let alt = resolved
+                    .elements
+                    .values()
+                    .any(|element| element.meta_content("twitter:image:alt").is_some());
+                elements
+                    .find_map(Element::og_image)
+                    .map(|image| Element::TwitterImage(if alt { image.without_alt() } else { image }))
+            }
         }
     }
 }
