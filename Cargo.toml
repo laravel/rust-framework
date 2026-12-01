@@ -11,8 +11,8 @@ documentation.workspace = true
 readme.workspace = true
 keywords = ["laravel", "web", "framework", "http", "axum"]
 categories = ["web-programming", "web-programming::http-server", "database"]
-# Keep `docs/` so applications can read the guides for their installed version offline.
-# Exclude `.cargo` so docs.rs uses its own rustdoc instead of `scripts/rustdoc`.
+# Keep `docs/` so applications can read the guides for their installed version offline...
+# Exclude `.cargo` so docs.rs uses its own rustdoc instead of `scripts/rustdoc`...
 exclude = ["/macros", "/crates", "/scripts", "/.cargo", "/.github"]
 autotests = false
 
