@@ -123,7 +123,7 @@ async fn handle(mut request: axum::extract::Request, next: Next, kernel: Arc<Ker
     };
 
     if let Ok(value) = HeaderValue::try_from(id.as_str()) {
-        response.headers_mut().entry(request_id::HEADER).or_insert(value);
+        response.headers_mut().entry(request_id::HEADER_NAME).or_insert(value);
     }
 
     let _entered = span.enter();

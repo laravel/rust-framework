@@ -464,7 +464,8 @@ impl<V: tracing::field::Visit> tracing::field::Visit for Quoted<'_, V> {
         if field.name() == "message" {
             return self.0.record_debug(field, value);
         }
-        let text = format!("{value:?}");
+        let mut text = String::with_capacity(64);
+        let _ = fmt::Write::write_fmt(&mut text, format_args!("{value:?}"));
         let structured = text.starts_with(['"', '[', '{']);
         if !structured && (text.is_empty() || text.contains(|c: char| c.is_whitespace() || c == '=')) {
             self.0.record_str(field, &text);

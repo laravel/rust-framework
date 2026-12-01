@@ -1022,7 +1022,10 @@ fn matches_type(accept: &str, kind: &str) -> bool {
 /// [`TrustHosts`](crate::http::middleware::TrustHosts), while every URL built from it pointed at
 /// `evil.com`.
 pub fn origin(headers: &HeaderMap, uri: &Uri) -> String {
-    let forwarded = |name: &str| {
+    const X_FORWARDED_PROTO: header::HeaderName = header::HeaderName::from_static("x-forwarded-proto");
+    const X_FORWARDED_HOST: header::HeaderName = header::HeaderName::from_static("x-forwarded-host");
+
+    let forwarded = |name: header::HeaderName| {
         headers
             .get(name)
             .and_then(|value| value.to_str().ok())
@@ -1031,7 +1034,7 @@ pub fn origin(headers: &HeaderMap, uri: &Uri) -> String {
             .filter(|value| !value.is_empty())
     };
 
-    let scheme = forwarded("x-forwarded-proto")
+    let scheme = forwarded(X_FORWARDED_PROTO)
         .filter(|scheme| scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
         .or_else(|| uri.scheme_str())
         .unwrap_or("http");
@@ -1042,7 +1045,7 @@ pub fn origin(headers: &HeaderMap, uri: &Uri) -> String {
     } else {
         &scheme.to_ascii_lowercase()
     };
-    let host = forwarded("x-forwarded-host")
+    let host = forwarded(X_FORWARDED_HOST)
         .filter(|host| is_valid_host(host))
         .or_else(|| {
             headers
