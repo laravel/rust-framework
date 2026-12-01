@@ -27,7 +27,7 @@ use crate::context::Context;
 use crate::error::{Error, Result, abort};
 use crate::head::Head;
 use crate::http::middleware::limits::{self, Limits, RouteLimits};
-use crate::http::{MiddlewareConfig, MiddlewareGroup};
+use crate::http::{MiddlewareConfig, MiddlewareGroup, shared};
 
 /// The middleware group a route file's routes belong to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -729,18 +729,21 @@ fn compile_route(route: &Route, middleware: &MiddlewareConfig, serving: &Serving
     let group_middleware = group_middleware(route, middleware);
     let limits = route.middleware.limits().or(group_middleware.limits());
 
-    let handler = route.handler.clone().layer(axum::middleware::from_fn(limits::enforce));
+    let handler = route
+        .handler
+        .clone()
+        .layer(shared(axum::middleware::from_fn(limits::enforce)));
     let handler = route
         .middleware
         .apply_to_route((serving.boundary)(handler), serving.boundary);
 
     group_middleware
         .apply_to_route(handler, serving.boundary)
-        .route_layer(axum::middleware::from_fn(
+        .route_layer(shared(axum::middleware::from_fn(
             move |request: axum::extract::Request, next: Next| {
                 with_current_route(request, next, Arc::clone(&identity), limits)
             },
-        ))
+        )))
 }
 
 async fn with_current_route(

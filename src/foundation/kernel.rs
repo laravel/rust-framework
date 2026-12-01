@@ -15,10 +15,10 @@ use tracing::{Instrument, Span};
 use super::telemetry::REQUEST_TARGET;
 use crate::context::{App, Context, InContext, Internals, RequestState};
 use crate::errors::{Handled, ResponseBoundary};
-use crate::http::RequestId;
 use crate::http::middleware::TrustProxies;
 use crate::http::request::origin;
 use crate::http::request_id;
+use crate::http::{RequestId, shared};
 use crate::session::Flash;
 
 pub(super) struct Kernel {
@@ -32,15 +32,15 @@ pub(super) fn wrap(router: axum::Router, kernel: Kernel, boundary: ResponseBound
     let app = Arc::clone(&kernel.app);
 
     router
-        .layer(axum::middleware::from_fn(
+        .layer(shared(axum::middleware::from_fn(
             move |request: axum::extract::Request, next: Next| with_services(request, next, Arc::clone(&app)),
-        ))
+        )))
         // Enforce LimitBody and LimitUploads for framework input and Axum extractors, not Axum's default limit...
         .layer(DefaultBodyLimit::disable())
-        .layer(boundary)
-        .layer(axum::middleware::from_fn(
+        .layer(shared(boundary))
+        .layer(shared(axum::middleware::from_fn(
             move |request: axum::extract::Request, next: Next| handle(request, next, Arc::clone(&kernel)),
-        ))
+        )))
 }
 
 async fn with_services(mut request: axum::extract::Request, next: Next, app: Arc<App>) -> Response {
@@ -206,14 +206,26 @@ impl Drop for RequestLine {
         } = self;
         let elapsed = self.started.elapsed();
         let duration_ms = crate::foundation::telemetry::duration_ms(elapsed);
-        let elapsed = crate::console::theme::elapsed(elapsed);
         let _entered = self.span.enter();
-        // In the request's context, so the line carries its values and Laravel Cloud's request ID...
+        // In the request's context, so the line carries its values and Laravel Cloud's request ID. The macros
+        // format the elapsed time only when a channel takes the line...
         self.context.clone().sync_scope(|| {
             if self.quiet {
-                tracing::debug!(target: REQUEST_TARGET, status, duration_ms, "{method} {path} {status} {elapsed}");
+                tracing::debug!(
+                    target: REQUEST_TARGET,
+                    status,
+                    duration_ms,
+                    "{method} {path} {status} {}",
+                    crate::console::theme::elapsed(elapsed)
+                );
             } else {
-                tracing::info!(target: REQUEST_TARGET, status, duration_ms, "{method} {path} {status} {elapsed}");
+                tracing::info!(
+                    target: REQUEST_TARGET,
+                    status,
+                    duration_ms,
+                    "{method} {path} {status} {}",
+                    crate::console::theme::elapsed(elapsed)
+                );
             }
         });
         drop(_entered);

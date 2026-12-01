@@ -1,7 +1,7 @@
 use std::error::Error as StdError;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, FromRequest, OriginalUri};
@@ -21,6 +21,9 @@ use crate::crypt::Encrypter;
 use crate::error::{Error, Result};
 use crate::http::middleware::{TrustedClient, limits};
 use crate::str::Str;
+
+/// The input of a request that hasn't loaded any, which each middleware's `Request` shares until one changes it.
+static NO_INPUT: LazyLock<Arc<InputObject>> = LazyLock::new(Arc::default);
 
 /// An incoming request: its URL, headers, cookies, input, uploaded files, session, and route.
 ///
@@ -161,7 +164,7 @@ impl Request {
         let (input, loaded, conflicts) = if let Some(loaded) = parts.extensions.remove::<LoadedInput>() {
             (loaded.input, Some(loaded.body), loaded.conflicts)
         } else {
-            (Arc::new(InputObject::new()), None, Vec::new())
+            (Arc::clone(&NO_INPUT), None, Vec::new())
         };
         let passwords = parts
             .extensions
@@ -1031,8 +1034,14 @@ pub fn origin(headers: &HeaderMap, uri: &Uri) -> String {
     let scheme = forwarded("x-forwarded-proto")
         .filter(|scheme| scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
         .or_else(|| uri.scheme_str())
-        .unwrap_or("http")
-        .to_ascii_lowercase();
+        .unwrap_or("http");
+    let scheme = if scheme.eq_ignore_ascii_case("https") {
+        "https"
+    } else if scheme.eq_ignore_ascii_case("http") {
+        "http"
+    } else {
+        &scheme.to_ascii_lowercase()
+    };
     let host = forwarded("x-forwarded-host")
         .filter(|host| is_valid_host(host))
         .or_else(|| {

@@ -278,10 +278,13 @@ fn channel_layer(
         .as_ref()
         .unwrap_or(&config.level)
         .filter()
-        .or(filter_fn(|metadata| {
-            metadata.is_span() && work_span(metadata).is_some()
-        }))
-        .and(filter_fn(|metadata| !is_operation_span(metadata)));
+        // Work spans are INFO, and the operation filter never raises a level: with these hints, `tracing` turns
+        // off every callsite above the channels' levels for good, instead of asking the filters on each call...
+        .or(
+            filter_fn(|metadata| metadata.is_span() && work_span(metadata).is_some())
+                .with_max_level_hint(LevelFilter::INFO),
+        )
+        .and(filter_fn(|metadata| !is_operation_span(metadata)).with_max_level_hint(LevelFilter::TRACE));
     let layer = tracing_subscriber::fmt::layer().with_writer(writer);
     let console = matches!(channel.destination, Destination::Stderr | Destination::Stdout);
     let format = channel.format.unwrap_or(config.format);

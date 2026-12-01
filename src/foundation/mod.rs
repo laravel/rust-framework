@@ -1186,7 +1186,7 @@ fn assemble(
     routing.routes(crate::workflow::routes);
     let files = routing.collect();
     let serving = table::Serving {
-        boundary: &|route| route.route_layer(boundary.clone()),
+        boundary: &|route| route.route_layer(crate::http::shared(boundary.clone())),
         unmatched: |request| {
             Box::pin(async move {
                 crate::storage::web::serve(request)

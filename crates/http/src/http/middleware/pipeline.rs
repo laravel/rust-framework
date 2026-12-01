@@ -6,11 +6,14 @@ use std::convert::Infallible;
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use axum::response::IntoResponse;
 use axum::routing::{MethodRouter, Route};
 use futures_util::future::BoxFuture;
-use tower::{Layer as TowerLayer, Service};
+use tower::layer::util::Stack;
+use tower::util::Oneshot;
+use tower::{Layer as TowerLayer, Service, ServiceExt};
 
 use super::limits::Limits;
 use super::{InvalidProxy, TrustHosts, TrustProxies};
@@ -94,7 +97,18 @@ impl __MiddlewareResult for Result<Response> {
 }
 
 /// The rest of the middleware stack and the route's handler, passed to [`Middleware::handle`].
-pub struct Next(axum::middleware::Next);
+pub struct Next(Rest);
+
+enum Rest {
+    /// The next layer of the route or router.
+    Layer(axum::middleware::Next),
+    /// The middleware from `index` on in a run that shares one layer, then the next layer.
+    Chain {
+        chain: Arc<[Arc<dyn Chained>]>,
+        index: usize,
+        next: axum::middleware::Next,
+    },
+}
 
 impl Next {
     /// Pass the request to the rest of the stack and return the stack's response.
@@ -102,8 +116,64 @@ impl Next {
     /// The error handler has already rendered any error from later in the stack, so the
     /// response may be an error page.
     pub async fn run(self, request: Request) -> Response {
-        Response::from_http(self.0.run(request.into_http()).await)
+        let next = match self.0 {
+            Rest::Layer(next) => next,
+            Rest::Chain { chain, index, next } => match chain.get(index).map(Arc::clone) {
+                Some(middleware) => {
+                    let rest = Self(Rest::Chain {
+                        chain,
+                        index: index + 1,
+                        next,
+                    });
+                    return Response::from_http(middleware.call(request, rest).await);
+                }
+                None => next,
+            },
+        };
+        Response::from_http(next.run(request.into_http()).await)
     }
+}
+
+/// A [`Middleware`] with its type erased, which renders its error as the response.
+trait Chained: Send + Sync {
+    fn call(&self, request: Request, next: Next) -> BoxFuture<'static, axum::response::Response>;
+}
+
+struct Erased<M>(Arc<M>);
+
+impl<M: Middleware> Chained for Erased<M> {
+    fn call(&self, request: Request, next: Next) -> BoxFuture<'static, axum::response::Response> {
+        let middleware = Arc::clone(&self.0);
+        Box::pin(async move {
+            match middleware.handle(request, next).await {
+                Ok(response) => response.into_http(),
+                Err(error) => error.into_response(),
+            }
+        })
+    }
+}
+
+/// How an entry wraps a whole router.
+#[derive(Clone)]
+enum ApplyToRouter {
+    Layer(Arc<dyn Fn(axum::Router) -> axum::Router + Send + Sync>),
+    /// A middleware, which runs in one layer with the middleware next to it.
+    Middleware(Arc<dyn Chained>),
+}
+
+/// Wrap `router` in one layer that runs `chain` in order.
+fn chained(router: axum::Router, chain: Vec<Arc<dyn Chained>>) -> axum::Router {
+    let chain: Arc<[Arc<dyn Chained>]> = chain.into();
+    router.layer(shared(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let next = Next(Rest::Chain {
+                chain: Arc::clone(&chain),
+                index: 0,
+                next,
+            });
+            async move { next.run(Request::from_http(request)).await.into_http() }
+        },
+    )))
 }
 
 impl fmt::Debug for Next {
@@ -113,7 +183,6 @@ impl fmt::Debug for Next {
 }
 
 type ApplyToRoute = dyn Fn(MethodRouter) -> MethodRouter + Send + Sync;
-type ApplyToRouter = dyn Fn(axum::Router) -> axum::Router + Send + Sync;
 
 #[derive(Clone)]
 struct Entry {
@@ -121,7 +190,7 @@ struct Entry {
     name: &'static str,
     limits: Limits,
     route: Arc<ApplyToRoute>,
-    router: Arc<ApplyToRouter>,
+    router: ApplyToRouter,
 }
 
 /// An ordered list of middleware. The first middleware runs first and wraps the rest.
@@ -250,8 +319,24 @@ impl MiddlewareGroup {
     pub fn apply_to_router(&self, router: axum::Router) -> axum::Router {
         let mut router = axum::Router::new().fallback_service(router);
 
+        // No boundary sits between these middleware, so a run of them shares one layer instead of
+        // paying for a layer each...
+        let mut run = Vec::new();
         for entry in self.entries.iter().rev() {
-            router = (entry.router)(router);
+            match &entry.router {
+                ApplyToRouter::Middleware(middleware) => run.push(Arc::clone(middleware)),
+                ApplyToRouter::Layer(layer) => {
+                    if !run.is_empty() {
+                        run.reverse();
+                        router = chained(router, std::mem::take(&mut run));
+                    }
+                    router = layer(router);
+                }
+            }
+        }
+        if !run.is_empty() {
+            run.reverse();
+            router = chained(router, run);
         }
 
         // Publish the limits before any of the group's middleware can read the body, wherever it is...
@@ -260,12 +345,12 @@ impl MiddlewareGroup {
             return router;
         }
 
-        router.layer(axum::middleware::from_fn(
+        router.layer(shared(axum::middleware::from_fn(
             move |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
                 limits.publish(request.extensions_mut());
                 next.run(request).await
             },
-        ))
+        )))
     }
 }
 
@@ -304,36 +389,77 @@ impl MiddlewareGroup {
                 name: type_name::<M>(),
                 limits,
                 route: Arc::new(|route| route),
-                router: Arc::new(|router| router),
+                router: ApplyToRouter::Layer(Arc::new(|router| router)),
             }],
         }
     }
 
     pub(crate) fn of<M: Middleware>(middleware: M, ids: [TypeId; 2], name: &'static str) -> Self {
-        let middleware = Arc::new(middleware);
+        let middleware: Arc<dyn Chained> = Arc::new(Erased(Arc::new(middleware)));
 
+        let for_route = Arc::clone(&middleware);
         let handle = move |request: axum::extract::Request, next: axum::middleware::Next| {
-            let middleware = Arc::clone(&middleware);
-
-            async move {
-                match middleware.handle(Request::from_http(request), Next(next)).await {
-                    Ok(response) => response.into_http(),
-                    Err(error) => error.into_response(),
-                }
-            }
+            for_route.call(Request::from_http(request), Next(Rest::Layer(next)))
         };
-
-        let for_route = handle.clone();
 
         Self {
             entries: vec![Entry {
                 ids,
                 name,
                 limits: Limits::default(),
-                route: Arc::new(move |route| route.route_layer(axum::middleware::from_fn(for_route.clone()))),
-                router: Arc::new(move |router| router.layer(axum::middleware::from_fn(handle.clone()))),
+                route: Arc::new(move |route| route.route_layer(shared(axum::middleware::from_fn(handle.clone())))),
+                router: ApplyToRouter::Middleware(middleware),
             }],
         }
+    }
+}
+
+/// Wrap `layer` so the service it wraps sits behind an `Arc`.
+///
+/// Axum clones a route's service on every call, and `from_fn` clones its inner service again, so
+/// each call deep-clones every boxed layer below it: a request through `n` nested layers allocates
+/// about `n²` boxes. Behind an `Arc`, a clone stops at the next layer down.
+pub fn shared<L>(layer: L) -> Stack<SharedLayer, L> {
+    Stack::new(SharedLayer, layer)
+}
+
+/// The layer [`shared`] puts under another layer.
+#[derive(Debug, Clone, Copy)]
+pub struct SharedLayer;
+
+impl<S> TowerLayer<S> for SharedLayer {
+    type Service = Shared<S>;
+
+    fn layer(&self, inner: S) -> Shared<S> {
+        Shared(Arc::new(inner))
+    }
+}
+
+/// A service behind an `Arc`, which clones the service only when it's called.
+#[derive(Debug)]
+pub struct Shared<S>(Arc<S>);
+
+impl<S> Clone for Shared<S> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<S, R> Service<R> for Shared<S>
+where
+    S: Service<R> + Clone,
+{
+    type Response = S::Response;
+    type Error = S::Error;
+    type Future = Oneshot<S, R>;
+
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), S::Error>> {
+        // The clone that handles the call waits until it's ready...
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, request: R) -> Self::Future {
+        S::clone(&self.0).oneshot(request)
     }
 }
 
@@ -376,7 +502,7 @@ where
                 name: type_name::<L>(),
                 limits: Limits::default(),
                 route: Arc::new(move |route| route.route_layer(for_route.clone())),
-                router: Arc::new(move |router| router.layer(for_router.clone())),
+                router: ApplyToRouter::Layer(Arc::new(move |router| router.layer(for_router.clone()))),
             }],
         }
     }

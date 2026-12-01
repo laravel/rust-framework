@@ -31,6 +31,7 @@ pub use self::download::Download;
 pub use self::file::File;
 pub use self::into_response::IntoResponse;
 pub use self::json::Json;
+pub use self::middleware::pipeline::shared;
 #[doc(hidden)]
 pub use self::middleware::pipeline::{__MiddlewareResult, __extract};
 pub use self::middleware::pipeline::{

@@ -96,10 +96,13 @@ impl Middleware for StartSession {
             }
         }
 
-        let value = backend
+        let (value, encrypted) = backend
             .save(session.save(), identity, &shared, encrypter.as_ref())
             .await?;
         response.extensions_mut().insert(session);
+        if let Some(encrypted) = encrypted {
+            response.extensions_mut().insert(encrypted);
+        }
 
         let cookie = session_cookie(&shared, &config.cookie, value).build();
         if let Some(value) = crate::cookie::to_header(&cookie) {
@@ -158,7 +161,7 @@ impl Backend {
         mut identity: Identity,
         config: &Config,
         encrypter: Option<&Encrypter>,
-    ) -> Result<String> {
+    ) -> Result<(String, Option<crate::cookie::Encrypted>)> {
         let lifetime = *config.session.lifetime;
 
         match self {
@@ -196,7 +199,7 @@ impl Backend {
                     );
                 }
 
-                Ok(saved.id)
+                Ok((saved.id, None))
             }
             Self::Cookie => {
                 let payload = CookiePayload {
@@ -205,11 +208,12 @@ impl Backend {
                     expires: now().saturating_add(lifetime.as_secs()),
                 };
                 let value = serde_json::to_string(&payload)?;
-                if let Some(encrypter) = encrypter {
-                    ensure_browsers_keep(&config.session.cookie, &value, encrypter, config)?;
-                }
+                let encrypted = match encrypter {
+                    Some(encrypter) => Some(ensure_browsers_keep(&config.session.cookie, &value, encrypter, config)?),
+                    None => None,
+                };
 
-                Ok(value)
+                Ok((value, encrypted))
             }
         }
     }
@@ -231,12 +235,21 @@ fn ensure_cookie_is_encrypted(request: &Request, cookie: &str) -> Result<()> {
 
 /// Fail the request in debug mode and tests when browsers would ignore the session cookie, and report the
 /// error elsewhere, because the user's next request would silently start an empty session.
-fn ensure_browsers_keep(name: &str, value: &str, encrypter: &Encrypter, config: &Config) -> Result<()> {
-    // EncryptCookies encrypts the value on the way out, so measure the value it will send...
-    let sent = cookie::Cookie::new(name, crate::cookie::encrypt_value(name, value, encrypter)?);
-    let size = sent.encoded().to_string().len();
+///
+/// Returns the encrypted value, which EncryptCookies sends instead of encrypting the cookie again.
+fn ensure_browsers_keep(
+    name: &str,
+    value: &str,
+    encrypter: &Encrypter,
+    config: &Config,
+) -> Result<crate::cookie::Encrypted> {
+    let encrypted = crate::cookie::Encrypted::new(name, value, encrypter)?;
+    let size = cookie::Cookie::new(name, encrypted.ciphertext.as_str())
+        .encoded()
+        .to_string()
+        .len();
     if size <= BROWSER_COOKIE_LIMIT {
-        return Ok(());
+        return Ok(encrypted);
     }
 
     let error = crate::error::fail(format!(
@@ -249,7 +262,7 @@ fn ensure_browsers_keep(name: &str, value: &str, encrypter: &Encrypter, config: 
     }
     crate::report(error);
 
-    Ok(())
+    Ok(encrypted)
 }
 
 fn decode(payload: &str, encrypter: Option<&Encrypter>) -> Map<String, Value> {
