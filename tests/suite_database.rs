@@ -33,6 +33,8 @@ mod model_factories;
 #[cfg(feature = "database-sqlite")]
 mod model_filters;
 #[cfg(feature = "database-sqlite")]
+mod model_graveyard;
+#[cfg(feature = "database-sqlite")]
 mod model_lifecycle;
 #[cfg(feature = "database-sqlite")]
 mod model_morphs;

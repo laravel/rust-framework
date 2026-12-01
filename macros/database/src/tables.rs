@@ -195,6 +195,24 @@ pub(crate) fn workflow() -> TokenStream {
     })
 }
 
+/// The `graveyard` table that stores rows archived by `.trash()`.
+pub(crate) fn graveyard() -> TokenStream {
+    migration(quote! {
+        tx.schema()
+            .create("graveyard", |table| {
+                table.id();
+                table.uuid("batch_id").index();
+                table.string("table_name");
+                table.string("record_key");
+                table.jsonb("payload");
+                table.timestamp("trashed_at").index();
+
+                table.index(["table_name", "record_key"]);
+            })
+            .await
+    })
+}
+
 fn migration(body: TokenStream) -> TokenStream {
     quote! {
         pub async fn migrate(tx: &mut ::laravel::db::AnyTransaction<'_>) -> ::laravel::Result<()> {

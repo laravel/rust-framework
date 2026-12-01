@@ -141,6 +141,21 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     #(#idents: __laravel_row.try_get::<#types>(__laravel_names[#indexes])?,)*
                 })
             }
+
+            fn __decode_graveyard(
+                __laravel_map: &::laravel::model::__serde_json::Map<
+                    ::std::string::String,
+                    ::laravel::model::__serde_json::Value,
+                >,
+                __laravel_names: &'static [&'static str],
+            ) -> ::laravel::Result<Self> {
+                ::core::result::Result::Ok(Self {
+                    #(#idents: ::laravel::model::__decode_graveyard_field::<#types>(
+                        __laravel_map,
+                        __laravel_names[#indexes],
+                    )?,)*
+                })
+            }
         }
 
         impl #name {
