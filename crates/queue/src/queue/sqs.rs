@@ -941,6 +941,42 @@ mod tests {
         .await;
     }
 
+    #[tokio::test]
+    async fn a_refused_connection_does_not_leave_a_visibility_change_unconfirmed() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let config = SqsQueue::new()
+            .region("us-east-1")
+            .credentials("test", "test")
+            .endpoint(&url);
+        let mut sqs = Sqs::connect(&config).await;
+        sqs.client = Client::from_conf(
+            sqs.client
+                .config()
+                .to_builder()
+                .retry_config(aws_sdk_sqs::config::retry::RetryConfig::disabled())
+                .build(),
+        );
+        drop(listener);
+
+        let reserved = Reserved {
+            payload: String::new(),
+            attempts: 1,
+            received: Instant::now(),
+        };
+        let (_, release) = reserved.prepare_release(
+            crate::clock::system_timestamp(),
+            Duration::ZERO.into(),
+            None,
+            |visibility| async move {
+                assert!(sqs.hide(&url, "receipt", 0, Some(visibility.clone())).await.is_err());
+                assert_eq!(visibility.state().unconfirmed, 0);
+                Ok(Reservation::Held)
+            },
+        );
+        release.await.unwrap();
+    }
+
     #[test]
     fn bodies_that_arent_envelopes_are_payloads() {
         let envelope = Envelope::new(r#"{"job":"app::Job"}"#.into());

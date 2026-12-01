@@ -610,6 +610,86 @@ fn describe(error: &Error) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_redirect_cannot_resend_an_agent_result() {
+        use tokio::io::AsyncReadExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let socket = directory.path().join("agent.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let agent = Agent::new(&socket).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            let read = stream.read(&mut request).await.unwrap();
+            assert!(request[..read].starts_with(b"POST /result "));
+            stream
+                .write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /again\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+        });
+
+        let error = agent
+            .report("id", Some("receipt"), "processed", None)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("HTTP 307"), "{error}");
+        server.await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_expired_agent_release_distinguishes_a_rejection_from_a_lost_reply() {
+        use laravel_facade::time::ToSpan;
+        use tokio::io::AsyncReadExt;
+
+        let refused = b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        for response in [Some(refused.as_slice()), None] {
+            let directory = tempfile::tempdir().unwrap();
+            let socket = directory.path().join("agent.sock");
+            let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+            let app = laravel_facade::Application::configure().create();
+            app.freeze_time();
+            let agent = Agent::new(&socket).unwrap();
+            let server = tokio::spawn({
+                let app = app.clone();
+                async move {
+                    let (mut request, _) = listener.accept().await.unwrap();
+                    request.read_u8().await.unwrap();
+                    app.travel(500.milliseconds());
+                    if let Some(response) = response {
+                        request.write_all(response).await.unwrap();
+                    }
+                }
+            });
+            app.scope(async || {
+                let now = crate::clock::system_timestamp();
+                let reserved = Reserved {
+                    payload: String::new(),
+                    attempts: 1,
+                    received: std::time::Instant::now(),
+                };
+                let end = now.checked_add(Duration::from_millis(500)).unwrap();
+                let (_, release) =
+                    reserved.prepare_release(now, Duration::ZERO.into(), Some(end), |visibility| async move {
+                        agent
+                            .report("id", Some("receipt"), "released", Some(&visibility))
+                            .await?;
+                        Ok(Reservation::Held)
+                    });
+                let error = release.await.unwrap_err();
+                if response.is_some() {
+                    assert!(error.is::<RetryWindowExpired>(), "{error}");
+                } else {
+                    assert!(error.is::<AgentUnreachable>(), "{error}");
+                }
+            })
+            .await;
+            server.await.unwrap();
+        }
+    }
+
     #[test]
     fn event_times_are_utc_with_microseconds() {
         let time = timestamp();
