@@ -492,6 +492,64 @@ Every entry point must be listed in `input` inside `vite.config.ts`. New applica
 
 While Vite's dev server is running in debug mode, the browser also reloads automatically when your Rust application restarts with new code.
 
+<a name="content-security-policy-nonces"></a>
+#### Content Security Policy nonces
+
+A strict `Content-Security-Policy` header blocks inline scripts and external scripts that do not carry a per-request nonce. To generate a nonce for each request, write a [middleware](middleware.md) that creates a random token, registers it with `view::use_csp_nonce`, and allows the same nonce in the response's `Content-Security-Policy` header:
+
+```rust
+use laravel::http::{Next, Request, Response, middleware};
+use laravel::view;
+
+#[middleware]
+pub async fn csp_headers(request: Request, next: Next) -> Response {
+    let nonce = laravel::str::random(32);
+
+    view::use_csp_nonce(&nonce);
+
+    let response = next.run(request).await;
+
+    response.with_header(
+        "content-security-policy",
+        format!("script-src 'nonce-{nonce}' 'strict-dynamic'; style-src 'nonce-{nonce}'"),
+    )
+}
+```
+
+Once set, every `<script>` and `<link>` tag that `vite(...)` and `vite_react_refresh()` emit includes `nonce="..."`. For an inline script in a template, such as applying a visitor's theme before the page paints, call `csp_nonce()`:
+
+```html
+<script nonce="{{ csp_nonce() }}">
+    // Runs only when the nonce matches the response header...
+</script>
+```
+
+In a handler or middleware, `view::csp_nonce()` returns the same nonce as an `Option<String>`.
+
+<a name="subresource-integrity"></a>
+#### Subresource integrity
+
+[Subresource Integrity](https://developer.mozilla.org/en-US/docs/Web/Security/Subresource_Integrity) lets the browser verify that each script and stylesheet matches the exact file your build produced. Vite's default manifest omits integrity hashes, so install `vite-plugin-manifest-sri` to include them:
+
+```shell
+npm install --save-dev vite-plugin-manifest-sri
+```
+
+Add the plugin to your `vite.config.ts`:
+
+```ts
+import manifestSRI from 'vite-plugin-manifest-sri';
+
+export default defineConfig({
+    plugins: [
+        // ...
+        manifestSRI(),
+    ],
+});
+```
+
+After your next `npm run build`, every tag that `vite(...)` emits carries its file's `integrity` attribute, such as `<script type="module" src="/build/assets/app-4f2a.js" integrity="sha384-..."></script>`. While Vite's development server runs, Laravel omits `integrity` because files change as you save.
+
 <a name="urls"></a>
 ### URLs
 

@@ -35,9 +35,13 @@ pub fn stream(context: &Context) -> Response {
 /// runs. When the stream answers with another process's ID, the script dispatches a cancelable
 /// `laravel:restarted` event on the document, then reloads the page unless a listener prevented
 /// it.
-pub(super) fn script() -> String {
+pub(super) fn script(nonce: Option<&str>) -> String {
+    let nonce = nonce
+        .filter(|value| !value.is_empty())
+        .map_or_else(String::new, |value| format!(r#" nonce="{}""#, escape_attribute(value)));
+
     format!(
-        r#"<script type="module">
+        r#"<script type="module"{nonce}>
 if (!window.__laravelReload) {{
     window.__laravelReload = true;
     let boot = "{boot}";
@@ -58,4 +62,18 @@ if (!window.__laravelReload) {{
 </script>"#,
         boot = BOOT.as_str(),
     )
+}
+
+fn escape_attribute(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '"' => escaped.push_str("&quot;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            _ => escaped.push(character),
+        }
+    }
+    escaped
 }

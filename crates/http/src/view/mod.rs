@@ -508,11 +508,74 @@ fn shared(context: &Context) -> Arc<ViewData> {
     )
 }
 
+/// The Content Security Policy nonce for the current request, if any.
+#[derive(Default)]
+struct CspNonce(Mutex<Option<String>>);
+
+/// Sets a Content Security Policy nonce for the current request.
+///
+/// Every tag that [`vite`] and [`vite_react_refresh`] render for this request includes `nonce="..."`,
+/// and templates can read the same value with `{{ csp_nonce() }}` for inline `<script>` or
+/// `<style>` tags. Passing an empty string clears the nonce.
+///
+/// ```no_run
+/// use laravel::http::{Next, Request, Response, middleware};
+/// use laravel::view;
+///
+/// #[middleware]
+/// pub async fn csp_headers(request: Request, next: Next) -> Response {
+///     let nonce = laravel::str::random(32);
+///
+///     view::use_csp_nonce(&nonce);
+///
+///     let response = next.run(request).await;
+///
+///     response.with_header(
+///         "content-security-policy",
+///         format!("script-src 'nonce-{nonce}' 'strict-dynamic'; style-src 'nonce-{nonce}'"),
+///     )
+/// }
+/// ```
+///
+/// # Panics
+///
+/// Panics outside of the application.
+#[track_caller]
+pub fn use_csp_nonce(nonce: impl Into<String>) {
+    let context = Context::expect("laravel::view::use_csp_nonce()");
+    let nonce = nonce.into();
+    let stored = context.local::<CspNonce>();
+    *stored.0.lock().unwrap_or_else(PoisonError::into_inner) = (!nonce.is_empty()).then_some(nonce);
+}
+
+/// Returns the Content Security Policy nonce set for the current request with [`use_csp_nonce`],
+/// or `None` when no nonce was set.
+///
+/// # Panics
+///
+/// Panics outside of the application.
+#[track_caller]
+#[must_use]
+pub fn csp_nonce() -> Option<String> {
+    let context = Context::expect("laravel::view::csp_nonce()");
+    nonce_in(&context)
+}
+
+fn nonce_in(context: &Context) -> Option<String> {
+    context
+        .local::<CspNonce>()
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
 /// Returns the `<script>` and `<link>` tags for Vite entry points, such as
 /// `vite(["resources/js/app.ts"])`. In templates, the helper is `vite(..)`.
 ///
 /// The tags load assets from the dev server while `npm run dev` is running, and otherwise from
-/// the manifest that `npm run build` writes.
+/// the manifest that `npm run build` writes. Every tag carries any nonce set with
+/// [`use_csp_nonce`] and any Subresource Integrity hash recorded in the build manifest.
 ///
 /// While the dev server runs in debug mode, the page also reloads once the application restarts
 /// with new code. Before reloading, it dispatches a cancelable `laravel:restarted` event on the
@@ -528,11 +591,12 @@ where
     S: AsRef<str>,
 {
     let context = Context::expect("laravel::view::vite()");
-    let assets = assets(context.config());
+    let nonce = nonce_in(&context);
+    let assets = assets_for(&context, nonce.as_deref());
 
     let mut tags = assets.tags(entries);
     if context.config().app.debug && assets.is_running_hot() {
-        tags.push_str(&reload::script());
+        tags.push_str(&reload::script(nonce.as_deref()));
     }
 
     Html::raw(tags)
@@ -542,13 +606,16 @@ where
 /// Vite's dev server runs. Otherwise, it returns empty markup. In templates, the helper is
 /// `vite_react_refresh()`.
 ///
+/// The preamble carries any nonce set with [`use_csp_nonce`].
+///
 /// # Panics
 ///
 /// Panics outside of the application.
 #[track_caller]
 pub fn vite_react_refresh() -> Html {
     let context = Context::expect("laravel::view::vite_react_refresh()");
-    Html::raw(assets(context.config()).react_refresh())
+    let nonce = nonce_in(&context);
+    Html::raw(assets_for(&context, nonce.as_deref()).react_refresh())
 }
 
 /// Converts a value into a JavaScript expression that is safe in a `<script>` and in any
@@ -595,6 +662,14 @@ pub fn js(value: impl Serialize) -> Result<Html> {
 
 pub(crate) fn assets(config: &Config) -> ::vite::Vite {
     ::vite::Vite::with_public_dir(config.app.public_path("")).watch(config.app.debug)
+}
+
+fn assets_for(context: &Context, nonce: Option<&str>) -> ::vite::Vite {
+    let vite = assets(context.config());
+    match nonce {
+        Some(nonce) => vite.csp_nonce(nonce),
+        None => vite,
+    }
 }
 
 /// Converts a view into event data, which renders the view when the event is sent.

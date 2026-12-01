@@ -45,7 +45,8 @@ pub use laravel_http::view::{__private, data};
 #[doc(inline)]
 pub use laravel_http::view::{
     AttributeValue, Attributes, DataLayers, Engine, Html, IntoViewData, Template, TemplateError, View, ViewConfig,
-    ViewData, ViewError, ViewFile, ViewFinder, ViewSource, exists, js, share, view, vite, vite_react_refresh,
+    ViewData, ViewError, ViewFile, ViewFinder, ViewSource, csp_nonce, exists, js, share, use_csp_nonce, view, vite,
+    vite_react_refresh,
 };
 #[cfg(feature = "minijinja")]
 #[doc(inline)]
