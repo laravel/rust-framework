@@ -348,6 +348,21 @@ async fn page_urls_keep_the_query_string_when_asked() {
     );
 }
 
+#[test]
+fn next_page_urls_keep_the_fragment_after_the_query() {
+    let page = Paginator::new(vec![1], 2, 1, 1).with_path("/users#list");
+    assert_eq!(page.next_page_url().as_deref(), Some("/users?page=2#list"));
+
+    let page = page.with_path("/users#list?details");
+    assert_eq!(page.next_page_url().as_deref(), Some("/users?page=2#list?details"));
+
+    let page = page.with_path("/users?sort=name#list").appends([("role", "admin")]);
+    assert_eq!(
+        page.next_page_url().as_deref(),
+        Some("/users?sort=name&role=admin&page=2#list")
+    );
+}
+
 #[tokio::test]
 async fn a_model_query_counts_without_its_limit_and_loads_relations_into_the_page() {
     let app = app();
