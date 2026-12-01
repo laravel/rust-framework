@@ -117,69 +117,46 @@ A platform that notifies its customers, such as with deployment messages in each
 1. In your app's settings, open **OAuth & Permissions**. Under **Redirect URLs**, add your callback URL, such as `https://example.com/slack/callback`. It must use HTTPS.
 2. Add the bot token scopes your app needs, such as `chat:write` and `incoming-webhook`. With `incoming-webhook`, the person who adds the app picks a channel on Slack's consent screen.
 3. Open **Manage Distribution** and activate public distribution. Other workspaces can then add your app without a listing in the Slack Marketplace.
-4. Copy the **Client ID** and **Client Secret** from **Basic Information** into `SLACK_CLIENT_ID` and `SLACK_CLIENT_SECRET`.
+4. Copy the **Client ID** and **Client Secret** from **Basic Information**, and add them to your `.env` file:
 
-Your application reads them through a [config section](configuration.md#your-own-config-sections) of your own:
-
-```rust
-use laravel::config::Section;
-
-#[derive(Clone, Section)]
-pub struct SlackApp {
-    #[env("SLACK_CLIENT_ID", required)]
-    pub client_id: String,
-
-    #[env("SLACK_CLIENT_SECRET", required)]
-    pub client_secret: String,
-}
+```ini
+SLACK_CLIENT_ID=1234567890.1234567890
+SLACK_CLIENT_SECRET=your-client-secret
 ```
+
+Laravel reads both values into your `slack` configuration so `slack::authorize_url` and `slack::install` use them automatically.
 
 <a name="adding-the-app-to-a-workspace"></a>
 #### Adding the app to a workspace
 
 Two handlers add the app: one that sends the customer to Slack, and one that Slack sends them back to. The first stores a random `state` in the session, and the second checks it, so another site can't connect its own workspace to your customer's team.
 
-Suppose each user has a `team_id` column and your `Team` model defines a nullable `slack_channel_id` column along with an [encrypted](encryption.md#encrypting-model-columns) `slack_bot_token: Option<Encrypted<String>>` column. The callback stores the selected channel and bot token:
+Suppose each user has a `team_id` column and your `Team` model defines a nullable `slack_channel_id` column along with an [encrypted](encryption.md#encrypting-model-columns) `slack_bot_token: Option<Encrypted<String>>` column. `slack::authorize_url` builds Slack's consent screen URL with your client ID, the requested scopes, and the `state`. After the customer approves your app, `slack::install` exchanges the code Slack sends back for the workspace's bot token and the channel the customer picked, and the callback stores both on the team:
 
 ```rust
 use laravel::auth::Authenticated;
-use laravel::config::Section;
-use laravel::http::client;
 use laravel::model::update;
 use laravel::prelude::*;
-use serde::Deserialize;
+use laravel::slack;
 
-pub async fn connect(app: Section<SlackApp>, session: Session) -> Redirect {
+pub async fn connect(session: Session) -> laravel::Result<Redirect> {
     let state = laravel::str::random(40);
 
     session.put("slack_state", &state);
 
-    Redirect::to(format!(
-        "https://slack.com/oauth/v2/authorize?client_id={}&scope=chat:write,incoming-webhook&state={state}",
-        app.client_id,
-    ))
-}
-
-#[derive(Deserialize)]
-struct Installed {
-    ok: bool,
-    access_token: String,
-    incoming_webhook: Webhook,
-}
-
-#[derive(Deserialize)]
-struct Webhook {
-    channel_id: String,
+    Ok(Redirect::to(slack::authorize_url(
+        &state,
+        ["chat:write", "incoming-webhook"],
+    )?))
 }
 
 #[laravel::query]
-struct Callback {
+pub struct Callback {
     code: String,
     state: String,
 }
 
 pub async fn callback(
-    app: Section<SlackApp>,
     user: Authenticated<User>,
     session: Session,
     Query(Callback { code, state: sent }): Query<Callback>,
@@ -187,22 +164,13 @@ pub async fn callback(
     let state = session.pull::<String>("slack_state");
     laravel::abort_unless(state.as_deref() == Some(sent.as_str()), 403)?;
 
-    let installed: Installed = client::post("https://slack.com/api/oauth.v2.access")
-        .form([
-            ("code", code.as_str()),
-            ("client_id", app.client_id.as_str()),
-            ("client_secret", app.client_secret.as_str()),
-        ])
-        .await?
-        .json()?;
-
-    laravel::abort_unless(installed.ok, 400)?;
+    let installation = slack::install(&code).await?;
 
     let mut team = Team::find_or_fail(user.team_id).await?;
 
     update!(team {
-        slack_channel_id: installed.incoming_webhook.channel_id,
-        slack_bot_token: installed.access_token,
+        slack_channel_id: installation.webhook.map(|webhook| webhook.channel_id),
+        slack_bot_token: installation.bot_token,
     })
     .await?;
 

@@ -495,3 +495,192 @@ async fn failures_never_show_the_webhook_url() {
         })
         .await;
 }
+
+fn distributed() -> Application {
+    Application::configure()
+        .replace_env(Env::from_iter([
+            ("SLACK_CLIENT_ID", "123.456"),
+            ("SLACK_CLIENT_SECRET", "client-secret"),
+        ]))
+        .create()
+}
+
+#[tokio::test]
+async fn authorize_url_asks_for_the_bot_scopes_with_encoded_state() {
+    distributed()
+        .scope(async || {
+            let built = slack::authorize_url("s&t=1", ["chat:write", "incoming-webhook"]).unwrap();
+            let parsed = url::Url::parse(&built).unwrap();
+
+            assert_eq!(parsed.scheme(), "https");
+            assert_eq!(parsed.host_str(), Some("slack.com"));
+            assert_eq!(parsed.path(), "/oauth/v2/authorize");
+            let query: std::collections::BTreeMap<String, String> = parsed.query_pairs().into_owned().collect();
+            assert_eq!(
+                query,
+                std::collections::BTreeMap::from([
+                    ("client_id".to_owned(), "123.456".to_owned()),
+                    ("scope".to_owned(), "chat:write,incoming-webhook".to_owned()),
+                    ("state".to_owned(), "s&t=1".to_owned()),
+                ])
+            );
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn authorize_url_requires_a_non_empty_client_id() {
+    for env in [Env::default(), Env::from_iter([("SLACK_CLIENT_ID", "")])] {
+        Application::configure()
+            .replace_env(env)
+            .create()
+            .scope(async || {
+                let error = slack::authorize_url("state-1", ["chat:write"]).unwrap_err();
+                assert!(error.to_string().contains("SLACK_CLIENT_ID"), "{error}");
+            })
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn install_trades_the_code_for_the_workspaces_bot_token() {
+    distributed()
+        .scope(async || {
+            let http = client::fake().with(
+                "slack.com/api/oauth.v2.access",
+                client::response().json(json!({
+                    "ok": true,
+                    "access_token": "xoxb-installed",
+                    "scope": "chat:write,incoming-webhook",
+                    "bot_user_id": "U0BOT",
+                    "team": { "id": "T0123", "name": "Acme" },
+                    "incoming_webhook": {
+                        "channel_id": "C0123",
+                        "channel": "#deploys",
+                        "url": "https://hooks.slack.com/services/T0/B0/X",
+                    },
+                })),
+            );
+
+            let installation = slack::install("code-1").await.unwrap();
+
+            assert_eq!(
+                installation,
+                slack::Installation {
+                    bot_token: "xoxb-installed".to_owned(),
+                    bot_user_id: "U0BOT".to_owned(),
+                    team_id: "T0123".to_owned(),
+                    team_name: "Acme".to_owned(),
+                    scopes: vec!["chat:write".to_owned(), "incoming-webhook".to_owned()],
+                    webhook: Some(slack::Webhook {
+                        channel_id: "C0123".to_owned(),
+                        channel: "#deploys".to_owned(),
+                        url: "https://hooks.slack.com/services/T0/B0/X".to_owned(),
+                    }),
+                }
+            );
+            let debug = format!("{installation:?}");
+            assert!(!debug.contains("xoxb-installed"), "{debug}");
+            assert!(!debug.contains("hooks.slack.com"), "{debug}");
+
+            let sent = http.sent();
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].method(), "POST");
+            assert_eq!(sent[0].url(), "https://slack.com/api/oauth.v2.access");
+            let form: std::collections::BTreeMap<String, String> =
+                url::form_urlencoded::parse(sent[0].body()).into_owned().collect();
+            assert_eq!(
+                form,
+                std::collections::BTreeMap::from([
+                    ("client_id".to_owned(), "123.456".to_owned()),
+                    ("client_secret".to_owned(), "client-secret".to_owned()),
+                    ("code".to_owned(), "code-1".to_owned()),
+                ])
+            );
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn install_handles_missing_incoming_webhook_and_empty_scope() {
+    distributed()
+        .scope(async || {
+            let _http = client::fake().with(
+                "slack.com/api/oauth.v2.access",
+                client::response().json(json!({
+                    "ok": true,
+                    "access_token": "xoxb-no-webhook",
+                    "scope": "",
+                    "bot_user_id": "U0BOT",
+                    "team": { "id": "T0123", "name": "Acme" },
+                })),
+            );
+
+            let installation = slack::install("code-2").await.unwrap();
+
+            assert_eq!(installation.bot_token, "xoxb-no-webhook");
+            assert!(installation.scopes.is_empty());
+            assert_eq!(installation.webhook, None);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn install_reports_slacks_refusal_and_invalid_answers() {
+    distributed()
+        .scope(async || {
+            for (response, expected) in [
+                (
+                    client::response().json(json!({ "ok": false, "error": "invalid_code" })),
+                    "Slack refused the installation: invalid_code",
+                ),
+                (
+                    client::response().json(json!({ "ok": false })),
+                    "Slack refused the installation",
+                ),
+                (
+                    client::response().json(json!({ "ok": true, "access_token": "" })),
+                    "access_token",
+                ),
+                (
+                    client::response().status(503),
+                    "Slack refused the installation with HTTP 503",
+                ),
+                (client::response().body("not json"), "Slack's answer doesn't decode"),
+            ] {
+                let _http = client::fake().with("slack.com/*", response);
+
+                let error = slack::install("used").await.unwrap_err();
+
+                assert!(
+                    error.to_string().contains(expected),
+                    "expected {expected:?} in {error:?}"
+                );
+                assert!(!format!("{error:?}").contains("client-secret"), "{error:?}");
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn install_needs_the_apps_credentials() {
+    for env in [
+        Env::default(),
+        Env::from_iter([("SLACK_CLIENT_ID", "123.456")]),
+        Env::from_iter([("SLACK_CLIENT_SECRET", "client-secret")]),
+        Env::from_iter([("SLACK_CLIENT_ID", "123.456"), ("SLACK_CLIENT_SECRET", "")]),
+    ] {
+        Application::configure()
+            .replace_env(env)
+            .create()
+            .scope(async || {
+                let http = client::fake();
+
+                let error = slack::install("code-1").await.unwrap_err();
+
+                assert!(error.to_string().contains("SLACK_CLIENT_ID"), "{error}");
+                http.assert_nothing_sent();
+            })
+            .await;
+    }
+}

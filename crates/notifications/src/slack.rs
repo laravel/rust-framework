@@ -4,6 +4,7 @@ mod blocks;
 #[doc(hidden)]
 pub mod channel;
 mod check;
+mod install;
 mod interaction;
 mod message;
 mod text;
@@ -13,6 +14,7 @@ pub use self::blocks::{
     UsersSelect,
 };
 pub use self::channel::Route;
+pub use self::install::{Installation, Webhook, authorize_url, install};
 #[doc(hidden)]
 pub use self::interaction::{__Handle, __Registration};
 pub use self::interaction::{Action, Interaction, interactions};
