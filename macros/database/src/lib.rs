@@ -3,8 +3,8 @@
 //! Use these macros through the `laravel` crate, which re-exports and documents them:
 //!
 //! - `laravel::db::{query!, raw!, migrations!, schema!, seeder, FromRow, Json, Enum, Newtype, Embed}`
-//! - `laravel::cache::tables!`, `laravel::feature::table!`, `laravel::queue::tables!`,
-//!   `laravel::session::table!`, and `laravel::workflow::tables!`
+//! - `laravel::cache::tables!`, `laravel::feature::table!`, `laravel::notification::table!`,
+//!   `laravel::queue::tables!`, `laravel::session::table!`, and `laravel::workflow::tables!`
 
 mod binding;
 mod embeddable;
@@ -77,6 +77,11 @@ pub fn session_table(input: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn feature_table(input: TokenStream) -> TokenStream {
     expand(input, |Nothing| Ok(tables::feature()))
+}
+
+#[proc_macro]
+pub fn notification_table(input: TokenStream) -> TokenStream {
+    expand(input, |Nothing| Ok(tables::notification()))
 }
 
 #[proc_macro]

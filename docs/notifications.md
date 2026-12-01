@@ -9,6 +9,11 @@
 - [Sending notifications](#sending-notifications)
     - [Queueing notifications](#queueing-notifications)
 - [Choosing channels for each notifiable](#choosing-channels)
+- [Database notifications](#database-notifications)
+    - [The notifications table](#the-notifications-table)
+    - [Storing notifications](#storing-notifications)
+    - [Reading notifications](#reading-notifications)
+    - [Marking notifications as read](#marking-notifications-as-read)
 - [Package channels](#package-channels)
     - [Sending through a package channel](#sending-through-a-package-channel)
     - [Writing a channel](#writing-a-channel)
@@ -19,14 +24,14 @@
 
 When a customer pays an invoice, you might email them, send a text message, and post the payment to their team's Slack channel. A notification describes that event once and builds a message for each channel, and Laravel delivers those messages to every user or team you specify.
 
-Laravel delivers notifications over email, SMS, Slack, and [custom package channels](#package-channels) such as Discord. Email uses [mail](mail.md) and text messages use [SMS](sms.md), inheriting the configuration and queues from those guides, so configure each channel you plan to use first.
+Laravel delivers notifications over email, SMS, Slack, the [database](#database-notifications), and [custom package channels](#package-channels) such as Discord. Email uses [mail](mail.md) and text messages use [SMS](sms.md), inheriting the configuration and queues from those guides, so configure each channel you plan to use first.
 
 Keep notifications short and informational. To send one email with its own layout and attachments, such as an order receipt, send a [mailable](mail.md) directly.
 
 <a name="writing-notifications"></a>
 ## Writing notifications
 
-Each notification is a struct holding the data its messages need, paired with an `impl` block annotated with `#[notification]`. Define a `mail`, `sms`, or `slack` method for each channel the notification supports, typically in a module such as `src/notifications.rs`.
+Each notification is a struct holding the data its messages need, paired with an `impl` block annotated with `#[notification]`. Define a `mail`, `sms`, `slack`, or `database` method for each channel the notification supports, typically in a module such as `src/notifications.rs`.
 
 For example, suppose your application has an `Invoice` [model](models.md) and an `InvoicePaidEmail` [mailable](#mail-messages). This notification alerts a user when their invoice is paid:
 
@@ -238,6 +243,125 @@ impl InvoicePaid {
 
 `channels` runs once for each notifiable, before Laravel builds any message. It can't wait or fail, so it can't query the database. Load what it needs onto the notifiable or the notification before you send.
 
+<a name="database-notifications"></a>
+## Database notifications
+
+The database channel stores notifications in a `notifications` table, so your application can show them to the user later, such as in a list of unread notifications beside a bell icon. Each row holds the notification's type and the data your notification returns as JSON.
+
+<a name="the-notifications-table"></a>
+### The notifications table
+
+Create the `notifications` table in a [migration](migrations.md#framework-tables) with `laravel::notification::table!()`:
+
+```rust
+// database/migrations/2026_01_01_000000_create_notifications_table.rs
+laravel::notification::table!();
+```
+
+The macro stands for this migration. If your notifiable models use UUID or ULID keys, replace the macro with the migration and use `uuid_morphs` or `ulid_morphs` instead of `morphs`:
+
+```rust
+// database/migrations/2026_01_01_000000_create_notifications_table.rs
+use laravel::db::AnyTransaction;
+
+pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+    tx.schema()
+        .create("notifications", |table| {
+            table.uuid("id").primary();
+            table.string("type");
+            table.morphs("notifiable");
+            table.text("data");
+            table.timestamp("read_at").nullable();
+            table.timestamps();
+        })
+        .await
+}
+```
+
+<a name="storing-notifications"></a>
+### Storing notifications
+
+To store a notification, add a `database` method that returns the data to keep. The data may be any value that implements `Serialize`, such as a struct or a `serde_json::Value` from the `json!` macro:
+
+```rust
+use laravel::notification;
+use serde::Serialize;
+
+#[derive(Serialize)]
+pub struct InvoicePaidData {
+    pub invoice_id: i64,
+    pub amount: i64,
+}
+
+#[notification]
+impl InvoicePaid {
+    fn database(&self, _user: &User) -> InvoicePaidData {
+        InvoicePaidData { invoice_id: self.invoice.id, amount: self.invoice.total }
+    }
+}
+```
+
+The row's `type` column holds the notification struct's name in snake case, such as `invoice_paid`, which your frontend can use to pick how to display each notification.
+
+Every [model](models.md) receives database notifications, so a notifiable doesn't implement anything for this channel. The row records the model's [morph name](model-relationships.md#declaring-polymorphic-relationships) and key in its `notifiable_type` and `notifiable_id` columns, so a user and a team that share an ID never see each other's notifications.
+
+A sent notification is stored in the current [database transaction](database.md#transactions), so a rollback leaves it out. A [queued](#queueing-notifications) notification is stored by a queue worker, and a delivery that runs again doesn't store it twice.
+
+<a name="reading-notifications"></a>
+### Reading notifications
+
+`DatabaseNotification::of` reads a model's notifications, newest first. Narrow them with `unread` or `read`:
+
+```rust
+use laravel::auth::Authenticated;
+use laravel::inertia::{self, Page, props};
+use laravel::notification::DatabaseNotification;
+
+pub async fn index(user: Authenticated<User>) -> laravel::Result<Page> {
+    let notifications = DatabaseNotification::of(&*user).unread().get().await?;
+
+    Ok(inertia::render("Notifications/Index", props! { notifications }))
+}
+```
+
+`of` takes the model itself, so dereference an `Authenticated<User>` with `&*user`.
+
+Each `DatabaseNotification` has the notification's `id`, its `kind` (serialized as `type`), its `data` as a `serde_json::Value`, `read_at`, and `created_at`. To read the data back into a struct, call `data_as`:
+
+```rust
+for notification in DatabaseNotification::of(&user).get().await? {
+    if notification.kind == "invoice_paid" {
+        let data: InvoicePaidData = notification.data_as()?;
+    }
+}
+```
+
+`count` counts the notifications, and `find` returns one by its ID. Because `find` only searches the notifiable's own notifications, an ID from a request can't reach anyone else's:
+
+```rust
+let unread = DatabaseNotification::of(&user).unread().count().await?;
+
+let notification = DatabaseNotification::of(&user).find(id).await?.or_abort(404)?;
+```
+
+For pagination or any other clause, `query` returns the [query builder](queries.md) for the notifiable's rows.
+
+<a name="marking-notifications-as-read"></a>
+### Marking notifications as read
+
+Call `mark_as_read` on one notification, or on the notifiable's notifications to mark them all at once. `mark_as_unread` reverses it, and `delete` removes them:
+
+```rust
+let mut notification = DatabaseNotification::of(&user).find(id).await?.or_abort(404)?;
+notification.mark_as_read().await?;
+
+DatabaseNotification::of(&user).unread().mark_as_read().await?;
+
+DatabaseNotification::of(&user).read().delete().await?;
+```
+
+To delete old notifications on a schedule, run a query through `db::table("notifications")` from a [scheduled task](scheduling.md).
+
 <a name="package-channels"></a>
 ## Package channels
 
@@ -412,15 +536,20 @@ notifications.assert_sent_to_where::<InvoicePaid>(&user, |sent| {
 });
 ```
 
-For Slack and custom package channels, pass the channel type to `message::<C>()` to inspect the built message:
+For Slack, database, and custom package channels, pass the channel type to `message::<C>()` to inspect the built message. A database message's `kind()` and `data()` hold what the notification would store:
 
 ```rust
 use discord_notifications::Discord;
-use laravel::notification::Slack;
+use laravel::notification::{Database, Slack};
 
 notifications.assert_sent_to_where::<InvoicePaid>(&team, |sent| {
     sent.message::<Slack>()
         .is_some_and(|message| message.text().contains(&format!("Invoice #{}", invoice.id)))
+});
+
+notifications.assert_sent_to_where::<InvoicePaid>(&user, |sent| {
+    sent.message::<Database>()
+        .is_some_and(|message| message.kind() == "invoice_paid" && message.data()["invoice_id"] == invoice.id)
 });
 
 notifications.assert_sent_to_where::<InvoicePaid>(&user, |sent| {
