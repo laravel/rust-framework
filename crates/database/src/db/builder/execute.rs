@@ -108,6 +108,10 @@ impl Execution {
             Ok(sql) => sql,
             Err(error) => return AnyQuery::Failed(error.at(self.location)),
         };
+        self.compiled_query(sql)
+    }
+
+    fn compiled_query(&self, sql: Sql) -> AnyQuery<'static> {
         let mut query = self.connection.query(AssertSqlSafe(sql.text)).at(self.location);
         for value in sql.bindings {
             query = query.bind(value);
@@ -949,6 +953,58 @@ impl<M> Builder<M> {
         let query = self.prepare(Statement::Select(&self.select));
         let reader = query.row_reader();
         async move { Ok(query.select_one().await?.map(|row| (row, reader))) }
+    }
+
+    /// Writes to the rows identified by `keys`, keeping a multi-statement write atomic when the
+    /// complete statement (including its filter and assignments) exceeds the bind limit.
+    pub(crate) async fn write_by_keys<K: Clone + IntoExpr>(
+        &self,
+        column: Expr,
+        keys: &[K],
+        mut values: Option<Values>,
+    ) -> Result<u64> {
+        let execution = self.execution()?;
+        let driver = execution.connection.driver();
+        let limit = match driver {
+            Driver::Sqlite => 32_766,
+            Driver::Postgres | Driver::MySql | Driver::MariaDb => 65_535,
+        };
+        if let Some(values) = &mut values {
+            self.timestamps.updating(values);
+        }
+        let compile_keys = |keys: &[K]| {
+            let mut select = self.select.clone();
+            select.filter.push(column.clone().is_in(keys.iter().cloned()));
+            let statement = match &values {
+                Some(values) => Statement::Update { query: &select, values },
+                None => Statement::Delete(&select),
+            };
+            compile(driver, statement).map_err(|error| error.at(execution.location))
+        };
+        let sql = compile_keys(keys)?;
+        if sql.bindings.len() <= limit || keys.len() <= 1 {
+            return execution.compiled_query(sql).update().await;
+        }
+        drop(sql);
+
+        execution
+            .connection
+            .transaction(async |_| {
+                let (first, second) = keys.split_at(keys.len() / 2);
+                let mut pending = vec![second, first];
+                let mut affected = 0;
+                while let Some(keys) = pending.pop() {
+                    let sql = compile_keys(keys)?;
+                    if sql.bindings.len() > limit && keys.len() > 1 {
+                        let (first, second) = keys.split_at(keys.len() / 2);
+                        pending.extend([second, first]);
+                    } else {
+                        affected += execution.compiled_query(sql).update().await?;
+                    }
+                }
+                Ok(affected)
+            })
+            .await
     }
 
     /// Update matching rows with `values`, and a model query's `updated_at` unless `values` sets

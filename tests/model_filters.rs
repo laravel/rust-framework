@@ -31,6 +31,8 @@ pub struct User {
     pub admin_roles: BelongsToMany<Role, Membership>,
     #[belongs_to_many(filter = Membership::level.ne("member") & Role::name.eq("billing"))]
     pub elevated_billing_roles: BelongsToMany<Role, Membership>,
+    #[belongs_to_many(filter = Role::members.count().ge(2) & Membership::level.eq("member"))]
+    pub shared_member_roles: BelongsToMany<Role, Membership>,
 }
 
 #[model]
@@ -603,6 +605,74 @@ async fn bulk_filtered_writes_ignore_unrelated_role_ids(app: Application) -> lar
     .await
 }
 
+async fn filtered_writes_can_count_the_same_join_table(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        seed().await?;
+        let taylor = User::find_or_fail(1).await?;
+        taylor
+            .roles()
+            .update_join_row(1, joined!(Membership { level: "member" }))
+            .await?;
+        taylor.admin_roles().attach(2).await?;
+        taylor
+            .roles()
+            .attach((3, joined!(Membership { level: "member" })))
+            .await?;
+
+        // Billing has only Taylor. Support and deploys both have another membership.
+        assert_eq!(
+            taylor
+                .shared_member_roles()
+                .update_join_row(3, joined!(Membership { level: "owner" }))
+                .await?,
+            1
+        );
+        assert_eq!(taylor.shared_member_roles().detach([1, 2, 3]).await?, 1);
+        assert_eq!(levels(&taylor).await?, ["1:member", "2:admin", "3:owner"]);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn dense_filtered_writes_respect_sqlites_bind_limit() -> laravel::Result<()> {
+    let mut config = ConnectionConfig::new("sqlite::memory:");
+    config.max_connections = 1;
+    app(config)
+        .scope(async || {
+            seed().await?;
+            let taylor = User::find_or_fail(1).await?;
+            let db = db::default_connection()?;
+            db.query(
+                "with recursive ids(id) as (values(4) union all select id+1 from ids where id<32768) \
+                  insert into roles (id, name) select id, 'bulk' from ids",
+            )
+            .statement()
+            .await?;
+            db.query("insert into role_user (user_id, role_id, level) select 1, id, 'admin' from roles where id>=4")
+                .statement()
+                .await?;
+            let ids: Vec<i64> = (4..=32_768).collect();
+
+            // A conflict on the last role must roll back updates to earlier roles.
+            taylor
+                .roles()
+                .attach((32_768, joined!(Membership { level: "owner" })))
+                .await?;
+            let error = taylor
+                .admin_roles()
+                .update_join_row(&ids, joined!(Membership { level: "owner" }))
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("UNIQUE constraint failed"));
+            assert_eq!(taylor.admin_roles().count().await?, 32_766);
+            assert_eq!(taylor.admin_roles().detach(&ids).await?, 32_765);
+            assert_eq!(levels(&taylor).await?, ["1:admin", "2:member", "32768:owner"]);
+            Ok(())
+        })
+        .await
+}
+
 /// Each of `user`'s join rows, as the role's key and the row's level, such as `1:admin`.
 async fn levels(user: &User) -> laravel::Result<Vec<String>> {
     let rows = db::table("role_user")
@@ -670,6 +740,7 @@ on_each_database! {
     creating_through_a_filtered_relation_sets_its_equalities => "laravel_filter_create",
     a_filtered_belongs_to_many_reads_and_writes_only_its_join_rows => "laravel_filter_join_rows",
     filtered_writes_distinguish_memberships_for_the_same_role => "laravel_filter_memberships",
+    filtered_writes_can_count_the_same_join_table => "laravel_filter_shared_members",
     bulk_filtered_writes_ignore_unrelated_role_ids => "laravel_filter_bulk_memberships",
     a_filtered_belongs_to_holds_only_a_parent_that_meets_it => "laravel_filter_belongs_to",
     nested_bindings_scope_through_the_filter => "laravel_filter_bindings",

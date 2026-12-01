@@ -11,9 +11,9 @@ use futures_util::future::BoxFuture;
 use super::join_row::{JoinItem, JoinRow, JoinValues, Joined, JoinedQuery};
 
 use super::relation::{AnyRelation, JoinMorph, JoinTable};
-use super::{__create_many, __query, CreateBuilder, CreateMany, IntoCreate, Model, Timestamps};
+use super::{__create_many, CreateBuilder, CreateMany, IntoCreate, Model, Timestamps};
 use crate::Result;
-use crate::db::{Builder, Condition, Source, Values, col, exists};
+use crate::db::{Builder, Condition, Driver, Source, Values, col, exists, sub};
 use crate::str::Str;
 
 /// The related models of one parent through a `#[belongs_to_many]` relation, such as
@@ -255,10 +255,7 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
         let relation = self.clone();
         async move {
             let keys = keys.await?;
-            if keys.is_empty() {
-                return Ok(0);
-            }
-            relation.rows_of(&keys, location).delete().await
+            relation.write_rows(&keys, None, location).await
         }
     }
 
@@ -358,10 +355,7 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
         async move {
             let Some(keys) = keys else { return Ok(0) };
             let keys = keys.await?;
-            if keys.is_empty() {
-                return Ok(0);
-            }
-            relation.rows_of(&keys, location).update(values).await
+            relation.write_rows(&keys, Some(values), location).await
         }
     }
 
@@ -418,7 +412,7 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
         async move {
             let changes = decide(&wanted, linked.await?);
             if !changes.detached.is_empty() {
-                relation.rows_of(&changes.detached, location).delete().await?;
+                relation.write_rows(&changes.detached, None, location).await?;
             }
             let mut values: HashMap<N::Key, Option<Values>> = wanted.into_iter().collect();
             let attached = changes
@@ -430,8 +424,7 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
             for key in &changes.updated {
                 if let Some(Some(values)) = values.remove(key) {
                     relation
-                        .rows_of(std::slice::from_ref(key), location)
-                        .update(values)
+                        .write_rows(std::slice::from_ref(key), Some(values), location)
                         .await?;
                 }
             }
@@ -458,15 +451,38 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
         query
     }
 
-    /// Returns a query of the parent's join rows for `keys`.
-    fn rows_of(&self, keys: &[N::Key], location: &'static Location<'static>) -> Builder {
+    /// Deletes or updates the join rows for these related keys.
+    async fn write_rows(
+        &self,
+        keys: &[N::Key],
+        values: Option<Values>,
+        location: &'static Location<'static>,
+    ) -> Result<u64> {
+        if keys.is_empty() {
+            return Ok(0);
+        }
         let column = col(format!("{}.{}", self.table.table, self.table.related_column));
-        let rows = self.table(location).filter(column.clone().is_in(keys.iter().cloned()));
-        let Some(filter) = &self.filter else { return rows };
+        let rows = self.table(location);
+        let Some(filter) = &self.filter else {
+            let rows = rows.filter(column.is_in(keys.iter().cloned()));
+            return match values {
+                Some(values) => rows.update(values).await,
+                None => rows.delete().await,
+            };
+        };
 
-        // The filter may use columns from both the related model and this particular join row.
-        let related = __query::<N>().filter(column.eq(N::META.key)).filter(filter.clone());
-        rows.filter(exists(related))
+        let related = crate::db::table(N::META.table)
+            .filter(column.clone().eq(N::META.key))
+            .filter(filter.clone());
+        // A nested relation can read this same join table. MySQL permits that read through a
+        // materialized derived table. LIMIT 1 prevents merging and suffices for EXISTS.
+        let matches = if rows.on.connection()?.driver() == Driver::MySql {
+            let matching = sub(related.select([N::META.key]).limit(1), "matching");
+            exists(crate::db::table(matching))
+        } else {
+            exists(related)
+        };
+        rows.filter(matches).write_by_keys(column, keys, values).await
     }
 
     /// Returns a new join row for `key`, with `values`.
