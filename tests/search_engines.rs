@@ -595,6 +595,34 @@ fn meilisearch_embedder_variables_must_make_one_embedder() {
 }
 
 #[tokio::test]
+async fn meilisearch_options_replace_the_limit_and_offset() {
+    let directory = crate::support::TempDir::new("search-meilisearch-window");
+    let app = app(&directory, meilisearch()).await;
+    app.scope(async || {
+        let response = json!({ "hits": [], "totalHits": 0, "processingTimeMs": 1 });
+        let http = client::fake().with("*", response).prevent_stray_requests();
+
+        Article::search("rust").options(json!({ "limit": 50 })).raw().await?;
+        Article::search("rust")
+            .limit(5)
+            .options(json!({ "offset": 10 }))
+            .raw()
+            .await?;
+        assert_eq!(
+            http.sent()[0].json::<Value>()?,
+            json!({ "q": "rust", "offset": 0, "limit": 50, "attributesToRetrieve": ["id"] })
+        );
+        assert_eq!(
+            http.sent()[1].json::<Value>()?,
+            json!({ "q": "rust", "offset": 10, "limit": 5, "attributesToRetrieve": ["id"] })
+        );
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn meilisearch_quotes_text_and_returns_the_raw_response() {
     let directory = crate::support::TempDir::new("search-meilisearch-raw");
     let app = app(&directory, meilisearch()).await;

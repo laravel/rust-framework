@@ -98,7 +98,8 @@ impl Engine for Meilisearch {
         }
         self.semantic(index, search, &mut body)?;
         // `page` and `hitsPerPage` make Meilisearch count every match, so `totalHits` is exact.
-        if limit > 0 && offset % limit == 0 {
+        let windowed = search.options.contains_key("offset") || search.options.contains_key("limit");
+        if limit > 0 && offset % limit == 0 && !windowed {
             body.insert("hitsPerPage".into(), json!(limit));
             body.insert("page".into(), json!(offset / limit + 1));
         } else {
