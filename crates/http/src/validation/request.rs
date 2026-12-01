@@ -40,7 +40,9 @@ impl Request {
         self.hide_passwords(passwords);
         decoded
             .map(|mut value| {
-                value.transform();
+                if T::HAS_TRANSFORM {
+                    value.transform();
+                }
                 value
             })
             .map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
@@ -94,7 +96,9 @@ impl Request {
 
             let mut outcome = typed::decode_for_validation::<T>(input);
             self.hide_passwords(expand_password_confirmations(input, outcome.passwords));
-            if let Some(decoded) = outcome.value.as_mut() {
+            if T::HAS_TRANSFORM
+                && let Some(decoded) = outcome.value.as_mut()
+            {
                 decoded.transform();
             }
 
@@ -173,7 +177,9 @@ impl Request {
         self.hide_passwords(expand_password_confirmations(&input, passwords));
         decoded
             .map(|mut value| {
-                value.transform();
+                if T::HAS_TRANSFORM {
+                    value.transform();
+                }
                 value
             })
             .map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
@@ -224,7 +230,9 @@ impl Request {
         loop {
             let mut outcome = typed::decode_for_validation::<T>(&current);
             self.hide_passwords(expand_password_confirmations(&input, outcome.passwords));
-            if let Some(decoded) = outcome.value.as_mut() {
+            if T::HAS_TRANSFORM
+                && let Some(decoded) = outcome.value.as_mut()
+            {
                 decoded.transform();
             }
 

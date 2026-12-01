@@ -259,6 +259,8 @@ pub(crate) fn expand_newtype(input: DeriveInput) -> syn::Result<TokenStream> {
         where
             for<'__laravel> #inner: ::laravel::validation::__private::Project,
         {
+            const HAS_TRANSFORM: bool = <#inner as ::laravel::validation::__private::Project>::HAS_TRANSFORM;
+
             fn project<'__laravel_a>(
                 &'__laravel_a self,
                 raw: ::core::option::Option<&'__laravel_a ::laravel::validation::InputValue>,

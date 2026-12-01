@@ -410,3 +410,76 @@ async fn unique_and_exists_query_the_database_with_transformed_values() {
     found.assert_ok();
     found.assert_see("taylor@example.com");
 }
+
+#[tokio::test]
+async fn mutually_recursive_structs_and_large_transformed_sets_scale_linearly() {
+    #[laravel::input]
+    #[derive(Serialize)]
+    #[validate(anyone)]
+    struct Ping {
+        #[transform(lowercase)]
+        label: String,
+        pong: Option<Box<Pong>>,
+    }
+
+    #[laravel::input]
+    #[derive(Serialize)]
+    struct Pong {
+        #[transform(uppercase)]
+        code: String,
+        ping: Option<Box<Ping>>,
+    }
+
+    #[laravel::input]
+    #[validate(anyone)]
+    struct LargeSet {
+        #[transform(lowercase)]
+        #[validate(distinct)]
+        tags: HashSet<String>,
+    }
+
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_routing(|routing, _| {
+            routing.api(|r| {
+                r.post("/ping", |Valid(form): Valid<Ping>| async move { Json(form) });
+                r.post("/large-set", |Valid(form): Valid<LargeSet>| async move {
+                    form.tags.len().to_string()
+                });
+            });
+        })
+        .create();
+
+    let ping = app
+        .post("/api/ping")
+        .json(json!({
+            "label": "ROOT",
+            "pong": {
+                "code": "ab",
+                "ping": { "label": "LEAF" }
+            }
+        }))
+        .await;
+    ping.assert_ok();
+    assert_eq!(
+        ping.json(),
+        json!({
+            "label": "root",
+            "pong": {
+                "code": "AB",
+                "ping": { "label": "leaf", "pong": null }
+            }
+        })
+    );
+
+    let items: Vec<String> = (0..10_000).map(|i| format!("TAG-{i}")).collect();
+    let started = std::time::Instant::now();
+    let res = app.post("/api/large-set").json(json!({"tags": items})).await;
+    res.assert_ok();
+    res.assert_see("10000");
+    assert!(
+        started.elapsed().as_secs() < 5,
+        "large transformed set took {:?}",
+        started.elapsed()
+    );
+}

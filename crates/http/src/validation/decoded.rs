@@ -1090,6 +1090,8 @@ impl Hash for Decoded<'_> {
     note = "validated fields can't be tuples, enums with data, or types such as `Cell`, `Cow`, or `PathBuf`"
 )]
 pub trait Project {
+    const HAS_TRANSFORM: bool = false;
+
     fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a>;
 
     fn transform(&mut self) {}
@@ -1305,6 +1307,8 @@ impl Project for serde_json::Map<String, Value> {
 }
 
 impl<T: Project> Project for Option<T> {
+    const HAS_TRANSFORM: bool = T::HAS_TRANSFORM;
+
     fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
         match self {
             Some(inner) => inner.project(raw, path, ctx),
@@ -1313,13 +1317,17 @@ impl<T: Project> Project for Option<T> {
     }
 
     fn transform(&mut self) {
-        if let Some(inner) = self {
+        if T::HAS_TRANSFORM
+            && let Some(inner) = self
+        {
             inner.transform();
         }
     }
 }
 
 impl<T: Project> Project for Sometimes<T> {
+    const HAS_TRANSFORM: bool = T::HAS_TRANSFORM;
+
     fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
         match self {
             Self::Missing => Decoded::Missing,
@@ -1328,7 +1336,9 @@ impl<T: Project> Project for Sometimes<T> {
     }
 
     fn transform(&mut self) {
-        if let Self::Present(inner) = self {
+        if T::HAS_TRANSFORM
+            && let Self::Present(inner) = self
+        {
             inner.transform();
         }
     }
@@ -1338,12 +1348,16 @@ macro_rules! impl_deref_wrapper_project {
     ($($wrapper:ident),+ $(,)?) => {
         $(
             impl<T: Project + ?Sized> Project for $wrapper<T> {
+                const HAS_TRANSFORM: bool = T::HAS_TRANSFORM;
+
                 fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
                     (**self).project(raw, path, ctx)
                 }
 
                 fn transform(&mut self) {
-                    (**self).transform();
+                    if T::HAS_TRANSFORM {
+                        (**self).transform();
+                    }
                 }
             }
         )+
@@ -1372,11 +1386,16 @@ pub(crate) fn project_seq<'a, T: 'a>(
 }
 
 impl<T: Project> Project for Vec<T> {
+    const HAS_TRANSFORM: bool = T::HAS_TRANSFORM;
+
     fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
         project_seq(self.iter(), raw, path, |item, r, p| item.project(r, p, ctx))
     }
 
     fn transform(&mut self) {
+        if !T::HAS_TRANSFORM {
+            return;
+        }
         for item in self {
             item.transform();
         }
@@ -1405,7 +1424,9 @@ pub(crate) fn project_set<'a, T: Project + DeserializeOwned + 'a>(
                 typed::deserialize_value::<T>(lookup_entry)
                     .ok()
                     .and_then(|mut item| {
-                        item.transform();
+                        if T::HAS_TRANSFORM {
+                            item.transform();
+                        }
                         get(&item)
                     })
                     .map_or(Decoded::Missing, |item| {
@@ -1422,6 +1443,8 @@ pub(crate) fn project_set<'a, T: Project + DeserializeOwned + 'a>(
 }
 
 impl<T: Project + DeserializeOwned + Eq + Hash, S: BuildHasher> Project for HashSet<T, S> {
+    const HAS_TRANSFORM: bool = T::HAS_TRANSFORM;
+
     fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
         project_set(
             self.len(),
@@ -1435,6 +1458,9 @@ impl<T: Project + DeserializeOwned + Eq + Hash, S: BuildHasher> Project for Hash
     }
 
     fn transform(&mut self) {
+        if !T::HAS_TRANSFORM {
+            return;
+        }
         let items: Vec<T> = self
             .drain()
             .map(|mut item| {
@@ -1447,6 +1473,8 @@ impl<T: Project + DeserializeOwned + Eq + Hash, S: BuildHasher> Project for Hash
 }
 
 impl<T: Project + DeserializeOwned + Ord> Project for BTreeSet<T> {
+    const HAS_TRANSFORM: bool = T::HAS_TRANSFORM;
+
     fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
         project_set(
             self.len(),
@@ -1460,6 +1488,9 @@ impl<T: Project + DeserializeOwned + Ord> Project for BTreeSet<T> {
     }
 
     fn transform(&mut self) {
+        if !T::HAS_TRANSFORM {
+            return;
+        }
         let items: Vec<T> = std::mem::take(self)
             .into_iter()
             .map(|mut item| {
@@ -1472,6 +1503,8 @@ impl<T: Project + DeserializeOwned + Ord> Project for BTreeSet<T> {
 }
 
 impl<T: Project + DeserializeOwned + Eq + Hash, S: BuildHasher> Project for IndexSet<T, S> {
+    const HAS_TRANSFORM: bool = T::HAS_TRANSFORM;
+
     fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
         project_set(
             self.len(),
@@ -1485,6 +1518,9 @@ impl<T: Project + DeserializeOwned + Eq + Hash, S: BuildHasher> Project for Inde
     }
 
     fn transform(&mut self) {
+        if !T::HAS_TRANSFORM {
+            return;
+        }
         let items: Vec<T> = self
             .drain(..)
             .map(|mut item| {
@@ -1581,11 +1617,16 @@ where
 }
 
 impl<K: Project + DeserializeOwned + Eq + Hash, V: Project, S: BuildHasher> Project for HashMap<K, V, S> {
+    const HAS_TRANSFORM: bool = V::HAS_TRANSFORM;
+
     fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
         project_hash_map(self, raw, path, |v, r, p| v.project(r, p, ctx))
     }
 
     fn transform(&mut self) {
+        if !V::HAS_TRANSFORM {
+            return;
+        }
         for value in self.values_mut() {
             value.transform();
         }
@@ -1593,11 +1634,16 @@ impl<K: Project + DeserializeOwned + Eq + Hash, V: Project, S: BuildHasher> Proj
 }
 
 impl<K: Project + DeserializeOwned + Ord, V: Project> Project for BTreeMap<K, V> {
+    const HAS_TRANSFORM: bool = V::HAS_TRANSFORM;
+
     fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
         project_btree_map(self, raw, path, |v, r, p| v.project(r, p, ctx))
     }
 
     fn transform(&mut self) {
+        if !V::HAS_TRANSFORM {
+            return;
+        }
         for value in self.values_mut() {
             value.transform();
         }
@@ -1605,11 +1651,16 @@ impl<K: Project + DeserializeOwned + Ord, V: Project> Project for BTreeMap<K, V>
 }
 
 impl<K: Project + DeserializeOwned + Eq + Hash, V: Project, S: BuildHasher> Project for IndexMap<K, V, S> {
+    const HAS_TRANSFORM: bool = V::HAS_TRANSFORM;
+
     fn project<'a>(&'a self, raw: Option<&'a InputValue>, path: &str, ctx: &ProjectContext) -> Decoded<'a> {
         project_index_map(self, raw, path, |v, r, p| v.project(r, p, ctx))
     }
 
     fn transform(&mut self) {
+        if !V::HAS_TRANSFORM {
+            return;
+        }
         for value in self.values_mut() {
             value.transform();
         }

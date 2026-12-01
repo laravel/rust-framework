@@ -253,7 +253,9 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             });
         } else {
             transforms.push(quote_spanned! {ty.span()=>
-                ::laravel::validation::__private::Project::transform(&mut self.#ident);
+                if <#full_ty as ::laravel::validation::__private::Project>::HAS_TRANSFORM {
+                    ::laravel::validation::__private::Project::transform(&mut self.#ident);
+                }
             });
         }
 
@@ -395,6 +397,7 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
         #(#projections)*
         __laravel_builder.finish()
     };
+    let has_transform = !transforms.is_empty();
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
     let authorize = authorize.map(|authorize| authorize.implementation(&input));
     Ok(quote! {
@@ -420,6 +423,8 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
         }
 
         impl #impl_generics ::laravel::validation::__private::Project for #name #ty_generics #where_clause {
+            const HAS_TRANSFORM: bool = #has_transform;
+
             fn project<'__laravel_a>(
                 &'__laravel_a self,
                 __laravel_raw: ::core::option::Option<&'__laravel_a ::laravel::validation::InputValue>,
