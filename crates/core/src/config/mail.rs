@@ -158,7 +158,8 @@ impl MailerConfig {
     /// sends the email.
     ///
     /// When a mailer returns an error, the failover mailer logs a warning with that mailer's name
-    /// and the error, and tries the next mailer. If every mailer fails, it returns the last error.
+    /// and the error, and tries the next mailer. If every mailer fails, it returns the last error
+    /// that a retry might get past, so a queued email retries, or else the last refusal.
     /// If a provider accepts an email and then times out, the next mailer sends the same email
     /// again.
     ///

@@ -1427,6 +1427,75 @@ async fn queued_email_a_provider_refuses_fails_for_good_and_a_transient_error_re
     );
 }
 
+#[cfg(feature = "database-sqlite")]
+#[tokio::test]
+async fn queued_email_retries_when_a_failover_mailer_failed_transiently_before_a_refusal() {
+    use laravel::config::database::ConnectionConfig;
+    use laravel::config::queue::DatabaseQueue;
+    use laravel::db;
+    use laravel::event::Event;
+    use laravel::queue::events::JobProcessed;
+    use laravel::testing::MakesConsoleRequests;
+
+    use crate::queue::Records;
+    use crate::queue::database::{create_failed_table, create_table};
+
+    let root = views();
+    let database = TempDir::new("mail-failover-queue");
+    let url = format!("sqlite://{}?mode=rwc", database.join("queue.sqlite").display());
+    let app = configure(&root)
+        .with_config(move |config, _| {
+            config.database.default = "primary".into();
+            config
+                .database
+                .connections
+                .insert("primary".into(), ConnectionConfig::new(url));
+            config.queue.add_connection("database", DatabaseQueue::new());
+            config.queue.default = "database".into();
+            config
+                .mail
+                .add_mailer("backup", Resend::new("re_backup").endpoint("https://backup.acme.test"));
+            config
+                .mail
+                .add_mailer("resilient", MailerConfig::failover(["resend", "backup"]));
+            config.mail.default = "resilient".into();
+        })
+        .with_services(|services| {
+            services.instance(Records::default());
+        })
+        .with_events(|events, _| {
+            events.listen(
+                |event: Event<JobProcessed>, seen: laravel::container::Inject<Records>| async move {
+                    seen.push(format!("attempt {} {}", event.job.attempt, event.outcome));
+                },
+            );
+        })
+        .create();
+    app.scope(async || {
+        let connection = db::default_connection()?;
+        connection.query(create_table(connection.driver())).statement().await?;
+        connection
+            .query(create_failed_table(connection.driver()))
+            .statement()
+            .await?;
+        let _http = client::fake()
+            .with("api.resend.com/emails", 503)
+            .with("backup.acme.test/emails", 422)
+            .prevent_stray_requests();
+
+        mail::to("taylor@laravel.com").queue(Message::new().text("Hi")).await?;
+        tokio::time::timeout(Duration::from_secs(30), app.command("queue:work --stop-when-empty"))
+            .await
+            .unwrap()
+            .assert_successful();
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(app.resolve::<Records>().await.all(), ["attempt 1 retrying"]);
+}
+
 #[tokio::test]
 async fn mailables_messages_and_rendered_emails_preview_as_http_responses() {
     let root = views();

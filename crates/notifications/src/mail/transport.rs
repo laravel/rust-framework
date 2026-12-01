@@ -185,7 +185,8 @@ impl Transport for SesUnavailable {
     }
 }
 
-/// Tries each mailer in order and returns the first success, or the last error.
+/// Tries each mailer in order and returns the first success, or the last error that a retry might
+/// get past, or else the last refusal.
 pub(super) struct FailoverTransport {
     name: String,
     mailers: Vec<Mailer>,
@@ -202,7 +203,8 @@ impl FailoverTransport {
 
 impl Transport for FailoverTransport {
     async fn send(&self, email: &Email) -> Result<SentMessage> {
-        let mut failure = None;
+        let mut retryable = None;
+        let mut refused = None;
         for mailer in &self.mailers {
             match mailer.send(email).await {
                 Ok(sent) => return Ok(sent),
@@ -216,12 +218,18 @@ impl Transport for FailoverTransport {
                             "Mailer failed, trying the next one",
                         )
                     });
-                    failure = Some(error);
+                    if crate::queue::delivery::refused(&error) {
+                        refused = Some(error);
+                    } else {
+                        retryable = Some(error);
+                    }
                 }
             }
         }
 
-        Err(failure.expect("a failover mailer has at least one mailer"))
+        Err(retryable
+            .or(refused)
+            .expect("a failover mailer has at least one mailer"))
     }
 }
 
