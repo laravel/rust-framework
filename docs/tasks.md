@@ -2,6 +2,7 @@
 
 - [Introduction](#introduction)
 - [Running operations concurrently](#concurrent-operations)
+    - [Limiting concurrency](#limiting-concurrency)
 - [Time limits and pauses](#time-limits-and-pauses)
 - [Background work](#managed-background-work)
 - [Spawned tasks](#spawned-tasks)
@@ -57,6 +58,34 @@ pub async fn rates() -> laravel::Result<String> {
 ```
 
 These are re-exports of Tokio's macros. Because they run within the current task, the operations can borrow local variables from your handler. They share one thread and interleave while waiting on I/O, which works well for database queries and HTTP requests. Code that blocks the thread stalls the other operations too, so move blocking work to [`spawn_blocking`](#blocking-work).
+
+<a name="limiting-concurrency"></a>
+### Limiting concurrency
+
+Sometimes you have a list of items to process, such as fetching the GitHub profile of each organization on a user's account, and the upstream API limits how many requests you may send at once. Pass the collection, the maximum number of operations to run at the same time, and an async closure to `task::map`:
+
+```rust
+use laravel::http::client;
+use laravel::prelude::*;
+use laravel::task;
+use serde_json::Value;
+
+pub async fn index() -> laravel::Result<Json<Vec<Value>>> {
+    let orgs = ["laravel", "rust-lang", "tokio-rs"];
+
+    let profiles = task::map(orgs, 5, async |org| {
+        client::get("https://api.github.com/orgs/{org}")
+            .url_parameters([("org", org)])
+            .await?
+            .json::<Value>()
+    })
+    .await?;
+
+    Ok(Json(profiles))
+}
+```
+
+`task::map` returns the results in the order of the input items, so `profiles[0]` is always the profile for `laravel` regardless of which request finished first. If any call returns an error, `task::map` stops starting remaining items, drops the other in-flight futures to cancel them, and returns that error.
 
 <a name="time-limits-and-pauses"></a>
 ## Time limits and pauses

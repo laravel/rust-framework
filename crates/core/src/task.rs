@@ -7,6 +7,8 @@ use std::fmt;
 use std::future::{Future, IntoFuture};
 use std::time::Duration;
 
+use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
 use jiff::ZonedDateTimeArithmetic;
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
@@ -19,6 +21,88 @@ use crate::{Error, Result};
 
 pub use self::ticks::{Tick, Ticks};
 pub use tokio::{join, select, try_join};
+
+/// Runs `operation` for each item in `items`, with at most `limit` operations in flight at once,
+/// and returns their results in the order of `items`.
+///
+/// The operations run concurrently within the calling task, so `operation` may borrow local
+/// variables and shares the caller's application context and tracing span. As soon as one
+/// operation finishes, the next item starts.
+///
+/// If an operation returns `Err`, `map` stops starting new items, drops the other in-flight
+/// futures to cancel them, and returns that error.
+///
+/// ```no_run
+/// use laravel::http::client;
+/// use laravel::task;
+/// use serde_json::Value;
+///
+/// # async fn example() -> laravel::Result<Vec<Value>> {
+/// let orgs = ["laravel", "rust-lang", "tokio-rs"];
+///
+/// let profiles = task::map(orgs, 5, async |org| {
+///     client::get("https://api.github.com/orgs/{org}")
+///         .url_parameters([("org", org)])
+///         .await?
+///         .json::<Value>()
+/// })
+/// .await?;
+/// # Ok(profiles) }
+/// ```
+///
+/// # Errors
+///
+/// Returns the first error returned by `operation`.
+///
+/// # Panics
+///
+/// Panics if `limit` is `0`.
+#[track_caller]
+pub fn map<I, T, R, E, F, Fut>(
+    items: I,
+    limit: usize,
+    mut operation: F,
+) -> impl Future<Output = std::result::Result<Vec<R>, E>>
+where
+    I: IntoIterator<Item = T>,
+    F: FnMut(T) -> Fut,
+    Fut: Future<Output = std::result::Result<R, E>>,
+{
+    assert!(
+        limit >= 1,
+        "task::map: the limit is 0, but it must be at least 1, such as 5"
+    );
+
+    async move {
+        async fn indexed<Fut: Future>(index: usize, future: Fut) -> (usize, Fut::Output) {
+            (index, future.await)
+        }
+
+        let mut iter = items.into_iter().enumerate();
+        let mut in_flight = FuturesUnordered::new();
+        let mut results: Vec<Option<R>> = Vec::new();
+
+        for (index, item) in iter.by_ref().take(limit) {
+            results.push(None);
+            in_flight.push(indexed(index, operation(item)));
+        }
+
+        while let Some((index, outcome)) = in_flight.next().await {
+            let value = outcome?;
+            results[index] = Some(value);
+
+            if let Some((next_index, item)) = iter.next() {
+                results.push(None);
+                in_flight.push(indexed(next_index, operation(item)));
+            }
+        }
+
+        Ok(results
+            .into_iter()
+            .map(|slot| slot.expect("every started future completed"))
+            .collect())
+    }
+}
 
 /// Runs `future` with a time limit, such as `3.seconds()`, and returns its output.
 ///

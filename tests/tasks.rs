@@ -311,3 +311,110 @@ async fn timeout_returns_the_output_in_time_and_a_504_after_the_limit() {
     assert_eq!(limited.await.unwrap_err().status(), 504);
     assert_eq!(started.elapsed(), Duration::from_secs(2));
 }
+
+#[tokio::test]
+async fn map_limits_concurrency_preserves_order_and_avoids_head_of_line_blocking() {
+    let running = AtomicUsize::new(0);
+    let peak = AtomicUsize::new(0);
+    let gate = Notify::new();
+    let done = AtomicUsize::new(0);
+
+    let results = task::map(1..=7_usize, 3, async |page| -> Result<String, &'static str> {
+        let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+        peak.fetch_max(now, Ordering::SeqCst);
+
+        // Page 1 blocks until pages 2..=7 have all finished through the remaining 2 slots,
+        // proving there is no head-of-line blocking and results still return in input order.
+        if page == 1 {
+            gate.notified().await;
+        } else {
+            tokio::task::yield_now().await;
+            if done.fetch_add(1, Ordering::SeqCst) + 1 == 6 {
+                gate.notify_one();
+            }
+        }
+
+        running.fetch_sub(1, Ordering::SeqCst);
+        Ok(format!("page {page}"))
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(
+        results,
+        vec!["page 1", "page 2", "page 3", "page 4", "page 5", "page 6", "page 7"]
+    );
+    assert_eq!(peak.load(Ordering::SeqCst), 3);
+    assert_eq!(running.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn map_cancels_in_flight_work_and_stops_starting_items_on_error() {
+    struct Cancelled<'a>(&'a AtomicUsize);
+    impl Drop for Cancelled<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let started_later = AtomicUsize::new(0);
+    let dropped = AtomicUsize::new(0);
+
+    let error = task::map(1..=6_usize, 2, async |page| -> Result<usize, &'static str> {
+        if page > 2 {
+            started_later.fetch_add(1, Ordering::SeqCst);
+        }
+        if page == 2 {
+            return Err("rate limited");
+        }
+        let _guard = Cancelled(&dropped);
+        std::future::pending::<()>().await;
+        Ok(page)
+    })
+    .await
+    .unwrap_err();
+
+    assert_eq!(error, "rate limited");
+    assert_eq!(started_later.load(Ordering::SeqCst), 0);
+    assert_eq!(dropped.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn map_handles_empty_input_and_works_in_handlers_with_borrowed_locals_and_context() {
+    let empty: Vec<usize> = task::map(Vec::<usize>::new(), 3, async |n| -> Result<usize, ()> {
+        unreachable!("called with {n}")
+    })
+    .await
+    .unwrap();
+    assert!(empty.is_empty());
+
+    let app = app()
+        .with_routing(|routing, _| {
+            routing.routes(|routes| {
+                routes.get("/map", || async {
+                    context::add("tenant", "acme");
+                    let prefix = String::from("org:");
+                    let orgs = ["laravel", "rust-lang", "tokio-rs"];
+
+                    let labeled = task::map(orgs, 2, async |org| -> laravel::Result<String> {
+                        let tenant = context::get::<String>("tenant").unwrap();
+                        Ok(format!("{tenant}:{prefix}{org}"))
+                    })
+                    .await?;
+
+                    Ok::<_, laravel::Error>(Json(json!({ "orgs": labeled })))
+                });
+            });
+        })
+        .create();
+
+    app.get("/map")
+        .await
+        .assert_json(json!({ "orgs": ["acme:org:laravel", "acme:org:rust-lang", "acme:org:tokio-rs"] }));
+}
+
+#[test]
+#[should_panic(expected = "at least 1")]
+fn map_panics_when_limit_is_zero() {
+    drop(task::map(std::iter::empty::<usize>(), 0, async |n| Ok::<_, ()>(n)));
+}
