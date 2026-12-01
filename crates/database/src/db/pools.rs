@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::future::{BoxFuture, join_all};
 use sqlx::pool::{PoolConnection, PoolOptions};
-use sqlx::{Connection as _, Pool, SqlStr};
+use sqlx::{ConnectOptions as _, Connection as _, Pool, SqlStr};
 use sqlx_core::transaction::TransactionManager;
 use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
 
@@ -423,6 +423,7 @@ impl Group {
         let pools = self.pools::<DB>(entry, endpoint).await?;
         let start = self.preferred(state, pools.len())?;
         let mut last_error = sqlx::Error::PoolClosed;
+        let mut last_host = None;
         for offset in 0..pools.len() {
             let index = (start + offset) % pools.len();
             // SQLx's acquire future holds its whole connect and TLS handshake. Erasing its type keeps...
@@ -438,7 +439,10 @@ impl Group {
                     }
                     return Ok(connection);
                 }
-                Err(error) => last_error = error,
+                Err(error) => {
+                    last_error = error;
+                    last_host = Some(&pools[index]);
+                }
             }
             if self.retired.load(Ordering::Acquire) {
                 break;
@@ -447,16 +451,26 @@ impl Group {
 
         // A pool with no connection timed out connecting, not waiting for a connection in use.
         let held = pools.iter().any(|host| host.pool.size() > 0);
-        let context =
-            if matches!(self.mode, Mode::Test { .. }) && held && matches!(last_error, sqlx::Error::PoolTimedOut) {
-                format!(
-                    "couldn't acquire a connection to database `{}`: a test that refreshes the database runs on \
-                 one connection, and an unfinished transaction or query is holding it",
+        let context = if is_connection_refused(&last_error) {
+            match last_host.and_then(|host| host_endpoint::<DB>(&host.pool.connect_options())) {
+                Some(address) => format!(
+                    "couldn't connect to database `{}` at `{address}`; make sure the database server is running",
                     entry.name
-                )
-            } else {
-                format!("couldn't acquire a connection to database `{}`", entry.name)
-            };
+                ),
+                None => format!(
+                    "couldn't connect to database `{}`; make sure the database server is running",
+                    entry.name
+                ),
+            }
+        } else if matches!(self.mode, Mode::Test { .. }) && held && matches!(last_error, sqlx::Error::PoolTimedOut) {
+            format!(
+                "couldn't acquire a connection to database `{}`: a test that refreshes the database runs on \
+                 one connection, and an unfinished transaction or query is holding it",
+                entry.name
+            )
+        } else {
+            format!("couldn't acquire a connection to database `{}`", entry.name)
+        };
         use crate::error::ErrorInternals as _;
 
         Err(crate::Error::wrap(last_error, context))
@@ -480,8 +494,9 @@ fn lease<DB: Backend>(
     let parking = host.parking.clone();
     async move {
         let Some(parking) = parking else {
+            let probe = !matches!(DB::DRIVER, Driver::Sqlite) && pool.size() == 0;
             return Ok(Lease {
-                connection: Some(pool.acquire().await?),
+                connection: Some(acquire_from_pool(&pool, deadline, probe).await?),
                 parking: None,
                 leased_at: Instant::now(),
                 clean: false,
@@ -495,9 +510,7 @@ fn lease<DB: Backend>(
             Some(parked) => (parked.connection, parked.leased_at),
             // `SQLx`'s own acquire timeout stays as a backstop.
             None => (
-                tokio::time::timeout_at(deadline, pool.acquire())
-                    .await
-                    .map_err(|_| sqlx::Error::PoolTimedOut)??,
+                acquire_from_pool(&pool, deadline, !matches!(DB::DRIVER, Driver::Sqlite)).await?,
                 Instant::now(),
             ),
         };
@@ -507,6 +520,78 @@ fn lease<DB: Backend>(
             leased_at,
             clean: false,
         })
+    }
+}
+
+/// How long to wait before probing a connecting pool directly so a refused server doesn't sit in
+/// `SQLx`'s `ConnectionRefused` retry loop for the whole `acquire_timeout`.
+const REFUSED_PROBE_DELAY: Duration = Duration::from_secs(3);
+
+async fn acquire_from_pool<DB: Backend>(
+    pool: &Pool<DB>,
+    deadline: tokio::time::Instant,
+    probe_refused: bool,
+) -> sqlx::Result<PoolConnection<DB>> {
+    let acquire = pool.acquire();
+    let future = async {
+        if !probe_refused {
+            return acquire.await;
+        }
+
+        let probe = async {
+            tokio::time::sleep(REFUSED_PROBE_DELAY).await;
+            let options = pool.connect_options();
+            match options.connect().await {
+                Ok(connection) => {
+                    let _ = connection.close().await;
+                    std::future::pending::<sqlx::Error>().await
+                }
+                Err(error) if is_connection_refused(&error) => error,
+                Err(_) => std::future::pending::<sqlx::Error>().await,
+            }
+        };
+
+        tokio::select! {
+            result = acquire => result,
+            error = probe => Err(error),
+        }
+    };
+
+    tokio::time::timeout_at(deadline, future)
+        .await
+        .map_err(|_| sqlx::Error::PoolTimedOut)?
+}
+
+fn is_connection_refused(error: &sqlx::Error) -> bool {
+    matches!(error, sqlx::Error::Io(io) if io.kind() == std::io::ErrorKind::ConnectionRefused)
+}
+
+fn host_endpoint<DB: Backend>(options: &<DB::Connection as sqlx::Connection>::Options) -> Option<String> {
+    let options: &dyn Any = options;
+    #[cfg(feature = "database-postgres")]
+    if let Some(pg) = options.downcast_ref::<sqlx::postgres::PgConnectOptions>() {
+        return Some(match pg.get_socket() {
+            Some(socket) => socket.display().to_string(),
+            None => format_host_port(pg.get_host(), pg.get_port()),
+        });
+    }
+    #[cfg(feature = "database-mysql")]
+    if let Some(mysql) = options.downcast_ref::<sqlx::mysql::MySqlConnectOptions>() {
+        return Some(match mysql.get_socket() {
+            Some(socket) => socket.display().to_string(),
+            None => format_host_port(mysql.get_host(), mysql.get_port()),
+        });
+    }
+    let _ = options;
+    None
+}
+
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+fn format_host_port(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
     }
 }
 

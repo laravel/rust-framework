@@ -671,3 +671,28 @@ async fn mysql_migrate_force_creates_a_missing_database_and_fresh_drops_its_tabl
     assert_eq!(checks, Some(1), "fresh should turn foreign key checks back on");
     Ok(())
 }
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+async fn migrate_fails_fast_when_the_database_server_is_not_running() -> laravel::Result<()> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    drop(listener);
+
+    let url = format!("postgres://postgres@127.0.0.1:{port}/laravel");
+    let app = on_server("postgres", &url);
+
+    let migrate = tokio::time::timeout(std::time::Duration::from_secs(10), app.command("migrate"))
+        .await
+        .expect("migrate should fail fast on connection refused instead of waiting for acquire_timeout");
+    migrate.assert_failed();
+    migrate.assert_error_output_contains(&format!(
+        "couldn't connect to database `postgres` at `127.0.0.1:{port}`; make sure the database server is running"
+    ));
+    assert!(
+        !migrate.error_output().contains("pool timed out"),
+        "expected connection refused, not pool timeout: {}",
+        migrate.error_output()
+    );
+    Ok(())
+}
