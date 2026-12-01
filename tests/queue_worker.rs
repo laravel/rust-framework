@@ -108,6 +108,18 @@ impl SendNewsletterSoon {
 }
 
 #[derive(Queueable)]
+struct RetryForHalfASecond;
+
+#[job(retry_for = 500.milliseconds(), backoff = 250.milliseconds())]
+impl RetryForHalfASecond {
+    async fn handle(self, attempt: &Attempt, records: Inject<Records>) -> laravel::Result<()> {
+        records.push(format!("ran attempt {}", attempt.number()));
+
+        Err(std::io::Error::other("try again").into())
+    }
+}
+
+#[derive(Queueable)]
 struct ChargeCard;
 
 #[job(retry_for = 1.minutes(), backoff = 45.seconds())]
@@ -794,6 +806,43 @@ mod sqlite {
             "{}",
             failures[1].error
         );
+    }
+
+    #[tokio::test]
+    async fn subsecond_retry_windows_run_attempts_until_the_deadline() {
+        let (_directory, url) = sqlite("queue-subsecond-retry");
+        let app = application(url).await;
+        app.travel(875.milliseconds());
+        dispatch(&app, RetryForHalfASecond).await;
+
+        work(&app, "").await.assert_error_output_contains(" retrying  ");
+        assert_eq!(records(&app).await, ["ran attempt 1"]);
+        assert!(failed(&app).await.is_empty());
+
+        app.travel(250.milliseconds());
+        work(&app, "").await.assert_error_output_contains(" failed  ");
+        assert_eq!(records(&app).await, ["ran attempt 1", "ran attempt 2"]);
+        let failures = failed(&app).await;
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].error.ends_with("so it won't be retried: try again"));
+    }
+
+    #[tokio::test]
+    async fn retrying_an_expired_job_starts_a_fresh_subsecond_window() {
+        let (_directory, url) = sqlite("queue-subsecond-requeue");
+        let app = application(url).await;
+        let id = dispatch(&app, RetryForHalfASecond).await;
+
+        app.travel(500.milliseconds());
+        work(&app, "")
+            .await
+            .assert_error_output_contains("has run past its `retry_for`");
+        assert!(records(&app).await.is_empty());
+
+        app.command(&format!("queue:retry {id}")).await.assert_successful();
+        work(&app, "").await.assert_error_output_contains(" retrying  ");
+        assert_eq!(records(&app).await, ["ran attempt 1"]);
+        assert!(failed(&app).await.is_empty());
     }
 
     /// A failure whose retry would come back past `retry_for` fails now, so the failed job keeps
