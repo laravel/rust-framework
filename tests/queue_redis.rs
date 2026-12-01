@@ -244,6 +244,19 @@ async fn wait_for(app: &Application, queue: &str, expected: impl Fn(&State) -> b
 
 #[tokio::test]
 #[ignore = "requires LARAVEL_TEST_REDIS_URL pointing to a disposable Redis server"]
+async fn a_retry_must_fit_the_millisecond_score_redis_will_store() {
+    let (app, _) = application(None);
+    app.travel(500.microseconds());
+    dispatch(&app, crate::queue::RetryForHalfASecond).await;
+    app.travel(249_900.microseconds());
+
+    // The requested retry at 500.4 ms fits, but the first representable score is 501 ms.
+    work(&app, "").await.assert_error_output_contains(" failed  ");
+    assert_eq!(records(&app).await, ["ran attempt 1"]);
+}
+
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_REDIS_URL pointing to a disposable Redis server"]
 async fn failed_attempts_wait_out_their_backoff_then_fail_for_good() {
     let (app, queue) = application(None);
     dispatch(&app, Flaky { id: 1, failures: 2 }).await;

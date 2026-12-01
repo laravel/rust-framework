@@ -108,18 +108,6 @@ impl SendNewsletterSoon {
 }
 
 #[derive(Queueable)]
-struct RetryForHalfASecond;
-
-#[job(retry_for = 500.milliseconds(), backoff = 250.milliseconds())]
-impl RetryForHalfASecond {
-    async fn handle(self, attempt: &Attempt, records: Inject<Records>) -> laravel::Result<()> {
-        records.push(format!("ran attempt {}", attempt.number()));
-
-        Err(std::io::Error::other("try again").into())
-    }
-}
-
-#[derive(Queueable)]
 struct ChargeCard;
 
 #[job(retry_for = 1.minutes(), backoff = 45.seconds())]
@@ -642,6 +630,7 @@ async fn database_contracts(url: String) {
 #[cfg(feature = "database-sqlite")]
 mod sqlite {
     use super::*;
+    use crate::queue::RetryForHalfASecond;
 
     #[tokio::test]
     async fn workers_take_queues_in_priority_order_and_stop_after_max_jobs() {

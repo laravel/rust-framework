@@ -26,6 +26,18 @@ impl Records {
     }
 }
 
+#[derive(Queueable)]
+pub(crate) struct RetryForHalfASecond;
+
+#[job(retry_for = 500.milliseconds(), backoff = 250.milliseconds())]
+impl RetryForHalfASecond {
+    async fn handle(self, attempt: &Attempt, records: Inject<Records>) -> laravel::Result<()> {
+        records.push(format!("ran attempt {}", attempt.number()));
+
+        Err(std::io::Error::other("try again").into())
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("the podcast is corrupt")]
 struct Corrupt;

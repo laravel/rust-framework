@@ -13,9 +13,12 @@
 //! | `queues:{name}:notify` | List | A token for each available job, which waiting workers block on |
 
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
-use super::{Driver, LEASE, QueueSizes, Reservation, ReservedJob};
+use jiff::Timestamp;
+
+use super::{Driver, LEASE, QueueSizes, ReleaseDelay, Released, Reservation, ReservedJob};
+use crate::clock::system_timestamp;
 use crate::config::queue::RedisQueue;
 use crate::error::Result;
 use crate::redis::client::Script;
@@ -196,12 +199,12 @@ impl RedisDriver {
 
     async fn take(&self, connection: &Connection, queues: &[String], woken: Option<&str>) -> Result<Option<RedisJob>> {
         for queue in queues {
-            let now = unix_millis();
+            let now = system_timestamp();
             let pop_notify = u8::from(woken != Some(key(queue, ":notify").as_str()));
             let reserved: Option<(String, u32, String)> = RESERVE
                 .key(&keys(queue))
-                .arg(now)
-                .arg(now.saturating_add(millis(LEASE)))
+                .arg(now.as_millisecond())
+                .arg(available_at(now, LEASE).as_millisecond())
                 .arg(pop_notify)
                 .invoke_async(&mut connection.clone())
                 .await?;
@@ -250,7 +253,7 @@ impl Driver for RedisDriver {
         let mut push = PUSH.key(&keys(queue));
         push.arg(crate::str::uuid7().to_string()).arg(payload);
         if !delay.is_zero() {
-            push.arg(unix_millis().saturating_add(millis(delay)));
+            push.arg(available_at(system_timestamp(), delay).as_millisecond());
         }
         let () = push.invoke_async(&mut self.connection()?).await?;
 
@@ -307,7 +310,7 @@ impl Driver for RedisDriver {
     async fn sizes(&self, queue: &str) -> Result<Option<QueueSizes>> {
         let (pending, delayed, reserved, first): (u64, u64, u64, Option<String>) = SIZES
             .key(&keys(queue))
-            .arg(unix_millis())
+            .arg(system_timestamp().as_millisecond())
             .invoke_async(&mut self.connection()?)
             .await?;
 
@@ -338,7 +341,7 @@ pub(crate) struct RedisJob {
 }
 
 impl RedisJob {
-    async fn run_owned(&self, script: &Script, extra: Option<u64>) -> Result<Reservation> {
+    async fn run_owned(&self, script: &Script, extra: Option<i64>) -> Result<Reservation> {
         let mut invocation = script.key(&keys(&self.queue));
         invocation.arg(&self.id).arg(self.attempts).arg(extra);
         let owned: bool = invocation.invoke_async(&mut self.connection.clone()).await?;
@@ -360,8 +363,20 @@ impl ReservedJob for RedisJob {
         self.attempts
     }
 
+    fn prepare_release(
+        &self,
+        now: Timestamp,
+        delay: ReleaseDelay,
+        deadline: Option<Timestamp>,
+    ) -> (Timestamp, impl Future<Output = Result<Released>> + Send) {
+        super::driver::prepare_timed_release(now, delay, deadline, 3, |at, delay| {
+            let score = (!delay.is_zero()).then(|| at.as_millisecond());
+            self.run_owned(&RELEASE, score)
+        })
+    }
+
     async fn renew(&self) -> Result<Reservation> {
-        self.run_owned(&RENEW, Some(unix_millis().saturating_add(millis(LEASE))))
+        self.run_owned(&RENEW, Some(available_at(system_timestamp(), LEASE).as_millisecond()))
             .await
     }
 
@@ -370,9 +385,10 @@ impl ReservedJob for RedisJob {
     }
 
     async fn release(&self, delay: Duration) -> Result<Reservation> {
-        let available_at = (!delay.is_zero()).then(|| unix_millis().saturating_add(millis(delay)));
-
-        self.run_owned(&RELEASE, available_at).await
+        self.prepare_release(system_timestamp(), delay.into(), None)
+            .1
+            .await
+            .map(|released| released.reservation)
     }
 }
 
@@ -384,14 +400,6 @@ fn key(queue: &str, suffix: &str) -> String {
     format!("queues:{{{queue}}}{suffix}")
 }
 
-fn unix_millis() -> u64 {
-    millis(
-        crate::clock::system_now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default(),
-    )
-}
-
-fn millis(duration: Duration) -> u64 {
-    u64::try_from(duration.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX)
+fn available_at(now: Timestamp, delay: Duration) -> Timestamp {
+    super::driver::available_at(now, delay, 3)
 }
