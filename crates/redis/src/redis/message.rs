@@ -26,12 +26,13 @@ pub struct Message {
 }
 
 impl Message {
-    /// The channel the message was published on.
+    /// The channel the message was published on, without the connection's [prefix](super::Connection::prefix).
     pub fn channel(&self) -> &str {
         &self.channel
     }
 
-    /// The pattern that matched the channel, for a [pattern subscription](super::Connection::psubscribe).
+    /// The pattern that matched the channel, for a [pattern subscription](super::Connection::psubscribe), without
+    /// the connection's prefix.
     pub fn pattern(&self) -> Option<&str> {
         self.pattern.as_deref()
     }
@@ -58,10 +59,13 @@ impl Message {
 }
 
 impl Message {
-    pub(super) fn from_msg(message: &Msg) -> Self {
+    pub(super) fn from_msg(message: &Msg, prefix: &str) -> Self {
+        let unprefixed = |name: &str| name.strip_prefix(prefix).unwrap_or(name).to_owned();
+        let pattern: Option<String> = message.from_pattern().then(|| message.get_pattern().ok()).flatten();
+
         Self {
-            channel: message.get_channel_name().to_owned(),
-            pattern: message.from_pattern().then(|| message.get_pattern().ok()).flatten(),
+            channel: unprefixed(message.get_channel_name()),
+            pattern: pattern.as_deref().map(unprefixed),
             body: message.get_payload_bytes().to_vec(),
         }
     }

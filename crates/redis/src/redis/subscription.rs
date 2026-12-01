@@ -31,21 +31,29 @@ struct Listener {
     client: Client,
     connect_timeout: Duration,
     topics: Topics,
+    /// The connection's prefix, which the topics already carry, and which messages' channels drop.
+    prefix: String,
 }
 
 impl Subscription {
-    pub(super) async fn open(client: Client, connect_timeout: Duration, topics: Topics) -> crate::Result<Self> {
+    pub(super) async fn open(
+        client: Client,
+        connect_timeout: Duration,
+        topics: Topics,
+        prefix: String,
+    ) -> crate::Result<Self> {
         let listener = Listener {
             client,
             connect_timeout,
             topics,
+            prefix,
         };
         let messages = listener.subscribe().await?;
 
         let stream = stream::unfold((listener, messages), |(listener, mut messages)| async move {
             loop {
                 if let Some(message) = messages.next().await {
-                    return Some((Message::from_msg(&message), (listener, messages)));
+                    return Some((Message::from_msg(&message, &listener.prefix), (listener, messages)));
                 }
                 tracing::warn!("The Redis subscription's connection was lost, so it's reconnecting");
 

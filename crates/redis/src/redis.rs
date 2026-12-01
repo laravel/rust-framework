@@ -4,6 +4,7 @@ mod commands;
 mod connection;
 mod message;
 mod pending;
+mod prefix;
 mod subscription;
 
 use std::collections::BTreeMap;
@@ -35,6 +36,7 @@ pub use ::redis::AsyncTypedCommands as Commands;
 /// Resolve it with [`manager`] or inject it with `Inject<RedisManager>`.
 pub struct RedisManager {
     default: String,
+    prefix: String,
     registry: Mutex<Registry>,
 }
 
@@ -48,6 +50,7 @@ impl RedisManager {
     pub fn new(config: &RedisConfig) -> Self {
         Self {
             default: config.default.clone(),
+            prefix: config.prefix.clone(),
             registry: Mutex::new(Registry {
                 definitions: config.connections.clone(),
                 connections: BTreeMap::new(),
@@ -80,7 +83,7 @@ impl RedisManager {
             .definitions
             .get(name)
             .ok_or_else(|| crate::error::fail(format!("Redis connection `{name}` isn't defined")))?;
-        let connection = Connection::new(name, config)?;
+        let connection = Connection::new(name, config, &self.prefix)?;
         registry.connections.insert(name.to_owned(), connection.clone());
 
         Ok(connection)

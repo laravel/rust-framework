@@ -14,11 +14,16 @@ use crate::time::ExactDuration;
 /// | Field | Variable | Default |
 /// | --- | --- | --- |
 /// | `default` | None | `default` |
+/// | `prefix` | `REDIS_PREFIX` | No prefix |
 /// | `connections["default"]` | `REDIS_URL`, `REDIS_DB` | `redis://127.0.0.1:6379`, database 0 |
 /// | `connections["cache"]` | `REDIS_URL`, `REDIS_CACHE_DB` | `redis://127.0.0.1:6379`, database 1 |
 ///
 /// The connections need the `redis` feature. Reading the configuration doesn't open any
 /// connection.
+///
+/// The prefix starts every key that a connection sends, as Laravel's PHP Redis clients add their
+/// `prefix` option. A connection with its own [`prefix`](ConnectionConfig::prefix) uses that one
+/// instead.
 ///
 /// ```
 /// use laravel::config::redis::{ConnectionConfig, Redis};
@@ -40,6 +45,9 @@ use crate::time::ExactDuration;
 pub struct Redis {
     /// The name of the connection that `laravel::redis::default_connection()` uses.
     pub default: String,
+    /// The text that starts every key on a connection that doesn't set its own prefix, such as
+    /// `myapp:`, or empty for no prefix. It's added as it is, with no separator.
+    pub prefix: String,
     /// The connections, keyed by name.
     pub connections: BTreeMap<String, ConnectionConfig>,
 }
@@ -57,16 +65,19 @@ impl Redis {
     ///
     /// When `REDIS_URL` names a database, such as the `2` in `redis://redis.internal:6379/2`, both
     /// connections use that database, and `REDIS_DB` and `REDIS_CACHE_DB` are ignored.
+    /// `REDIS_PREFIX` sets the prefix, as it is.
     pub fn from_env(env: &Env) -> Self {
         let url: String = env.get("REDIS_URL").unwrap_or_else(|| LOCAL_URL.into());
-        if selects_database(&url) {
-            return Self::on_server(&url, None, None);
-        }
+        let mut redis = if selects_database(&url) {
+            Self::on_server(&url, None, None)
+        } else {
+            let database = env.get("REDIS_DB").unwrap_or(0);
+            let cache_database = env.get("REDIS_CACHE_DB").unwrap_or(1);
+            Self::on_server(&url, Some(database), Some(cache_database))
+        };
+        redis.prefix = env.get("REDIS_PREFIX").unwrap_or_default();
 
-        let database = env.get("REDIS_DB").unwrap_or(0);
-        let cache_database = env.get("REDIS_CACHE_DB").unwrap_or(1);
-
-        Self::on_server(&url, Some(database), Some(cache_database))
+        redis
     }
 
     fn on_server(url: &str, database: Option<u32>, cache_database: Option<u32>) -> Self {
@@ -76,6 +87,7 @@ impl Redis {
         };
         let mut redis = Self {
             default: "default".into(),
+            prefix: String::new(),
             connections: BTreeMap::new(),
         };
         redis.add_connection("default", connection(database));
@@ -111,7 +123,7 @@ fn selects_database(url: &str) -> bool {
     }
 }
 
-/// A Redis connection: what it connects to, its database, and its timeouts.
+/// A Redis connection: what it connects to, its database, its key prefix, and its timeouts.
 ///
 /// The `Debug` output redacts the source, which may contain credentials.
 ///
@@ -130,6 +142,9 @@ pub struct ConnectionConfig {
     pub source: Source,
     /// The database to select instead of the URL's database. A cluster has only database 0.
     pub database: Option<u32>,
+    /// The text that starts every key on this connection, or `None` for the section's
+    /// [`prefix`](Redis::prefix). `Some("")` turns the prefix off for this connection.
+    pub prefix: Option<String>,
     /// How long opening a connection may take. The default is 1 second.
     pub connect_timeout: ExactDuration,
     /// How long a command may wait for its response, or `None` to wait without a limit. The
@@ -170,6 +185,7 @@ impl ConnectionConfig {
         Self {
             source,
             database: None,
+            prefix: None,
             connect_timeout: ExactDuration::new(Duration::from_secs(1)),
             response_timeout: Some(ExactDuration::new(Duration::from_secs(5))),
         }
@@ -179,6 +195,21 @@ impl ConnectionConfig {
     #[must_use]
     pub const fn database(mut self, database: u32) -> Self {
         self.database = Some(database);
+
+        self
+    }
+
+    /// Sets the text that starts every key on this connection, such as `reports:`, instead of the
+    /// section's prefix. It's added as it is, with no separator.
+    ///
+    /// ```
+    /// use laravel::config::redis::ConnectionConfig;
+    ///
+    /// let connection = ConnectionConfig::new("redis://127.0.0.1:6379").prefix("reports:");
+    /// ```
+    #[must_use]
+    pub fn prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.prefix = Some(prefix.into());
 
         self
     }
@@ -260,6 +291,24 @@ mod tests {
         assert_eq!(redis.connections["default"].database, Some(0));
         assert_eq!(url(&redis.connections["cache"]), "redis://127.0.0.1:6379");
         assert_eq!(redis.connections["cache"].database, Some(1));
+        assert_eq!(redis.prefix, "");
+        assert_eq!(redis.connections["default"].prefix, None);
+    }
+
+    #[test]
+    fn reads_the_prefix_from_the_environment_as_it_is() {
+        let redis = Redis::from_env(&Env::from_iter([("REDIS_PREFIX", "charge_database_")]));
+        assert_eq!(redis.prefix, "charge_database_");
+
+        let with_database = Redis::from_env(&Env::from_iter([
+            ("REDIS_URL", "redis://redis.internal:6379/3"),
+            ("REDIS_PREFIX", "app:"),
+        ]));
+        assert_eq!(with_database.prefix, "app:");
+        assert_eq!(
+            ConnectionConfig::new(LOCAL_URL).prefix("reports:").prefix,
+            Some("reports:".into())
+        );
     }
 
     #[test]

@@ -76,7 +76,39 @@ mod redis;
 By default, connections use a 1-second connect timeout and a 5-second response timeout. You can override either on `ConnectionConfig`, such as `.response_timeout(10.seconds())`.
 
 > [!WARNING]
-> Queue keys, such as `queues:{default}`, and the keys you store yourself have no application prefix. If your production and staging environments share a Redis server, give each its own databases with `REDIS_DB` and `REDIS_CACHE_DB`. Otherwise one environment's queue workers run the other's jobs.
+> By default, keys have no application prefix, including queue keys such as `queues:{default}`. If your production and staging environments share a Redis server, give each its own databases with `REDIS_DB` and `REDIS_CACHE_DB`. Otherwise one environment's queue workers run the other's jobs. A [key prefix](#key-prefixes) keeps their keys apart, but not their flushes: flushing the cache, such as with `cache:clear`, empties the whole database, so environments that share a database flush each other's cache, and their queued jobs too when the cache shares the queues' database.
+
+<a name="key-prefixes"></a>
+### Key prefixes
+
+Set `REDIS_PREFIX` to start every key on your Redis connections with the same text, as the `prefix` option of Laravel's PHP Redis connections does:
+
+```ini
+REDIS_PREFIX=myapp:
+```
+
+Laravel adds the prefix exactly as you write it, with no separator, so include one such as `:` or `_` at its end. There's no prefix by default. Laravel's PHP skeleton defaults to `{app_name}_database_`, so to share keys with a PHP application, set `REDIS_PREFIX` to the same value its `database.redis.options.prefix` has.
+
+To give one connection its own prefix instead, set it on the connection. An empty prefix turns it off for that connection:
+
+```rust
+redis.add_connection(
+    "reports",
+    ConnectionConfig::new("redis://reports.internal:6379").prefix("reports:"),
+);
+```
+
+A connection adds its prefix to every key it sends: those of the typed commands, of [`command`](#other-commands-and-return-types), of [pipelines and transactions](#pipelines-and-transactions), and the `KEYS` of [Lua scripts](#lua-scripts). It also adds it to the channels you [publish and subscribe to](#pubsub), and a received message's channel and pattern leave it out. The cache, sessions, and queues add theirs on top: with `REDIS_PREFIX=myapp:` and `CACHE_PREFIX=myapp_cache_`, the cached value `users` is the Redis key `myapp:myapp_cache_users`, and the `emails` queue's keys start with `myapp:queues:{emails}`.
+
+Some keys don't get the prefix:
+
+- Laravel finds a command's keys from a table of Redis's commands, as PHP's Predis client does. A command the table doesn't list, such as one from a Redis module, is sent as it is, so add the prefix to its keys yourself. `connection.prefix()` returns it.
+- A Lua script that builds key names itself, rather than reading them from `KEYS`, has to add the prefix to them, so pass it in `ARGV`.
+- [Dedicated connections](#blocking-commands) don't add the prefix.
+
+A prefix doesn't limit commands that act on the whole database. `FLUSHDB`, which flushing the [cache](cache.md) runs, deletes every key in the database, whatever its prefix, as it does in PHP. So a prefix is enough for applications that only add and remove their own keys, and applications that flush still need their own databases.
+
+Replies keep the prefix, as they do in PHP. `KEYS` and `SCAN` return the names as Redis stores them, such as `myapp:users`, and `SCAN`'s `MATCH` pattern gets the prefix. A prefix must not contain `{`, since a [cluster](#clusters) would read it as the start of a hash tag.
 
 <a name="clusters"></a>
 ### Clusters
@@ -311,12 +343,15 @@ For example, this worker waits up to 5 seconds for an item on the `uploads` list
 ```rust
 use laravel::redis::{self, Commands};
 
-let mut worker = redis::default_connection()?.dedicated().await?;
+let connection = redis::default_connection()?;
+let mut worker = connection.dedicated().await?;
 
-let upload: Option<[String; 2]> = worker.blpop("uploads", 5.0).await?;
+// A dedicated connection doesn't add the key prefix, so add it here...
+let uploads = format!("{}uploads", connection.prefix());
+let upload: Option<[String; 2]> = worker.blpop(uploads, 5.0).await?;
 ```
 
-`dedicated` opens a standalone connection to the same server and database with no response timeout and closes it when dropped. Dedicated connections do not reconnect automatically, so open a new one if an error occurs.
+`dedicated` opens a standalone connection to the same server and database with no response timeout and closes it when dropped. Dedicated connections do not reconnect automatically, so open a new one if an error occurs. They also don't add the connection's [key prefix](#key-prefixes), so add `connection.prefix()` to the keys you send on them yourself.
 
 <a name="lost-connections"></a>
 ## Lost connections
