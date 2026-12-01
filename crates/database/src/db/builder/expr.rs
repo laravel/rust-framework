@@ -401,6 +401,26 @@ impl Target {
     }
 }
 
+impl Expr {
+    /// `column` qualified with `table`, as [`col`] reads `"{table}.{column}"`, without writing and
+    /// parsing that text when neither name holds a `.` or a JSON path.
+    pub(crate) fn qualified(table: &str, column: &str) -> Self {
+        let plain = |name: &str| !name.contains('.') && !name.contains("->");
+        if !(plain(table) && plain(column)) {
+            return col(format!("{table}.{column}"));
+        }
+
+        Self(ExprKind::Column(ColumnRef {
+            qualifiers: vec![table.to_owned()],
+            name: if column == "*" {
+                ColumnName::Star
+            } else {
+                ColumnName::Named(column.to_owned())
+            },
+        }))
+    }
+}
+
 impl From<Target> for Expr {
     fn from(target: Target) -> Self {
         Self(match target {

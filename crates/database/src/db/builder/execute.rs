@@ -944,8 +944,9 @@ impl<M> Builder<M> {
 
     /// Run the query and return its first row, with what maps it.
     #[track_caller]
-    pub(crate) fn first_row(&self) -> impl Future<Output = Result<Option<(AnyRow, RowReader)>>> + use<M> {
-        let query = self.prepare(Statement::Select(&self.limited(1)));
+    pub(crate) fn first_row(mut self) -> impl Future<Output = Result<Option<(AnyRow, RowReader)>>> + use<M> {
+        self.select.limit = Some(1);
+        let query = self.prepare(Statement::Select(&self.select));
         let reader = query.row_reader();
         async move { Ok(query.select_one().await?.map(|row| (row, reader))) }
     }

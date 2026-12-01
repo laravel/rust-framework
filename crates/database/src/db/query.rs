@@ -248,14 +248,16 @@ impl<'c, DB: Backend> Query<'c, DB> {
     }
 
     /// Resolve the transaction the query joins and run the before-query guards. Returns the query's
-    /// diagnostics, its connection and its arguments, leaving `self.source` ready to acquire.
+    /// diagnostics, its connection and its arguments, leaving `self.source` ready to acquire and the
+    /// bindings in the diagnostics.
     fn start(&mut self, read: bool) -> Result<(QueryInfo, Arc<Entry>, DB::Arguments)> {
         let entry = self.source.entry();
         let mut info = QueryInfo {
             connection: entry.name.clone(),
             driver: entry.driver::<DB>(),
             sql: self.sql.as_str().to_owned(),
-            bindings: self.bindings.clone(),
+            // The query runs on its arguments, so the diagnostics take the bindings...
+            bindings: std::mem::take(&mut self.bindings),
             read,
             joined_transaction: false,
             elapsed: crate::time::ExactDuration::default(),
