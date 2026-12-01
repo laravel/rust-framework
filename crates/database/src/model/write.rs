@@ -511,13 +511,19 @@ pub fn __delete<M: Model>(model: M) -> impl Future<Output = Result<()>> + Send {
 
 /// Deletes the model's row after the `deleting` hook, dispatches `Deleted`, and returns the number
 /// of deleted rows.
-async fn delete<M: Model>(model: M, location: &'static Location<'static>) -> Result<u64> {
+///
+/// A model declared with `#[model(soft_deletes)]` sets its `deleted_at` instead.
+async fn delete<M: Model>(mut model: M, location: &'static Location<'static>) -> Result<u64> {
     model.deleting().await?;
-    let deleted = query_of(&model)
-        .called_at(location)
-        .filter(key_is::<M>(key_of(&model)))
-        .delete()
-        .await?;
+    let deleted = if M::META.deleted_at.is_some() {
+        super::soft_delete::trash(&mut model, location).await?
+    } else {
+        query_of(&model)
+            .called_at(location)
+            .filter(key_is::<M>(key_of(&model)))
+            .delete()
+            .await?
+    };
     fire(Deleted { model }).await?;
 
     Ok(deleted)

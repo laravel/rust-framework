@@ -36,6 +36,9 @@
     - [Updating many rows](#updating-many-rows)
     - [Reloading from the database](#reloading-from-the-database)
 - [Deleting models](#deleting-models)
+    - [Soft deleting](#soft-deleting)
+    - [Querying soft-deleted models](#querying-soft-deleted-models)
+    - [Restoring and permanently deleting](#restoring-and-permanently-deleting)
 - [Serializing models](#serializing-models)
 - [Hooks](#hooks)
 - [Events](#events)
@@ -1447,6 +1450,109 @@ let drafts = Post::query()
 update!(drafts { published_at: laravel::now() }).await?;
 ```
 
+<a name="soft-deleting"></a>
+### Soft deleting
+
+Instead of removing rows from your database, you may "soft delete" a model. A soft-deleted model keeps its row, but its `deleted_at` column holds the time it was deleted, and queries leave it out. To enable soft deletes, add `soft_deletes` to `#[model]` and declare a `deleted_at` field:
+
+```rust
+use laravel::model::model;
+use laravel::time::Timestamp;
+
+#[model(soft_deletes)]
+pub struct Post {
+    pub id: i64,
+    pub title: String,
+    pub deleted_at: Option<Timestamp>,
+}
+```
+
+The [`soft_deletes`](schema.md#column-types) schema method adds the nullable `deleted_at` column to the table:
+
+```rust
+schema.table("posts", |table| {
+    table.soft_deletes();
+}).await?;
+```
+
+Now, `delete` sets the model's `deleted_at` to the current time instead of removing its row. It still runs the `deleting` [hook](#hooks) and dispatches `Deleted`, and the model in the event reports `trashed()` as `true`. Deleting through a query, such as `Post::query().filter(..).delete()`, also sets `deleted_at` on every matching row, along with `updated_at` when the model has one.
+
+Call `trashed` to determine whether a model you loaded has been soft deleted:
+
+```rust
+if post.trashed() {
+    // ...
+}
+```
+
+<a name="querying-soft-deleted-models"></a>
+### Querying soft-deleted models
+
+Every query of a soft-deleting model leaves out soft-deleted rows automatically. This includes `find`, [route model binding](#route-model-binding), and relationship queries, eager loads, counts, and `has` filters on the model. To include soft-deleted rows, call `with_trashed` on the query:
+
+```rust
+let posts = Post::query()
+    .with_trashed()
+    .filter(Post::author_id.eq(user.id))
+    .get()
+    .await?;
+```
+
+`with_trashed` also works on relationship queries and on the query that constrains an eager load or a count:
+
+```rust
+let posts = user.posts().with_trashed().get().await?;
+
+let users = User::query()
+    .with_count(User::posts.query(|posts| posts.with_trashed()))
+    .get()
+    .await?;
+```
+
+To retrieve only soft-deleted rows, call `only_trashed`:
+
+```rust
+let trashed = Post::query().only_trashed().get().await?;
+```
+
+The condition names the model's table, as in `posts.deleted_at is null`, so it keeps working when a query joins other tables that also have a `deleted_at` column. A model's own writes and reloads, such as `update!`, `refresh`, and `fresh`, always reach its row, even when the model is soft deleted.
+
+<a name="restoring-and-permanently-deleting"></a>
+### Restoring and permanently deleting
+
+To "un-delete" a soft-deleted model, call `restore`. It clears `deleted_at` in both the database and the model, runs the `restoring` hook, and dispatches a `Restored<M>` event:
+
+```rust
+let mut post = Post::query().only_trashed().find_or_fail(id).await?;
+
+post.restore().await?;
+```
+
+You may also restore many rows with a query. Like other query writes, it runs no hooks and dispatches no events. A query's `restore` includes soft-deleted rows, so you don't need to call `with_trashed` first:
+
+```rust
+Post::query().filter(Post::author_id.eq(user.id)).restore().await?;
+```
+
+To remove a soft-deleting model's row from the database for good, call `force_delete`. It runs the `deleting` hook and dispatches `Deleted`, like `delete`:
+
+```rust
+post.force_delete().await?;
+```
+
+A query's `force_delete` removes every matching row without loading the models. Like any other query, it leaves out soft-deleted rows unless you call `with_trashed`:
+
+```rust
+use laravel::time::{Dates, ToSpan};
+
+// Permanently remove posts that were soft deleted over 30 days ago...
+Post::query()
+    .only_trashed()
+    .filter(Post::deleted_at.lt(laravel::now().minus(30.days()).timestamp()))
+    .force_delete()
+    .await?;
+```
+
 <a name="serializing-models"></a>
 ## Serializing models
 
@@ -1559,14 +1665,15 @@ impl Hooks for Article {
 | --- | --- | --- |
 | `creating` | A `Draft` of the columns about to be inserted | Before an insert |
 | `updating` | The model with its changes, and the `Changes` | Before an update. The update also writes the changes the hook makes to the model |
-| `deleting` | The model | Before the delete |
+| `deleting` | The model | Before the delete, including a soft delete and `force_delete` |
+| `restoring` | The model | Before `restore` clears a [soft-deleted](#soft-deleting) model's `deleted_at` |
 
 Because no model instance exists before an insert, `creating` receives a `Draft` instead of `&mut Self`. Call `draft.get(column)` to inspect a pending column value (returning `Option`) and `draft.set(column, value)` to modify it. Implementing both `creating` and `updating` keeps `slug` in sync when a record is inserted and whenever its title changes.
 
 <a name="events"></a>
 ## Events
 
-After each single-model write, Laravel dispatches a `Created<M>`, `Updated<M>`, or `Deleted<M>` [event](events.md) from `laravel::model`. Register a listener to react to model writes without coupling side effects to your handlers, such as sending a welcome email whenever a new user signs up:
+After each single-model write, Laravel dispatches a `Created<M>`, `Updated<M>`, `Deleted<M>`, or `Restored<M>` [event](events.md) from `laravel::model`. Register a listener to react to model writes without coupling side effects to your handlers, such as sending a welcome email whenever a new user signs up:
 
 ```rust
 // src/listeners/send_welcome_email.rs
@@ -1644,8 +1751,9 @@ Hooks and events run only for writes that operate on model instances. Bulk query
 | `create!`, `create`, lists, related models, and creates through a relationship | `creating` for each row | `Created` for each row |
 | `first_or_create` and `update_or_create` | `creating` on insert, `updating` on update | `Created` on insert, `Updated` on update |
 | `update!`, `update`, `increment`, and `decrement` | `updating` | `Updated` |
-| `delete` and `destroy` | `deleting` | `Deleted` for each model |
-| `insert`, `upsert`, `update_values`, and `update!`, `update`, and `delete` on a query | None | None |
+| `delete`, `destroy`, and `force_delete` | `deleting` | `Deleted` for each model |
+| `restore` | `restoring` | `Restored` |
+| `insert`, `upsert`, `update_values`, and `update!`, `update`, `delete`, `restore`, and `force_delete` on a query | None | None |
 
 <a name="testing"></a>
 ## Testing

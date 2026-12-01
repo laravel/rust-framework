@@ -9,7 +9,7 @@ use syn::{Attribute, Field, Fields, Ident, ItemStruct, LitStr, Meta, Path, Token
 use crate::relation::{Marker, Relation, Rename, Serde};
 use crate::syntax;
 
-/// `#[model(table = "..", connection = "..", route_key = "..", morph = "..", hooks)]`.
+/// `#[model(table = "..", connection = "..", route_key = "..", morph = "..", hooks, soft_deletes)]`.
 #[derive(Default)]
 pub(crate) struct Options {
     table: Option<LitStr>,
@@ -19,6 +19,8 @@ pub(crate) struct Options {
     morph: Option<LitStr>,
     /// The application implements `Hooks` for the model.
     hooks: bool,
+    /// Deleting the model sets its `deleted_at` column instead of removing its row.
+    soft_deletes: bool,
     /// The model is searchable, and the application implements `Searchable` for it.
     searchable: Option<crate::search::Searchable>,
 }
@@ -43,10 +45,17 @@ impl Parse for Options {
                     options.hooks = true;
                     continue;
                 }
+                Meta::Path(path) if path.is_ident("soft_deletes") => {
+                    if options.soft_deletes {
+                        return Err(syn::Error::new_spanned(path, "`soft_deletes` is given twice"));
+                    }
+                    options.soft_deletes = true;
+                    continue;
+                }
                 option => {
                     return Err(syn::Error::new_spanned(
                         option,
-                        "expected an option such as `table = \"people\"`: `table`, `connection`, `route_key`, `morph`, `hooks` or `searchable`",
+                        "expected an option such as `table = \"people\"`: `table`, `connection`, `route_key`, `morph`, `hooks`, `soft_deletes` or `searchable`",
                     ));
                 }
             };
@@ -59,7 +68,7 @@ impl Parse for Options {
                 _ => {
                     return Err(syn::Error::new_spanned(
                         &option.path,
-                        "`#[model]` takes `table`, `connection`, `route_key`, `morph`, `hooks` and `searchable`",
+                        "`#[model]` takes `table`, `connection`, `route_key`, `morph`, `hooks`, `soft_deletes` and `searchable`",
                     ));
                 }
             };
@@ -284,6 +293,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
     };
     let created_at = stamp(&columns, "created_at");
     let updated_at = stamp(&columns, "updated_at");
+    let (deleted_at, soft_deletes) = soft_deletes(options.soft_deletes, name, &item.vis, &columns)?;
     let encrypted = columns
         .iter()
         .filter(|column| column.encrypted)
@@ -585,6 +595,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 columns: #fields_meta,
                 created_at: #created_at,
                 updated_at: #updated_at,
+                deleted_at: #deleted_at,
                 keep_ciphertexts: |__laravel_model, __laravel_before| {
                     #(::laravel::crypt::__KeepCiphertext::__keep(
                         &mut __laravel_model.#encrypted,
@@ -621,6 +632,8 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
         #hooks
 
         #search
+
+        #soft_deletes
 
         #(#markers)*
 
@@ -1569,6 +1582,83 @@ fn stamp(columns: &[Column], field: &str) -> TokenStream {
         },
         None => quote!(::core::option::Option::None),
     }
+}
+
+/// The `deleted_at` of the model's `Meta`, and the methods that `#[model(soft_deletes)]` adds.
+fn soft_deletes(
+    enabled: bool,
+    name: &Ident,
+    vis: &syn::Visibility,
+    columns: &[Column],
+) -> syn::Result<(TokenStream, Option<TokenStream>)> {
+    if !enabled {
+        return Ok((quote!(::core::option::Option::None), None));
+    }
+    let Some(Column {
+        ident,
+        ty,
+        name: column,
+        ..
+    }) = columns.iter().find(|column| column.ident == "deleted_at")
+    else {
+        return Err(syn::Error::new_spanned(
+            name,
+            "`#[model(soft_deletes)]` requires a `deleted_at: Option<Timestamp>` field",
+        ));
+    };
+    let meta = quote_spanned! {ty.span()=>
+        ::core::option::Option::Some(::laravel::model::SoftDelete::<Self> {
+            name: #column,
+            set: |__laravel_model, __laravel_at| {
+                __laravel_model.#ident = ::core::option::Option::map(__laravel_at, ::laravel::model::__stamp);
+            },
+            trashed: |__laravel_model| ::core::option::Option::is_some(&__laravel_model.#ident),
+        })
+    };
+    let result = quote!(::laravel::Result);
+    let future = quote!(impl ::core::future::Future);
+    let send = quote!(::core::marker::Send);
+    for column in columns {
+        if ["trashed", "restore", "force_delete"]
+            .iter()
+            .any(|method| column.ident == method)
+        {
+            return Err(syn::Error::new_spanned(
+                &column.ident,
+                format!(
+                    "`{0}` is the name of a method that `#[model(soft_deletes)]` generates; rename the field and \
+                     keep its column with `#[column(\"{0}\")]`",
+                    column.ident.unraw()
+                ),
+            ));
+        }
+    }
+    let methods = quote! {
+        impl ::laravel::model::SoftDeletes for #name {}
+
+        impl #name {
+            /// Whether the model's row is soft deleted.
+            #vis fn trashed(&self) -> bool {
+                ::laravel::model::__trashed(self)
+            }
+
+            /// Clear the model's `deleted_at`, in both the database and this model.
+            ///
+            /// Runs the `restoring` hook and dispatches `Restored`.
+            #[track_caller]
+            #vis fn restore(&mut self) -> #future<Output = #result<()>> + #send + '_ {
+                ::laravel::model::__restore(self)
+            }
+
+            /// Remove the model's row from the database, instead of setting its `deleted_at`.
+            #[track_caller]
+            #vis fn force_delete(self) -> #future<Output = #result<()>> + #send {
+                ::laravel::model::__force_delete(self)
+            }
+        }
+    };
+
+    Ok((meta, Some(methods)))
 }
 
 /// `BlogPost` as `blog_post`.
