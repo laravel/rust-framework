@@ -784,7 +784,8 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             /// Start updating the model.
             ///
             /// Set the columns on the returned builder, then await the builder to write the columns that
-            /// changed. If the write fails, the model keeps the changes, and `refresh` reloads its row.
+            /// changed. If the `updating` hook or the write fails, the model keeps its previous values.
+            /// After the write succeeds, it holds the new values even if an `Updated` listener fails.
             #[track_caller]
             #vis fn update(&mut self) -> #update_builder<'_> {
                 #update_builder(::laravel::model::UpdateBuilder::new(self))

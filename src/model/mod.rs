@@ -587,8 +587,11 @@ pub use laravel_rust_model_macros::row;
 /// `views -= 1` add and subtract in the database, as `views = views + 1`, like `increment` and
 /// `decrement`.
 ///
-/// After the update, the model holds the new values. If the write fails, the model keeps them,
-/// and `refresh` reloads its row.
+/// If the `updating` hook or the write returns an error, the model keeps its previous values.
+/// After a constraint violation, you can resolve the conflict and retry on the same instance.
+/// If the connection drops during the write, check the row on the write connection before
+/// retrying because the database may already have applied the update. Once the database confirms
+/// the write, the model holds the new values even if an [`Updated`] listener returns an error.
 ///
 /// When you pass a model query instead of a model, the macro updates every row the query matches
 /// without loading the rows, and returns the number of rows it changed. The fields work the same

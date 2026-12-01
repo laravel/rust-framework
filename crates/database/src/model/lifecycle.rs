@@ -78,7 +78,8 @@ pub trait Hooks: Sized + Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// An error stops the write, and the update returns it. The model keeps its changes.
+    /// An error stops the write and returns to the caller. The model keeps the values it had
+    /// before the update.
     fn updating(&mut self, _changes: &Changes<Self>) -> impl Future<Output = Result<()>> + Send {
         async { Ok(()) }
     }
