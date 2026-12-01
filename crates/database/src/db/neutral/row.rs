@@ -658,13 +658,16 @@ impl Decode for Decimal {
     fn decode(row: &AnyRow, index: usize) -> Result<Self> {
         match row {
             #[cfg(feature = "database-postgres")]
-            AnyRow::Postgres(native_row) => match native_row.try_get_raw(index)?.type_info().name() {
-                "INT2" | "INT4" | "INT8" => Ok(i64::decode(row, index)?.into()),
-                _ => native_row
-                    .try_get::<bigdecimal::BigDecimal, _>(index)
-                    .map(Decimal::from_bigdecimal)
-                    .map_err(native),
-            },
+            AnyRow::Postgres(native_row) => {
+                let raw = native_row.try_get_raw(index).map_err(native)?;
+                match raw.type_info().name() {
+                    "INT2" | "INT4" | "INT8" => Ok(i64::decode(row, index)?.into()),
+                    _ => {
+                        let value = native_row.try_get::<bigdecimal::BigDecimal, _>(index).map_err(native)?;
+                        Ok(Decimal::from_bigdecimal(postgres_decimal_with_scale(&raw, value)))
+                    }
+                }
+            }
             #[cfg(feature = "database-mysql")]
             AnyRow::MySql(native_row) => {
                 let type_name = native_row.try_get_raw(index)?.type_info().name().to_owned();
@@ -691,6 +694,34 @@ impl Decode for Decimal {
             },
         }
     }
+}
+
+#[cfg(feature = "database-postgres")]
+fn postgres_decimal_with_scale(
+    raw: &sqlx::postgres::PgValueRef<'_>,
+    value: bigdecimal::BigDecimal,
+) -> bigdecimal::BigDecimal {
+    if raw.type_info().name() != "NUMERIC" || raw.format() != sqlx::postgres::PgValueFormat::Binary {
+        return value;
+    }
+    let Ok(bytes) = raw.as_bytes() else {
+        return value;
+    };
+    if bytes.len() < 8 {
+        return value;
+    }
+    // PostgreSQL's binary NUMERIC header is [ndigits: u16, weight: i16, sign: u16, dscale: i16].
+    // sqlx decodes base-10000 digit groups without applying dscale, padding fractional values to
+    // multiples of 4 digits and stripping trailing fractional zeros from whole values.
+    let dscale = i16::from_be_bytes([bytes[6], bytes[7]]);
+    if dscale < 0 {
+        return value;
+    }
+    let scale = i64::from(dscale);
+    if scale == 0 && value.fractional_digit_count() <= 0 {
+        return value;
+    }
+    value.with_scale(scale)
 }
 
 impl<T: Decode> Decode for Option<T> {

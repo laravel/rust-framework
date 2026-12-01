@@ -1441,7 +1441,9 @@ async fn temporal_and_decimal_contract(connection: &AnyConnection) -> laravel::R
         row.try_get::<Timestamp>("instant")?,
         "2024-02-29T17:47:41.654321Z".parse::<Timestamp>()?
     );
-    assert_eq!(row.try_get::<Decimal>("amount")?, amount);
+    let decoded_amount = row.try_get::<Decimal>("amount")?;
+    assert_eq!(decoded_amount, amount);
+    assert_eq!(decoded_amount.to_string(), amount.to_string());
     assert_eq!(row.try_get::<Option<Decimal>>("amount")?, Some(amount.clone()));
     assert!(row.try_get::<f64>("amount").is_err());
     assert!(row.try_get::<Date>("amount").is_err());
@@ -1680,6 +1682,61 @@ async fn neutral_postgres_queries_and_transactions() -> laravel::Result<()> {
             .scalar::<Decimal>()
             .await
             .is_err()
+    );
+    connection
+        .query("CREATE TEMPORARY TABLE neutral_prices (id INTEGER PRIMARY KEY, price NUMERIC(8, 2) NOT NULL)")
+        .statement()
+        .await?;
+    for (id, raw) in [(1, "152.94"), (2, "99.50"), (3, "2.00"), (4, "0.00"), (5, "-0.05")] {
+        let price: Decimal = raw.parse()?;
+        db::query!(connection, "INSERT INTO neutral_prices VALUES ({id}, {price})")
+            .insert()
+            .await?;
+    }
+    let rows: Vec<(i32, Decimal)> = connection
+        .query("SELECT id, price FROM neutral_prices ORDER BY id")
+        .select_as()
+        .await?;
+    let formatted: Vec<(i32, String, i64)> = rows
+        .into_iter()
+        .map(|(id, p)| (id, p.to_string(), p.fractional_digit_count()))
+        .collect();
+    assert_eq!(
+        formatted,
+        vec![
+            (1, "152.94".to_string(), 2),
+            (2, "99.50".to_string(), 2),
+            (3, "2.00".to_string(), 2),
+            (4, "0".to_string(), 2),
+            (5, "-0.05".to_string(), 2),
+        ]
+    );
+    assert_eq!(
+        connection
+            .query("SELECT SUM(price) FROM neutral_prices")
+            .scalar::<Decimal>()
+            .await?
+            .unwrap()
+            .to_string(),
+        "254.39"
+    );
+    assert_eq!(
+        connection
+            .query("SELECT 0.1")
+            .scalar::<Decimal>()
+            .await?
+            .unwrap()
+            .to_string(),
+        "0.1"
+    );
+    assert_eq!(
+        connection
+            .query("SELECT 10000::numeric")
+            .scalar::<Decimal>()
+            .await?
+            .unwrap()
+            .to_string(),
+        "10000"
     );
     connection.close().await;
     primitive_and_transaction_contract(manager.connect(config)?).await
