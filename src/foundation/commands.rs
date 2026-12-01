@@ -154,7 +154,8 @@ impl KeyGenerate {
 
         let path = Path::new(".env");
         let contents = read_env_file(path, Path::new(".env.example")).context("failed to read `.env`")?;
-        let contents = match with_key(&contents, &key, self.force) {
+        let current = crate::config().app.key.clone();
+        let contents = match with_key(&contents, &key, self.force, current.as_deref()) {
             Ok(contents) => contents,
             Err(error) => {
                 console.error(clean(&error));
@@ -230,8 +231,15 @@ fn read_env_file(path: &Path, example: &Path) -> std::io::Result<String> {
     }
 }
 
-fn with_key(contents: &str, key: &str, force: bool) -> Result<String, String> {
+fn with_key(contents: &str, key: &str, force: bool, current: Option<&str>) -> Result<String, String> {
     let vars = dotenv::parse(contents).map_err(|error| format!("failed to read `.env`: {error}"))?;
+
+    if current.is_some_and(|current| !current.is_empty() && dotenv::value(&vars, "APP_KEY") != Some(current)) {
+        return Err(
+            "the application key is set in the environment, which takes precedence over `.env`; set `APP_KEY` there instead, using a key from `key:generate --show`"
+                .to_owned(),
+        );
+    }
 
     if dotenv::value(&vars, "APP_KEY").is_some_and(|current| !current.is_empty()) && !force {
         return Err(
@@ -356,7 +364,7 @@ mod tests {
 
     #[test]
     fn keys_are_set_where_theyre_assigned() {
-        let contents = with_key("APP_NAME=Laravel\nAPP_KEY=\nAPP_ENV=local\n", "base64:new", false).unwrap();
+        let contents = with_key("APP_NAME=Laravel\nAPP_KEY=\nAPP_ENV=local\n", "base64:new", false, None).unwrap();
 
         assert_eq!(contents, "APP_NAME=Laravel\nAPP_KEY=base64:new\nAPP_ENV=local\n");
     }
@@ -364,7 +372,7 @@ mod tests {
     #[test]
     fn keys_are_added_when_missing() {
         assert_eq!(
-            with_key("APP_NAME=Laravel\n", "base64:new", false).unwrap(),
+            with_key("APP_NAME=Laravel\n", "base64:new", false, None).unwrap(),
             "APP_KEY=base64:new\nAPP_NAME=Laravel\n"
         );
     }
@@ -377,9 +385,9 @@ mod tests {
     #[case::after_a_byte_order_mark("\u{feff}APP_KEY=base64:old\n")]
     #[case::after_an_empty_one("APP_KEY=base64:old\nAPP_KEY=\n")]
     fn existing_keys_are_only_replaced_by_force(#[case] contents: &str) {
-        assert!(with_key(contents, "base64:new", false).is_err());
+        assert!(with_key(contents, "base64:new", false, None).is_err());
 
-        let replaced = with_key(contents, "base64:new", true).unwrap();
+        let replaced = with_key(contents, "base64:new", true, None).unwrap();
         let vars = dotenv::parse(&replaced).unwrap();
         assert_eq!(dotenv::value(&vars, "APP_KEY"), Some("base64:new"));
         assert!(!replaced.contains("old"), "{replaced}");
@@ -387,7 +395,18 @@ mod tests {
 
     #[test]
     fn invalid_env_files_are_left_alone() {
-        assert!(with_key("APP NAME=Laravel\n", "base64:new", true).is_err());
+        assert!(with_key("APP NAME=Laravel\n", "base64:new", true, None).is_err());
+    }
+
+    #[test]
+    fn keys_set_in_the_environment_arent_replaced_in_the_env_file() {
+        assert!(with_key("APP_KEY=\n", "base64:new", false, Some("base64:env")).is_err());
+        assert!(with_key("APP_KEY=base64:old\n", "base64:new", true, Some("base64:env")).is_err());
+        assert!(with_key("APP_NAME=Laravel\n", "base64:new", false, Some("base64:env")).is_err());
+
+        let replaced = with_key("APP_KEY=base64:old\n", "base64:new", true, Some("base64:old")).unwrap();
+        assert_eq!(replaced, "APP_KEY=base64:new\n");
+        assert!(with_key("APP_KEY=\n", "base64:new", false, Some("")).is_ok());
     }
 
     #[test]
