@@ -1540,7 +1540,7 @@ To remove a soft-deleting model's row from the database for good, call `force_de
 post.force_delete().await?;
 ```
 
-A query's `force_delete` removes every matching row without loading the models. Like any other query, it leaves out soft-deleted rows unless you call `with_trashed`:
+A query's `force_delete` removes every matching row without loading the models. It also removes matching rows that are already soft deleted, so you don't need to call `with_trashed` first:
 
 ```rust
 use laravel::time::{Dates, ToSpan};

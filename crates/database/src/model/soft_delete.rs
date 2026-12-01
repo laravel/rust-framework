@@ -134,16 +134,16 @@ impl<M: SoftDeletes> Builder<M> {
     /// Removes every row the query matches from the database, instead of setting their
     /// `deleted_at`, and returns the number of deleted rows.
     ///
-    /// The query still leaves out soft-deleted rows. Call [`with_trashed`](Self::with_trashed)
-    /// first to remove them as well. Like [`delete`](Self::delete), it runs no hooks and dispatches
-    /// no events.
+    /// Like Eloquent's `forceDelete`, it removes soft-deleted rows that match too, without calling
+    /// [`with_trashed`](Self::with_trashed). Like [`delete`](Self::delete), it runs no hooks and
+    /// dispatches no events.
     ///
     /// # Errors
     ///
     /// Returns the same errors as [`delete`](Self::delete).
     #[track_caller]
     pub fn force_delete(&self) -> impl Future<Output = Result<u64>> + use<M> {
-        super::update::delete_rows(self.clone().called_at(self.call_site()))
+        super::update::delete_rows(unscoped(self.clone()).called_at(self.call_site()))
     }
 }
 
@@ -163,12 +163,14 @@ pub fn __restore<M: Model>(model: &mut M) -> impl Future<Output = Result<()>> + 
             return Ok(());
         };
         model.restoring().await?;
+        let now = crate::now().timestamp();
         query_of(model)
             .called_at(location)
             .filter(key_is::<M>(key_of(model)))
-            .update_values(Values::new().set(soft.name, None::<Timestamp>))
+            .update_values(touched::<M>(Values::new().set(soft.name, None::<Timestamp>), now))
             .await?;
         (soft.set)(model, None);
+        touch(model, now);
         fire(Restored { model: model.clone() }).await
     }
 }
@@ -182,10 +184,27 @@ pub(crate) async fn trash<M: Model>(model: &mut M, location: &'static Location<'
     let trashed = query_of(model)
         .called_at(location)
         .filter(key_is::<M>(key_of(model)))
-        .update_values(Values::new().set(soft.name, now))
+        .update_values(touched::<M>(Values::new().set(soft.name, now), now))
         .await?;
     (soft.set)(model, Some(now));
+    touch(model, now);
     Ok(trashed)
+}
+
+/// `values`, with the model's `updated_at` set to `now`, so the row and the model get the same
+/// time.
+fn touched<M: Model>(values: Values, now: Timestamp) -> Values {
+    match &M::META.updated_at {
+        Some(stamp) => values.set(stamp.name, now),
+        None => values,
+    }
+}
+
+/// Sets the model's `updated_at` to `now`, as the write that [`touched`] built set the row's.
+fn touch<M: Model>(model: &mut M, now: Timestamp) {
+    if let Some(stamp) = &M::META.updated_at {
+        (stamp.set)(model, now);
+    }
 }
 
 /// Removes `model`'s row, even when the model soft deletes, after the `deleting` hook, and

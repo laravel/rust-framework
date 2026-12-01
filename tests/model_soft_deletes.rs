@@ -63,8 +63,14 @@ fn app() -> Application {
         })
         .with_events(|events, _| {
             events.listen(|event: Event<Deleted<Author>>, recorded: Inject<Recorded>| async move {
-                let trashed = event.model.trashed();
-                recorded.push(format!("deleted {} trashed={trashed}", event.model.name));
+                let model = &event.model;
+                let trashed = model.trashed();
+                let touched = if trashed && model.deleted_at == Some(model.updated_at) {
+                    format!(" at {}", model.updated_at)
+                } else {
+                    String::new()
+                };
+                recorded.push(format!("deleted {} trashed={trashed}{touched}", model.name));
             });
             events.listen(
                 |event: Event<Restored<Author>>, recorded: Inject<Recorded>| async move {
@@ -135,7 +141,7 @@ async fn delete_sets_deleted_at_and_queries_leave_the_row_out() -> laravel::Resu
 
         app.travel_to(at("2026-12-01T10:00:00Z"));
         taylor.delete().await?;
-        assert_eq!(recorded.take(), ["deleted Taylor trashed=true"]);
+        assert_eq!(recorded.take(), ["deleted Taylor trashed=true at 2026-12-01T10:00:00Z"]);
 
         assert_eq!(names(&Author::all().await?), ["Abigail"]);
         assert!(Author::find(1).await?.is_none());
@@ -175,8 +181,15 @@ async fn restore_clears_deleted_at_after_the_restoring_hook() -> laravel::Result
         recorded.take();
 
         let mut taylor = Author::query().with_trashed().find_or_fail(1).await?;
+        app.travel_to(at("2026-12-02T09:00:00Z"));
         taylor.restore().await?;
         assert!(!taylor.trashed());
+        assert_eq!(
+            taylor.updated_at,
+            at("2026-12-02T09:00:00Z"),
+            "the model gets the row's `updated_at`"
+        );
+        assert_eq!(Author::find_or_fail(1).await?.updated_at, at("2026-12-02T09:00:00Z"));
         assert_eq!(recorded.take(), ["restored Taylor"]);
         assert_eq!(names(&Author::all().await?), ["Taylor"]);
 
@@ -211,7 +224,9 @@ async fn force_delete_removes_the_row() -> laravel::Result<()> {
         recorded.take();
 
         taylor.force_delete().await?;
-        assert_eq!(recorded.take(), ["deleted Taylor trashed=true"]);
+        let events = recorded.take();
+        assert_eq!(events.len(), 1);
+        assert!(events[0].starts_with("deleted Taylor trashed=true"), "{events:?}");
         assert_eq!(Author::query().with_trashed().count().await?, 0);
         assert_eq!(db::table("authors").count().await?, 0);
 
@@ -247,13 +262,16 @@ async fn query_writes_soft_delete_restore_and_force_delete() -> laravel::Result<
         assert_eq!(restored, 1, "`restore` includes soft-deleted rows");
         assert_eq!(names(&Author::all().await?), ["Taylor"]);
 
+        let removed = Author::query()
+            .filter(Author::name.is_in(["Taylor", "Abigail"]))
+            .force_delete()
+            .await?;
         assert_eq!(
-            Author::query().force_delete().await?,
-            1,
-            "`force_delete` keeps the scope"
+            removed, 2,
+            "like Eloquent, `force_delete` also removes soft-deleted rows"
         );
-        assert_eq!(Author::query().with_trashed().count().await?, 3);
-        assert_eq!(Author::query().with_trashed().force_delete().await?, 3);
+        assert_eq!(names(&Author::query().with_trashed().get().await?), ["James", "Jess"]);
+        assert_eq!(Author::query().force_delete().await?, 2);
         assert_eq!(db::table("authors").count().await?, 0);
 
         Ok(())
