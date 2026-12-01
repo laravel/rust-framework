@@ -176,7 +176,13 @@ fn app_on(connection: fn() -> ConnectionConfig) -> Application {
                     route
                         .get("/unscoped/users/{user}/posts/{blog_post}", user_post)
                         .without_scoped_bindings();
+                    laravel::routing::resource!(resource_users::blog_posts::{show})
+                        .name("users.blog-posts")
+                        .without_scoped_bindings();
                 });
+                laravel::routing::resource!(resource_users::blog_posts::{show})
+                    .name("users.blog-posts")
+                    .scope_bindings();
                 route.without_scoped_bindings().prefix("/archive").group(|route| {
                     route.get(
                         "/emails/{user:email}/posts/{blog_post:title}",
@@ -1922,6 +1928,15 @@ async fn a_nested_model_binds_only_when_it_belongs_to_the_earlier_parameters_mod
         .await
         .assert_ok()
         .assert_see("Taylor: Abigail's post");
+    app.get("/users/1/blog-posts/1")
+        .await
+        .assert_ok()
+        .assert_see("Taylor: Taylor's post");
+    app.get("/users/1/blog-posts/2").await.assert_not_found();
+    app.get("/scoped/users/1/blog-posts/2")
+        .await
+        .assert_ok()
+        .assert_see("Taylor: Abigail's post");
     app.get("/archive/emails/taylor@laravel.com/posts/Abigail's%20post")
         .await
         .assert_ok()
@@ -2757,100 +2772,4 @@ mod resource_users {
             format!("{}: {}", user.name, blog_post.title)
         }
     }
-}
-
-#[tokio::test]
-async fn resource_routes_support_scope_bindings_and_without_scoped_bindings() -> laravel::Result<()> {
-    use laravel::routing::resource;
-
-    let app = Application::configure()
-        .with_config(|config, _| {
-            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
-            config.database.default = "app".into();
-            config
-                .database
-                .connections
-                .insert("app".into(), ConnectionConfig::new("sqlite::memory:"));
-        })
-        .with_routing(|routing, _| {
-            routing.web(|route| {
-                resource!(resource_users::blog_posts::{show})
-                    .name("users.blog-posts")
-                    .scope_bindings();
-
-                route.scope_bindings().prefix("/unscoped").group(|route| {
-                    resource!(resource_users::blog_posts::{show})
-                        .name("users.blog-posts")
-                        .without_scoped_bindings();
-                });
-            });
-        })
-        .create();
-
-    let (alice_id, bob_id, alice_post_id, bob_post_id) = app
-        .scope(async || {
-            let conn = db::default_connection()?;
-            conn.schema()
-                .create("users", |table| {
-                    table.id();
-                    table.string("name");
-                    table.string("email");
-                    table.string("password");
-                    table.big_integer("votes").default(0);
-                    table.string("nickname").nullable();
-                    table.timestamps();
-                })
-                .await?;
-            conn.schema()
-                .create("blog_posts", |table| {
-                    table.id();
-                    table.big_integer("user_id");
-                    table.big_integer("editor_id").nullable();
-                    table.string("title");
-                })
-                .await?;
-
-            let alice = create!(User {
-                name: "Alice",
-                email: "alice@example.com",
-                password: "password",
-            })
-            .await?;
-            let bob = create!(User {
-                name: "Bob",
-                email: "bob@example.com",
-                password: "password",
-            })
-            .await?;
-            let alice_post = create!(BlogPost {
-                user_id: alice.id,
-                title: "Alice Post",
-            })
-            .await?;
-            let bob_post = create!(BlogPost {
-                user_id: bob.id,
-                title: "Bob Post",
-            })
-            .await?;
-
-            Ok::<_, laravel::Error>((alice.id, bob.id, alice_post.id, bob_post.id))
-        })
-        .await?;
-
-    // Scoped resource accepts owned child and rejects another user's child.
-    app.get(format!("/users/{alice_id}/blog-posts/{alice_post_id}"))
-        .await
-        .assert_ok()
-        .assert_see("Alice: Alice Post");
-    app.get(format!("/users/{alice_id}/blog-posts/{bob_post_id}"))
-        .await
-        .assert_not_found();
-
-    // without_scoped_bindings overrides an enclosing scope_bindings group.
-    app.get(format!("/unscoped/users/{bob_id}/blog-posts/{alice_post_id}"))
-        .await
-        .assert_ok()
-        .assert_see("Bob: Alice Post");
-
-    Ok(())
 }
