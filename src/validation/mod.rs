@@ -56,6 +56,46 @@
 //! numbers through floating point before a [`Decimal`](crate::numeric::Decimal) field sees them.
 //! Send decimals on those paths as quoted strings.
 //!
+//! # Field transforms
+//!
+//! Mark string fields with `#[transform(lowercase)]` or `#[transform(uppercase)]` to normalize
+//! casing when request input decodes into a struct, before validation rules and handlers run.
+//! Transforms apply to `String`, `Newtype` wrappers around `String`, and `Option`, `Sometimes`,
+//! `Box`, `Vec`, set, and map fields that hold strings, across [`Valid`], [`ValidRequest`],
+//! [`Request::validate`](crate::http::Request::validate),
+//! [`Request::parse`](crate::http::Request::parse),
+//! [`Request::json`](crate::http::Request::json), and
+//! [`Request::query`](crate::http::Request::query). The request's stored input is left unchanged,
+//! so flashed old input preserves what the client submitted.
+//!
+//! ```no_run
+//! use laravel::prelude::*;
+//!
+//! #[laravel::input]
+//! #[validate(anyone)]
+//! struct RegisterUser {
+//!     #[transform(lowercase)]
+//!     #[validate(required, email)]
+//!     email: String,
+//!     #[transform(uppercase)]
+//!     #[validate(required, min_length(2), max_length(2))]
+//!     country: String,
+//! }
+//! ```
+//!
+//! Non-string fields fail to compile:
+//!
+//! ```compile_fail
+//! use laravel::prelude::*;
+//!
+//! #[laravel::input]
+//! #[validate(anyone)]
+//! struct BadTransform {
+//!     #[transform(lowercase)]
+//!     age: u32,
+//! }
+//! ```
+//!
 //! # Field references
 //!
 //! Rules that name another field, such as `required_if`, `gte`, and `after`, resolve the name
@@ -222,9 +262,9 @@ pub use self::database::{DatabaseRules, Exists, Unique};
 #[doc(hidden)]
 pub mod __private {
     pub use laravel_http::validation::__private::{
-        Children, Decoded, DecodedStructBuilder, FieldNav, FieldPath, Project, ProjectContext, UnvalidatedChildren,
-        ValidateFields, ValidatedChildren, field_path, project_confirm, project_enum, project_json, serde,
-        submitted_field_raw, value,
+        Children, Decoded, DecodedStructBuilder, FieldNav, FieldPath, Project, ProjectContext, TextTransform,
+        TransformText, UnvalidatedChildren, ValidateFields, ValidatedChildren, field_path, project_confirm,
+        project_confirm_transformed, project_enum, project_json, serde, submitted_field_raw, value,
     };
     pub use laravel_http::validation::{Lenient, Schema};
     pub use laravel_rust_validation_macros::QueryInput;

@@ -7,6 +7,7 @@
     - [Optional fields](#optional-fields)
     - [Fields a request may leave out](#fields-a-request-may-leave-out)
     - [Enum and ID fields](#enum-and-id-fields)
+    - [Transforming input fields](#transforming-input-fields)
     - [Stopping on a field's first failure](#bail)
     - [Validation responses](#validation-responses)
 - [Displaying errors and old input](#errors-and-old-input)
@@ -213,6 +214,34 @@ pub struct StorePost {
     category_id: CategoryId,
 }
 ```
+
+<a name="transforming-input-fields"></a>
+### Transforming input fields
+
+Sometimes you'll want to normalize a field's casing before you validate or store it, such as lowercasing email addresses so database unique indexes match regardless of how the user typed them, or uppercasing country and coupon codes. You may add `#[transform(lowercase)]` or `#[transform(uppercase)]` to any string field on an input or query struct:
+
+```rust
+use laravel::prelude::*;
+
+use crate::models::User;
+
+#[laravel::input(fills = User)]
+#[validate(anyone)]
+pub struct RegisterUser {
+    #[validate(required, max_length(255))]
+    name: String,
+    #[transform(lowercase)]
+    #[validate(required, email, unique(User::email))]
+    email: String,
+    #[transform(uppercase)]
+    #[validate(required, min_length(2), max_length(2))]
+    country: String,
+}
+```
+
+Laravel runs `#[transform(..)]` as soon as the request binds into the struct, before validation rules, dynamic `rules` hooks, and your handler see the value. If a user submits `Taylor@Example.com`, the `unique` rule queries the database for `taylor@example.com`, and your handler receives `taylor@example.com`. When a browser form fails validation, old input keeps what the user originally typed.
+
+`#[transform(..)]` works on `String` fields, `Newtype` wrappers around `String`, and `Option`, `Sometimes`, `Box`, `Vec`, set, and map fields that hold strings. It applies across `Valid<T>`, `ValidRequest<T>`, `request.parse()`, `request.json()`, and `Query<T>`. To transform a field across every request regardless of which struct binds it, use a middleware with [`transform_input`](requests.md#transforming-input) instead.
 
 <a name="bail"></a>
 ### Stopping on a field's first failure

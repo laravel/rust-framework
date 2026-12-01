@@ -267,6 +267,18 @@ pub(crate) fn expand_newtype(input: DeriveInput) -> syn::Result<TokenStream> {
             ) -> ::laravel::validation::__private::Decoded<'__laravel_a> {
                 ::laravel::validation::__private::Project::project(&self.#member, raw, path, ctx)
             }
+
+            fn transform(&mut self) {
+                ::laravel::validation::__private::Project::transform(&mut self.#member);
+            }
+        }
+        impl ::laravel::validation::__private::TransformText for #name
+        where
+            for<'__laravel> #inner: ::laravel::validation::__private::TransformText,
+        {
+            fn transform_text(&mut self, transform: ::laravel::validation::__private::TextTransform) {
+                ::laravel::validation::__private::TransformText::transform_text(&mut self.#member, transform);
+            }
         }
         impl ::laravel::url::RouteParam for #name where for<'__laravel> #inner: ::laravel::url::RouteParam {
             fn to_route_param(&self) -> ::std::string::String {

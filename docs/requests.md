@@ -485,7 +485,7 @@ pub async fn log_login_attempts(
 <a name="transforming-input"></a>
 ### Transforming input
 
-Sometimes a middleware should change a field whenever it's read, without forcing the body to load. For that, use `transform_input`. Laravel runs your transform on the query string and on the body's fields once the request reads them. Laravel's own `TrimStrings` and `ConvertEmptyStringsToNull` middleware work this way. For example, this middleware lowercases the `email` field:
+Sometimes a middleware should change a field whenever it's read across every route, without forcing the body to load. For that, use `transform_input`. Laravel runs your transform on the query string and on the body's fields once the request reads them. Laravel's own `TrimStrings` and `ConvertEmptyStringsToNull` middleware work this way. For example, this middleware lowercases the `email` field:
 
 ```rust
 use laravel::http::{Next, Request, Response, middleware};
@@ -502,3 +502,5 @@ pub async fn lowercase_emails(mut request: Request, next: Next) -> Response {
     next.run(request).await
 }
 ```
+
+If you only need to lowercase or uppercase specific fields on an input or query struct, you may annotate those fields directly with `#[transform(lowercase)]` or `#[transform(uppercase)]` instead of writing a middleware. To learn more, check out the validation guide's section on [transforming input fields](validation.md#transforming-input-fields).

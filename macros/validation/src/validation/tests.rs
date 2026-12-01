@@ -887,6 +887,88 @@ fn rejects_rules_it_cannot_apply_reliably() {
 }
 
 #[test]
+fn transform_attributes_expand_and_reject_invalid_usage() {
+    let expanded = expand(syn::parse_quote!(
+        struct Register {
+            #[transform(lowercase)]
+            #[validate(required, email, confirmed)]
+            email: String,
+            #[transform(uppercase)]
+            country: Option<String>,
+            name: String,
+        }
+    ))
+    .unwrap()
+    .to_string();
+
+    assert!(expanded.contains("fn transform (& mut self)"), "{expanded}");
+    assert!(
+        expanded.contains("TransformText :: transform_text (& mut self . email"),
+        "{expanded}"
+    );
+    assert!(expanded.contains("TextTransform :: Lowercase"), "{expanded}");
+    assert!(
+        expanded.contains("TransformText :: transform_text (& mut self . country"),
+        "{expanded}"
+    );
+    assert!(expanded.contains("TextTransform :: Uppercase"), "{expanded}");
+    assert!(
+        expanded.contains("Project :: transform (& mut self . name)"),
+        "{expanded}"
+    );
+    assert!(expanded.contains("project_confirm_transformed"), "{expanded}");
+
+    let struct_level = expand(syn::parse_quote!(
+        #[transform(lowercase)]
+        struct Bad {
+            email: String,
+        }
+    ))
+    .unwrap_err()
+    .to_string();
+    assert_eq!(
+        struct_level,
+        "`#[transform(..)]` goes on individual fields, not the struct"
+    );
+
+    for (field, expected) in [
+        (
+            quote!(#[transform] email: String),
+            "use `#[transform(lowercase)]` or `#[transform(uppercase)]`",
+        ),
+        (
+            quote!(#[transform = "lowercase"] email: String),
+            "use `#[transform(lowercase)]` or `#[transform(uppercase)]`",
+        ),
+        (
+            quote!(#[transform()] email: String),
+            "use `#[transform(lowercase)]` or `#[transform(uppercase)]`",
+        ),
+        (
+            quote!(#[transform(lowercase, uppercase)] email: String),
+            "use either `#[transform(lowercase)]` or `#[transform(uppercase)]`, not multiple transforms",
+        ),
+        (
+            quote!(#[transform(trim)] email: String),
+            "unknown transform `trim`; use `lowercase` or `uppercase`",
+        ),
+        (
+            quote!(#[transform(lowercase)] #[transform(uppercase)] email: String),
+            "duplicate `#[transform(..)]` attribute; choose either `lowercase` or `uppercase`",
+        ),
+        (
+            quote!(#[serde(skip)] #[transform(lowercase)] email: String),
+            "a skipped input field cannot have a transform",
+        ),
+    ] {
+        let error = expand(syn::parse2(quote!(struct Input { #field })).unwrap())
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, expected, "{field}");
+    }
+}
+
+#[test]
 fn references_name_rust_fields_and_reject_unknown_ones() {
     let error = expand(syn::parse_quote!(
         #[serde(rename_all = "camelCase")]
