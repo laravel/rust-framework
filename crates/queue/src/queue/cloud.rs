@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::time::Instant;
 
-use super::sqs::{Opened, Reserved, Sqs, SqsDriver, SqsJob};
-use super::{Driver, Failed, QueueSizes, ReleaseDelay, Released, Reservation, ReservedJob};
+use super::sqs::{Opened, Reserved, Sqs, SqsDriver, SqsJob, Visibility};
+use super::{Driver, Failed, QueueSizes, ReleaseDelay, Released, Reservation, ReservedJob, RetryWindowExpired};
 use crate::config::queue::CloudQueue;
 use crate::{Error, Result};
 
@@ -156,12 +156,12 @@ impl CloudJob {
         }
     }
 
-    async fn release_for(&self, timeout: i32) -> Result<Reservation> {
+    async fn release_for(&self, visibility: Visibility) -> Result<Reservation> {
         let released = match &self.source {
-            Source::Sqs(job) => job.release_for(timeout).await?,
+            Source::Sqs(job) => job.release_for(visibility).await?,
             Source::Agent(job) => {
                 job.agent
-                    .report(&job.message_id, job.receipt.as_deref(), "released", Some(timeout))
+                    .report(&job.message_id, job.receipt.as_deref(), "released", Some(&visibility))
                     .await?;
                 Reservation::Held
             }
@@ -197,10 +197,10 @@ impl ReservedJob for CloudJob {
         &self,
         now: Timestamp,
         delay: ReleaseDelay,
-        _deadline: Option<Timestamp>,
+        deadline: Option<Timestamp>,
     ) -> (Timestamp, impl Future<Output = Result<Released>> + Send) {
         self.reserved()
-            .prepare_release(now, delay.remaining(now), |timeout| self.release_for(timeout))
+            .prepare_release(now, delay, deadline, |visibility| self.release_for(visibility))
     }
 
     /// The agent keeps the reservations of the jobs it hands out.
@@ -290,6 +290,7 @@ fn socket_unreachable(error: &reqwest::Error) -> Error {
 
 struct Agent {
     client: reqwest::Client,
+    result_client: reqwest::Client,
 }
 
 impl Agent {
@@ -299,14 +300,21 @@ impl Agent {
 
     #[cfg(unix)]
     fn new(socket: &Path) -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .unix_socket(socket)
-            .build()
-            .map_err(|error| {
+        let build = |builder: reqwest::ClientBuilder| {
+            builder.unix_socket(socket).build().map_err(|error| {
                 crate::error::fail(format!("the Laravel Cloud agent's client couldn't be built: {error}"))
-            })?;
-
-        Ok(Self { client })
+            })
+        };
+        Ok(Self {
+            client: build(reqwest::Client::builder())?,
+            // Every result send goes through the retry loop below, including a reconnect.
+            result_client: build(
+                reqwest::Client::builder()
+                    .pool_max_idle_per_host(0)
+                    .redirect(reqwest::redirect::Policy::none())
+                    .retry(reqwest::retry::never()),
+            )?,
+        })
     }
 
     #[cfg(not(unix))]
@@ -382,48 +390,73 @@ impl Agent {
             .await
     }
 
-    async fn report(&self, id: &str, receipt: Option<&str>, status: &str, delay: Option<i32>) -> Result<()> {
+    async fn report(
+        &self,
+        id: &str,
+        receipt: Option<&str>,
+        status: &str,
+        visibility: Option<&Visibility>,
+    ) -> Result<()> {
         let mut outcome = json!({ "messageId": id });
         if let Some(receipt) = receipt {
             outcome["receiptHandle"] = receipt.into();
         }
         outcome["status"] = status.into();
-        if let Some(delay) = delay {
-            outcome["delay"] = delay.into();
-        }
-        let body = outcome.to_string();
-
         let mut attempt = 1;
         let response = loop {
+            if let Some(visibility) = visibility {
+                let seconds = visibility.seconds_left();
+                visibility.before_send(seconds).map_err(|error| {
+                    if error.is::<RetryWindowExpired>() {
+                        error
+                    } else {
+                        unreachable(error.to_string())
+                    }
+                })?;
+                outcome["delay"] = seconds.into();
+            }
             let sent = self
-                .client
+                .result_client
                 .post("http://localhost/result")
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(body.clone())
+                .body(outcome.to_string())
                 .timeout(Self::RESULT_TIMEOUT)
                 .send()
                 .await;
             match sent {
-                Err(_) if attempt < 3 => {
+                Ok(response) => break response,
+                Err(error) => {
+                    if let Some(visibility) = visibility.filter(|_| error.is_connect()) {
+                        visibility.rejected();
+                        if visibility.expired() {
+                            return Err(RetryWindowExpired.into());
+                        }
+                    }
+                    if attempt == 3 {
+                        return Err(socket_unreachable(&error));
+                    }
                     attempt += 1;
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-                sent => break sent.map_err(|error| socket_unreachable(&error))?,
             }
         };
 
         let status = response.status();
-        if status.is_server_error() {
-            return Err(unreachable(format!(
-                "the Laravel Cloud agent returned HTTP {} from `POST /result`",
-                status.as_u16()
-            )));
-        }
         if !status.is_success() {
-            return Err(crate::error::fail(format!(
+            if let Some(visibility) = visibility.filter(|_| Visibility::is_rejection(status.as_u16())) {
+                visibility.rejected();
+                if visibility.expired() {
+                    return Err(RetryWindowExpired.into());
+                }
+            }
+            let message = format!(
                 "the Laravel Cloud agent returned HTTP {} from `POST /result`",
                 status.as_u16()
-            )));
+            );
+            if status.is_server_error() || visibility.is_some_and(Visibility::has_unconfirmed_send) {
+                return Err(unreachable(message));
+            }
+            return Err(crate::error::fail(message));
         }
 
         Ok(())

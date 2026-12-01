@@ -250,6 +250,7 @@ anyhow = "1"
 async-stream = "0.3"
 async-trait = "0.1"
 aws-config = { version = "1.13", default-features = false, features = ["rt-tokio", "credentials-process", "sso"] }
+aws-runtime = { version = "1", default-features = false }
 aws-sdk-s3 = { version = "1", default-features = false, features = ["sigv4a", "http-1x", "rt-tokio"] }
 aws-sdk-sesv2 = { version = "1.143", default-features = false, features = ["rt-tokio"] }
 aws-sdk-sqs = { version = "1.115", default-features = false, features = ["rt-tokio"] }
@@ -280,6 +281,7 @@ hmac = "0.13"
 http = "1"
 http-body = "1"
 http-body-util = "0.1"
+hyper-util = { version = "0.1", features = ["client-legacy"] }
 idna = "1"
 indexmap = { version = "2", features = ["serde"] }
 inertia-laravel-rust = { version = "0.1.1", default-features = false }

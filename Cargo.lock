@@ -2914,6 +2914,7 @@ version = "0.1.3"
 dependencies = [
  "async-trait",
  "aws-config",
+ "aws-runtime",
  "aws-sdk-sqs",
  "aws-smithy-http-client",
  "axum",
@@ -2922,6 +2923,7 @@ dependencies = [
  "futures-util",
  "hex",
  "hmac",
+ "hyper-util",
  "inventory",
  "jiff 1.0.0",
  "laravel-rust",

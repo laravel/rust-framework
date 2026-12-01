@@ -20,16 +20,21 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use aws_sdk_sqs::Client;
-use aws_sdk_sqs::config::interceptors::BeforeTransmitInterceptorContextRef;
-use aws_sdk_sqs::config::{BehaviorVersion, ConfigBag, Credentials, Intercept, Region, RuntimeComponents};
+use aws_sdk_sqs::config::interceptors::{
+    BeforeTransmitInterceptorContextMut, BeforeTransmitInterceptorContextRef, FinalizerInterceptorContextRef,
+};
+use aws_sdk_sqs::config::{
+    BehaviorVersion, ConfigBag, Credentials, Intercept, Region, RuntimeComponents, SharedHttpClient,
+};
 use aws_sdk_sqs::error::{BoxError, DisplayErrorContext, ProvideErrorMetadata};
+use aws_sdk_sqs::operation::change_message_visibility::ChangeMessageVisibilityError;
 use aws_sdk_sqs::types::{MessageSystemAttributeName, QueueAttributeName, SendMessageBatchRequestEntry};
 use aws_smithy_http_client::tls::{Provider, rustls_provider::CryptoMode};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::payload::unix_now;
-use super::{Driver, LEASE, QueueSizes, ReleaseDelay, Released, Reservation, ReservedJob};
+use super::{Driver, LEASE, QueueSizes, ReleaseDelay, Released, Reservation, ReservedJob, RetryWindowExpired};
 use crate::cache::Repository;
 use crate::config::queue::{SqsOverflow, SqsQueue};
 use crate::{Error, Result};
@@ -54,6 +59,7 @@ const VISIBILITY: i32 = LEASE.as_secs() as i32;
 
 pub(crate) struct Sqs {
     client: Client,
+    release_http: SharedHttpClient,
     prefix: String,
     suffix: String,
     overflow: Option<SqsOverflow>,
@@ -85,6 +91,11 @@ impl Sqs {
 
         Self {
             client: Client::new(&loader.load().await),
+            // Hyper can retry a canceled write on a reused connection without notifying the SDK.
+            release_http: aws_smithy_http_client::Builder::new()
+                .pool_max_idle_per_host(0)
+                .tls_provider(Provider::Rustls(CryptoMode::Ring))
+                .build_https(),
             prefix: config.prefix.trim_end_matches('/').to_owned(),
             suffix: config.suffix.clone(),
             overflow: config.overflow.clone(),
@@ -371,18 +382,25 @@ impl Sqs {
         }
     }
 
-    async fn hide(&self, url: &str, receipt: &str, seconds: i32) -> Result<bool> {
-        match self
+    async fn hide(&self, url: &str, receipt: &str, seconds: i32, visibility: Option<Visibility>) -> Result<bool> {
+        let mut request = self
             .client
             .change_message_visibility()
             .queue_url(url)
             .receipt_handle(receipt)
             .visibility_timeout(seconds)
-            .send()
-            .await
-        {
+            .customize();
+        if let Some(visibility) = &visibility {
+            if visibility.deadline.is_some() {
+                request =
+                    request.config_override(aws_sdk_sqs::config::Builder::new().http_client(self.release_http.clone()));
+            }
+            request = request.interceptor(visibility.clone());
+        }
+        match request.send().await {
             Ok(_) => Ok(true),
             Err(error) if is_lost(&error) => Ok(false),
+            Err(_) if visibility.is_some_and(|v| v.expired()) => Err(RetryWindowExpired.into()),
             Err(error) => Err(failure("change a job's visibility on", url, &error)),
         }
     }
@@ -546,19 +564,176 @@ impl Intercept for ReceiveAttempt {
     }
 }
 
+/// SQS counts visibility from each send, including SDK retries. Keep the time from the last
+/// permitted send so the worker can report when the message is expected back.
+#[derive(Clone, Debug)]
+pub(super) struct Visibility {
+    seconds: i32,
+    delay: ReleaseDelay,
+    deadline: Option<Timestamp>,
+    received: Instant,
+    state: Arc<Mutex<VisibilityState>>,
+}
+
+#[derive(Debug)]
+struct VisibilityState {
+    available_at: Timestamp,
+    signed_seconds: i32,
+    // A missing reply leaves the outcome unknown even if a later attempt is explicitly rejected.
+    unconfirmed: u32,
+    expired: bool,
+}
+
+impl VisibilityState {
+    fn expired_without_an_unconfirmed_send(&self) -> bool {
+        self.expired && self.unconfirmed == 0
+    }
+}
+
+impl Visibility {
+    fn state(&self) -> std::sync::MutexGuard<'_, VisibilityState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn seconds_left(&self) -> i32 {
+        released_for(
+            self.delay.remaining(crate::clock::system_timestamp()),
+            self.received.elapsed(),
+        )
+    }
+
+    fn next_availability(seconds: i32) -> Timestamp {
+        crate::clock::system_timestamp()
+            .checked_add(Duration::from_secs(u64::from(seconds.unsigned_abs())))
+            .unwrap_or(Timestamp::MAX)
+    }
+
+    pub(super) fn expired(&self) -> bool {
+        let state = self.state();
+        state.unconfirmed == 0
+            && (state.expired
+                || self
+                    .deadline
+                    .is_some_and(|end| Self::next_availability(self.seconds_left()) >= end))
+    }
+
+    pub(super) fn before_send(&self, seconds: i32) -> Result<()> {
+        let at = Self::next_availability(seconds);
+        let mut state = self.state();
+        if self.deadline.is_some_and(|end| at >= end) {
+            state.expired = true;
+            if state.expired_without_an_unconfirmed_send() {
+                return Err(RetryWindowExpired.into());
+            }
+            return Err(crate::error::fail(
+                "the retry window closed before the queue acknowledged the release",
+            ));
+        }
+        state.unconfirmed += 1;
+        state.available_at = at;
+        Ok(())
+    }
+
+    /// A client error rejects the request even when a proxy omits the service error body.
+    /// A timeout can follow a send whose outcome is unknown.
+    pub(super) fn is_rejection(status: u16) -> bool {
+        (400..500).contains(&status) && status != 408
+    }
+
+    pub(super) fn has_unconfirmed_send(&self) -> bool {
+        self.state().unconfirmed > 0
+    }
+
+    pub(super) fn rejected(&self) {
+        let mut state = self.state();
+        state.unconfirmed -= 1;
+    }
+}
+
+impl Intercept for Visibility {
+    fn name(&self) -> &'static str {
+        "QueueVisibility"
+    }
+
+    fn modify_before_signing(
+        &self,
+        context: &mut BeforeTransmitInterceptorContextMut<'_>,
+        _components: &RuntimeComponents,
+        _config: &mut ConfigBag,
+    ) -> std::result::Result<(), BoxError> {
+        let seconds = self.seconds_left();
+        if seconds != self.seconds {
+            // Each SDK attempt starts from the original serialized request. Update its SQS JSON
+            // body before signing so a resend keeps the receipt's original twelve-hour limit.
+            let request = context.request_mut();
+            let mut body: serde_json::Value =
+                serde_json::from_slice(request.body().bytes().ok_or("missing SQS visibility request body")?)?;
+            body["VisibilityTimeout"] = seconds.into();
+            let bytes = serde_json::to_vec(&body)?;
+            request.headers_mut().insert("content-length", bytes.len().to_string());
+            *request.body_mut() = bytes.into();
+        }
+        self.state().signed_seconds = seconds;
+        Ok(())
+    }
+
+    fn read_before_transmit(
+        &self,
+        _context: &BeforeTransmitInterceptorContextRef<'_>,
+        _components: &RuntimeComponents,
+        _config: &mut ConfigBag,
+    ) -> std::result::Result<(), BoxError> {
+        let seconds = self.state().signed_seconds;
+        self.before_send(seconds).map_err(Into::into)
+    }
+
+    fn read_after_attempt(
+        &self,
+        context: &FinalizerInterceptorContextRef<'_>,
+        _components: &RuntimeComponents,
+        _config: &mut ConfigBag,
+    ) -> std::result::Result<(), BoxError> {
+        let Some(Err(error)) = context.output_or_error() else {
+            return Ok(());
+        };
+        if let Some(connector) = error.as_connector_error() {
+            // Hyper distinguishes failures to establish a connection from a lost response.
+            let causes = std::iter::successors(Some(connector as &dyn std::error::Error), |e| (*e).source());
+            if causes
+                .filter_map(|e| e.downcast_ref::<hyper_util::client::legacy::Error>())
+                .any(|e| e.is_connect())
+            {
+                self.rejected();
+            }
+        } else if context.response().is_some_and(|response| {
+            Visibility::is_rejection(response.status().as_u16())
+                && error
+                    .as_operation_error()
+                    .and_then(|e| e.downcast_ref::<ChangeMessageVisibilityError>())
+                    .and_then(ProvideErrorMetadata::code)
+                    .is_none_or(|code| !aws_runtime::retries::classifiers::TRANSIENT_ERRORS.contains(&code))
+        }) {
+            self.rejected();
+        }
+        Ok(())
+    }
+}
+
 impl Reserved {
     pub(super) fn prepare_release<F: Future<Output = Result<Reservation>> + Send>(
         &self,
         now: Timestamp,
-        delay: Duration,
-        release: impl FnOnce(i32) -> F + Send,
+        delay: ReleaseDelay,
+        deadline: Option<Timestamp>,
+        release: impl FnOnce(Visibility) -> F + Send,
     ) -> (Timestamp, impl Future<Output = Result<Released>> + Send) {
-        let timeout = released_for(delay, self.received.elapsed());
+        let remaining = delay.remaining(now);
+        let timeout = released_for(remaining, self.received.elapsed());
         let at = now
             .checked_add(Duration::from_secs(u64::from(timeout.unsigned_abs())))
             .unwrap_or(Timestamp::MAX);
         (at, async move {
-            let seconds = seconds(delay);
+            let seconds = seconds(remaining);
             if seconds > i64::from(timeout) {
                 tracing::warn!(
                     target: "laravel::queue",
@@ -566,9 +741,22 @@ impl Reserved {
                     "SQS hides a released job for at most 12 hours after it was received, so it's available sooner than its delay"
                 );
             }
+            let visibility = Visibility {
+                seconds: timeout,
+                delay,
+                received: self.received,
+                deadline,
+                state: Arc::new(Mutex::new(VisibilityState {
+                    available_at: at,
+                    signed_seconds: timeout,
+                    unconfirmed: 0,
+                    expired: false,
+                })),
+            };
+            let reservation = release(visibility.clone()).await?;
             Ok(Released {
-                reservation: release(timeout).await?,
-                available_at: at,
+                reservation,
+                available_at: visibility.state().available_at,
             })
         })
     }
@@ -583,9 +771,9 @@ pub(crate) struct SqsJob {
 }
 
 impl SqsJob {
-    pub(super) async fn release_for(&self, timeout: i32) -> Result<Reservation> {
+    pub(super) async fn release_for(&self, visibility: Visibility) -> Result<Reservation> {
         self.sqs
-            .hide(&self.url, &self.receipt, timeout)
+            .hide(&self.url, &self.receipt, visibility.seconds, Some(visibility))
             .await
             .map(Reservation::held_if)
     }
@@ -612,15 +800,15 @@ impl ReservedJob for SqsJob {
         &self,
         now: Timestamp,
         delay: ReleaseDelay,
-        _deadline: Option<Timestamp>,
+        deadline: Option<Timestamp>,
     ) -> (Timestamp, impl Future<Output = Result<Released>> + Send) {
         self.reserved
-            .prepare_release(now, delay.remaining(now), |timeout| self.release_for(timeout))
+            .prepare_release(now, delay, deadline, |visibility| self.release_for(visibility))
     }
 
     async fn renew(&self) -> Result<Reservation> {
         self.sqs
-            .hide(&self.url, &self.receipt, VISIBILITY)
+            .hide(&self.url, &self.receipt, VISIBILITY, None)
             .await
             .map(Reservation::held_if)
     }
@@ -717,10 +905,40 @@ mod tests {
         };
         let now = jiff::Timestamp::UNIX_EPOCH;
         let deadline = now.checked_add(Duration::from_hours(12)).unwrap();
-        let (at, _) = reserved.prepare_release(now, Duration::from_millis(43_199_500), |_| async {
+        let (at, _) = reserved.prepare_release(now, Duration::from_millis(43_199_500).into(), None, |_| async {
             Ok(Reservation::Held)
         });
         assert!(at < deadline);
+    }
+
+    #[tokio::test]
+    async fn a_visibility_resend_waits_only_until_the_original_rate_limit_reset() {
+        use laravel_facade::time::ToSpan;
+
+        let app = laravel_facade::Application::configure().create();
+        app.freeze_time();
+        app.scope(async || {
+            let job = Reserved {
+                payload: String::new(),
+                attempts: 1,
+                received: Instant::now(),
+            };
+            let now = crate::clock::system_timestamp();
+            let slot = now.checked_add(Duration::from_secs(10)).unwrap();
+            let end = now.checked_add(Duration::from_secs(11)).unwrap();
+            let clock = &app;
+            let (_, release) = job.prepare_release(now, ReleaseDelay::At(slot), Some(end), |visibility| async move {
+                assert_eq!(visibility.seconds_left(), 10);
+                visibility.before_send(10)?;
+                visibility.rejected();
+                clock.travel(2.seconds());
+                assert_eq!(visibility.seconds_left(), 8);
+                visibility.before_send(8)?;
+                Ok(Reservation::Held)
+            });
+            assert_eq!(release.await.unwrap().available_at, slot);
+        })
+        .await;
     }
 
     #[test]
