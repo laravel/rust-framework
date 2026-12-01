@@ -116,7 +116,8 @@ pub mod __private {
     pub use serde;
 
     pub use super::decoded::{
-        Decoded, DecodedStructBuilder, Project, ProjectContext, project_confirm, project_enum, project_json,
+        Decoded, DecodedStructBuilder, Project, ProjectContext, TextTransform, TransformText, project_confirm,
+        project_confirm_transformed, project_enum, project_json,
     };
 
     /// A `contains(..)` argument, as JSON...
@@ -351,9 +352,7 @@ pub trait Validate: decoded::Project {
 
 async fn validate_root<T: Validate + Sync + ?Sized>(value: &T) -> Result<(), ValidationError> {
     let mut visited = HashSet::new();
-    let ctx = ProjectContext {
-        has_confirmed: T::__schema().has_confirmed_inner(&mut visited),
-    };
+    let ctx = ProjectContext::new(T::__schema().has_confirmed_inner(&mut visited));
     let raw = value.project(None, "", &ctx).to_input_value();
     let tree = value.project(Some(&raw), "", &ctx);
     let empty_failures = HashMap::new();
@@ -1543,9 +1542,15 @@ impl Rules {
                     None => {}
                 }
 
+                let transformed_value = match (&*decoded_ref, raw_value) {
+                    (Decoded::String(text), Some(InputValue::String(raw))) if raw != text => {
+                        Some(InputValue::String(text.clone()))
+                    }
+                    _ => None,
+                };
                 let field = Field {
                     name: &path,
-                    value: raw_value,
+                    value: transformed_value.as_ref().or(raw_value),
                     input: ctx.input,
                     decoded: &decoded_ref,
                     decoded_object,
@@ -2283,9 +2288,15 @@ fn validate_decoded_entry<'a>(
 
         let entry_nullable = nullable_items || entry_val.is_null();
         if let Some(rules) = each_rules {
+            let transformed_entry = match (entry_val, entry_raw) {
+                (Decoded::String(text), Some(InputValue::String(raw))) if raw != text => {
+                    Some(InputValue::String(text.clone()))
+                }
+                _ => None,
+            };
             let item = Field {
                 name: entry_path,
-                value: entry_raw,
+                value: transformed_entry.as_ref().or(entry_raw),
                 input: ctx.input,
                 decoded: entry_val,
                 decoded_object: parent_decoded,

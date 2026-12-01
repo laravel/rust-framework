@@ -18,6 +18,12 @@ mod settings;
 mod tests;
 
 pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
+    if let Some(attr) = input.attrs.iter().find(|attr| attr.path().is_ident("transform")) {
+        return Err(syn::Error::new_spanned(
+            attr,
+            "`#[transform(..)]` goes on individual fields, not the struct",
+        ));
+    }
     let Settings { form, authorize } = settings(&input.attrs)?;
     let container = names(&input.attrs)?;
     let Data::Struct(syn::DataStruct {
@@ -67,9 +73,11 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
 
     let mut declarations = Vec::new();
     let mut projections = Vec::new();
+    let mut transforms = Vec::new();
     let mut detects_children = false;
     for field in &fields.named {
         let names_field = names(&field.attrs)?;
+        let field_transform = parse_transform(&field.attrs)?;
         let sometimes_field = sometimes_inner(&field.ty);
         let (nullable, ty) = optional(sometimes_field.unwrap_or(&field.ty));
         let keyed = collection_item(ty).is_some_and(|(keyed, _)| keyed);
@@ -100,6 +108,12 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
                 return Err(syn::Error::new_spanned(
                     field,
                     "a skipped input field cannot have validation rules",
+                ));
+            }
+            if field_transform.is_some() {
+                return Err(syn::Error::new_spanned(
+                    field,
+                    "a skipped input field cannot have a transform",
                 ));
             }
             continue;
@@ -226,6 +240,33 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             (Some(Children::Each(_) | Children::Values(_, _)), None) => unreachable!("`each` parses only on a list"),
         };
 
+        if let Some(transform) = field_transform {
+            let transform_tokens = transform.tokens();
+            if depends_on_type_generics(full_ty, &input.generics) {
+                add_transform_bound(full_ty, &input.ident, &mut input.generics);
+            }
+            transforms.push(quote_spanned! {full_ty.span()=>
+                ::laravel::validation::__private::TransformText::transform_text(
+                    &mut self.#ident,
+                    #transform_tokens,
+                );
+            });
+        } else {
+            transforms.push(quote_spanned! {ty.span()=>
+                if <#full_ty as ::laravel::validation::__private::Project>::HAS_TRANSFORM {
+                    ::laravel::validation::__private::Project::transform(&mut self.#ident);
+                }
+            });
+        }
+
+        let field_ctx = match field_transform {
+            Some(transform) => {
+                let transform_tokens = transform.tokens();
+                quote!(&__laravel_ctx.with_transform(::core::option::Option::Some(#transform_tokens)))
+            }
+            None => quote!(__laravel_ctx),
+        };
+
         let project_expr = match project_mode {
             ProjectMode::Autoderef => {
                 // Spanned on the field's type, so a type that can't be a form field reports there...
@@ -234,11 +275,22 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
                         &self.#ident,
                         __laravel_raw,
                         &__laravel_path,
-                        __laravel_ctx,
+                        #field_ctx,
                     )
                 };
-                let confirm = quote_spanned! {ty.span()=>
-                    ::laravel::validation::__private::project_confirm(&self.#ident)
+                let confirm = match field_transform {
+                    Some(transform) => {
+                        let transform_tokens = transform.tokens();
+                        quote_spanned! {full_ty.span()=>
+                            ::laravel::validation::__private::project_confirm_transformed(
+                                &self.#ident,
+                                #transform_tokens,
+                            )
+                        }
+                    }
+                    None => quote_spanned! {ty.span()=>
+                        ::laravel::validation::__private::project_confirm(&self.#ident)
+                    },
                 };
                 quote! {
                     let __laravel_val = #project;
@@ -255,7 +307,7 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
                         &self.#ident,
                         __laravel_raw,
                         &__laravel_path,
-                        __laravel_ctx,
+                        #field_ctx,
                     );
                     let __laravel_confirm = ::core::option::Option::None;
                 }
@@ -266,7 +318,7 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
                         &self.#ident,
                         __laravel_raw,
                         &__laravel_path,
-                        __laravel_ctx,
+                        #field_ctx,
                     );
                     let __laravel_confirm = ::core::option::Option::None;
                 }
@@ -345,6 +397,7 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
         #(#projections)*
         __laravel_builder.finish()
     };
+    let has_transform = !transforms.is_empty();
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
     let authorize = authorize.map(|authorize| authorize.implementation(&input));
     Ok(quote! {
@@ -370,6 +423,8 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
         }
 
         impl #impl_generics ::laravel::validation::__private::Project for #name #ty_generics #where_clause {
+            const HAS_TRANSFORM: bool = #has_transform;
+
             fn project<'__laravel_a>(
                 &'__laravel_a self,
                 __laravel_raw: ::core::option::Option<&'__laravel_a ::laravel::validation::InputValue>,
@@ -383,6 +438,10 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
                     _ => ::core::option::Option::None,
                 };
                 #project_body
+            }
+
+            fn transform(&mut self) {
+                #(#transforms)*
             }
         }
 
@@ -498,6 +557,77 @@ fn add_project_bound(ty: &Type, name: &syn::Ident, generics: &mut syn::Generics)
             .predicates
             .push(syn::parse_quote!(#ty: ::laravel::validation::__private::Project));
     }
+}
+
+fn add_transform_bound(ty: &Type, name: &syn::Ident, generics: &mut syn::Generics) {
+    if depends_on_type_generics(ty, generics)
+        && !contains(quote!(#ty), name)
+        && !contains(quote!(#ty), &syn::Ident::new("Self", proc_macro2::Span::call_site()))
+    {
+        generics
+            .make_where_clause()
+            .predicates
+            .push(syn::parse_quote!(#ty: ::laravel::validation::__private::TransformText));
+    }
+}
+
+#[derive(Clone, Copy)]
+enum FieldTransform {
+    Lowercase,
+    Uppercase,
+}
+
+impl FieldTransform {
+    fn tokens(self) -> TokenStream {
+        match self {
+            Self::Lowercase => quote!(::laravel::validation::__private::TextTransform::Lowercase),
+            Self::Uppercase => quote!(::laravel::validation::__private::TextTransform::Uppercase),
+        }
+    }
+}
+
+fn parse_transform(attrs: &[syn::Attribute]) -> syn::Result<Option<FieldTransform>> {
+    let mut found = None;
+    for attr in attrs.iter().filter(|attr| attr.path().is_ident("transform")) {
+        if found.is_some() {
+            return Err(syn::Error::new_spanned(
+                attr,
+                "duplicate `#[transform(..)]` attribute; choose either `lowercase` or `uppercase`",
+            ));
+        }
+        let syn::Meta::List(list) = &attr.meta else {
+            return Err(syn::Error::new_spanned(
+                attr,
+                "use `#[transform(lowercase)]` or `#[transform(uppercase)]`",
+            ));
+        };
+        let ident = list.parse_args_with(|input: ParseStream<'_>| {
+            let ident: syn::Ident = input.parse().map_err(|_| {
+                syn::Error::new(
+                    input.span(),
+                    "use `#[transform(lowercase)]` or `#[transform(uppercase)]`",
+                )
+            })?;
+            if !input.is_empty() {
+                return Err(syn::Error::new(
+                    input.span(),
+                    "use either `#[transform(lowercase)]` or `#[transform(uppercase)]`, not multiple transforms",
+                ));
+            }
+            Ok(ident)
+        })?;
+        found = Some(match ident.to_string().as_str() {
+            "lowercase" => FieldTransform::Lowercase,
+            "uppercase" => FieldTransform::Uppercase,
+            other => {
+                return Err(syn::Error::new_spanned(
+                    ident,
+                    format!("unknown transform `{other}`; use `lowercase` or `uppercase`"),
+                ));
+            }
+        });
+    }
+    Ok(found)
 }
 
 fn contains(tokens: TokenStream, ident: &syn::Ident) -> bool {

@@ -12,7 +12,7 @@ use super::Loader;
 use super::relation::load_all;
 use super::{Column, ComparableTo, Model, ModelNotFound, QueryTable, Timestamps};
 use crate::Result;
-use crate::db::{Builder, ColumnName, Condition, Decode, ExprKind, IntoColumn, IntoExpr, col};
+use crate::db::{AnyRow, Builder, ColumnName, Condition, Decode, Expr, ExprKind, IntoColumn, IntoExpr, RowReader, col};
 use crate::db::{On, Source, read};
 use crate::pagination::{CursorPaginator, Paginate, Paginator, SimplePaginator};
 
@@ -311,16 +311,15 @@ impl<M: Model> Builder<M> {
     #[track_caller]
     pub fn first(&self) -> impl Future<Output = Result<Option<M>>> + Send + use<M> {
         let location = self.call_site();
-        let loaders = self.eager.clone();
-        let row = self.model_rows().first_row();
-        async move {
-            let mut model: Option<M> = match row.await? {
-                Some((row, reader)) => Some(reader.read(&row)?),
-                None => None,
-            };
-            load_all(&loaders, model.as_mut_slice(), location).await?;
-            Ok(model)
-        }
+        first_model(self.model_rows().first_row(), self.eager.clone(), location)
+    }
+
+    /// [`Self::first`], taking this query instead of copying it.
+    #[track_caller]
+    fn into_first(mut self) -> impl Future<Output = Result<Option<M>>> + Send + use<M> {
+        let location = self.call_site();
+        let loaders = std::mem::take(&mut self.eager);
+        first_model(self.into_model_rows().first_row(), loaders, location)
     }
 
     /// Returns the first matching model, or an error when no row matches.
@@ -368,7 +367,7 @@ impl<M: Model> Builder<M> {
     /// can't be read into the model.
     #[track_caller]
     pub fn find<K: ComparableTo<M::Key>>(&self, key: K) -> impl Future<Output = Result<Option<M>>> + Send + use<M, K> {
-        self.clone().filter(key_is::<M>(key)).first()
+        self.clone().filter(key_is::<M>(key)).into_first()
     }
 
     /// Returns the model whose key is `key`, or an error when no row has the key.
@@ -495,16 +494,27 @@ impl<M: Model> Builder<M> {
     /// The query selects the model's own columns, unless it selects others, and the columns that
     /// its loaders match by.
     pub(super) fn model_rows(&self) -> Builder {
-        let mut query = self.retyped::<()>();
-        // Qualified, because a joined table's columns would replace the model's columns of the same
-        // names, such as `id`. Columns from `add_select` follow the model's.
-        query
-            .select
-            .columns
-            .insert(0, col(format!("{}.*", M::META.table)).into());
-        query
+        with_model_columns::<M>(self.retyped::<()>())
     }
 
+    /// [`Self::model_rows`], taking this query instead of copying it.
+    fn into_model_rows(self) -> Builder {
+        with_model_columns::<M>(self.into_retyped::<()>())
+    }
+}
+
+/// Selects `M`'s columns first in `query`.
+fn with_model_columns<M: Model>(mut query: Builder) -> Builder {
+    // Qualified, because a joined table's columns would replace the model's columns of the same
+    // names, such as `id`. Columns from `add_select` follow the model's.
+    query
+        .select
+        .columns
+        .insert(0, Expr::qualified(M::META.table, "*").into());
+    query
+}
+
+impl<M: Model> Builder<M> {
     /// Streams the matching models from one query, without loading them all into memory.
     ///
     /// # Errors
@@ -628,4 +638,18 @@ fn one_at_a_time<M: Send + 'static>(mut pages: BoxStream<'static, Result<Vec<M>>
             }
         }
     })
+}
+
+/// Reads the row that `row` finds into a model, then loads `loaders`' relations onto it.
+async fn first_model<M: Model>(
+    row: impl Future<Output = Result<Option<(AnyRow, RowReader)>>>,
+    loaders: Vec<Arc<dyn Loader<M>>>,
+    location: &'static Location<'static>,
+) -> Result<Option<M>> {
+    let mut model: Option<M> = match row.await? {
+        Some((row, reader)) => Some(reader.read(&row)?),
+        None => None,
+    };
+    load_all(&loaders, model.as_mut_slice(), location).await?;
+    Ok(model)
 }

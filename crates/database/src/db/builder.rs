@@ -374,6 +374,21 @@ impl<M> Builder<M> {
         }
     }
 
+    /// [`Self::retyped`], taking this query instead of copying it.
+    pub(crate) fn into_retyped<N>(self) -> Builder<N> {
+        Builder {
+            on: self.on,
+            select: self.select,
+            use_write_connection: self.use_write_connection,
+            called_at: self.called_at,
+            eager: Vec::new(),
+            creates: Creates::default(),
+            timestamps: Timestamps::default(),
+            model_table: None,
+            model: PhantomData,
+        }
+    }
+
     /// A query of `from` on this query's connection, with none of this query's clauses.
     pub(crate) fn reading(&self, from: impl Into<Source>) -> Self {
         let mut query = self.clone();

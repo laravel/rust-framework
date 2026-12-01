@@ -251,7 +251,7 @@ impl<M, T> Column<M, T> {
 
     /// Returns the column as an expression qualified with its table, such as `"users"."email"`.
     pub fn expr(self) -> Expr {
-        col(format!("{}.{}", self.table, self.name))
+        Expr::qualified(self.table, self.name)
     }
 
     /// Counts rows with a non-null value in this column (`COUNT(column)`).

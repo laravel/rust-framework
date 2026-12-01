@@ -196,15 +196,10 @@ impl AnyRow {
     /// Returns an error when the column is missing, it's NULL and `T` isn't an `Option`, its type
     /// doesn't decode as `T`, or an integer doesn't fit. The error names the column as you passed it.
     pub fn try_get<'a, T: Decode>(&self, index: impl Into<ColumnIndex<'a>>) -> Result<T> {
-        let (index, label) = match index.into() {
-            ColumnIndex::Position(index) => (
-                dispatch!(self, AnyRow, row => row.try_column(index)?.ordinal()),
-                index.to_string(),
-            ),
-            ColumnIndex::Name(name) => (
-                dispatch!(self, AnyRow, row => row.try_column(name.as_ref())?.ordinal()),
-                name.into_owned(),
-            ),
+        let column = index.into();
+        let index = match &column {
+            ColumnIndex::Position(index) => dispatch!(self, AnyRow, row => row.try_column(*index)?.ordinal()),
+            ColumnIndex::Name(name) => dispatch!(self, AnyRow, row => row.try_column(name.as_ref())?.ordinal()),
         };
 
         // Reject SQL NULL before native decoders can substitute an empty value...
@@ -216,7 +211,10 @@ impl AnyRow {
 
         result.map_err(|cause| {
             sqlx::Error::ColumnDecode {
-                index: label,
+                index: match column {
+                    ColumnIndex::Position(index) => index.to_string(),
+                    ColumnIndex::Name(name) => name.into_owned(),
+                },
                 source: cause.into(),
             }
             .into()

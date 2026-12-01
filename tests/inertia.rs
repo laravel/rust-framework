@@ -100,6 +100,28 @@ fn app() -> Application {
                 route.get("/helpers/render", || async {
                     inertia::render("Home", props! { "greeting" => "Hi" })
                 });
+                route.get("/helpers/empty", || async { inertia::render("Empty", ()) });
+                route.get("/helpers/share-and-encrypt", || async {
+                    inertia::share("section", "billing")?;
+                    inertia::encrypt_history(true)?;
+
+                    Ok::<_, laravel::Error>(inertia::render(
+                        "Billing",
+                        props! {
+                            coupon => if false {
+                                inertia::once(async || "SAVE10").fresh_if(true)
+                            } else {
+                                inertia::null()
+                            },
+                        },
+                    ))
+                });
+                route.post("/helpers/clear-and-preserve", || async {
+                    inertia::clear_history()?;
+                    inertia::preserve_fragment()?;
+
+                    Ok::<_, laravel::Error>(laravel::http::Redirect::to("/"))
+                });
                 route.post("/helpers/flash", || async {
                     inertia::flash("toast", "Saved with a helper!")?;
                     Ok::<_, laravel::Error>(laravel::http::Redirect::back())
@@ -165,6 +187,22 @@ fn app() -> Application {
             });
             routing.api(|route: &mut Router| {
                 route.get("/helpers/render", || async { inertia::render("Home", Props::new()) });
+                route.post("/helpers/clear", || async {
+                    inertia::clear_history()?;
+                    Ok::<_, laravel::Error>("ok")
+                });
+                route.post("/helpers/encrypt", || async {
+                    inertia::encrypt_history(true)?;
+                    Ok::<_, laravel::Error>("ok")
+                });
+                route.post("/helpers/preserve", || async {
+                    inertia::preserve_fragment()?;
+                    Ok::<_, laravel::Error>("ok")
+                });
+                route.post("/helpers/share", || async {
+                    inertia::share("section", "billing")?;
+                    Ok::<_, laravel::Error>("ok")
+                });
             });
         })
         .with_middleware(|middleware, _| {
@@ -815,6 +853,43 @@ async fn helpers_render_flash_and_redirect_through_the_requests_inertia() {
         .await
         .assert_status(409)
         .assert_header("x-inertia-location", "https://example.com/pay");
+
+    app.get("/helpers/empty")
+        .header("x-inertia", "true")
+        .header("x-inertia-version", "1")
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Empty")
+        .equals("appName", "Test");
+
+    let encrypted = app
+        .get("/helpers/share-and-encrypt")
+        .header("x-inertia", "true")
+        .header("x-inertia-version", "1")
+        .await
+        .assert_ok()
+        .assert_inertia();
+    encrypted
+        .component("Billing")
+        .equals("section", "billing")
+        .equals("coupon", serde_json::Value::Null);
+    assert!(encrypted.page().encrypt_history);
+
+    let cleared = app
+        .post("/helpers/clear-and-preserve")
+        .header("x-inertia", "true")
+        .await;
+    cleared.assert_redirect_to("/");
+    let next = app
+        .get("/")
+        .header("x-inertia", "true")
+        .header("x-inertia-version", "1")
+        .with_cookies_from(&cleared)
+        .await
+        .assert_inertia();
+    assert!(next.page().clear_history);
+    assert!(next.page().preserve_fragment);
 }
 
 #[tokio::test]
@@ -835,14 +910,30 @@ async fn flash_data_that_cant_be_serialized_fails_the_request() {
 
 #[tokio::test]
 async fn helpers_fail_on_routes_without_inertia() {
-    let response = app().get("/api/helpers/render").await;
+    let app = app();
 
+    let response = app.get("/api/helpers/render").await;
     response.assert_internal_server_error();
     let error = response.error().expect("the request failed").to_string();
     assert!(
         error.contains("`laravel::inertia::render()` needs Inertia's middleware"),
         "{error}"
     );
+
+    for (path, helper) in [
+        ("/api/helpers/clear", "laravel::inertia::clear_history()"),
+        ("/api/helpers/encrypt", "laravel::inertia::encrypt_history()"),
+        ("/api/helpers/preserve", "laravel::inertia::preserve_fragment()"),
+        ("/api/helpers/share", "laravel::inertia::share()"),
+    ] {
+        let response = app.post(path).await;
+        response.assert_internal_server_error();
+        let error = response.error().expect("the request failed").to_string();
+        assert!(
+            error.contains(&format!("`{helper}` needs Inertia's middleware")),
+            "{error}"
+        );
+    }
 }
 
 #[tokio::test]

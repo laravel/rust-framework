@@ -11,7 +11,6 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::Request as HttpRequest;
-use axum::middleware::Next as HttpNext;
 use axum::response::{IntoResponse, Response as HttpResponse};
 use http::{HeaderMap, header};
 use http_body_util::Limited;
@@ -323,8 +322,24 @@ impl fmt::Display for TimedOut {
     }
 }
 
-/// Enforce the request's limits around its route's handler.
-pub async fn enforce(request: HttpRequest, next: HttpNext) -> HttpResponse {
+/// Enforces the request's limits around its route's handler.
+#[derive(Debug, Clone, Copy)]
+pub struct Enforce;
+
+impl crate::http::Around for Enforce {
+    fn around<S>(self, request: HttpRequest, next: S) -> impl Future<Output = HttpResponse> + Send + 'static
+    where
+        S: tower::Service<HttpRequest, Response = HttpResponse, Error = std::convert::Infallible> + Send + 'static,
+        S::Future: Send,
+    {
+        enforce(request, next)
+    }
+}
+
+async fn enforce<S>(request: HttpRequest, next: S) -> HttpResponse
+where
+    S: tower::Service<HttpRequest, Response = HttpResponse, Error = std::convert::Infallible>,
+{
     let request = match max_body(request.extensions(), request.headers()) {
         Some(max) => request.map(|body| Body::new(Limited::new(body, max))),
         None => request,
@@ -333,9 +348,9 @@ pub async fn enforce(request: HttpRequest, next: HttpNext) -> HttpResponse {
     let timeout = closest(request.extensions(), |limits| limits.timeout).unwrap_or(Timeout::DEFAULT);
 
     match timeout.0 {
-        Some(after) => tokio::time::timeout(after, next.run(request))
+        Some(after) => tokio::time::timeout(after, crate::http::call_next(next, request))
             .await
             .unwrap_or_else(|_| Error::new(503, TimedOut { after }).into_response()),
-        None => next.run(request).await,
+        None => crate::http::call_next(next, request).await,
     }
 }

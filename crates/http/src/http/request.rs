@@ -1,7 +1,7 @@
 use std::error::Error as StdError;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, FromRequest, OriginalUri};
@@ -21,6 +21,9 @@ use crate::crypt::Encrypter;
 use crate::error::{Error, Result};
 use crate::http::middleware::{TrustedClient, limits};
 use crate::str::Str;
+
+/// The input of a request that hasn't loaded any, which each middleware's `Request` shares until one changes it.
+static NO_INPUT: LazyLock<Arc<InputObject>> = LazyLock::new(Arc::default);
 
 /// An incoming request: its URL, headers, cookies, input, uploaded files, session, and route.
 ///
@@ -161,7 +164,7 @@ impl Request {
         let (input, loaded, conflicts) = if let Some(loaded) = parts.extensions.remove::<LoadedInput>() {
             (loaded.input, Some(loaded.body), loaded.conflicts)
         } else {
-            (Arc::new(InputObject::new()), None, Vec::new())
+            (Arc::clone(&NO_INPUT), None, Vec::new())
         };
         let passwords = parts
             .extensions
@@ -1019,7 +1022,10 @@ fn matches_type(accept: &str, kind: &str) -> bool {
 /// [`TrustHosts`](crate::http::middleware::TrustHosts), while every URL built from it pointed at
 /// `evil.com`.
 pub fn origin(headers: &HeaderMap, uri: &Uri) -> String {
-    let forwarded = |name: &str| {
+    const X_FORWARDED_PROTO: header::HeaderName = header::HeaderName::from_static("x-forwarded-proto");
+    const X_FORWARDED_HOST: header::HeaderName = header::HeaderName::from_static("x-forwarded-host");
+
+    let forwarded = |name: header::HeaderName| {
         headers
             .get(name)
             .and_then(|value| value.to_str().ok())
@@ -1028,12 +1034,18 @@ pub fn origin(headers: &HeaderMap, uri: &Uri) -> String {
             .filter(|value| !value.is_empty())
     };
 
-    let scheme = forwarded("x-forwarded-proto")
+    let scheme = forwarded(X_FORWARDED_PROTO)
         .filter(|scheme| scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
         .or_else(|| uri.scheme_str())
-        .unwrap_or("http")
-        .to_ascii_lowercase();
-    let host = forwarded("x-forwarded-host")
+        .unwrap_or("http");
+    let scheme = if scheme.eq_ignore_ascii_case("https") {
+        "https"
+    } else if scheme.eq_ignore_ascii_case("http") {
+        "http"
+    } else {
+        &scheme.to_ascii_lowercase()
+    };
+    let host = forwarded(X_FORWARDED_HOST)
         .filter(|host| is_valid_host(host))
         .or_else(|| {
             headers

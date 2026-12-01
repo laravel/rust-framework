@@ -2149,9 +2149,9 @@ dependencies = [
 
 [[package]]
 name = "inertia-laravel-rust"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "79d0bee897a16c4a795b0b3cebe96b7f19428e24509a50df7eb102e56742ee23"
+checksum = "c1323e064cc9a54ce7052cb13f8656cc6d895d67cc471b111bffd50807ae908c"
 dependencies = [
  "axum",
  "futures-util",

@@ -278,10 +278,13 @@ fn channel_layer(
         .as_ref()
         .unwrap_or(&config.level)
         .filter()
-        .or(filter_fn(|metadata| {
-            metadata.is_span() && work_span(metadata).is_some()
-        }))
-        .and(filter_fn(|metadata| !is_operation_span(metadata)));
+        // Work spans are INFO, and the operation filter never raises a level: with these hints, `tracing` turns
+        // off every callsite above the channels' levels for good, instead of asking the filters on each call...
+        .or(
+            filter_fn(|metadata| metadata.is_span() && work_span(metadata).is_some())
+                .with_max_level_hint(LevelFilter::INFO),
+        )
+        .and(filter_fn(|metadata| !is_operation_span(metadata)).with_max_level_hint(LevelFilter::TRACE));
     let layer = tracing_subscriber::fmt::layer().with_writer(writer);
     let console = matches!(channel.destination, Destination::Stderr | Destination::Stdout);
     let format = channel.format.unwrap_or(config.format);
@@ -461,7 +464,8 @@ impl<V: tracing::field::Visit> tracing::field::Visit for Quoted<'_, V> {
         if field.name() == "message" {
             return self.0.record_debug(field, value);
         }
-        let text = format!("{value:?}");
+        let mut text = String::with_capacity(64);
+        let _ = fmt::Write::write_fmt(&mut text, format_args!("{value:?}"));
         let structured = text.starts_with(['"', '[', '{']);
         if !structured && (text.is_empty() || text.contains(|c: char| c.is_whitespace() || c == '=')) {
             self.0.record_str(field, &text);

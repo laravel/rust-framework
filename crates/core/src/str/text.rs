@@ -183,13 +183,14 @@ pub(super) fn swap(value: &str, replacements: &[(&str, &str)]) -> String {
 }
 
 pub(super) fn resembles(value: &str, pattern: &str) -> bool {
-    let pattern: Vec<char> = pattern.chars().collect();
-    let value: Vec<char> = value.chars().collect();
+    // Bytes match the same strings as characters: `*` is ASCII, and a literal character's first byte never equals
+    // another character's continuation byte, so a match can't start or end inside a character...
+    let (pattern, value) = (pattern.as_bytes(), value.as_bytes());
 
     let (mut p, mut v) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
     while v < value.len() {
-        if p < pattern.len() && pattern[p] == '*' {
+        if p < pattern.len() && pattern[p] == b'*' {
             star = Some((p, v));
             p += 1;
         } else if p < pattern.len() && pattern[p] == value[v] {
@@ -204,7 +205,7 @@ pub(super) fn resembles(value: &str, pattern: &str) -> bool {
         }
     }
 
-    pattern[p..].iter().all(|&c| c == '*')
+    pattern[p..].iter().all(|&c| c == b'*')
 }
 
 #[cfg(test)]

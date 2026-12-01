@@ -32,13 +32,20 @@ impl Request {
     /// returns a `500` error.
     pub fn json<T: FromInput>(&self) -> Result<T> {
         let value = InputValue::from(self.json_body()?);
-        let (decoded, passwords) = typed::deserialize_passwords(&value);
+        let (decoded, passwords) = typed::deserialize_passwords::<T>(&value);
         let passwords = match &value {
             InputValue::Object(object) => expand_password_confirmations(object, passwords),
             _ => passwords,
         };
         self.hide_passwords(passwords);
-        decoded.map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
+        decoded
+            .map(|mut value| {
+                if T::HAS_TRANSFORM {
+                    value.transform();
+                }
+                value
+            })
+            .map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
     }
 
     /// Decodes and validates the request's input with the rules declared on `T`.
@@ -89,6 +96,11 @@ impl Request {
 
             let mut outcome = typed::decode_for_validation::<T>(input);
             self.hide_passwords(expand_password_confirmations(input, outcome.passwords));
+            if T::HAS_TRANSFORM
+                && let Some(decoded) = outcome.value.as_mut()
+            {
+                decoded.transform();
+            }
 
             let mut decoded_value = outcome.value.take();
             let mut validation = if let Some(decoded) = decoded_value.take() {
@@ -103,9 +115,7 @@ impl Request {
                     declared
                 };
                 self.hide_passwords(rules.password_paths(input));
-                let ctx = ProjectContext {
-                    has_confirmed: rules.has_confirmed(),
-                };
+                let ctx = ProjectContext::new(rules.has_confirmed());
                 let result = {
                     let tree = decoded.__project_root(input, &ctx);
                     rules
@@ -163,9 +173,16 @@ impl Request {
     /// about a thousand values, it names only the first missing fields.
     pub fn parse<T: FromInput>(&self) -> Result<T> {
         let input = self.non_file_input();
-        let (decoded, passwords) = typed::deserialize_input_passwords(&input);
+        let (decoded, passwords) = typed::deserialize_input_passwords::<T>(&input);
         self.hide_passwords(expand_password_confirmations(&input, passwords));
-        decoded.map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
+        decoded
+            .map(|mut value| {
+                if T::HAS_TRANSFORM {
+                    value.transform();
+                }
+                value
+            })
+            .map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
     }
 
     /// Deserializes and validates the query string alone into a [`QueryInput`] type, ignoring the
@@ -213,6 +230,11 @@ impl Request {
         loop {
             let mut outcome = typed::decode_for_validation::<T>(&current);
             self.hide_passwords(expand_password_confirmations(&input, outcome.passwords));
+            if T::HAS_TRANSFORM
+                && let Some(decoded) = outcome.value.as_mut()
+            {
+                decoded.transform();
+            }
 
             if !outcome.errors.is_empty()
                 && strip_failed_lenient(
@@ -233,7 +255,7 @@ impl Request {
 
             let mut decoded_value = outcome.value.take();
             let mut validation = if let Some(decoded) = decoded_value.take() {
-                let ctx = ProjectContext { has_confirmed };
+                let ctx = ProjectContext::new(has_confirmed);
                 let result = {
                     let tree = decoded.__project_root(&current, &ctx);
                     rules

@@ -3,11 +3,14 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::FromRequestParts;
-use http::HeaderMap;
 use http::request::Parts;
+use http::{HeaderMap, HeaderName};
 
 /// The header that carries a request ID, both on the request and on the response.
 pub const HEADER: &str = "x-request-id";
+
+/// [`HEADER`] as a header name, which looks the header up without parsing its name.
+pub const HEADER_NAME: HeaderName = HeaderName::from_static(HEADER);
 
 /// The ID of a request. Every log line written while handling the request carries the ID, and the
 /// response returns it in the `X-Request-Id` header. A user who reports a failed request can give
@@ -25,7 +28,7 @@ impl RequestId {
     #[doc(hidden)]
     pub fn of(headers: &HeaderMap) -> Self {
         headers
-            .get(HEADER)
+            .get(HEADER_NAME)
             .and_then(|value| value.to_str().ok())
             .filter(|id| is_reasonable(id))
             .map_or_else(Self::generate, |id| Self(id.into()))
@@ -42,7 +45,9 @@ impl RequestId {
             bytes = nanos.to_be_bytes();
         }
 
-        Self(hex::encode(bytes).into())
+        let mut hex = [0_u8; 32];
+        hex::encode_to_slice(bytes, &mut hex).expect("32 hex digits encode 16 bytes");
+        Self(std::str::from_utf8(&hex).expect("hex digits are ASCII").into())
     }
 
     /// The ID as a string.
