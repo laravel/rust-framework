@@ -142,7 +142,7 @@ A user's first visit to your application receives a full HTML document called th
 The root view is a standard [view](views.md). It has access to data [shared with every view](views.md#sharing-data-with-all-views) and may extend a layout. To pass data only to the root view for a single response without sending it as an Inertia prop, chain `with_view_data` onto `render`:
 
 ```rust
-inertia::render("Dashboard", props! {}).with_view_data("theme", "dark")
+inertia::render("Dashboard", ()).with_view_data("theme", "dark")
 ```
 
 Outside [debug mode](configuration.md#debug-mode), Laravel caches the root view and Vite's manifest on startup, so restart your application after rebuilding your frontend assets.
@@ -180,7 +180,7 @@ pub async fn show(user: User) -> Page {
 
 Page components live in `resources/js/pages`, so `"Users/Show"` renders `resources/js/pages/Users/Show.tsx`.
 
-If a page needs no props beyond your [shared data](#shared-data), you don't need to write a handler at all. Register it directly with [`route.inertia("/about", "About")`](routing.md#view-and-inertia-routes).
+If a page needs no props beyond your [shared data](#shared-data), pass `()` as the second argument to `inertia::render("Dashboard", ())`. If the page doesn't need a handler at all, register it directly with [`route.inertia("/about", "About")`](routing.md#view-and-inertia-routes).
 
 <a name="props"></a>
 ### Props
@@ -210,7 +210,19 @@ inertia::render("Users/Show", props! {
 })
 ```
 
-A prop inside a false `if` block is omitted completely rather than sent as `null` (unlike an `Option::None` value). If you prefer typed structs, you may pass any `Serialize` struct to `inertia::render` instead of `props!`:
+A prop inside a false `if` block is omitted completely rather than sent as `null` (unlike an `Option::None` value). If a conditional expression returns a prop helper such as `inertia::once` on one branch and `null` on the other, use `inertia::null()` so both branches have the same `Prop` type:
+
+```rust
+inertia::render("Users/Show", props! {
+    user => if let Some(user) = user {
+        inertia::once(async move || user)
+    } else {
+        inertia::null()
+    },
+})
+```
+
+If you prefer typed structs, you may pass any `Serialize` struct to `inertia::render` instead of `props!`:
 
 ```rust
 #[derive(Serialize)]
@@ -341,10 +353,10 @@ Beyond deferred props, Inertia provides prop helpers that control when each prop
 | `inertia::optional(..)` | Sent only when a partial reload explicitly requests it. |
 | `inertia::always(value)` | Included in every response, even partial reloads that didn't ask for it. |
 | `inertia::merge(value)` | Appended to the existing prop value on the client, such as in "load more" lists. |
-| `inertia::once(..)` | Resolved once and cached on the client. Chain `.until(7.days())` to expire it after a span of time. |
+| `inertia::once(..)` | Resolved once and cached on the client. Chain `.until(7.days())` to expire it after a span of time, or `.fresh_if(cond)` to force a refresh conditionally. |
 | `inertia::scroll_with(async \|\| { .. })` | Wraps a [paginator](pagination.md#infinite-scroll) for Inertia's `<InfiniteScroll>` component (`inertia::scroll(paginator)` wraps one you already fetched). |
 
-Any prop callback may return `laravel::Result` and use `?`. Laravel handles callback errors as it does handler errors, so `or_abort` works inside callbacks as well.
+You may chain `.when(condition, |prop| ..)` on any prop to apply modifiers conditionally. Any prop callback may return `laravel::Result` and use `?`. Laravel handles callback errors as it does handler errors, so `or_abort` works inside callbacks as well.
 
 <a name="shared-data"></a>
 ## Shared data
@@ -891,7 +903,7 @@ impl inertia::Middleware for HandleInertiaRequests {
 }
 ```
 
-Then call `inertia.clear_history()` when the user [logs out](authentication.md#logging-out). Inertia discards its encryption key so the browser's back button can no longer decrypt previously visited pages.
+Then call `inertia::clear_history()?` when the user [logs out](authentication.md#logging-out). Inertia discards its encryption key so the browser's back button can no longer decrypt previously visited pages.
 
 If you only want to encrypt specific pages, leave `configure` unchanged and chain `.encrypt_history(true)` onto `inertia::render`:
 

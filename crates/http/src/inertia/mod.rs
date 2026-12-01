@@ -16,7 +16,7 @@ use ::inertia::ssr::HttpGateway;
 pub use ::inertia::testing::AssertablePage;
 pub use ::inertia::{
     ChannelType, Config, HttpResponse, IntoProp, IntoProps, LiveChannel, LiveListener, Page as PageObject, Prop, Props,
-    ProvidesScrollMetadata, ScrollMetadata, ValidationErrors, always, deep_merge, defer, lazy, live, merge, once,
+    ProvidesScrollMetadata, ScrollMetadata, ValidationErrors, always, deep_merge, defer, lazy, live, merge, null, once,
     optional, props, scroll, scroll_with, try_lazy,
 };
 
@@ -303,8 +303,9 @@ impl Inertia {
 
     /// Render a page component.
     ///
-    /// `props` may be [`Props`], usually built with [`props!`], or any `Serialize` type that
-    /// serializes to an object, such as a struct.
+    /// `props` may be [`Props`], usually built with [`props!`], any `Serialize` type that
+    /// serializes to an object (such as a struct), or `()` when the page needs no props beyond
+    /// your shared data.
     pub fn render(&self, component: impl Into<String>, props: impl IntoProps) -> Page {
         Page::new(Ok(self.0.render(component, props)))
     }
@@ -403,6 +404,9 @@ impl<S: Send + Sync> axum::extract::OptionalFromRequestParts<S> for Inertia {
 /// }
 /// ```
 ///
+/// `props` may be [`Props`], any `Serialize` type that serializes to an object (such as a struct),
+/// or `()` when the page needs no props beyond your shared data.
+///
 /// On a route without Inertia's middleware, such as a route in the `api` group, returning the
 /// page fails the request with a `500`.
 ///
@@ -412,6 +416,31 @@ impl<S: Send + Sync> axum::extract::OptionalFromRequestParts<S> for Inertia {
 #[track_caller]
 pub fn render(component: impl Into<String>, props: impl IntoProps) -> Page {
     Page::new(current("laravel::inertia::render()").map(|inertia| inertia.render(component, props)))
+}
+
+/// Shares a prop with the current request's page.
+///
+/// ```no_run
+/// use laravel::inertia::{self, Page};
+///
+/// pub async fn show() -> laravel::Result<Page> {
+///     inertia::share("section", "billing")?;
+///
+///     Ok(inertia::render("Billing/Index", ()))
+/// }
+/// ```
+///
+/// # Errors
+///
+/// Fails with a `500` on routes without Inertia's middleware, as [`render`] does.
+///
+/// # Panics
+///
+/// Panics outside of the application.
+#[track_caller]
+pub fn share(key: impl Into<String>, value: impl IntoProp) -> Result<()> {
+    current("laravel::inertia::share()")?.share(key, value);
+    Ok(())
 }
 
 /// Flashes data to the next page. The data goes in the page's `flash` field rather than its
@@ -444,6 +473,73 @@ pub fn flash(key: impl Into<String>, value: impl serde::Serialize) -> Result<()>
         .map_err(|error| crate::error::fail(format!("the Inertia flash data `{key}` can't be serialized: {error}")))?;
 
     inertia.flash(key, value);
+    Ok(())
+}
+
+/// Clears the browser history on the next page, so encrypted pages can't be restored.
+///
+/// ```no_run
+/// use laravel::http::Redirect;
+/// use laravel::inertia;
+///
+/// pub async fn destroy() -> laravel::Result<Redirect> {
+///     inertia::clear_history()?;
+///
+///     Ok(Redirect::to("/login"))
+/// }
+/// ```
+///
+/// # Errors
+///
+/// Fails with a `500` on routes without Inertia's middleware, as [`render`] does.
+///
+/// # Panics
+///
+/// Panics outside of the application.
+#[track_caller]
+pub fn clear_history() -> Result<()> {
+    current("laravel::inertia::clear_history()")?.clear_history();
+    Ok(())
+}
+
+/// Encrypts the current request's page in the browser history.
+///
+/// # Errors
+///
+/// Fails with a `500` on routes without Inertia's middleware, as [`render`] does.
+///
+/// # Panics
+///
+/// Panics outside of the application.
+#[track_caller]
+pub fn encrypt_history(encrypt: bool) -> Result<()> {
+    current("laravel::inertia::encrypt_history()")?.encrypt_history(encrypt);
+    Ok(())
+}
+
+/// Keeps the URL fragment of the current visit across the next redirect.
+///
+/// ```no_run
+/// use laravel::http::Redirect;
+/// use laravel::inertia;
+///
+/// pub async fn update() -> laravel::Result<Redirect> {
+///     inertia::preserve_fragment()?;
+///
+///     Ok(Redirect::back())
+/// }
+/// ```
+///
+/// # Errors
+///
+/// Fails with a `500` on routes without Inertia's middleware, as [`render`] does.
+///
+/// # Panics
+///
+/// Panics outside of the application.
+#[track_caller]
+pub fn preserve_fragment() -> Result<()> {
+    current("laravel::inertia::preserve_fragment()")?.preserve_fragment();
     Ok(())
 }
 
