@@ -20,7 +20,7 @@ use laravel::view::{data, view};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::support::TempDir;
+use crate::support::{Lines, TempDir};
 
 struct OrderShipped {
     order_id: u64,
@@ -1584,4 +1584,36 @@ async fn loaded_relationships_work_directly_as_mail_recipients() -> laravel::Res
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+async fn log_mailer_logs_text_body_at_info() -> laravel::Result<()> {
+    let app = Application::configure().create();
+    let (lines, _guard) = Lines::capture();
+
+    app.scope(async || {
+        mail::to("taylor@laravel.com")
+            .send(
+                Message::new()
+                    .subject("Reset password")
+                    .html("<p>Click https://example.test/reset</p>")
+                    .text("Visit https://example.test/reset to reset your password."),
+            )
+            .await
+    })
+    .await?;
+
+    let info_line = lines.find("Mail logged");
+    assert_eq!(info_line["level"], "INFO");
+    assert_eq!(
+        info_line["fields"]["text"],
+        "Visit https://example.test/reset to reset your password."
+    );
+    assert!(info_line["fields"].get("html").is_none());
+
+    let html_line = lines.find("Mail logged HTML");
+    assert_eq!(html_line["level"], "DEBUG");
+    assert_eq!(html_line["fields"]["html"], "<p>Click https://example.test/reset</p>");
+
+    Ok(())
 }

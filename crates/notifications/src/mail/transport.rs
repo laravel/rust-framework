@@ -154,15 +154,17 @@ impl Transport for LogTransport {
             bcc = recipients(email.bcc()),
             subject = email.subject(),
             attachments = email.attachments().len(),
+            text = email.text(),
             "Mail logged",
         );
-        tracing::debug!(
-            target: MAIL_TARGET,
-            id = email.id(),
-            html = email.html(),
-            text = email.text(),
-            "Mail logged bodies",
-        );
+        if let Some(html) = email.html() {
+            tracing::debug!(
+                target: MAIL_TARGET,
+                id = email.id(),
+                html,
+                "Mail logged HTML",
+            );
+        }
 
         Ok(SentMessage::default())
     }

@@ -823,10 +823,12 @@ pub async fn show(user: User, post: Post) -> Page {
 }
 ```
 
-When the child parameter binds by primary key (as in `/users/{user}/posts/{post}`), Laravel binds it independently by default. To require that the child belong to the parent, call `scope_bindings` on the route:
+When the child parameter binds by primary key (as in `/users/{user}/posts/{post}`), Laravel binds it independently by default. To require that the child belong to the parent, call `scope_bindings` on the route or nested [`resource!`](routing.md#nested-resources):
 
 ```rust
 route.get("/users/{user}/posts/{post}", posts::show).scope_bindings();
+
+resource!(users::posts).scope_bindings();
 ```
 
 To enable scoped bindings for an entire group of routes, call `scope_bindings` before `group`:

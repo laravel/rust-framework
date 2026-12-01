@@ -57,7 +57,7 @@ Each mailer sends email through a transport:
 | `log` | Writes each email to the application log instead of sending. |
 | `failover` | Tries mailers in order until one succeeds when [failing over](#failing-over). |
 
-The `log` mailer is the default, so a new application sends nothing until you choose a provider. Keep it for local development. It logs each email's sender, recipients, and subject at `info`, and the bodies at `debug`, so you can read what your application would have sent.
+The `log` mailer is the default, so a new application sends nothing until you choose a provider. Keep it for local development. It logs each email's sender, recipients, subject, and plain-text body at `info`, and the HTML body at `debug`, so you can read what your application would have sent.
 
 To send one email through a mailer other than the default, such as the `ses` mailer, start with `mail::mailer` instead of `mail::to`:
 

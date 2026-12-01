@@ -218,25 +218,26 @@ fn validated_form() -> Option<&'static str> {
 /// from `InvalidInput`, as [`laravel::Error`](crate::Error) does. When the handler validated a type
 /// that names its form, such as with `#[validate(form = "plan")]`, the errors belong to that form.
 ///
-/// Write each field as a name, or as a quoted path such as `"items.0.quantity"`. To give a field
-/// several messages, pass a list of messages or repeat the field. The messages keep their order.
+/// Write each field as a name, a quoted path such as `"items.0.quantity"`, or a string expression
+/// such as `format!("items.{index}.quantity")`. To give a field several messages, pass a list of
+/// messages or repeat the field. The messages keep their order.
 ///
 /// ```
 /// use laravel::validation::invalid;
 ///
-/// fn check(taken: bool) -> laravel::Result<()> {
+/// fn check(taken: bool, index: usize) -> laravel::Result<()> {
 ///     if taken {
 ///         invalid!(
 ///             email => "This email address is already taken.",
 ///             password => ["The password is too common.", "The password appeared in a data breach."],
-///             "items.0.quantity" => "Only 3 are left in stock.",
+///             format!("items.{index}.quantity") => "Only 3 are left in stock.",
 ///         );
 ///     }
 ///
 ///     Ok(())
 /// }
 ///
-/// let error = check(true).unwrap_err();
+/// let error = check(true, 0).unwrap_err();
 /// let errors = error
 ///     .downcast_ref::<laravel::validation::InvalidInput>()
 ///     .unwrap()
@@ -260,6 +261,13 @@ macro_rules! __invalid {
         $( $errors.add($field, $message); )+
         $crate::__invalid!(@add $errors; $($($rest)*)?);
     };
+    (@add $errors:ident; $field:expr => [$($message:expr),+ $(,)?] $(, $($rest:tt)*)?) => {
+        {
+            let field: ::std::string::String = ::core::convert::Into::into($field);
+            $( $errors.add(field.as_str(), $message); )+
+        }
+        $crate::__invalid!(@add $errors; $($($rest)*)?);
+    };
     (@add $errors:ident; $field:ident => $message:expr $(, $($rest:tt)*)?) => {
         $errors.add($crate::view::__private::name(::std::stringify!($field)), $message);
         $crate::__invalid!(@add $errors; $($($rest)*)?);
@@ -267,6 +275,15 @@ macro_rules! __invalid {
     (@add $errors:ident; $field:literal => $message:expr $(, $($rest:tt)*)?) => {
         $errors.add($field, $message);
         $crate::__invalid!(@add $errors; $($($rest)*)?);
+    };
+    (@add $errors:ident; $field:expr => $message:expr $(, $($rest:tt)*)?) => {
+        $errors.add($field, $message);
+        $crate::__invalid!(@add $errors; $($($rest)*)?);
+    };
+    (@add $errors:ident; $($unexpected:tt)+) => {
+        ::core::compile_error!(
+            "invalid `invalid!` syntax; expected `field => \"message\"` or `field => [\"message\", ...]`"
+        );
     };
     ($($fields:tt)+) => {{
         let mut errors = $crate::validation::InvalidInput::new();
@@ -289,5 +306,25 @@ mod tests {
         assert_eq!(input.to_string(), "The name field is required. (and 1 more error)");
         input.add("email", "The email must be valid.");
         assert_eq!(input.to_string(), "The name field is required. (and 2 more errors)");
+    }
+
+    #[test]
+    fn invalid_macro_accepts_computed_field_expressions() {
+        fn check(index: usize, key: &str) -> Result<(), InvalidInput> {
+            crate::__invalid!(
+                email => "Taken.",
+                format!("members.{index}.user_id") => "Already a member.",
+                format!("items.{index}.qty") => ["Too few.", "Must be even."],
+                (key) => "Reserved.",
+                "plain.key" => "Invalid.",
+            );
+        }
+
+        let err = check(2, "custom.path").unwrap_err();
+        assert_eq!(err.errors()["email"], ["Taken."]);
+        assert_eq!(err.errors()["members.2.user_id"], ["Already a member."]);
+        assert_eq!(err.errors()["items.2.qty"], ["Too few.", "Must be even."]);
+        assert_eq!(err.errors()["custom.path"], ["Reserved."]);
+        assert_eq!(err.errors()["plain.key"], ["Invalid."]);
     }
 }

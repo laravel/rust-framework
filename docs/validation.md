@@ -696,12 +696,13 @@ pub async fn store(Valid(form): Valid<StoreBooking>) -> laravel::Result<Redirect
 }
 ```
 
-To add an error to a nested field with `invalid!`, write the field's path in "dot" notation, in quotes, such as `"items.0.quantity"`. To give a field several messages, pass a list:
+To add an error to a nested field with `invalid!`, write the field's path in "dot" notation, either as a quoted literal such as `"items.0.quantity"` or a string expression such as `format!("items.{index}.quantity")`. To give a field several messages, pass a list:
 
 ```rust
 invalid!(
     password => ["The password is too common.", "The password appeared in a data breach."],
     "items.0.quantity" => "Only 3 are left in stock.",
+    format!("members.{index}.user_id") => "This user is already a member.",
 );
 ```
 
