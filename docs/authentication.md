@@ -144,6 +144,7 @@ use laravel::prelude::*;
 #[laravel::input]
 #[validate(anyone)]
 pub struct Login {
+    #[transform(lowercase)]
     #[validate(required, email)]
     email: String,
     #[validate(required)]
@@ -225,6 +226,7 @@ use laravel::prelude::*;
 pub struct SignUp {
     #[validate(required, max_length(255))]
     name: String,
+    #[transform(lowercase)]
     #[validate(required, email, unique(User::email))]
     email: String,
     #[validate(required, password, confirmed)]
@@ -250,7 +252,7 @@ pub async fn sign_up(
 
 `create!` hashes the password for you, so the plain text never reaches your database. `login` also takes `.remember(true)`.
 
-On PostgreSQL and SQLite, text comparisons are case-sensitive, so `Taylor@example.com` and `taylor@example.com` don't match during sign-up or login. To normalize email addresses before validation and lookup, add a middleware that lowercases the `email` field as the requests guide's section on [transforming input](requests.md#transforming-input) shows.
+On PostgreSQL and SQLite, text comparisons are case-sensitive, so `Taylor@example.com` and `taylor@example.com` don't match during sign-up or login. Adding `#[transform(lowercase)]` normalizes the email address before `unique(User::email)` and `attempt` run. To learn more, check out the validation guide's section on [transforming input fields](validation.md#transforming-input-fields).
 
 <a name="handling-a-failed-login-yourself"></a>
 ### Handling a failed login yourself

@@ -97,6 +97,7 @@ use laravel::prelude::*;
 pub struct SignUp {
     #[validate(required, max_length(255))]
     name: String,
+    #[transform(lowercase)]
     #[validate(required, email, unique(User::email))]
     email: String,
     #[validate(required, password, confirmed)]
@@ -246,6 +247,7 @@ use laravel::prelude::*;
 #[laravel::input]
 #[validate(authenticated)]
 pub struct UpdateEmail {
+    #[transform(lowercase)]
     #[validate(required, email)]
     email: String,
 }
