@@ -1716,6 +1716,32 @@ async fn users_whose_type_doesnt_verify_emails_pass_require_verified_email() {
         .assert_see("Settings for 7");
 }
 
+#[tokio::test]
+async fn request_users_whose_type_doesnt_verify_emails_pass_require_verified_email() {
+    let app = configure(&Arc::new(Users::default()))
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route
+                    .get("/members", async || "Members")
+                    .middleware(RequireVerifiedEmail);
+            });
+            routing.api(|route| {
+                route
+                    .get("/members", async || "Members")
+                    .middleware(RequireVerifiedEmail);
+            });
+        })
+        .create();
+    let member = Member {
+        id: 7,
+        password: None,
+        remember_token: None,
+    };
+
+    app.get("/members").acting_as(&member).await.assert_ok();
+    app.get("/api/members").acting_as(&member).await.assert_ok();
+}
+
 /// The panic a test request gets from an application whose auth pages are invalid, or an empty
 /// string when the request is served.
 async fn serving_problems(app: Application) -> String {

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use http::{Method, StatusCode};
 
+use super::guard::ErasedRequestUser;
 use super::{AuthCache, INTENDED, Registry, RequestGuard, RequestUser};
 use crate::error::{Error, Result};
 use crate::http::{Middleware, Next};
@@ -206,7 +207,11 @@ impl Middleware for RequireVerifiedEmail {
     async fn handle(&self, request: Request, next: Next) -> Result<Response> {
         let registry = registry(&request).await?;
 
-        let notice = match registry.guard()?.email_verified(&request).await? {
+        let verified = match request.extension::<ErasedRequestUser>() {
+            Some(user) => Some(user.verified),
+            None => registry.guard()?.email_verified(&request).await?,
+        };
+        let notice = match verified {
             Some(true) => return Ok(next.run(request).await),
             None => return Err(unauthenticated()),
             Some(false) => registry.pages.verification_notice.filter(|_| !request.expects_json()),

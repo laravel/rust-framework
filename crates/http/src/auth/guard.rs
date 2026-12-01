@@ -105,6 +105,7 @@ pub(crate) struct ErasedRequestUser {
     pub(crate) user_type: &'static str,
     pub(crate) id: serde_json::Value,
     pub(crate) password: Option<PasswordHash>,
+    pub(crate) verified: bool,
 }
 
 impl<U: Authenticatable> RequestUser<U> {
@@ -114,6 +115,7 @@ impl<U: Authenticatable> RequestUser<U> {
                 user_type: std::any::type_name::<U>(),
                 id,
                 password: user.auth_password().cloned(),
+                verified: super::verification::verified_of::<U>().is_none_or(|verified| verified(&user)),
             });
         }
         extensions.insert(Self(user));
