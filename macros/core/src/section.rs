@@ -7,12 +7,10 @@ use syn::{Data, DeriveInput, Expr, Fields, ItemFn, LitStr, Path, ReturnType, Tok
 use crate::syntax::{is_named, option_inner};
 
 pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
-    if !input.generics.params.is_empty() || input.generics.where_clause.is_some() {
-        return Err(syn::Error::new_spanned(
-            &input.generics,
-            "`Section` requires a struct without generic parameters",
-        ));
-    }
+    crate::syntax::without_generics(
+        &input.generics,
+        "`Section` requires a struct without generic parameters",
+    )?;
     let Data::Struct(data) = &input.data else {
         return Err(syn::Error::new_spanned(
             &input.ident,

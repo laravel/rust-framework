@@ -1,4 +1,3 @@
-use crate::console::ConsoleInternals as _;
 use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::process::ExitCode;
@@ -8,7 +7,7 @@ use super::connections::LimitedListener;
 use super::{Application, LoggingError, shutdown_signal};
 use crate::config::dotenv;
 use crate::console::markup::clean;
-use crate::console::{CommandsInternals as _, Console};
+use crate::console::{CommandsInternals as _, Console, ConsoleInternals as _};
 use crate::context::{App, Context, Internals};
 use crate::error::ErrorInternals as _;
 use crate::errors::panic;
@@ -353,6 +352,41 @@ fn default_to_serve(arguments: &mut Vec<OsString>) {
 }
 
 const CLOSING: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The application a command runs in, for a command that takes `&Application`.
+#[derive(Default)]
+struct CommandApplication(std::sync::OnceLock<Application>);
+
+impl Application {
+    /// How a command runs another command in this application, as the scheduler does.
+    fn invoke(&self) -> crate::console::Invoke {
+        let app = self.clone();
+
+        crate::console::Invoke(Arc::new(move |arguments, console| {
+            let app = app.clone();
+            Box::pin(async move { app.run_command(OsString::from("app"), arguments, console).await })
+        }))
+    }
+
+    /// The application of the running command.
+    ///
+    /// `#[command]` passes this application to a handler that takes `&Application`.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside a console command.
+    #[doc(hidden)]
+    #[must_use]
+    #[track_caller]
+    pub fn __of_command() -> Self {
+        Context::expect("a command's `&Application` argument")
+            .local::<CommandApplication>()
+            .0
+            .get()
+            .cloned()
+            .expect("a command takes `&Application` only when the application runs it")
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -1235,40 +1269,5 @@ mod tests {
             let expected: &[&str] = if complete { &["held", "final"] } else { &[] };
             assert_eq!(*events.lock().unwrap(), expected);
         }
-    }
-}
-
-/// The application a command runs in, for a command that takes `&Application`.
-#[derive(Default)]
-struct CommandApplication(std::sync::OnceLock<Application>);
-
-impl Application {
-    /// How a command runs another command in this application, as the scheduler does.
-    fn invoke(&self) -> crate::console::Invoke {
-        let app = self.clone();
-
-        crate::console::Invoke(Arc::new(move |arguments, console| {
-            let app = app.clone();
-            Box::pin(async move { app.run_command(OsString::from("app"), arguments, console).await })
-        }))
-    }
-
-    /// The application of the running command.
-    ///
-    /// `#[command]` passes this application to a handler that takes `&Application`.
-    ///
-    /// # Panics
-    ///
-    /// Panics outside a console command.
-    #[doc(hidden)]
-    #[must_use]
-    #[track_caller]
-    pub fn __of_command() -> Self {
-        Context::expect("a command's `&Application` argument")
-            .local::<CommandApplication>()
-            .0
-            .get()
-            .cloned()
-            .expect("a command takes `&Application` only when the application runs it")
     }
 }

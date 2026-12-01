@@ -524,7 +524,7 @@ impl CommandsInternals for Commands {
             }
         }
 
-        // Clap reports an invalid definition by panicking.
+        // Clap reports an invalid definition by panicking...
         for command in self.registered.values() {
             let name = command.definition.get_name();
             catch_quietly(|| command.definition.clone().debug_assert())

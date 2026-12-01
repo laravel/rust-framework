@@ -546,8 +546,13 @@ macro_rules! integer {
     };
 }
 
+#[expect(clippy::cast_possible_truncation, reason = "an `f32` asked for one")]
+fn to_f32(value: f64) -> f32 {
+    value as f32
+}
+
 macro_rules! float {
-    ($($method:ident => $kind:ty, $visit:ident;)*) => {
+    ($($method:ident => $convert:expr, $visit:ident;)*) => {
         $(
             fn $method<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Failure> {
                 let read = match self.slot {
@@ -561,8 +566,7 @@ macro_rules! float {
                     self.mismatch(Message::rule("numeric").implied_by_type());
                     0.0
                 });
-                #[allow(clippy::cast_possible_truncation, trivial_numeric_casts, reason = "an `f32` asked for one")]
-                let value = value as $kind;
+                let value = ($convert)(value);
                 let value = if value.is_finite() {
                     value
                 } else {
@@ -680,8 +684,8 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
     }
 
     float! {
-        deserialize_f32 => f32, visit_f32;
-        deserialize_f64 => f64, visit_f64;
+        deserialize_f32 => to_f32, visit_f32;
+        deserialize_f64 => std::convert::identity, visit_f64;
     }
 
     fn deserialize_char<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Failure> {

@@ -50,7 +50,7 @@ pub(crate) fn plan(driver: Driver, operation: &Operation) -> Result<Vec<Step>> {
                 }
             };
             ddl.sql(sql);
-            // PostgreSQL names a primary key after its table, and `drop_primary` looks for that name.
+            // PostgreSQL names a primary key after its table, and `drop_primary` looks for that name...
             if driver == Driver::Postgres {
                 let sql = format!(
                     "alter index if exists {} rename to {}",
@@ -143,7 +143,7 @@ impl Ddl {
                 self.add_index(blueprint, index)?;
             }
         }
-        // MySQL and MariaDB write the comment into `create table`.
+        // MySQL and MariaDB write the comment into `create table`...
         if self.driver == Driver::Postgres
             && let Some(comment) = &options.comment
         {
@@ -205,7 +205,7 @@ impl Ddl {
                     Driver::Sqlite => {}
                 }
             }
-            // A changed column's definition replaces the old one whole, including its comment.
+            // A changed column's definition replaces the old one whole, including its comment...
             if self.driver == Driver::Postgres && (column.comment.is_some() || column.change) {
                 let comment = match &column.comment {
                     Some(comment) => self.text(comment)?,
@@ -407,11 +407,11 @@ impl Ddl {
                             column.name
                         )));
                     }
-                    // An auto-incrementing column's default draws from its sequence.
+                    // An auto-incrementing column's default draws from its sequence...
                     None if is_auto_increment(column) => {}
                     None => clauses.push(format!("alter column {name} drop default")),
                 }
-                // The check constraint that holds an enumeration's values is named after its column.
+                // The check constraint that holds an enumeration's values is named after its column...
                 if let Type::Enum(values) = &column.kind {
                     let check = self.quote(&format!("{}_{}_check", blueprint.table.name, column.name));
                     clauses.push(format!("drop constraint if exists {check}"));
@@ -421,7 +421,7 @@ impl Ddl {
                     ));
                 }
                 self.sql(format!("alter table {table} {}", clauses.join(", ")));
-                // A serial column's sequence keeps the type it was created with, which caps the key.
+                // A serial column's sequence keeps the type it was created with, which caps the key...
                 if let Type::Integer {
                     size: IntegerSize::Big,
                     auto_increment: true,
@@ -682,7 +682,7 @@ impl Ddl {
                 if column.invisible {
                     sql.push_str(" invisible");
                 }
-                // A changed column keeps the table's primary key, so naming it again would define two.
+                // A changed column keeps the table's primary key, so naming it again would define two...
                 if auto_increment {
                     sql.push_str(if column.change {
                         " auto_increment"
@@ -756,7 +756,7 @@ impl Ddl {
                 | Type::Geography
         );
         let expression_only = self.driver == Driver::MySql && text_like;
-        // MariaDB keeps a literal default as the column's value, except on text-like columns.
+        // MariaDB keeps a literal default as the column's value, except on text-like columns...
         let sql = self.fragment(Fragment::Expr(expr), !literal || text_like)?;
 
         Ok(if literal && !expression_only {

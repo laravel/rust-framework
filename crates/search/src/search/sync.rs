@@ -6,6 +6,7 @@
 //! matching the database.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -15,8 +16,6 @@ use sha2::{Digest, Sha256};
 
 use super::Searchable;
 use super::config::Search as Settings;
-use std::sync::Arc;
-
 use super::engine::{self, ErasedEngine};
 use super::index::{Document, EMBEDDING_COLUMN, Index, key_json, vector_json};
 use super::semantic;

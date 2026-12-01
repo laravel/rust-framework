@@ -1,12 +1,11 @@
 //! The console's global options, and the clap code that parses them across subcommands, stops
 //! commands from redefining them, and renders parse errors and help.
 
-use super::ConsoleInternals as _;
 use std::ffi::OsString;
 
 use clap::error::{ContextKind, ContextValue};
 
-use super::{Console, Verbosity};
+use super::{Console, ConsoleInternals as _, Verbosity};
 
 /// The global options every command accepts, as long and short names.
 const GLOBAL_OPTIONS: [(&str, char); 3] = [("no-interaction", 'n'), ("quiet", 'q'), ("verbose", 'v')];

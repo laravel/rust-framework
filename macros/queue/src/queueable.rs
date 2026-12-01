@@ -71,12 +71,10 @@ fn at_type(method: &str, ty: &Type) -> Ident {
 /// `Option` or a `Vec` of them, and through `SerdeField` otherwise, chosen by autoref
 /// specialization on `&Field<T>`.
 pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
-    if !input.generics.params.is_empty() || input.generics.where_clause.is_some() {
-        return Err(syn::Error::new_spanned(
-            &input.generics,
-            "a `Queueable` struct can't be generic: the worker restores it by its type",
-        ));
-    }
+    crate::syntax::without_generics(
+        &input.generics,
+        "a `Queueable` struct can't be generic: the worker restores it by its type",
+    )?;
     let Data::Struct(data) = &input.data else {
         return Err(syn::Error::new_spanned(
             &input.ident,

@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::config::broadcasting::Reverb;
 use crate::crypt::hmac;
+use crate::error::ErrorInternals as _;
 use crate::http::client::{self, Client};
 
 static CLIENT: LazyLock<Client> = LazyLock::new(Client::for_provider);
@@ -58,10 +59,8 @@ pub async fn publish(settings: &Reverb, message: &super::Message) -> crate::Resu
 }
 
 /// The error, with the HTTP client's error as its source, which says why without the signed
-/// query string and lets a queued broadcast tell a refusal from an outage...
+/// query string and lets a queued broadcast tell a refusal from an outage.
 fn failed(error: client::Error, reason: impl std::fmt::Display + Send + Sync + 'static) -> crate::Error {
-    use crate::error::ErrorInternals as _;
-
     crate::Error::wrap(error, reason)
 }
 

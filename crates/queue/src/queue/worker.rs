@@ -285,8 +285,8 @@ impl Run<'_> {
             return self.release(delay, JobOutcome::Released).await;
         }
 
-        // A job reports its error once, when it fails for good, so an attempt that will be
-        // retried only warns. A retry that would come back past `retry_for` fails now, so the
+        // A job reports its error once, when it fails for good, so an attempt that will be...
+        // retried only warns. A retry that would come back past `retry_for` fails now, so the...
         // failed job keeps this attempt's error rather than one saying the window has passed...
         let delay = backoff(&self.options.backoff, self.job.attempts());
         if retry && expires_within(self.payload, &self.options, delay) {

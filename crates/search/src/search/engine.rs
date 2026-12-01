@@ -481,8 +481,7 @@ pub(crate) mod database {
         let indexes_full_text = base.driver()? != Driver::Sqlite;
         let column = |name: &str| col(format!("{}.{name}", M::META.table));
         let terms = search.terms.trim();
-        // As in Scout, a row matches when one of its text fields holds the whole terms, and blank
-        // terms match every row...
+        // A row matches when one of its text fields holds the whole terms, and blank terms match every row...
         let mut query = base;
         let mut relevance = None;
         if !terms.is_empty() {

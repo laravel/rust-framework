@@ -9,11 +9,11 @@ pub(crate) fn expand(event: DeriveInput) -> syn::Result<TokenStream> {
     let at_dispatch = options.at_dispatch;
     let name = &event.ident;
     let (impl_generics, type_generics, where_clause) = event.generics.split_for_impl();
-    if at_dispatch && (!event.generics.params.is_empty() || where_clause.is_some()) {
-        return Err(syn::Error::new_spanned(
+    if at_dispatch {
+        crate::syntax::without_generics(
             &event.generics,
             "`#[event(at_dispatch)]` requires an event type without generic parameters",
-        ));
+        )?;
     }
     let predicates = where_clause.map(|clause| &clause.predicates);
     let marker = at_dispatch.then(|| {
@@ -148,12 +148,10 @@ struct Broadcast {
 
 impl Broadcast {
     fn expand(&self, event: &DeriveInput) -> syn::Result<TokenStream> {
-        if !event.generics.params.is_empty() || event.generics.where_clause.is_some() {
-            return Err(syn::Error::new_spanned(
-                &event.generics,
-                "broadcast events require a type without generic parameters",
-            ));
-        }
+        crate::syntax::without_generics(
+            &event.generics,
+            "broadcast events require a type without generic parameters",
+        )?;
         let fields = match &event.data {
             Data::Struct(data) if matches!(data.fields, Fields::Named(_) | Fields::Unit) => &data.fields,
             _ => {

@@ -1,5 +1,4 @@
-//! [Typesense](https://typesense.org/docs/latest/api/), as Scout's `TypesenseEngine` writes and
-//! searches its collections.
+//! The [Typesense](https://typesense.org/docs/latest/api/) search engine.
 //!
 //! Every Typesense document has a text `id`, which holds the model's key. The collection's schema
 //! comes from the marks, and the first write to a missing collection creates it.
@@ -55,7 +54,7 @@ impl Typesense {
             .request(client::post(self.url("/collections")).json(self.schema(index)))
             .send()
             .await?;
-        // `409` means the collection exists, perhaps from another worker's first write.
+        // `409` means the collection exists, perhaps from another worker's first write...
         if response.status() != 409 {
             response.ensure_successful()?;
         }
@@ -80,8 +79,8 @@ impl Engine for Typesense {
         if documents.is_empty() {
             return Ok(());
         }
-        // An upsert without the optional vector keeps the document's old one in the vector index,
-        // so a row that lost its embedding is deleted first, and imported again without one.
+        // An upsert without the optional vector keeps the document's old one in the vector index...
+        // Delete rows that lost their embedding first, then import them again without one...
         if index.dimensions.is_some() {
             let unembedded: Vec<Json> = documents
                 .iter()
@@ -132,9 +131,8 @@ impl Engine for Typesense {
         let mut parameters = text_parameters(index, search)?;
         let vector = self.semantic(index, search, &mut parameters)?;
 
-        // Typesense returns at most 250 results a request, so a longer window takes several. A
-        // request that starts at a multiple of its size pages by `page` and `per_page`, and any
-        // other by `offset` and `limit`.
+        // Typesense returns at most 250 results per request, so a longer window takes several...
+        // Aligned windows use `page` and `per_page`; others use `offset` and `limit`...
         let (offset, limit) = window(search);
         let mut keys = Vec::new();
         let mut first: Option<Json> = None;
@@ -169,7 +167,7 @@ impl Engine for Typesense {
     }
 
     async fn flush(&self, index: &Index) -> Result<()> {
-        // Truncating deletes the documents and keeps the collection and its fields.
+        // Truncating deletes the documents and keeps the collection and its fields...
         let request = client::delete(self.collection(&index.name, "/documents")).query([("truncate", "true")]);
         found(self.request(request).send().await)?;
 
@@ -258,8 +256,8 @@ impl Typesense {
         json!({ "name": index.name, "fields": fields })
     }
 
-    /// Set the parameters of a semantic or hybrid search, as Scout does, and return whether the
-    /// search has a vector query. With the application's embeddings, a semantic search matches
+    /// Set the parameters of a semantic or hybrid search and return whether the search has a vector
+    /// query. With the application's embeddings, a semantic search matches
     /// every document by its vector, and a hybrid search queries the text fields beside it. With
     /// Typesense's embeddings, a semantic search queries the `embedding` field with the terms, and
     /// a hybrid search queries it after the text fields, with a weight of 0. The `vector_query`
@@ -284,7 +282,7 @@ impl Typesense {
                 components.join(",")
             }
             (None, Some(_)) if !hybrid => {
-                // Remote embedders refuse a prefix search of the embedding field.
+                // Remote embedders refuse a prefix search of the embedding field...
                 parameters.insert("query_by".into(), json!(EMBEDDING_COLUMN));
                 parameters.remove("query_by_weights");
                 parameters.insert("prefix".into(), json!("false"));
@@ -473,7 +471,7 @@ fn document(document: &Document) -> Json {
 fn filter(index: &Index, filter: &Filter) -> Result<String> {
     let field = filter.field.as_str();
     let name = if field == index.key { "id" } else { field };
-    // The key is each document's text `id`, which Typesense compares only for equality.
+    // The key is each document's text `id`, which Typesense compares only for equality...
     let value = |value: &Json| {
         if field == index.key {
             quote(&key_text(value))

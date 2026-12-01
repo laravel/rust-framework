@@ -193,7 +193,7 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
         let frame = Frame::new(connection.entry.id, Box::new(handle), parent.as_ref());
 
         let begun = erased(async {
-            // Locking the outer level fails while another branch of a `join!` holds a savepoint open.
+            // Locking the outer level fails while another branch of a `join!` holds a savepoint open...
             outer.lock().await?.lifecycle(Lifecycle::Begin, &connection.entry).await
         })
         .await?;
@@ -869,7 +869,7 @@ impl<DB: Backend> Locked<DB> {
         if let Err(error) = &result {
             crate::foundation::telemetry::fail(&span, error);
         }
-        // A database that rejects a begin or commit still has the transaction open, so it can roll back.
+        // A database that rejects a begin or commit still has the transaction open, so it can roll back...
         // A failed rollback leaves nothing to fall back on...
         let answered = match &result {
             Ok(()) => true,
@@ -883,8 +883,8 @@ impl<DB: Backend> Locked<DB> {
                 Lifecycle::Begin => self.physical.depth += 1,
                 Lifecycle::Commit | Lifecycle::Rollback => self.physical.depth -= 1,
             }
-            // The server confirmed the transaction ended, so the next query can reuse the connection
-            // as it is. A rollback that a dropped transaction only queued never reaches here.
+            // The server confirmed the transaction ended, so the next query can reuse the connection...
+            // A rollback that a dropped transaction only queued never reaches here...
             if self.physical.depth == 0 {
                 self.physical.connection.mark_clean();
             }
@@ -1108,8 +1108,8 @@ impl<DB: Backend> Drop for ForeignKeysOff<DB> {
     }
 }
 
-/// Erase a future that locks or drives the physical connection, so its connection internals stay out...
-/// of every caller's future type, where rustc's layout and `Send` checks would walk them...
+/// Erase a future that locks or drives the physical connection, so its connection internals stay out
+/// of every caller's future type, where rustc's layout and `Send` checks would walk them.
 fn erased<'a, T>(future: impl Future<Output = T> + Send + 'a) -> BoxFuture<'a, T> {
     Box::pin(future)
 }

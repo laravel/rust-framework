@@ -109,15 +109,13 @@ fn expand_function(function: ItemFn, contracts: &[Type], lifetime: Lifetime) -> 
 }
 
 fn expand_struct(mut item: ItemStruct, contracts: &[Type], lifetime: Lifetime) -> syn::Result<TokenStream> {
-    if !item.generics.params.is_empty() || item.generics.where_clause.is_some() {
-        return Err(syn::Error::new_spanned(
-            &item.generics,
-            format!(
-                "`{}` requires a struct without generic parameters",
-                lifetime.attribute()
-            ),
-        ));
-    }
+    crate::syntax::without_generics(
+        &item.generics,
+        format!(
+            "`{}` requires a struct without generic parameters",
+            lifetime.attribute()
+        ),
+    )?;
 
     let fields = match &mut item.fields {
         Fields::Unit => quote!(),

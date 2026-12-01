@@ -2,7 +2,6 @@
 #[doc(hidden)]
 pub mod store;
 
-use super::QueueManagerInternals as _;
 use std::fmt;
 use std::future::IntoFuture;
 use std::panic::Location;
@@ -14,6 +13,7 @@ use futures_util::future::BoxFuture;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use super::QueueManagerInternals as _;
 use super::callback::{Catch, EncodedCallback, Finally, Point, Then};
 use super::chain::{Chain, IntoJobs, Iterable, Link};
 use super::payload::Payload;
@@ -923,9 +923,8 @@ mod unsupported {
     use std::convert::Infallible;
 
     use super::{Batch, BatchId, BatchSpec, Created, Ended, Options, Reached};
-    use crate::queue::QueueManager;
-
     use crate::Result;
+    use crate::queue::QueueManager;
 
     pub(crate) struct Store(Infallible);
 

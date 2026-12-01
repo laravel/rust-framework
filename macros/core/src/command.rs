@@ -254,8 +254,8 @@ fn expand_function(options: Options, mut function: ItemFn) -> syn::Result<TokenS
             #(#documentation)*
             #[derive(clap::Parser)]
             #[command(#(#command_name,)* #(#rest),*)]
-            // Clap would otherwise add an argument group named after the struct, which is the function's name and
-            // so clashes with an argument of the same name.
+            // Clap would otherwise add an argument group named after the struct, which is the function's name and...
+            // so clashes with an argument of the same name...
             #[group(skip)]
             #[allow(non_camel_case_types)]
             pub struct #name {

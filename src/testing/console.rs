@@ -1,11 +1,10 @@
-use crate::console::ConsoleInternals as _;
 use std::ffi::OsString;
 use std::future::{Future, IntoFuture};
 use std::panic::Location;
 use std::pin::Pin;
 
 use crate::Application;
-use crate::console::{Answer, ChoiceAnswer, Console, ExpectedPrompt, Signal};
+use crate::console::{Answer, ChoiceAnswer, Console, ConsoleInternals as _, ExpectedPrompt, Signal};
 
 /// Runs the application's console commands in tests and captures their output.
 ///

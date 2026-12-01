@@ -150,46 +150,55 @@ impl Disk {
                     primary,
                     fallback,
                     promotion,
-                } => {
-                    match primary.read(path).await {
-                        Err(error) if error.is::<super::NotFound>() => {}
-                        result => return result,
-                    }
-                    let mut read = fallback.read(path).await?;
-                    if *promotion == Promotion::Disabled {
-                        return Ok(read);
-                    }
-                    let file = crate::task::spawn_blocking(tempfile::tempfile).await??;
-                    let mut spool = tokio::fs::File::from_std(file);
-                    while let Some(chunk) = read.stream.next().await {
-                        spool.write_all(&chunk?).await?;
-                    }
-                    spool.flush().await?;
-                    spool.rewind().await?;
-                    match primary.read(path).await {
-                        Err(error) if error.is::<super::NotFound>() => {}
-                        result => return result,
-                    }
-                    let file = spool.into_std().await;
-                    let (file, upload) = crate::task::spawn_blocking(move || -> std::io::Result<_> {
-                        let upload = file.try_clone()?;
-                        Ok((file, upload))
-                    })
-                    .await??;
-                    if let Err(error) = primary.write_boxed(path, super::local::stream_file(upload)).await {
-                        if *promotion == Promotion::Required {
-                            return Err(error);
-                        }
-                        crate::report(error);
-                    }
-                    let mut spool = tokio::fs::File::from_std(file);
-                    spool.rewind().await?;
-                    Ok(ReadFile {
-                        metadata: read.metadata,
-                        stream: super::local::stream_file(spool.into_std().await),
-                    })
-                }
+                } => Self::read_through(primary, fallback, *promotion, path).await,
             }
+        })
+    }
+
+    async fn read_through(primary: &Disk, fallback: &Disk, promotion: Promotion, path: &str) -> Result<ReadFile> {
+        match primary.read(path).await {
+            Err(error) if error.is::<super::NotFound>() => {}
+            result => return result,
+        }
+
+        let mut read = fallback.read(path).await?;
+        if promotion == Promotion::Disabled {
+            return Ok(read);
+        }
+
+        let file = crate::task::spawn_blocking(tempfile::tempfile).await??;
+        let mut spool = tokio::fs::File::from_std(file);
+        while let Some(chunk) = read.stream.next().await {
+            spool.write_all(&chunk?).await?;
+        }
+        spool.flush().await?;
+        spool.rewind().await?;
+
+        match primary.read(path).await {
+            Err(error) if error.is::<super::NotFound>() => {}
+            result => return result,
+        }
+
+        let file = spool.into_std().await;
+        let (file, upload) = crate::task::spawn_blocking(move || -> std::io::Result<_> {
+            let upload = file.try_clone()?;
+            Ok((file, upload))
+        })
+        .await??;
+
+        if let Err(error) = primary.write_boxed(path, super::local::stream_file(upload)).await {
+            if promotion == Promotion::Required {
+                return Err(error);
+            }
+            crate::report(error);
+        }
+
+        let mut spool = tokio::fs::File::from_std(file);
+        spool.rewind().await?;
+
+        Ok(ReadFile {
+            metadata: read.metadata,
+            stream: super::local::stream_file(spool.into_std().await),
         })
     }
 
@@ -568,6 +577,7 @@ impl Disk {
             }
         })
     }
+
     /// Copies a file to the same path on another disk, such as another S3 bucket. Use
     /// [`copy_to_disk_as`](Self::copy_to_disk_as) to store the file at a different path.
     ///
@@ -591,6 +601,7 @@ impl Disk {
     pub fn copy_to_disk(&self, destination: &Disk, path: &str) -> impl Future<Output = Result<()>> + Send {
         crate::error::returned_here(async move { self.copy_to_disk_as(destination, path, path).await })
     }
+
     /// Copies a file to `destination_path` on another disk. Between S3 disks, S3 copies the object
     /// itself when it can. Other transfers stream the bytes from one disk to the other.
     ///
@@ -612,6 +623,7 @@ impl Disk {
     ) -> impl Future<Output = Result<()>> + Send {
         crate::error::returned_here(async move { self.transfer(destination, path, destination_path, false).await })
     }
+
     /// Moves a file to the same path on another disk, then deletes the original. Use
     /// [`move_to_disk_as`](Self::move_to_disk_as) to store the file at a different path. Another
     /// process may see the file on both disks before the original is deleted.
@@ -627,6 +639,7 @@ impl Disk {
     pub fn move_to_disk(&self, destination: &Disk, path: &str) -> impl Future<Output = Result<()>> + Send {
         crate::error::returned_here(async move { self.move_to_disk_as(destination, path, path).await })
     }
+
     /// Moves a file to `destination_path` on another disk, then deletes the original. A move
     /// within one local root renames the file. Between S3 disks, S3 copies the object itself when
     /// it can. Other transfers stream the bytes. Another process may see the file on both disks
@@ -649,6 +662,7 @@ impl Disk {
     ) -> impl Future<Output = Result<()>> + Send {
         crate::error::returned_here(async move { self.transfer(destination, path, destination_path, true).await })
     }
+
     async fn transfer(&self, destination: &Disk, path: &str, destination_path: &str, delete: bool) -> Result<()> {
         let path = normalize(path, false)?;
         let destination_path = normalize(destination_path, false)?;
@@ -697,6 +711,7 @@ impl Disk {
     pub fn files(&self, path: &str) -> EntryStream {
         self.list(path, false, false)
     }
+
     /// Lists the files in the directory at `path` and its subdirectories, relative to the disk's
     /// root. An empty `path` lists the root. A read-through disk lists its primary. For an invalid
     /// path, the stream yields an error.
@@ -704,6 +719,7 @@ impl Disk {
     pub fn all_files(&self, path: &str) -> EntryStream {
         self.list(path, true, false)
     }
+
     /// Lists the directories directly in the directory at `path`, relative to the disk's root. An
     /// empty `path` lists the root. A read-through disk lists its primary. For an invalid path,
     /// the stream yields an error.
@@ -711,6 +727,7 @@ impl Disk {
     pub fn directories(&self, path: &str) -> EntryStream {
         self.list(path, false, true)
     }
+
     /// Lists the directories in the directory at `path` and its subdirectories, relative to the
     /// disk's root. An empty `path` lists the root. A read-through disk lists its primary. For an
     /// invalid path, the stream yields an error.
@@ -718,6 +735,7 @@ impl Disk {
     pub fn all_directories(&self, path: &str) -> EntryStream {
         self.list(path, true, true)
     }
+
     #[track_caller]
     fn list(&self, path: &str, recursive: bool, directories: bool) -> EntryStream {
         let path = match normalize(path, true) {
@@ -726,6 +744,7 @@ impl Disk {
         };
         self.write_store().list(path, recursive, directories)
     }
+
     /// Creates a directory and any missing parent directories. Succeeds when the directory
     /// already exists. A read-through disk creates the directory on its primary. S3 has no
     /// directories, only shared path prefixes, so an S3 disk writes an empty object named after
@@ -746,6 +765,7 @@ impl Disk {
             self.write_store().make_directory(&path).await
         })
     }
+
     /// Whether a directory exists. A read-through disk checks its primary, then its fallback.
     ///
     /// # Errors

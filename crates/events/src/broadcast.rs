@@ -28,6 +28,7 @@ pub use fake::Fakes;
 pub use fake::{BroadcastFake, Broadcasted, fake};
 #[doc(inline)]
 pub use laravel_http::broadcast::*;
+
 /// Dispatch a broadcast event with options, such as leaving out the browser that sent the
 /// request.
 ///

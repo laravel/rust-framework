@@ -489,8 +489,7 @@ impl<M: Searchable> Query<M> {
     /// Check the search against the rules every engine follows, then choose what answers it.
     async fn prepare(&self) -> Result<Prepared<M>> {
         let model = M::META.name;
-        // Blank terms match every indexed row in a text search, as in Scout, but there's no meaning
-        // to compare...
+        // Blank terms match every indexed row in a text search, but there's no meaning to compare...
         if self.mode != Mode::Text && self.terms.trim().is_empty() {
             return Err(crate::error::fail(format!(
                 "a {} of `{model}` compares the meaning of its terms, and they're empty; handle an empty query \

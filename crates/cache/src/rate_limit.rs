@@ -325,7 +325,7 @@ impl Bucket {
     }
 
     /// Read the bucket, and swap in the time `change` says it's full again, or leave it when that's
-    /// `None`. Reads and swaps again when another attempt changed the bucket in between...
+    /// `None`. Reads and swaps again when another attempt changed the bucket in between.
     async fn update<T>(&self, mut change: impl FnMut(Option<u64>, u64) -> (Option<u64>, T)) -> Result<T> {
         let cache = cache::manager().default_store()?;
 

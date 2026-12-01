@@ -24,6 +24,7 @@ use serde_json::{Map, Value, json};
 
 use super::{Email, SentMessage, Transport, TransportOption};
 use crate::config::mail::Resend;
+use crate::error::ErrorInternals as _;
 use crate::http::client::{self, Client};
 use crate::queue::delivery::Rejection;
 use crate::{Error, Result};
@@ -110,11 +111,7 @@ impl Transport for ResendTransport {
             .timeout(self.settings.timeout)
             .send()
             .await
-            .map_err(|error| {
-                use crate::error::ErrorInternals as _;
-
-                Error::wrap(error, "couldn't send the email to Resend")
-            })?;
+            .map_err(|error| Error::wrap(error, "couldn't send the email to Resend"))?;
         if !response.successful() {
             return Err(rejection(response));
         }
@@ -203,7 +200,7 @@ async fn payload(email: &Email) -> Result<Value> {
 }
 
 /// Resend's error, with the response as its source so a queued email can tell a rejection from
-/// an outage...
+/// an outage.
 fn rejection(response: client::Response) -> Error {
     let message = response
         .json::<Value>()

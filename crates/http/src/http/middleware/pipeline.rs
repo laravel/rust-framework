@@ -433,7 +433,7 @@ impl MiddlewareGroup {
     pub fn apply_to_router(&self, router: axum::Router) -> axum::Router {
         let mut router = axum::Router::new().fallback_service(router);
 
-        // No boundary sits between these middleware, so a run of them shares one layer instead of
+        // No boundary sits between these middleware, so a run of them shares one layer instead of...
         // paying for a layer each...
         let mut run = Vec::new();
         for entry in self.entries.iter().rev() {

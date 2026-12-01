@@ -7,6 +7,8 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+#[cfg(any(feature = "database-mysql", feature = "database-sqlite"))]
+use std::sync::LazyLock;
 
 use tokio::io::AsyncWriteExt as _;
 
@@ -121,6 +123,18 @@ impl SchemaFile {
     }
 }
 
+#[cfg(feature = "database-mysql")]
+static AUTO_INCREMENT: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?i)\s+AUTO_INCREMENT=[0-9]+").expect("the pattern is valid"));
+
+#[cfg(feature = "database-sqlite")]
+static SQLITE_INTERNAL: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?is)CREATE TABLE sqlite_.+?\);[\r\n]+").expect("the pattern is valid"));
+
+#[cfg(feature = "database-sqlite")]
+static SQLITE_INSERT: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?i)^\s*(--|INSERT\s)").expect("the pattern is valid"));
+
 /// Write the connection's schema to `path`, followed by the `migrations` table's rows unless
 /// `migration_data` is false or there's no such table.
 ///
@@ -162,8 +176,7 @@ pub async fn dump(connection: &AnyConnection, path: &Path, migration_data: bool)
             let client = Client::mysql(connection)?;
             let schema = client.mysqldump(&["--routines", "--no-data"]).await?;
             let schema = String::from_utf8_lossy(&schema);
-            let auto_increment = regex::Regex::new(r"(?i)\s+AUTO_INCREMENT=[0-9]+").expect("the pattern is valid");
-            let mut dumped = auto_increment.replace_all(&schema, "").into_owned().into_bytes();
+            let mut dumped = AUTO_INCREMENT.replace_all(&schema, "").into_owned().into_bytes();
             if migration_data {
                 dumped.extend(
                     client
@@ -207,8 +220,9 @@ pub async fn dump(connection: &AnyConnection, path: &Path, migration_data: bool)
 async fn dump_sqlite(connection: &AnyConnection, migration_data: bool) -> Result<Vec<u8>> {
     let client = Client::sqlite(connection)?;
     let schema = client.run("sqlite3", &[".schema --indent"], None).await?;
-    let internal = regex::Regex::new(r"(?is)CREATE TABLE sqlite_.+?\);[\r\n]+").expect("the pattern is valid");
-    let mut schema = internal.replace_all(&String::from_utf8_lossy(&schema), "").into_owned();
+    let mut schema = SQLITE_INTERNAL
+        .replace_all(&String::from_utf8_lossy(&schema), "")
+        .into_owned();
 
     let shadows = connection
         .query("SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'shadow'")
@@ -217,25 +231,22 @@ async fn dump_sqlite(connection: &AnyConnection, migration_data: bool) -> Result
         .await?;
     for row in &shadows {
         let name: String = row.try_get("name")?;
-        for quote in ['\'', '"'] {
-            let pattern = format!(
-                r"(?m)^CREATE TABLE IF NOT EXISTS {quote}{}{quote}[^;]*;\r?\n",
-                regex::escape(&name)
-            );
-            schema = regex::Regex::new(&pattern)
-                .expect("the pattern is escaped")
-                .replace_all(&schema, "")
-                .into_owned();
-        }
+        let pattern = format!(
+            r#"(?m)^CREATE TABLE IF NOT EXISTS ['"]{}['"][^;]*;\r?\n"#,
+            regex::escape(&name)
+        );
+        schema = regex::Regex::new(&pattern)
+            .expect("the pattern is escaped")
+            .replace_all(&schema, "")
+            .into_owned();
     }
     schema.push('\n');
 
     if migration_data {
         let rows = client.run("sqlite3", &[".dump 'migrations'"], None).await?;
-        let insert = regex::Regex::new(r"(?i)^\s*(--|INSERT\s)").expect("the pattern is valid");
         for line in String::from_utf8_lossy(&rows)
             .lines()
-            .filter(|line| insert.is_match(line))
+            .filter(|line| SQLITE_INSERT.is_match(line))
         {
             schema.push_str(line);
             schema.push('\n');

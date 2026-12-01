@@ -24,7 +24,7 @@ pub(super) fn exporter(config: &Config) -> Result<Option<SdkTracerProvider>, Log
         return Ok(None);
     };
 
-    // The config holds decoded values, and `with_headers` decodes them again, so a value's `%`
+    // The config holds decoded values, and `with_headers` decodes them again, so a value's `%`...
     // stays literal only when it's encoded...
     let headers: HashMap<String, String> = otel
         .headers

@@ -746,7 +746,7 @@ impl Request {
             }
         };
 
-        let mut value = parse_json_body(bytes)?;
+        let mut value = input::parse_json_body(bytes)?;
         if let (Value::Object(body), Some(transforms)) = (&mut value, Transforms::of(&self.parts.extensions)) {
             transforms.apply(body);
         }
@@ -804,185 +804,13 @@ impl<S: Send + Sync> FromRequest<S> for Request {
 
 fn body_input(kind: BodyKind, bytes: &[u8], max_fields: usize) -> Result<Map<String, Value>> {
     match kind {
-        BodyKind::Json if !bytes.is_empty() => match parse_json_body(bytes)? {
+        BodyKind::Json if !bytes.is_empty() => match input::parse_json_body(bytes)? {
             Value::Object(object) => Ok(object),
             _ => Ok(Map::new()),
         },
         BodyKind::Form => input::parse_form_body(bytes, max_fields),
         _ => Ok(Map::new()),
     }
-}
-
-/// Parses a JSON body into a [`Value`] without letting a JSON object with a
-/// `"$serde_json::private::Number"` key spoof a [`Value::Number`] under `arbitrary_precision`.
-fn parse_json_body(bytes: &[u8]) -> Result<Value> {
-    let invalid = |error: &str| crate::abort_with(StatusCode::BAD_REQUEST, format!("Invalid JSON body: {error}"));
-    // Only JSON objects containing literal or unicode-escaped `$serde_json::private::Number` can spoof a number...
-    let may_spoof = bytes.windows(15).any(|w| w == b"private::Number") || bytes.windows(2).any(|w| w == b"\\u");
-    if !may_spoof {
-        return serde_json::from_slice(bytes).map_err(|error| invalid(&error.to_string()));
-    }
-    let text = std::str::from_utf8(bytes).map_err(|error| invalid(&error.to_string()))?;
-    parse_json_safe(text).map_err(|error| invalid(&error))
-}
-
-fn parse_json_safe(input: &str) -> std::result::Result<Value, String> {
-    struct Parser<'a> {
-        src: &'a str,
-        pos: usize,
-        depth: usize,
-    }
-
-    impl<'a> Parser<'a> {
-        fn skip_ws(&mut self) {
-            while let Some(b) = self.src.as_bytes().get(self.pos) {
-                if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
-                    self.pos += 1;
-                } else {
-                    break;
-                }
-            }
-        }
-
-        fn peek(&self) -> Option<u8> {
-            self.src.as_bytes().get(self.pos).copied()
-        }
-
-        fn parse_value(&mut self) -> std::result::Result<Value, String> {
-            self.skip_ws();
-            match self.peek() {
-                Some(b'{') => self.parse_object(),
-                Some(b'[') => self.parse_array(),
-                Some(b'"') => self.parse_string().map(Value::String),
-                Some(b't') => self.eat_literal("true", Value::Bool(true)),
-                Some(b'f') => self.eat_literal("false", Value::Bool(false)),
-                Some(b'n') => self.eat_literal("null", Value::Null),
-                Some(b'-' | b'0'..=b'9') => self.parse_number(),
-                _ => Err("expected value".to_owned()),
-            }
-        }
-
-        fn eat_literal(&mut self, lit: &str, value: Value) -> std::result::Result<Value, String> {
-            if self.src[self.pos..].starts_with(lit) {
-                self.pos += lit.len();
-                Ok(value)
-            } else {
-                Err(format!("expected `{lit}`"))
-            }
-        }
-
-        fn parse_string(&mut self) -> std::result::Result<String, String> {
-            let start = self.pos;
-            self.pos += 1;
-            let bytes = self.src.as_bytes();
-            while let Some(&b) = bytes.get(self.pos) {
-                if b == b'\\' {
-                    self.pos += 2;
-                } else if b == b'"' {
-                    self.pos += 1;
-                    return serde_json::from_str(&self.src[start..self.pos]).map_err(|e| e.to_string());
-                } else {
-                    self.pos += 1;
-                }
-            }
-            Err("unterminated string".to_owned())
-        }
-
-        fn parse_number(&mut self) -> std::result::Result<Value, String> {
-            let start = self.pos;
-            let bytes = self.src.as_bytes();
-            while let Some(&b) = bytes.get(self.pos) {
-                if matches!(b, b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E') {
-                    self.pos += 1;
-                } else {
-                    break;
-                }
-            }
-            let slice = &self.src[start..self.pos];
-            serde_json::from_str::<serde_json::Number>(slice)
-                .map(Value::Number)
-                .map_err(|e| e.to_string())
-        }
-
-        fn parse_array(&mut self) -> std::result::Result<Value, String> {
-            if self.depth >= 128 {
-                return Err("recursion limit exceeded".to_owned());
-            }
-            self.depth += 1;
-            self.pos += 1;
-            self.skip_ws();
-            let mut items = Vec::new();
-            if self.peek() == Some(b']') {
-                self.pos += 1;
-                self.depth -= 1;
-                return Ok(Value::Array(items));
-            }
-            loop {
-                items.push(self.parse_value()?);
-                self.skip_ws();
-                match self.peek() {
-                    Some(b',') => self.pos += 1,
-                    Some(b']') => {
-                        self.pos += 1;
-                        self.depth -= 1;
-                        return Ok(Value::Array(items));
-                    }
-                    _ => return Err("expected `,` or `]`".to_owned()),
-                }
-            }
-        }
-
-        fn parse_object(&mut self) -> std::result::Result<Value, String> {
-            if self.depth >= 128 {
-                return Err("recursion limit exceeded".to_owned());
-            }
-            self.depth += 1;
-            self.pos += 1;
-            self.skip_ws();
-            let mut map = Map::new();
-            if self.peek() == Some(b'}') {
-                self.pos += 1;
-                self.depth -= 1;
-                return Ok(Value::Object(map));
-            }
-            loop {
-                self.skip_ws();
-                if self.peek() != Some(b'"') {
-                    return Err("expected object key string".to_owned());
-                }
-                let key = self.parse_string()?;
-                self.skip_ws();
-                if self.peek() != Some(b':') {
-                    return Err("expected `:`".to_owned());
-                }
-                self.pos += 1;
-                let value = self.parse_value()?;
-                map.insert(key, value);
-                self.skip_ws();
-                match self.peek() {
-                    Some(b',') => self.pos += 1,
-                    Some(b'}') => {
-                        self.pos += 1;
-                        self.depth -= 1;
-                        return Ok(Value::Object(map));
-                    }
-                    _ => return Err("expected `,` or `}`".to_owned()),
-                }
-            }
-        }
-    }
-
-    let mut parser = Parser {
-        src: input,
-        pos: 0,
-        depth: 0,
-    };
-    let value = parser.parse_value()?;
-    parser.skip_ws();
-    if parser.pos != parser.src.len() {
-        return Err("trailing characters".to_owned());
-    }
-    Ok(value)
 }
 
 pub(crate) fn is_over_limit(error: &(dyn StdError + 'static)) -> bool {

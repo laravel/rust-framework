@@ -16,9 +16,7 @@ pub(crate) fn expand(mut input: ItemImpl) -> syn::Result<TokenStream> {
             "`policy` goes on an inherent `impl` block, not a trait's",
         ));
     }
-    if !input.generics.params.is_empty() || input.generics.where_clause.is_some() {
-        return Err(syn::Error::new_spanned(&input.generics, "a policy can't be generic"));
-    }
+    syntax::without_generics(&input.generics, "a policy can't be generic")?;
 
     let before = syntax::method(&input, "before").map(Before::parse).transpose()?;
     let mut actor = before.as_ref().map(|before| before.actor.to_string());

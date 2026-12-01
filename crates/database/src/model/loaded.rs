@@ -411,7 +411,7 @@ macro_rules! single {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
         pub struct $name<T> {
-            /// Boxed, so a model can refer to its own type, as in a tree of categories...
+            /// Boxed, so a model can refer to its own type, as in a tree of categories.
             value: Option<Box<T>>,
             aggregates: Aggregates,
             relation: &'static str,

@@ -39,7 +39,7 @@ enum Session<DB: Backend> {
 }
 
 enum CursorExecution<DB: Backend> {
-    Streaming(Session<DB>),
+    Streaming(Session<DB>, DB::Arguments),
     Declared(Declared<DB>),
 }
 
@@ -835,27 +835,11 @@ where
             let mut query = self;
             let (mut info, entry, arguments) = query.start(true)?;
 
-            let execution = match query.source {
-                Source::Transaction { pinned, .. } => {
-                    let mut locked = pinned.lock().await.map_err(|error| info.locate(error))?;
-                    let declared = if matches!(DB::DRIVER, Driver::Postgres) {
-                        declare(&mut locked, &info.sql, arguments.clone(), &info).await?
-                    } else {
-                        None
-                    };
-                    match declared {
-                        Some(name) => CursorExecution::Declared(Declared { name, pinned, open: true }),
-                        None => CursorExecution::Streaming(Session::Transaction(locked)),
-                    }
-                }
-                source => CursorExecution::Streaming(
-                    source.acquire(true, query.force_write).await.map_err(|error| info.locate(error))?.0
-                ),
-            };
+            let execution = open_cursor(query.source, query.force_write, arguments, &info).await?;
 
             let started = Instant::now();
-            let mut session = match execution {
-                CursorExecution::Streaming(session) => session,
+            let (mut session, arguments) = match execution {
+                CursorExecution::Streaming(session, arguments) => (session, arguments),
                 CursorExecution::Declared(mut cursor) => {
                     let fetch = format!("FETCH {CURSOR_BATCH} FROM {}", cursor.name);
                     let mut observed = false;
@@ -1023,6 +1007,44 @@ const CURSOR_BATCH: usize = 1000;
 
 /// Numbers server-side cursors, whose names must be unique within a transaction.
 static CURSORS: AtomicU64 = AtomicU64::new(1);
+
+async fn open_cursor<DB: Backend>(
+    source: Source<'_, DB>,
+    force_write: bool,
+    arguments: DB::Arguments,
+    info: &QueryInfo,
+) -> Result<CursorExecution<DB>>
+where
+    for<'s> &'s mut DB::Connection: Executor<'s, Database = DB>,
+    DB::Arguments: sqlx::IntoArguments<DB>,
+{
+    match source {
+        Source::Transaction { pinned, .. } => {
+            let mut locked = pinned.lock().await.map_err(|error| info.locate(error))?;
+            let declared = if matches!(DB::DRIVER, Driver::Postgres) {
+                declare(&mut locked, &info.sql, arguments.clone(), info).await?
+            } else {
+                None
+            };
+            Ok(match declared {
+                Some(name) => CursorExecution::Declared(Declared {
+                    name,
+                    pinned,
+                    open: true,
+                }),
+                None => CursorExecution::Streaming(Session::Transaction(locked), arguments),
+            })
+        }
+        source => Ok(CursorExecution::Streaming(
+            source
+                .acquire(true, force_write)
+                .await
+                .map_err(|error| info.locate(error))?
+                .0,
+            arguments,
+        )),
+    }
+}
 
 /// Declare a PostgreSQL server-side cursor for `sql` in a transaction, first closing cursors dropped
 /// since the last one. Returns `None` when PostgreSQL rejects the declaration, such as for a statement

@@ -5,7 +5,7 @@ use syn::{Fields, ItemEnum, Type};
 
 /// `#[morph]` on an enum whose variants each hold one model, such as `Post(Post)`.
 pub(crate) fn expand(item: ItemEnum) -> syn::Result<TokenStream> {
-    crate::without_generics(&item.generics, "`#[morph]` requires an enum")?;
+    crate::syntax::without_generics(&item.generics, "`#[morph]` requires an enum without generic parameters")?;
     let mut variants = Vec::new();
     for variant in &item.variants {
         let model = match &variant.fields {

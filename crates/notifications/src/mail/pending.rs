@@ -387,7 +387,7 @@ pub(crate) fn queue_placement(context: &Context, placement: &Placement) -> Resul
     )
 }
 
-/// Build and render a mailable in a `mail.render` span...
+/// Build and render a mailable in a `mail.render` span.
 pub(super) fn render<M: Mailable>(context: &Context, mailable: &M, envelope: Envelope) -> Result<Email> {
     let id = crate::str::uuid7().to_string();
     let span = tracing::debug_span!(

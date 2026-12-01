@@ -1,11 +1,10 @@
 //! The job tail that email, text messages, and notification channel messages share when queued:
 //! where the job goes, how often it retries, and which errors end it.
 
-use super::QueueManagerInternals as _;
 use std::fmt;
 use std::time::Duration;
 
-use super::{Attempt, Job, JobOptions};
+use super::{Attempt, Job, JobOptions, QueueManagerInternals as _};
 use crate::time::Moment;
 use crate::{Error, Result};
 

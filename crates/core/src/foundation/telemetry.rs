@@ -195,11 +195,16 @@ pub fn logging_text<R>(text: String, summary: Summary, log: impl FnOnce() -> R) 
 }
 
 fn logging_texts<R>(texts: Vec<String>, summary: Summary, log: impl FnOnce() -> R) -> R {
-    let previous = LOGGING.with(|current| current.replace(Some(Logged { texts, summary })));
-    let result = log();
-    LOGGING.with(|current| *current.borrow_mut() = previous);
+    struct Restore(Option<Logged>);
 
-    result
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LOGGING.with(|current| *current.borrow_mut() = self.0.take());
+        }
+    }
+
+    let _restore = Restore(LOGGING.with(|current| current.replace(Some(Logged { texts, summary }))));
+    log()
 }
 
 /// The failure of the framework log line being emitted, set by [`logging`].

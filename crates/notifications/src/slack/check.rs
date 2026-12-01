@@ -153,7 +153,7 @@ impl Check {
         }
     }
 
-    /// Check an action, which serializes into what the element carries...
+    /// Check an action, which serializes into what the element carries.
     fn action(&mut self, what: &str, action: &Encoded, carried: &str, most: usize) {
         match action.error() {
             Some(error) => self.fail(format!(
@@ -190,7 +190,7 @@ impl Check {
     }
 }
 
-/// `3214` as `3,214`...
+/// `3214` as `3,214`.
 fn thousands(number: usize) -> String {
     let digits = number.to_string();
     let mut grouped = String::new();

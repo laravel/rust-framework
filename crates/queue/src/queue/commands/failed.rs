@@ -1,10 +1,10 @@
-use crate::console::ConsoleInternals as _;
 use std::time::Duration;
 
 use comfy_table::Cell;
 use serde_json::Value;
 
 use crate::Result;
+use crate::console::ConsoleInternals as _;
 use crate::console::markup::clean;
 use crate::console::{Commands, Console, clap};
 use crate::container::Inject;

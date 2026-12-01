@@ -238,7 +238,7 @@ impl Drop for RequestLine {
         let elapsed = self.started.elapsed();
         let duration_ms = crate::foundation::telemetry::duration_ms(elapsed);
         let _entered = self.span.enter();
-        // In the request's context, so the line carries its values and Laravel Cloud's request ID. The macros
+        // In the request's context, so the line carries its values and Laravel Cloud's request ID. The macros...
         // format the elapsed time only when a channel takes the line...
         self.context.clone().sync_scope(|| {
             if self.quiet {
@@ -260,8 +260,8 @@ impl Drop for RequestLine {
             }
         });
         drop(_entered);
-        // End the OpenTelemetry span now so detached `task::background` work holding a parent
-        // handle doesn't inflate the HTTP request span's duration.
+        // End the OpenTelemetry span now so detached `task::background` work holding a parent...
+        // handle doesn't inflate the HTTP request span's duration...
         super::telemetry::end_now(&self.span);
     }
 }
@@ -298,8 +298,8 @@ impl HttpBody for Logged {
 
 impl Drop for Logged {
     fn drop(&mut self) {
-        // The server stops polling a body that reports its end, such as an empty one or the last
-        // frame of one with a known length.
+        // The server stops polling a body that reports its end, such as an empty one or the last...
+        // frame of one with a known length...
         if self.body.is_end_stream() {
             self.line.status = self.status;
         }

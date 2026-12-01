@@ -1,4 +1,4 @@
-//! The providers of the framework's lower crates, which bind one service each.
+//! Internal framework service providers that register built-in services, test fakes, and defaults.
 
 use serde_json::{Map, Value};
 
@@ -6,6 +6,16 @@ use super::ServiceProvider;
 use crate::container::Registrar;
 use crate::http::client::Client;
 use crate::storage::StorageManager;
+
+#[cfg(feature = "redis")]
+pub(crate) struct RedisServiceProvider;
+
+#[cfg(feature = "redis")]
+impl ServiceProvider for RedisServiceProvider {
+    fn register(&self, app: &mut Registrar) {
+        app.instance(crate::redis::RedisManager::new(&app.config().redis));
+    }
+}
 
 pub(crate) struct StorageServiceProvider;
 
@@ -53,9 +63,9 @@ impl ServiceProvider for WorkflowServiceProvider {
     }
 }
 
-pub(crate) struct ScheduleServiceProvider;
+pub(crate) struct ProcessServiceProvider;
 
-impl ServiceProvider for ScheduleServiceProvider {
+impl ServiceProvider for ProcessServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.part(crate::process::Fakes::default());
     }

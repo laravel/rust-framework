@@ -1,4 +1,3 @@
-use super::QueueManagerInternals as _;
 use std::future::IntoFuture;
 use std::panic::Location;
 use std::sync::Arc;
@@ -8,6 +7,7 @@ use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::QueueManagerInternals as _;
 use super::batch::{BatchId, BatchSpec};
 use super::callback::{ChainCatch, EncodedCallback, Point};
 use super::dispatch::{own_queue, send};

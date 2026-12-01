@@ -1,4 +1,3 @@
-use super::QueueManagerInternals as _;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -6,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tracing::Instrument;
 
+use super::QueueManagerInternals as _;
 use super::attempt::{Effects, Requested};
 use super::batch::{self, BatchChanges, BatchId, Ended};
 use super::chain::{Chain, EncodedJob};

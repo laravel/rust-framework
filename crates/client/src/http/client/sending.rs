@@ -48,7 +48,7 @@ impl Prepared {
             };
 
             if faked {
-                // A fake answers at once, so a test doesn't wait for its retries, but the skipped
+                // A fake answers at once, so a test doesn't wait for its retries, but the skipped...
                 // wait still counts toward the total timeout, as a real one would...
                 deadline = deadline.and_then(|deadline| deadline.checked_sub(wait));
             } else {
@@ -91,7 +91,7 @@ impl Prepared {
         let wait = asked.map_or(backoff, |asked| asked.max(backoff));
         let fits = match deadline {
             Some(deadline) => Instant::now().checked_add(wait).is_some_and(|resume| resume < deadline),
-            // A server mustn't hold the request longer than a response may take, or, without a
+            // A server mustn't hold the request longer than a response may take, or, without a...
             // timeout, longer than the backoff would...
             None => asked.is_none_or(|asked| asked <= backoff || (!self.timeout.is_zero() && asked <= self.timeout)),
         };

@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use super::{SentSms, Sms};
 use crate::config::sms::Telnyx;
+use crate::error::ErrorInternals as _;
 use crate::http::client::{self, Client};
 use crate::queue::delivery::Rejection;
 use crate::{Error, Result};
@@ -42,11 +43,7 @@ pub(super) async fn send(settings: &Telnyx, sms: &Sms) -> Result<SentSms> {
         .timeout(settings.timeout)
         .send()
         .await
-        .map_err(|error| {
-            use crate::error::ErrorInternals as _;
-
-            Error::wrap(error, "couldn't send the SMS to Telnyx")
-        })?;
+        .map_err(|error| Error::wrap(error, "couldn't send the SMS to Telnyx"))?;
     if !response.successful() {
         return Err(rejection(response));
     }
@@ -65,7 +62,7 @@ pub(super) async fn send(settings: &Telnyx, sms: &Sms) -> Result<SentSms> {
 }
 
 /// Telnyx's error, with the response as its source so a queued message can tell a rejection
-/// from an outage. A conflict other than a request still in progress is [refused](Rejection::refused)...
+/// from an outage. A conflict other than a request still in progress is [refused](Rejection::refused).
 fn rejection(response: client::Response) -> Error {
     let body = response.json::<Value>().ok();
     let error = body.as_ref().and_then(|body| body.get("errors")?.get(0));
@@ -73,16 +70,16 @@ fn rejection(response: client::Response) -> Error {
         .and_then(|error| error.get("detail").or_else(|| error.get("title")))
         .and_then(Value::as_str)
         .map_or_else(|| response.text().into_owned(), str::to_owned);
-    let refused = response.status() == 409 && !in_progress(&response);
+    let refused = response.status() == 409 && !in_progress(body.as_ref());
     let rejection = Rejection::new("Telnyx", "SMS", response, message);
 
     Error::new(500, if refused { rejection.refused() } else { rejection })
 }
 
 /// Whether a 409 from Telnyx says a request with the same idempotency key is still running,
-/// which a retry can wait out, rather than a messaging profile that can't send...
-fn in_progress(response: &client::Response) -> bool {
-    response.json::<Value>().is_ok_and(|body| {
+/// which a retry can wait out, rather than a messaging profile that can't send.
+fn in_progress(body: Option<&Value>) -> bool {
+    body.is_some_and(|body| {
         body["errors"]
             .as_array()
             .is_some_and(|errors| errors.iter().any(|error| error["code"] == "10036"))

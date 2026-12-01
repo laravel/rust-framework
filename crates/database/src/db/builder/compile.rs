@@ -472,7 +472,7 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    /// A null-safe comparison. MySQL has only the null-safe equality `<=>`, so it negates that...
+    /// A null-safe comparison. MySQL has only the null-safe equality `<=>`, so it negates that.
     fn distinct(&mut self, left: &Expr, right: &Expr, negated: bool) -> Result<()> {
         if matches!(&right.0, ExprKind::Value(value) if value.is_null()) || matches!(right.0, ExprKind::Null) {
             return self.is_null(left, !negated);
@@ -543,7 +543,7 @@ impl Compiler<'_> {
             }
             Driver::MySql | Driver::MariaDb => {
                 self.expr(expr)?;
-                // A JSON path reads as binary text, which would compare case.
+                // A JSON path reads as binary text, which would compare case...
                 if case == Case::Insensitive && matches!(expr.0, ExprKind::Json(_)) {
                     self.sql.push_str(" collate utf8mb4_unicode_ci");
                 }
@@ -648,8 +648,8 @@ impl Compiler<'_> {
                 self.arithmetic_operand(right, *arithmetic, true)?;
             }
             ExprKind::Function(function, expr) => self.function(*function, expr)?,
-            // PostgreSQL and MySQL average integers and decimals as decimals, and SQLite as floats, so
-            // every driver averages as a float, which decodes into `f64` on each of them.
+            // PostgreSQL and MySQL average integers and decimals as decimals, while SQLite uses floats...
+            // Cast to float so every driver decodes into `f64`...
             ExprKind::Aggregate(Aggregate::Avg, expr) => {
                 self.sql.push_str("cast(avg(");
                 self.expr(expr)?;
@@ -905,8 +905,8 @@ impl Compiler<'_> {
 
     fn json_contains(&mut self, expr: &Expr, value: &Value<'static>, group: Group) -> Result<()> {
         let json = value.to_json()?;
-        // A missing path makes containment NULL, which `not` keeps NULL. `coalesce` makes it
-        // false, so the negation matches those rows, as it does on SQLite.
+        // A missing path makes containment NULL, which `not` keeps NULL...
+        // `coalesce` turns it into false so the negation matches those rows, matching SQLite...
         match self.driver {
             Driver::Postgres => {
                 self.sql.push_str("coalesce(");
@@ -928,7 +928,7 @@ impl Compiler<'_> {
                 self.bind(Value::Text(Some(json.to_string().into())));
                 self.sql.push_str("), 0)");
             }
-            // SQLite has no containment operator, so an array needs each of its elements.
+            // SQLite has no containment operator, so an array needs each of its elements...
             Driver::Sqlite => {
                 let elements = match json {
                     serde_json::Value::Array(elements) => elements,
@@ -941,7 +941,7 @@ impl Compiler<'_> {
                     .ok_or_else(|| {
                         crate::error::fail("`json_contains` on SQLite checks only scalars and arrays of scalars")
                     })?;
-                // Every array contains an empty list, and nothing else does.
+                // Every array contains an empty list, and nothing else does...
                 if elements.is_empty() {
                     self.sql.push_str("json_type(");
                     self.json_document_and_path(expr)?;

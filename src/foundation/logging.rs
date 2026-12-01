@@ -278,7 +278,7 @@ fn channel_layer(
         .as_ref()
         .unwrap_or(&config.level)
         .filter()
-        // Work spans are INFO, and the operation filter never raises a level: with these hints, `tracing` turns
+        // Work spans are INFO, and the operation filter never raises a level: with these hints, `tracing` turns...
         // off every callsite above the channels' levels for good, instead of asking the filters on each call...
         .or(
             filter_fn(|metadata| metadata.is_span() && work_span(metadata).is_some())
@@ -663,55 +663,7 @@ where
         let cloud_request_id = context
             .as_ref()
             .and_then(|context| context.request()?.cloud_request_id());
-        let mut spans = Map::new();
-        for span in ctx.event_scope().into_iter().flat_map(|scope| scope.from_root()) {
-            let mut span_fields = span
-                .extensions()
-                .get::<FormattedFields<N>>()
-                .and_then(|fields| serde_json::from_str::<Map<String, Value>>(fields).ok())
-                .unwrap_or_default();
-            let Some(spec) = work_span(span.metadata()) else {
-                spans.insert(span.name().to_owned(), Value::Object(span_fields));
-                continue;
-            };
-
-            if !spec.prefix.is_empty() {
-                span_fields = span_fields
-                    .into_iter()
-                    .map(|(key, value)| match key.strip_prefix(spec.prefix) {
-                        Some(key) => (key.to_owned(), value),
-                        None => (key, value),
-                    })
-                    .collect();
-            }
-            for field in spec.omit {
-                span_fields.shift_remove(*field);
-            }
-            if spec.object != spec.span
-                && let Some(Value::Object(parent)) = line.get_mut(spec.object)
-            {
-                parent.extend(span_fields);
-                continue;
-            }
-
-            let mut work = Map::new();
-            if let Some(value) = spec.name_field.and_then(|field| span_fields.shift_remove(field)) {
-                work.insert("name".into(), value);
-            }
-            if spec.object == "request"
-                && let Some(id) = cloud_request_id
-            {
-                if let Some(request_id) = span_fields.shift_remove("id") {
-                    work.insert("id".into(), request_id);
-                }
-                work.insert("cloud_request_id".into(), id.into());
-            }
-            work.extend(span_fields);
-            line.insert(spec.object.to_owned(), work.into());
-        }
-        if !spans.is_empty() {
-            line.insert("spans".into(), spans.into());
-        }
+        record_spans(ctx, &mut line, cloud_request_id);
         if !fields.is_empty() {
             line.insert("fields".into(), fields.into());
         }
@@ -726,13 +678,69 @@ where
     }
 }
 
+fn record_spans<S, N>(ctx: &FmtContext<'_, S, N>, line: &mut Map<String, Value>, cloud_request_id: Option<&str>)
+where
+    S: Subscriber + for<'span> LookupSpan<'span>,
+    N: for<'writer> FormatFields<'writer> + 'static,
+{
+    let mut spans = Map::new();
+    for span in ctx.event_scope().into_iter().flat_map(|scope| scope.from_root()) {
+        let mut span_fields = span
+            .extensions()
+            .get::<FormattedFields<N>>()
+            .and_then(|fields| serde_json::from_str::<Map<String, Value>>(fields).ok())
+            .unwrap_or_default();
+        let Some(spec) = work_span(span.metadata()) else {
+            spans.insert(span.name().to_owned(), Value::Object(span_fields));
+            continue;
+        };
+
+        if !spec.prefix.is_empty() {
+            span_fields = span_fields
+                .into_iter()
+                .map(|(key, value)| match key.strip_prefix(spec.prefix) {
+                    Some(key) => (key.to_owned(), value),
+                    None => (key, value),
+                })
+                .collect();
+        }
+        for field in spec.omit {
+            span_fields.shift_remove(*field);
+        }
+        if spec.object != spec.span
+            && let Some(Value::Object(parent)) = line.get_mut(spec.object)
+        {
+            parent.extend(span_fields);
+            continue;
+        }
+
+        let mut work = Map::new();
+        if let Some(value) = spec.name_field.and_then(|field| span_fields.shift_remove(field)) {
+            work.insert("name".into(), value);
+        }
+        if spec.object == "request"
+            && let Some(id) = cloud_request_id
+        {
+            if let Some(request_id) = span_fields.shift_remove("id") {
+                work.insert("id".into(), request_id);
+            }
+            work.insert("cloud_request_id".into(), id.into());
+        }
+        work.extend(span_fields);
+        line.insert(spec.object.to_owned(), work.into());
+    }
+    if !spans.is_empty() {
+        line.insert("spans".into(), spans.into());
+    }
+}
+
 /// The active OpenTelemetry trace and span IDs, when tracing is exporting spans.
 #[cfg(feature = "opentelemetry")]
 fn trace_ids() -> Option<(String, String)> {
     use opentelemetry::trace::TraceContextExt;
 
-    // `tracing_opentelemetry` attaches each entered traced span to OpenTelemetry's current
-    // context, so reading it avoids re-entering `tracing`'s dispatcher and stays on the nearest
+    // `tracing_opentelemetry` attaches each entered traced span to OpenTelemetry's current...
+    // context, so reading it avoids re-entering `tracing`'s dispatcher and stays on the nearest...
     // traced span even inside untraced `trace_span!` scopes...
     let otel = opentelemetry::Context::current();
     if otel.is_telemetry_suppressed() {

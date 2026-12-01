@@ -1,4 +1,3 @@
-use crate::console::ConsoleInternals as _;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -18,7 +17,7 @@ use super::{Action, Call, Filter, FilterResult, Hook, TaskInfo, TaskOutput, Task
 use crate::Result;
 use crate::config::Config;
 use crate::console::Invoke;
-use crate::console::{Commands, CommandsInternals as _, Console};
+use crate::console::{Commands, CommandsInternals as _, Console, ConsoleInternals as _};
 use crate::container::{Callback, CallbackResult, Requirement};
 use crate::context::{Context, Internals};
 use crate::errors::panic;

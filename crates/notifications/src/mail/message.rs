@@ -422,7 +422,7 @@ fn check_addresses(
     Ok(())
 }
 
-/// Headers that rendering or the transport sets from the email's own fields...
+/// Headers that rendering or the transport sets from the email's own fields.
 const RESERVED_HEADERS: [&str; 12] = [
     "bcc",
     "cc",

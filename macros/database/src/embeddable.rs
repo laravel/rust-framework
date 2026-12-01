@@ -10,12 +10,10 @@ use syn::{Data, DataStruct, DeriveInput, Fields};
 use crate::syntax;
 
 pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
-    if !input.generics.params.is_empty() || input.generics.where_clause.is_some() {
-        return Err(syn::Error::new_spanned(
-            &input.generics,
-            "`db::Embed` requires a struct without generic parameters",
-        ));
-    }
+    syntax::without_generics(
+        &input.generics,
+        "`db::Embed` requires a struct without generic parameters",
+    )?;
     let Data::Struct(DataStruct {
         fields: Fields::Named(fields),
         ..

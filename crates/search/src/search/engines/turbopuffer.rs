@@ -1,5 +1,4 @@
-//! [Turbopuffer](https://turbopuffer.com/docs), as Scout's `TurbopufferEngine` writes and queries
-//! its namespaces.
+//! The [Turbopuffer](https://turbopuffer.com/docs) search engine.
 //!
 //! Each row's `id` holds the model's key. A search ranks rows by the BM25 score of the text
 //! fields, each multiplied by its weight, and the first write to a missing namespace creates it.
@@ -91,15 +90,14 @@ impl Engine for Turbopuffer {
         for document in documents {
             let mut row = document.fields.clone();
             row.insert("id".to_owned(), document.key.clone());
-            // Every row of a namespace with a vector attribute needs a vector, so a row without
-            // an embedding gets a zero vector, which ranks last by meaning and keeps the row in
-            // text searches.
+            // Vector namespaces require a vector on every row, so rows without an embedding get a zero vector...
+            // It ranks last by meaning while keeping the row in text searches...
             if let Some(dimensions) = index.dimensions
                 && row.get(EMBEDDING_COLUMN).is_none_or(Json::is_null)
             {
                 row.insert(EMBEDDING_COLUMN.to_owned(), json!(vec![0.0; dimensions as usize]));
             }
-            // Turbopuffer refuses to embed an empty string, so a row without text embeds a space.
+            // Turbopuffer refuses to embed an empty string, so a row without text embeds a space...
             if self.native(index).is_some() {
                 let text = document.text(text_fields(index));
                 row.insert(
@@ -125,8 +123,7 @@ impl Engine for Turbopuffer {
     }
 
     async fn search(&self, index: &Index, search: &Search) -> Result<Hits> {
-        // As in Scout, Turbopuffer ranks a search by its text's BM25 score, or a search without
-        // terms by one attribute, the key by default...
+        // Turbopuffer ranks a search by BM25 score, or a blank search by one attribute (the key by default)...
         let blank = search.terms.trim().is_empty();
         let order = match (blank, search.sort.as_slice()) {
             (_, []) => None,
@@ -166,14 +163,13 @@ impl Engine for Turbopuffer {
         let mut raw = json!({ "rows": [] });
         let mut keys: Vec<Json> = Vec::new();
         if offset < MAX_WINDOW && semantic {
-            // A semantic or hybrid query has no offset, so it reads the matches up to the end of
-            // the page and keeps the page.
+            // Semantic and hybrid queries have no offset, so read matches through the page end and slice...
             let end = (offset + limit).min(MAX_WINDOW);
             let body = self.semantic(index, search, &fields, filters.as_ref(), end)?;
             let Some(found) = self.query(index, body).await? else {
                 return Ok(missing());
             };
-            // A reranked multi-query answers with one list, under its first result.
+            // A reranked multi-query answers with one list, under its first result...
             let rows = if found["rows"].is_array() {
                 &found["rows"]
             } else {
@@ -212,44 +208,17 @@ impl Engine for Turbopuffer {
             keys = ids(&found["rows"]);
             raw = found;
         }
-        if !search.count {
-            let total = keys.len() as u64;
-            return Ok(Hits::new(keys, total).raw(raw));
-        }
-
-        // BM25 ranks only the rows with one of the terms' tokens or a word that starts with the
-        // last one, so the count matches those rows. Blank terms and a nearest-neighbor query rank
-        // every row, so they count every row.
-        let mut count: Vec<Json> = Vec::new();
-        if !blank && !semantic {
-            let mut matches: Vec<Json> = fields
-                .iter()
-                .map(|field| json!([field.name, "ContainsAnyToken", search.terms, { "last_as_prefix": true }]))
-                .collect();
-            count.push(if matches.len() == 1 {
-                matches.remove(0)
-            } else {
-                json!(["Or", matches])
-            });
-        }
-        count.extend(filters);
-        let mut body = json!({ "aggregate_by": { "count": ["Count"] } });
-        match count.len() {
-            0 => {}
-            1 => body["filters"] = count.remove(0),
-            _ => body["filters"] = json!(["And", count]),
-        }
-        let counted = self.query(index, body).await?;
-        let total = counted
-            .and_then(|counted| counted["aggregations"]["count"].as_u64())
-            .unwrap_or_default()
-            .min(MAX_WINDOW);
+        let total = if search.count {
+            self.count_matches(index, search, &fields, filters).await?
+        } else {
+            keys.len() as u64
+        };
 
         Ok(Hits::new(keys, total).raw(raw))
     }
 
     async fn flush(&self, index: &Index) -> Result<()> {
-        // Scout flushes a namespace by deleting it, and the next write creates it again.
+        // Flushing deletes the namespace, and the next write creates it again...
         self.delete_index(&index.name).await?;
 
         Ok(())
@@ -280,8 +249,43 @@ impl Turbopuffer {
         }
     }
 
-    /// The query of a semantic or hybrid search's first `limit` matches, as Scout sends it. A
-    /// semantic search ranks by the nearest neighbors to the terms' embedding, and a hybrid
+    async fn count_matches(
+        &self,
+        index: &Index,
+        search: &Search,
+        fields: &[&Field],
+        filters: Option<Json>,
+    ) -> Result<u64> {
+        // BM25 ranks only rows matching a term token or last-word prefix; blank and semantic queries rank all...
+        let mut count: Vec<Json> = Vec::new();
+        if !search.terms.trim().is_empty() && meaning(search).is_none() {
+            let mut matches: Vec<Json> = fields
+                .iter()
+                .map(|field| json!([field.name, "ContainsAnyToken", search.terms, { "last_as_prefix": true }]))
+                .collect();
+            count.push(if matches.len() == 1 {
+                matches.remove(0)
+            } else {
+                json!(["Or", matches])
+            });
+        }
+        count.extend(filters);
+        let mut body = json!({ "aggregate_by": { "count": ["Count"] } });
+        match count.len() {
+            0 => {}
+            1 => body["filters"] = count.remove(0),
+            _ => body["filters"] = json!(["And", count]),
+        }
+        let counted = self.query(index, body).await?;
+
+        Ok(counted
+            .and_then(|counted| counted["aggregations"]["count"].as_u64())
+            .unwrap_or_default()
+            .min(MAX_WINDOW))
+    }
+
+    /// The query of a semantic or hybrid search's first `limit` matches. A semantic search ranks
+    /// by the nearest neighbors to the terms' embedding, and a hybrid
     /// search sends a BM25 query and that nearest-neighbor query in one multi-query, which
     /// Turbopuffer fuses by reciprocal rank fusion with the search's weights.
     fn semantic(

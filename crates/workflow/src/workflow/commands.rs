@@ -1,4 +1,3 @@
-use crate::console::ConsoleInternals as _;
 use std::collections::BTreeMap;
 
 use comfy_table::Cell;
@@ -9,6 +8,7 @@ use super::store::{Entry, Filter, RunRecord};
 use super::store::{EntryStatus, Kind};
 use super::{Manager, RunId, Status};
 use crate::Result;
+use crate::console::ConsoleInternals as _;
 use crate::console::theme::{Tone, elapsed, type_label};
 use crate::console::{Commands, Console, clap};
 use crate::context::{Context, Internals};

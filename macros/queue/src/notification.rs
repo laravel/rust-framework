@@ -129,7 +129,7 @@ enum Message {
     Via(TokenStream),
 }
 
-/// Remove the method's `#[via(Channel)]` attribute, returning the channel...
+/// Remove the method's `#[via(Channel)]` attribute, returning the channel.
 fn take_via(method: &mut ImplItemFn) -> syn::Result<Option<TokenStream>> {
     let mut channel = None;
     let mut error = None;
@@ -238,7 +238,7 @@ pub(crate) fn expand_channel(options: ChannelOptions, implementation: ItemImpl) 
 
 /// Let a method that can't fail return its message: a return type other than a `Result`
 /// becomes `laravel::Result<..>`, and the body runs in a closure, so `return` still works,
-/// whose value is wrapped in `Ok`...
+/// whose value is wrapped in `Ok`.
 fn wrap_in_result(method: &mut ImplItemFn) {
     let ReturnType::Type(_, ty) = &method.sig.output else {
         return;
@@ -262,7 +262,7 @@ fn wrap_in_result(method: &mut ImplItemFn) {
     method.sig.output = parse_quote!(-> ::laravel::Result<#ty>);
 }
 
-/// The notifiable type that a `mail`, `sms`, `slack`, `#[via]`, or `channels` method takes as `&N`, after `&self`...
+/// The notifiable type that a `mail`, `sms`, `slack`, `#[via]`, or `channels` method takes as `&N`, after `&self`.
 fn notifiable_of(method: &ImplItemFn) -> syn::Result<&Type> {
     let name = &method.sig.ident;
     if let Some(asyncness) = &method.sig.asyncness {

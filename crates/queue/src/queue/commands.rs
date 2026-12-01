@@ -4,8 +4,6 @@ mod control;
 #[cfg(feature = "database")]
 mod failed;
 
-use super::QueueManagerInternals as _;
-use crate::console::ConsoleInternals as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,9 +13,10 @@ use tokio::time::Instant;
 use tracing::Instrument;
 
 use self::control::{Next, Signals};
-use super::QueueManager;
 use super::events::JobOutcome;
 use super::worker::{Processed, Worker};
+use super::{QueueManager, QueueManagerInternals as _};
+use crate::console::ConsoleInternals as _;
 use crate::console::markup::clean;
 use crate::console::theme::{elapsed, type_label};
 use crate::console::{Commands, Console, clap, trap_stop};
@@ -227,7 +226,7 @@ fn write(
 
 /// One line per attempt: the job's name, how it ended, and how long it ran, with the error below.
 fn report(processed: &Processed, console: &mut Console) {
-    // Failures are reported to the logs, so `--quiet` hides every job line.
+    // Failures are reported to the logs, so `--quiet` hides every job line...
     if console.is_quiet() {
         return;
     }

@@ -291,7 +291,7 @@ struct Messages {
     routes: Vec<Route>,
 }
 
-/// A package channel's message, kept for [`SentNotification::message`]...
+/// A package channel's message, kept for [`SentNotification::message`].
 #[derive(Clone)]
 struct ChannelMessage {
     channel: &'static str,

@@ -139,7 +139,7 @@ impl MiniJinja {
         environment.add_filter("js", |value: Value| -> Result<Value, minijinja::Error> {
             super::js(&value)
                 .map(|script| Value::from_safe_string(script.into_string()))
-                .map_err(|error| helper_error(&error))
+                .map_err(|error| to_jinja_error(&error))
         });
 
         environment.add_function("vite", |entries: Rest<Value>| -> Result<Value, minijinja::Error> {
@@ -159,7 +159,7 @@ impl MiniJinja {
 
             crate::head::render()
                 .map(|head| Value::from_safe_string(head.into_string()))
-                .map_err(|error| helper_error(&error))
+                .map_err(|error| to_jinja_error(&error))
         });
         environment.add_function("url", |path: &str| crate::url::to(path));
         environment.add_function("route", routes::route);
@@ -593,6 +593,6 @@ fn hidden_helpers<'e>(
     hidden
 }
 
-fn helper_error(error: &crate::Error) -> minijinja::Error {
+fn to_jinja_error(error: &crate::Error) -> minijinja::Error {
     minijinja::Error::new(ErrorKind::InvalidOperation, error.to_string())
 }

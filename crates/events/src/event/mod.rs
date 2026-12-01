@@ -221,6 +221,7 @@ impl Kind {
         }
     }
 }
+
 type Call = Box<dyn Fn(Payload) -> BoxFuture<'static, Result<()>> + Send + Sync>;
 
 struct Registered {

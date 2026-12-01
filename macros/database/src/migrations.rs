@@ -22,7 +22,7 @@ pub(crate) fn expand(literal: LitStr) -> syn::Result<TokenStream> {
             .to_str()
             .ok_or_else(|| error(format!("`{}` isn't valid UTF-8", path.display())))?;
 
-        // Once included, the compiler reports a file that doesn't parse at its real location.
+        // Once included, the compiler reports a file that doesn't parse at its real location...
         let text = std::fs::read_to_string(path).ok();
         let Some(source) = text.as_deref().and_then(|text| syn::parse_file(text).ok()) else {
             unparsed = true;
@@ -117,7 +117,7 @@ fn migrate<'a>(name: &str, items: &'a [Item]) -> Result<Migrate<'a>, String> {
     if let Some(function) = function(items, "migrate") {
         return Ok(Migrate::Function(function));
     }
-    // `macro_rules!` definitions have an identifier; invocations don't.
+    // `macro_rules!` definitions have an identifier; invocations don't...
     if items
         .iter()
         .any(|item| matches!(item, Item::Macro(item) if item.ident.is_none()))

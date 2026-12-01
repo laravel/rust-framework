@@ -205,7 +205,7 @@ impl Store for DatabaseStore {
     async fn increment(&self, key: &str, by: i64) -> Result<Option<i64>> {
         let values = self.values()?.filter(col("key").eq(key));
         loop {
-            // A locking read sees the latest committed value inside a transaction, where a snapshot read
+            // A locking read sees the latest committed value inside a transaction, where a snapshot read...
             // would keep returning the value the update below no longer matches...
             let row = values
                 .clone()

@@ -1,4 +1,3 @@
-use super::QueueManagerInternals as _;
 use std::any::type_name;
 use std::collections::HashSet;
 use std::fmt;
@@ -8,6 +7,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use super::QueueManagerInternals as _;
 use super::batch::{BatchId, BatchSpec};
 use super::callback::{Callback, EncodedCallback};
 use super::chain::Link;

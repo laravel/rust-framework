@@ -138,10 +138,11 @@ impl Run {
     /// # }
     /// ```
     pub fn set_attribute(&self, name: impl Into<String>, value: impl Into<String>) {
+        let (name, value) = (name.into(), value.into());
         self.attributes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(name.into(), value.into());
+            .insert(name, value);
     }
 
     /// The run's ID, which [`start`](super::Workflow::start) returned.
@@ -1083,24 +1084,29 @@ impl<'r, T> Inbox<'r, T> {
         reason = "a read is a durable wait to await, which may time out, not an iterator's item"
     )]
     pub fn next(&mut self) -> Wait<'r, T> {
-        if self.reads > 0 {
-            let previous = (Kind::Inbox, read_name(self.token.as_str(), self.reads));
-            let state = self.run.state();
-            if state
-                .journal
-                .get(&previous)
-                .is_some_and(|read| read.status == EntryStatus::Completed && read.output.is_some())
+        let previous = (self.reads > 0).then(|| (Kind::Inbox, read_name(self.token.as_str(), self.reads)));
+        self.reads += 1;
+        let limit_error = (self.reads > INBOX_READS).then(|| {
+            crate::error::fail(format!(
+                "the workflow `{}` reads the inbox `{}` more than {INBOX_READS} times",
+                self.run.workflow, self.token
+            ))
+        });
+        if previous.is_some() || limit_error.is_some() {
+            let mut state = self.run.state();
+            if let Some(previous) = &previous
+                && state
+                    .journal
+                    .get(previous)
+                    .is_some_and(|read| read.status == EntryStatus::Completed && read.output.is_some())
             {
                 self.received += 1;
             }
-        }
-        self.reads += 1;
-        if self.reads > INBOX_READS {
-            let error = crate::error::fail(format!(
-                "the workflow `{}` reads the inbox `{}` more than {INBOX_READS} times",
-                self.run.workflow, self.token
-            ));
-            self.run.state().ending.get_or_insert(Ending::Broken(error));
+            if state.ending.is_none()
+                && let Some(error) = limit_error
+            {
+                state.ending = Some(Ending::Broken(error));
+            }
         }
 
         Wait {

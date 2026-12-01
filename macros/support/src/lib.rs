@@ -11,8 +11,8 @@ use quote::{ToTokens, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{
-    Attribute, Expr, ExprLit, FnArg, GenericArgument, Ident, ImplItem, ImplItemFn, Item, ItemFn, ItemImpl, Lit, LitStr,
-    PathArguments, ReturnType, Signature, Type, Visibility,
+    Attribute, Expr, ExprLit, FnArg, GenericArgument, Generics, Ident, ImplItem, ImplItemFn, Item, ItemFn, ItemImpl,
+    Lit, LitStr, PathArguments, ReturnType, Signature, Type, Visibility,
 };
 
 /// Parse a macro's input and expand it, turning either step's error into a compile error.
@@ -86,6 +86,15 @@ impl Parse for FnOrImpl {
             item => Err(syn::Error::new_spanned(item, "expected a function or an impl")),
         }
     }
+}
+
+/// Fail with `message` when `generics` declares parameters or a `where` clause.
+pub fn without_generics(generics: &Generics, message: impl Display) -> syn::Result<()> {
+    if generics.params.is_empty() && generics.where_clause.is_none() {
+        return Ok(());
+    }
+
+    Err(syn::Error::new_spanned(generics, message))
 }
 
 /// Fail with `message` at the signature unless the function is async, safe, not `const`, and has

@@ -188,7 +188,7 @@ impl<DB: Backend> Connection<DB> {
     }
 
     /// Acquire from `side`'s pools. A lost connection replaces the pools and closes the old ones,
-    /// which fails every wait on them, so a closed wait moves to the new pools...
+    /// which fails every wait on them, so a closed wait moves to the new pools.
     async fn acquire_from(&self, side: Side<'_>) -> Result<Lease<DB>> {
         let pools = self.entry.pools();
         let acquired = self.acquire_in(&pools, side).await;

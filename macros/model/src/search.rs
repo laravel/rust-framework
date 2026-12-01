@@ -288,8 +288,8 @@ pub(crate) fn expand(
         .iter()
         .find(|marked| marked.ident == &key.ident && marked.mark.text.is_some())
     {
-        // The model expands as if its key were unmarked, so code that uses the model compiles
-        // and the mark's error is the only one.
+        // The model expands as if its key were unmarked, so code that uses the model compiles...
+        // and the mark's error is the only one...
         let error = key_marked_text(on_key.mark.span, name, &key.ident).into_compile_error();
         let rest: Vec<Marked<'_>> = marked
             .iter()
@@ -391,7 +391,10 @@ pub(crate) fn derive_document(item: syn::DeriveInput) -> syn::Result<TokenStream
             "`#[derive(search::Document)]` goes on a struct with named fields",
         ));
     };
-    crate::without_generics(&item.generics, "`#[derive(search::Document)]` requires a struct")?;
+    crate::syntax::without_generics(
+        &item.generics,
+        "`#[derive(search::Document)]` requires a struct without generic parameters",
+    )?;
     let mut parsed = Vec::new();
     for field in &named.named {
         let mut marks = field.attrs.iter().filter(|attr| attr.path().is_ident("search"));
@@ -424,8 +427,8 @@ pub(crate) fn derive_document(item: syn::DeriveInput) -> syn::Result<TokenStream
     }
     let (fields, _, body) = declare(&marked);
     let name = &item.ident;
-    // Each check panics at its field, and only the model knows its key, so the model evaluates
-    // them. The key's error replaces the text error of a key such as a `Uuid`.
+    // Each check panics at its field, and only the model knows its key, so the model evaluates...
+    // them. The key's error replaces the text error of a key such as a `Uuid`...
     let checks = marked
         .iter()
         .filter(|marked| marked.mark.text.is_some())

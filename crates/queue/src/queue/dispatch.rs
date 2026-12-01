@@ -1,10 +1,10 @@
-use super::QueueManagerInternals as _;
 use std::future::IntoFuture;
 use std::panic::Location;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 
+use super::QueueManagerInternals as _;
 use super::chain::{EncodedJob, IntoJobs, Link};
 use super::debounce;
 use super::job::__Registration;

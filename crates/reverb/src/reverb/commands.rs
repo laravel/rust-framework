@@ -1,7 +1,5 @@
-use crate::console::ConsoleInternals as _;
-
 use super::{Log, serve};
-use crate::console::{Commands, Console, clap, trap_stop};
+use crate::console::{Commands, Console, ConsoleInternals as _, clap, trap_stop};
 
 pub fn register(commands: &mut Commands) {
     commands.add::<Start>();

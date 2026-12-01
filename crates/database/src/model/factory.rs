@@ -24,12 +24,12 @@ use super::{__BelongsTo, __Has, __HasMany, ManyToMany, Model};
 use crate::Result;
 use crate::context::{Context, Internals};
 use crate::db::{Builder, Values};
+use crate::hash::PasswordHash;
 
 /// The message that tells the reader how to fix a factory's `insert` of rows that would create
 /// related models.
 const PARENTS_THAT_EXIST: &str =
     "give the factory parents that exist with `for_` or `recycle`, and create children with `create`";
-use crate::hash::PasswordHash;
 
 /// The state that factories keep for one application.
 ///

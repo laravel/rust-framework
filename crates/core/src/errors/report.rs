@@ -65,9 +65,16 @@ pub(crate) fn log(error: &Error, console_rendered: bool) {
 /// Logs the lines that `log` writes as lines the console printed already, so the stderr and stdout
 /// log channels that write text leave them out.
 pub fn log_rendered(log: impl FnOnce()) {
-    CONSOLE_RENDERED.set(true);
+    struct Restore(bool);
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CONSOLE_RENDERED.set(self.0);
+        }
+    }
+
+    let _restore = Restore(CONSOLE_RENDERED.replace(true));
     log();
-    CONSOLE_RENDERED.set(false);
 }
 
 thread_local! {

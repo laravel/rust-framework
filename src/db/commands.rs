@@ -319,7 +319,7 @@ impl Status {
                 (name, (String::new(), status))
             })
             .collect();
-        // With a schema dump, a recorded migration without a file is one the dump squashed.
+        // With a schema dump, a recorded migration without a file is one the dump squashed...
         let mut squashed = 0;
         for ran in &ran {
             let status = match rows.contains_key(ran.name.as_str()) {
@@ -355,8 +355,8 @@ impl Status {
             }),
         );
         if let Some(squashed) = squashed {
-            // A blank line sets the count apart from the listing, which is a deliberate exception
-            // to keeping messages without blank lines around them.
+            // A blank line sets the count apart from the listing, which is a deliberate exception...
+            // to keeping messages without blank lines around them...
             console.blank_stderr_line();
             console.info(squashed);
         }

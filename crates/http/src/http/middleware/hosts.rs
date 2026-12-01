@@ -80,7 +80,7 @@ impl Middleware for TrustHosts {
         let host = host_of(&request.origin()).to_ascii_lowercase();
 
         if checks && !self.trusts(&host, &config.app.url) {
-            // Laravel Classic tells the user only "Bad request."...
+            // Tell the user only "Bad request." and keep the untrusted host in developer context...
             return Err(crate::abort_with(400, "Bad request.").context(format!("the host `{host}` isn't trusted")));
         }
 

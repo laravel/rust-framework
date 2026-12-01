@@ -1,4 +1,3 @@
-use crate::console::ConsoleInternals as _;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,6 +16,7 @@ use super::{Schedule, Task, TaskResult};
 use crate::Result;
 use crate::cache::Lock;
 use crate::config::cache::StoreConfig;
+use crate::console::ConsoleInternals as _;
 use crate::console::markup::clean;
 use crate::console::theme::elapsed;
 use crate::console::{Commands, Console, Invoke, clap, trap_stop};
@@ -96,7 +96,7 @@ impl InterruptSignal {
         let read = panic::catch(async { cache_store(self.store.as_deref())?.get::<String>(INTERRUPT).await }).await;
         match (read, &self.started_with) {
             (Ok(value), None) => self.started_with = Some(value),
-            // Only a new signal interrupts, not one that expired or `cache:clear` removed.
+            // Only a new signal interrupts, not one that expired or `cache:clear` removed...
             (Ok(value), Some(started_with)) => self.received |= value.is_some() && value != *started_with,
             (Err(error), _) => crate::foundation::telemetry::logging(&error, || {
                 tracing::warn!(
@@ -145,108 +145,175 @@ impl Run {
             captured: console.is_captured(),
         };
 
+        let mut runner = Runner::new(&schedule, due, deadline);
         let mut running = FuturesUnordered::new();
-        let mut active = vec![false; schedule.tasks.len()];
-        let mut repeats = vec![None; schedule.tasks.len()];
-        let has_repeats = due.iter().any(|index| schedule.tasks[*index].repeat_seconds.is_some());
-        let mut initial = 0;
-        let mut repeat_cursor = 0;
-        let mut blocking = None;
-        let mut failed = false;
-        let mut output_error = None;
         let mut interrupt = InterruptSignal::new(schedule.cache_store.clone());
         let mut polls = tokio::time::interval(INTERRUPT_POLL);
         polls.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         loop {
             let now = Instant::now();
-            let finished = *stop.borrow()
-                || output_error.is_some()
-                || (initial == due.len() && (!has_repeats || now >= deadline || interrupt.received));
+            let finished = runner.is_finished(*stop.borrow(), interrupt.received, now);
             if finished && running.is_empty() {
                 break;
             }
-            let candidate = if finished || blocking.is_some() {
-                None
-            } else if initial < due.len() {
-                Some((initial, due[initial]))
-            } else {
-                let ready = (0..due.len())
-                    .map(|offset| (repeat_cursor + offset) % due.len())
-                    .map(|position| (position, due[position]))
-                    .find(|(_, index)| repeats[*index].is_some_and(|next| next <= now));
-                if ready.is_none() {
-                    repeat_cursor = 0;
-                }
-                ready
-            };
-            let next = repeats
-                .iter()
-                .flatten()
-                .copied()
-                .min()
-                .unwrap_or(deadline)
-                .min(deadline);
+            let candidate = runner.next_candidate(finished, now);
+            let next = runner.next_wake();
             tokio::select! {
                 biased;
                 Ok(()) = stop.changed() => {}
-                // The first tick reads the signal before any task starts.
-                _ = polls.tick(), if has_repeats && !finished => {
+                // The first tick reads the signal before any task starts...
+                _ = polls.tick(), if runner.has_repeats && !finished => {
                     interrupt.check().instrument(untraced()).await;
                 }
-                Some(completion) = running.next(), if !running.is_empty() => {
-                    let (index, result): (usize, Result<(Option<Progress>, bool)>) = completion;
-                    active[index] = false;
-                    if blocking == Some(index) { blocking = None; }
-                    let progress = match result {
-                        Ok((progress, task_failed)) => {
-                            failed |= task_failed;
-                            progress
-                        }
-                        Err(error) => {
-                            failed = true;
-                            Context::expect("scheduled execution failure").report_rendered(&error);
-                            Some(Progress::Failed {
-                                name: schedule.tasks[index].description.clone(),
-                                duration: None,
-                                error: Some(error.to_string()),
-                            })
-                        }
-                    };
-                    if let Some(progress) = progress
-                        && let Err(error) = write_progress(progress, console)
-                    {
-                        output_error.get_or_insert(error);
-                    }
+                Some((index, result)) = running.next(), if !running.is_empty() => {
+                    runner.record_completion(index, result, &schedule, console);
                 }
                 () = std::future::ready(()), if candidate.is_some() => {
                     let (position, index) = candidate.expect("eligible task");
-                    let task = &schedule.tasks[index];
-                    let checked = Instant::now();
-                    if *stop.borrow() { continue; }
-                    if initial < due.len() {
-                        initial += 1;
-                    } else if checked >= deadline {
-                        continue;
-                    } else {
-                        repeat_cursor = (position + 1) % due.len();
+                    if runner.start_candidate(position, index, *stop.borrow(), &schedule) {
+                        let invocation = invocation.clone();
+                        let handle = crate::task::spawn(async move { panic::catch(invocation.attempt(index)).await });
+                        running.push(async move {
+                            (index, handle.await.map_err(crate::Error::from).and_then(|result| result))
+                        });
                     }
-                    repeats[index] = task.repeat_seconds.map(|seconds| checked + Duration::from_secs(u64::from(seconds)));
-                    if active[index] { continue; }
-                    active[index] = true;
-                    if task.blocking { blocking = Some(index); }
-                    let invocation = invocation.clone();
-                    let handle = crate::task::spawn(async move { panic::catch(invocation.attempt(index)).await });
-                    running.push(async move { (index, handle.await.map_err(crate::Error::from).and_then(|result| result)) });
                 }
-                () = tokio::time::sleep_until(next), if !finished && blocking.is_none() && initial == due.len() => {}
+                () = tokio::time::sleep_until(next), if runner.waiting_for_repeat(finished) => {}
             }
         }
 
-        if let Some(error) = output_error {
+        if let Some(error) = runner.output_error {
             return Err(error);
         }
-        Ok(u8::from(failed))
+        Ok(u8::from(runner.failed))
+    }
+}
+
+struct Runner {
+    due: Vec<usize>,
+    has_repeats: bool,
+    deadline: Instant,
+    active: Vec<bool>,
+    repeats: Vec<Option<Instant>>,
+    initial: usize,
+    repeat_cursor: usize,
+    blocking: Option<usize>,
+    failed: bool,
+    output_error: Option<crate::Error>,
+}
+
+impl Runner {
+    fn new(schedule: &Schedule, due: Vec<usize>, deadline: Instant) -> Self {
+        let has_repeats = due.iter().any(|index| schedule.tasks[*index].repeat_seconds.is_some());
+        Self {
+            due,
+            has_repeats,
+            deadline,
+            active: vec![false; schedule.tasks.len()],
+            repeats: vec![None; schedule.tasks.len()],
+            initial: 0,
+            repeat_cursor: 0,
+            blocking: None,
+            failed: false,
+            output_error: None,
+        }
+    }
+
+    fn is_finished(&self, stopped: bool, interrupted: bool, now: Instant) -> bool {
+        stopped
+            || self.output_error.is_some()
+            || (self.initial == self.due.len() && (!self.has_repeats || now >= self.deadline || interrupted))
+    }
+
+    fn next_candidate(&mut self, finished: bool, now: Instant) -> Option<(usize, usize)> {
+        if finished || self.blocking.is_some() {
+            None
+        } else if self.initial < self.due.len() {
+            Some((self.initial, self.due[self.initial]))
+        } else {
+            let ready = (0..self.due.len())
+                .map(|offset| (self.repeat_cursor + offset) % self.due.len())
+                .map(|position| (position, self.due[position]))
+                .find(|(_, index)| self.repeats[*index].is_some_and(|next| next <= now));
+            if ready.is_none() {
+                self.repeat_cursor = 0;
+            }
+            ready
+        }
+    }
+
+    fn next_wake(&self) -> Instant {
+        self.repeats
+            .iter()
+            .flatten()
+            .copied()
+            .min()
+            .unwrap_or(self.deadline)
+            .min(self.deadline)
+    }
+
+    const fn waiting_for_repeat(&self, finished: bool) -> bool {
+        !finished && self.blocking.is_none() && self.initial == self.due.len()
+    }
+
+    fn record_completion(
+        &mut self,
+        index: usize,
+        result: Result<(Option<Progress>, bool)>,
+        schedule: &Schedule,
+        console: &mut Console,
+    ) {
+        self.active[index] = false;
+        if self.blocking == Some(index) {
+            self.blocking = None;
+        }
+        let progress = match result {
+            Ok((progress, task_failed)) => {
+                self.failed |= task_failed;
+                progress
+            }
+            Err(error) => {
+                self.failed = true;
+                Context::expect("scheduled execution failure").report_rendered(&error);
+                Some(Progress::Failed {
+                    name: schedule.tasks[index].description.clone(),
+                    duration: None,
+                    error: Some(error.to_string()),
+                })
+            }
+        };
+        if let Some(progress) = progress
+            && let Err(error) = write_progress(progress, console)
+        {
+            self.output_error.get_or_insert(error);
+        }
+    }
+
+    fn start_candidate(&mut self, position: usize, index: usize, stopped: bool, schedule: &Schedule) -> bool {
+        let task = &schedule.tasks[index];
+        let checked = Instant::now();
+        if stopped {
+            return false;
+        }
+        if self.initial < self.due.len() {
+            self.initial += 1;
+        } else if checked >= self.deadline {
+            return false;
+        } else {
+            self.repeat_cursor = (position + 1) % self.due.len();
+        }
+        self.repeats[index] = task
+            .repeat_seconds
+            .map(|seconds| checked + Duration::from_secs(u64::from(seconds)));
+        if self.active[index] {
+            return false;
+        }
+        self.active[index] = true;
+        if task.blocking {
+            self.blocking = Some(index);
+        }
+        true
     }
 }
 

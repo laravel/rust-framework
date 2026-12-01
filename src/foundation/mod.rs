@@ -24,9 +24,6 @@ mod provider;
 mod providers;
 pub(crate) use laravel_core::foundation::{cloud, shutdown, telemetry};
 
-use crate::cache::CacheManagerInternals as _;
-use crate::console::ConsoleInternals as _;
-use crate::schedule::ScheduleInternals as _;
 use std::future::Future;
 use std::path::Path;
 use std::process::ExitCode;
@@ -41,10 +38,10 @@ pub(crate) use self::kernel::RecordRoot;
 pub use self::logging::{LogGuard, LogLayers, LoggingError};
 pub use self::provider::{Providers, ServiceProvider};
 pub(crate) use self::shutdown::Shutdown;
-use crate::cache::CacheManager;
+use crate::cache::{CacheManager, CacheManagerInternals as _};
 use crate::clock::Clock;
 use crate::config::{Config, Env, EnvInternals as _, InvalidEnv};
-use crate::console::{Commands, CommandsInternals as _};
+use crate::console::{Commands, CommandsInternals as _, ConsoleInternals as _};
 use crate::container::{CallbackResult, Container, Inject, Registrar, Services};
 use crate::context::{App, Context, Internals};
 use crate::crypt::{Cipher, Encrypter, KeyError};
@@ -56,7 +53,7 @@ use crate::http::MiddlewareConfig;
 use crate::queue::QueueManagerInternals as _;
 use crate::routing::assets::Assets;
 use crate::routing::{RouteTable, Routing, table};
-use crate::schedule::Schedule;
+use crate::schedule::{Schedule, ScheduleInternals as _};
 use crate::task::Ticks;
 use crate::view::{ViewConfig, ViewConfigInternals as _};
 #[doc(inline)]
@@ -1038,13 +1035,16 @@ fn register(
         provider.provider.register(&mut registrar);
     }
     registrar.provider(None);
+
     registrar.discover("app");
     registrar.auth.discover("app");
     #[cfg(feature = "database")]
     registrar.seeders.discover("app");
+
     for register in registrations {
         register(&mut registrar, config);
     }
+
     if !registrar.services.conflicts.is_empty() {
         return Err(StartupError::Services(std::mem::take(
             &mut registrar.services.conflicts,
@@ -1111,10 +1111,12 @@ fn register(
         registrar,
         auth_pages,
         auth_problems,
-        cache: cache_drivers,
-        mail: mail_drivers,
-        queue: queue_drivers,
-        workflow: workflow_drivers,
+        managers: Managers {
+            cache: cache_drivers,
+            mail: mail_drivers,
+            queue: queue_drivers,
+            workflow: workflow_drivers,
+        },
     })
 }
 
@@ -1156,10 +1158,7 @@ fn assemble(
         registrar,
         auth_pages,
         mut auth_problems,
-        cache,
-        mail,
-        queue,
-        workflow,
+        managers,
     } = registered;
     let queue_bound = registrar.is_bound::<crate::queue::QueueManager>();
     let Registrar {
@@ -1207,6 +1206,7 @@ fn assemble(
     auth_problems.extend(auth_pages.check_routes(&table));
 
     let shared = Arc::new_cyclic(|shared| {
+        let reporter = Arc::clone(handler.reporter());
         parts.insert(commands);
         parts.insert(table);
         parts.insert(Boot::new(Weak::clone(shared), providers, booted));
@@ -1215,44 +1215,21 @@ fn assemble(
         parts.insert(head);
         parts.insert(crate::task::ticks::Ticking::default());
         parts.insert(AuthProblems(auth_problems));
+        parts.insert_shared(handler);
 
         App {
             services: Services::new(Weak::clone(shared), Arc::clone(&config), bindings),
-            reporter: Arc::clone(handler.reporter()),
+            reporter,
             encrypter,
             config,
             shutdown: Shutdown::default(),
             clock: Clock::default(),
             lottery_draws: crate::lottery::Draws::default(),
             host: std::sync::OnceLock::new(),
-            parts: {
-                parts.insert_shared(handler);
-                parts
-            },
+            parts,
         }
     });
-    if let Some(factories) = cache {
-        let manager = CacheManager::new(
-            &shared.config.cache,
-            factories,
-            shared.services.container(),
-            crate::cache::DATABASE_STORE,
-        );
-        shared.services.insert(Arc::new(manager));
-    }
-    let mail = crate::mail::MailManager::new(&shared.config.mail, &mail, &shared.services.container());
-    shared.services.insert(Arc::new(mail));
-    if !queue_bound {
-        let manager = crate::queue::QueueManager::new(
-            &shared.config.queue,
-            queue,
-            shared.services.container(),
-            shared.config.app.env == crate::config::app::Environment::Testing,
-        );
-        shared.services.insert(Arc::new(manager));
-    }
-    let workflows = crate::workflow::Manager::new(&shared.config.workflow, workflow, shared.services.container());
-    shared.services.insert(Arc::new(workflows));
+    insert_managers(&shared, managers, queue_bound);
     crate::task::ticks::check_dependencies(&shared).map_err(StartupError::Ticks)?;
     shared
         .services
@@ -1277,6 +1254,32 @@ fn assemble(
     })
 }
 
+fn insert_managers(shared: &App, managers: Managers, queue_bound: bool) {
+    if let Some(factories) = managers.cache {
+        let manager = CacheManager::new(
+            &shared.config.cache,
+            factories,
+            shared.services.container(),
+            crate::cache::DATABASE_STORE,
+        );
+        shared.services.insert(Arc::new(manager));
+    }
+    let mail = crate::mail::MailManager::new(&shared.config.mail, &managers.mail, &shared.services.container());
+    shared.services.insert(Arc::new(mail));
+    if !queue_bound {
+        let manager = crate::queue::QueueManager::new(
+            &shared.config.queue,
+            managers.queue,
+            shared.services.container(),
+            shared.config.app.env == crate::config::app::Environment::Testing,
+        );
+        shared.services.insert(Arc::new(manager));
+    }
+    let workflows =
+        crate::workflow::Manager::new(&shared.config.workflow, managers.workflow, shared.services.container());
+    shared.services.insert(Arc::new(workflows));
+}
+
 /// The problems with the `#[laravel::auth::page(..)]` handlers.
 ///
 /// These problems stop the application from serving requests, but not from running console
@@ -1288,6 +1291,10 @@ struct Registered {
     registrar: Registrar,
     auth_pages: crate::auth::Pages,
     auth_problems: Vec<String>,
+    managers: Managers,
+}
+
+struct Managers {
     cache: Option<crate::cache::Factories>,
     mail: crate::mail::Factories,
     queue: crate::queue::Factories,

@@ -168,7 +168,8 @@ async fn publish<T: Clone>(lazy: Weak<Mutex<State<T>>>, build: impl Future<Outpu
 
 fn set<T>(lazy: &Weak<Mutex<State<T>>>, state: State<T>) {
     if let Some(lazy) = lazy.upgrade() {
-        *lock(&lazy) = state;
+        let previous = std::mem::replace(&mut *lock(&lazy), state);
+        drop(previous);
     }
 }
 

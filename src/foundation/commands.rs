@@ -1,4 +1,3 @@
-use crate::console::ConsoleInternals as _;
 use std::path::Path;
 
 use comfy_table::Cell;
@@ -7,7 +6,7 @@ use super::{Application, ServiceProvider};
 use crate::config::dotenv;
 use crate::console::markup::clean;
 use crate::console::theme::Tone;
-use crate::console::{Console, Verbosity, clap};
+use crate::console::{Console, ConsoleInternals as _, Verbosity, clap};
 use crate::container::Registrar;
 use crate::crypt::Encrypter;
 use crate::routing::RouteInfo;

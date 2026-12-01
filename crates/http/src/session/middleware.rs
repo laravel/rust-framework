@@ -178,7 +178,7 @@ impl Backend {
                     .write(&saved.id, payload, lifetime, &identity, saved.write)
                     .await?;
 
-                // The password fingerprint already logs the other sessions out, so a failure here leaves them
+                // The password fingerprint already logs the other sessions out, so a failure here leaves them...
                 // stored but unusable...
                 if let Some(user_id) = &saved.destroy_others
                     && let Err(error) = store.destroy_others(user_id, &saved.id).await

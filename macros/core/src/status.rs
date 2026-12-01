@@ -3,12 +3,10 @@ use quote::quote;
 use syn::{Attribute, Data, DeriveInput, Expr, Fields, Lit};
 
 pub(crate) fn expand(error: DeriveInput) -> syn::Result<TokenStream> {
-    if !error.generics.params.is_empty() || error.generics.where_clause.is_some() {
-        return Err(syn::Error::new_spanned(
-            &error.generics,
-            "`Status` requires an error type without generic parameters",
-        ));
-    }
+    crate::syntax::without_generics(
+        &error.generics,
+        "`Status` requires an error type without generic parameters",
+    )?;
     let name = &error.ident;
     let default = status(&error.attrs)?;
 

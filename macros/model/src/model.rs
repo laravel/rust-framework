@@ -4,7 +4,7 @@ use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream, Parser};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
-use syn::{Attribute, Field, Fields, Ident, ItemStruct, LitStr, Meta, Path, Token};
+use syn::{Attribute, Field, Fields, Ident, ItemStruct, LitStr, Meta, Path, Token, Visibility};
 
 use crate::relation::{Marker, Relation, Rename, Serde};
 use crate::syntax;
@@ -128,7 +128,10 @@ pub(crate) struct Column {
 }
 
 pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<TokenStream> {
-    crate::without_generics(&item.generics, "`#[model]` requires a struct")?;
+    syntax::without_generics(
+        &item.generics,
+        "`#[model]` requires a struct without generic parameters",
+    )?;
     let Fields::Named(fields) = &mut item.fields else {
         return Err(syn::Error::new_spanned(
             &item.ident,
@@ -231,7 +234,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                     }
                 })
                 .collect();
-            // A mark's error leaves the model declared, so the code that uses it reports nothing more.
+            // A mark's error leaves the model declared, so the code that uses it reports nothing more...
             Some(
                 crate::search::expand(name, vis, &table, searchable, &marked, key)
                     .unwrap_or_else(syn::Error::into_compile_error),
@@ -241,9 +244,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
 
     let key_ident = &key.ident;
     let key_ty = &key.ty;
-    let route_key_ident = &route_key.ident;
     let route_key_name = &route_key.name;
-    let route_key_ty = &route_key.ty;
     let fields_meta: Vec<TokenStream> = columns
         .iter()
         .map(|column| {
@@ -358,7 +359,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
         });
     }
     let required = required(&columns, &embeds, &relations, key);
-    // A `creating` hook may set the columns that a create leaves out, so `create!` checks none.
+    // A `creating` hook may set the columns that a create leaves out, so `create!` checks none...
     let create_required = if options.hooks {
         quote!(::core::option::Option::None)
     } else {
@@ -486,73 +487,9 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             }
         }
     });
-    let route_field = quote!(::laravel::model::__route_field);
-    let field_names: Vec<String> = columns.iter().map(|column| column.ident.unraw().to_string()).collect();
-    let field_conditions = columns
-        .iter()
-        .zip(&field_names)
-        .map(|(Column { ident, ty, .. }, field)| {
-            quote_spanned! {ty.span()=>
-                ::core::option::Option::Some(#field) => (&#route_field::Field(Self::#ident)).condition(#field, __laravel_param),
-            }
-        });
-    let route_key_field = route_key_ident.unraw().to_string();
-    let field_params = columns
-        .iter()
-        .zip(&field_names)
-        .map(|(Column { ident, ty, .. }, field)| {
-            quote_spanned! {ty.span()=>
-                #field => (&#route_field::Field(Self::#ident)).param(#field, self),
-            }
-        });
-    let constants = columns.iter().map(|Column { ident, ty, name, .. }| {
-        let lint = ident.unraw().to_string().chars().any(char::is_lowercase).then(
-            || quote!(#[expect(non_upper_case_globals, reason = "a column's constant is named after its field")]),
-        );
-        let doc = format!("The `{}` column.", name.value());
-        quote_spanned! {ty.span()=>
-            #[doc = #doc]
-            #lint
-            #vis const #ident: ::laravel::model::Column<Self, #ty> =
-                ::laravel::model::Column::__new(
-                    #table,
-                    #name,
-                    |__laravel_model| &__laravel_model.#ident,
-                    |__laravel_model| &mut __laravel_model.#ident,
-                );
-        }
-    });
-
-    let embedded = embeds.iter().map(|embed| {
-        let Embed { ident, ty, .. } = embed;
-        let names = embed.names();
-        let embedded = embed.embedded();
-        let prefix = &embed.prefix;
-        let doc = format!("The columns of `{}`.", ident.unraw());
-        let constant = quote_spanned! {ty.span()=>
-            #[doc(hidden)]
-            const #names: &'static [&'static str] = ::laravel::__column_names!(#prefix, #ty);
-            #[doc = #doc]
-            #[expect(non_upper_case_globals, reason = "a column's constant is named after its field")]
-            #vis const #ident: <#ty as ::laravel::model::Embed>::Of<Self> =
-                <#ty>::__columns::<Self, #embedded>(#table, Self::#names);
-        };
-        let access = quote_spanned! {ty.span()=>
-            impl ::laravel::model::__Embed<#name> for #embedded {
-                type Value = #ty;
-
-                fn get(__laravel_model: &#name) -> &#ty {
-                    &__laravel_model.#ident
-                }
-
-                fn get_mut(__laravel_model: &mut #name) -> &mut #ty {
-                    &mut __laravel_model.#ident
-                }
-            }
-        };
-        (constant, access)
-    });
-    let (embedded_constants, embedded_access): (Vec<_>, Vec<_>) = embedded.unzip();
+    let constants = column_constants(&columns, vis, &table);
+    let (embedded_constants, embedded_access) = embedded_items(name, vis, &table, &embeds);
+    let route_impls = route_impls(name, &columns, route_key, &parameter, &route_scopes);
 
     let derives = derives();
 
@@ -938,6 +875,106 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             #(#aggregates)*
         }
 
+        #route_impls
+    })
+}
+
+fn column_constants(columns: &[Column], vis: &Visibility, table: &LitStr) -> Vec<TokenStream> {
+    columns
+        .iter()
+        .map(|Column { ident, ty, name, .. }| {
+            let lint = ident.unraw().to_string().chars().any(char::is_lowercase).then(
+                || quote!(#[expect(non_upper_case_globals, reason = "a column's constant is named after its field")]),
+            );
+            let doc = format!("The `{}` column.", name.value());
+            quote_spanned! {ty.span()=>
+                #[doc = #doc]
+                #lint
+                #vis const #ident: ::laravel::model::Column<Self, #ty> =
+                    ::laravel::model::Column::__new(
+                        #table,
+                        #name,
+                        |__laravel_model| &__laravel_model.#ident,
+                        |__laravel_model| &mut __laravel_model.#ident,
+                    );
+            }
+        })
+        .collect()
+}
+
+fn embedded_items(
+    name: &Ident,
+    vis: &Visibility,
+    table: &LitStr,
+    embeds: &[Embed],
+) -> (Vec<TokenStream>, Vec<TokenStream>) {
+    embeds
+        .iter()
+        .map(|embed| {
+            let Embed { ident, ty, .. } = embed;
+            let names = embed.names();
+            let embedded = embed.embedded();
+            let prefix = &embed.prefix;
+            let doc = format!("The columns of `{}`.", ident.unraw());
+            let constant = quote_spanned! {ty.span()=>
+                #[doc(hidden)]
+                const #names: &'static [&'static str] = ::laravel::__column_names!(#prefix, #ty);
+                #[doc = #doc]
+                #[expect(non_upper_case_globals, reason = "a column's constant is named after its field")]
+                #vis const #ident: <#ty as ::laravel::model::Embed>::Of<Self> =
+                    <#ty>::__columns::<Self, #embedded>(#table, Self::#names);
+            };
+            let access = quote_spanned! {ty.span()=>
+                impl ::laravel::model::__Embed<#name> for #embedded {
+                    type Value = #ty;
+
+                    fn get(__laravel_model: &#name) -> &#ty {
+                        &__laravel_model.#ident
+                    }
+
+                    fn get_mut(__laravel_model: &mut #name) -> &mut #ty {
+                        &mut __laravel_model.#ident
+                    }
+                }
+            };
+            (constant, access)
+        })
+        .unzip()
+}
+
+fn route_impls(
+    name: &Ident,
+    columns: &[Column],
+    route_key: &Column,
+    parameter: &LitStr,
+    route_scopes: &[TokenStream],
+) -> TokenStream {
+    let route_key_ident = &route_key.ident;
+    let route_key_ty = &route_key.ty;
+    let route_key_field = route_key_ident.unraw().to_string();
+    let route_field = quote!(::laravel::model::__route_field);
+    let field_names: Vec<String> = columns.iter().map(|column| column.ident.unraw().to_string()).collect();
+    let field_conditions = columns
+        .iter()
+        .zip(&field_names)
+        .map(|(Column { ident, ty, .. }, field)| {
+            quote_spanned! {ty.span()=>
+                ::core::option::Option::Some(#field) => (&#route_field::Field(Self::#ident)).condition(#field, __laravel_param),
+            }
+        });
+    let field_params = columns
+        .iter()
+        .zip(&field_names)
+        .map(|(Column { ident, ty, .. }, field)| {
+            quote_spanned! {ty.span()=>
+                #field => (&#route_field::Field(Self::#ident)).param(#field, self),
+            }
+        });
+    let result = quote!(::laravel::Result);
+    let future = quote!(impl ::core::future::Future);
+    let send = quote!(::core::marker::Send);
+
+    quote! {
         impl ::laravel::url::RouteParam for #name {
             fn to_route_param(&self) -> ::std::string::String {
                 ::laravel::url::RouteParam::to_route_param(&self.#route_key_ident)
@@ -1000,7 +1037,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 ::laravel::model::__bind::<Self>(__laravel_parts)
             }
         }
-    })
+    }
 }
 
 impl Column {

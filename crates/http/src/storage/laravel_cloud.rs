@@ -556,8 +556,8 @@ mod tests {
             .collect()
     }
 
-    // The examples in AWS's "Signature Calculations for the Authorization Header" and "Query
-    // String Authentication" documentation for S3.
+    // The examples in AWS's "Signature Calculations for the Authorization Header" and "Query...
+    // String Authentication" documentation for S3...
     #[test]
     fn signatures_match_aws_examples() {
         let url = url::Url::parse("https://examplebucket.s3.amazonaws.com/test.txt").unwrap();

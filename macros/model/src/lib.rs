@@ -17,19 +17,6 @@ mod write;
 use laravel_rust_macro_support::{self as syntax, NoArguments, attribute, expand};
 use proc_macro::TokenStream;
 
-/// Fail when `generics` declares parameters or a `where` clause, naming `item`, such as
-/// "`#[model]` requires a struct".
-fn without_generics(generics: &syn::Generics, item: &str) -> syn::Result<()> {
-    if generics.params.is_empty() && generics.where_clause.is_none() {
-        return Ok(());
-    }
-
-    Err(syn::Error::new_spanned(
-        generics,
-        format!("{item} without generic parameters"),
-    ))
-}
-
 #[proc_macro_attribute]
 pub fn model(args: TokenStream, input: TokenStream) -> TokenStream {
     attribute(
