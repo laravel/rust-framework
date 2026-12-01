@@ -108,7 +108,7 @@ impl SendNewsletterSoon {
 }
 
 #[derive(Queueable)]
-struct ChargeCard;
+pub(crate) struct ChargeCard;
 
 #[job(retry_for = 1.minutes(), backoff = 45.seconds())]
 impl ChargeCard {

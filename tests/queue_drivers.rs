@@ -533,6 +533,214 @@ mod sqs {
         output.attributes.unwrap()[&attribute].parse().unwrap()
     }
 
+    #[derive(Queueable)]
+    struct RetryTomorrow;
+
+    #[job(retry_for = 24.hours(), backoff = 13.hours())]
+    impl RetryTomorrow {
+        async fn handle(self) -> laravel::Result<()> {
+            Err(std::io::Error::other("try again tomorrow").into())
+        }
+    }
+
+    #[tokio::test]
+    async fn sqs_rechecks_the_retry_window_before_resending_a_visibility_change() {
+        use axum::body::{Body, Bytes};
+        use axum::http::{HeaderMap, StatusCode};
+        use axum::response::{IntoResponse, Response};
+        use axum::{Json, Router, routing::post};
+        use serde_json::{Value, json};
+
+        // Set the real SDK's retry policy in a child process so other tests keep their own AWS settings.
+        let Ok(attempts) = std::env::var("LARAVEL_TEST_VISIBILITY_ATTEMPTS") else {
+            for attempts in ["1", "3"] {
+                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", std::thread::current().name().unwrap()])
+                    .env("AWS_MAX_ATTEMPTS", attempts)
+                    .env("AWS_RETRY_MODE", "standard")
+                    .env("LARAVEL_TEST_VISIBILITY_ATTEMPTS", attempts)
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+            }
+            return;
+        };
+
+        #[derive(Clone, Copy, PartialEq)]
+        enum Resend {
+            Fits,
+            Expired,
+            LostReply,
+            GatewayTimeout,
+            Denied(&'static str),
+            BareRejection(StatusCode),
+            Capped,
+        }
+        use Resend::{BareRejection, Capped, Denied, Expired, Fits, GatewayTimeout, LostReply};
+
+        let cases: &[_] = if attempts == "1" {
+            &[
+                Expired,
+                Denied("AccessDenied"),
+                Denied("InvalidSecurity"),
+                Denied("ExpiredToken"),
+                BareRejection(StatusCode::TOO_MANY_REQUESTS),
+                BareRejection(StatusCode::PAYLOAD_TOO_LARGE),
+            ]
+        } else {
+            &[Fits, Expired, Denied("AccessDenied"), LostReply, GatewayTimeout, Capped]
+        };
+        for &case in cases {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let sqs = SqsQueue::new()
+                .region("us-east-1")
+                .credentials("test", "test")
+                .endpoint(&endpoint)
+                .prefix(&endpoint);
+            let directory = crate::support::TempDir::new("queue-sqs-resend");
+            let app = application(&directory, sqs.into()).await;
+            app.freeze_time();
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let timeouts = Arc::new(Mutex::new(Vec::new()));
+            let handler = {
+                let timeouts = Arc::clone(&timeouts);
+                let app = app.clone();
+                let calls = Arc::clone(&calls);
+                let payload = Arc::new(Mutex::new(String::new()));
+                move |headers: HeaderMap, body: Bytes| {
+                    let operation = headers["x-amz-target"]
+                        .to_str()
+                        .unwrap()
+                        .split('.')
+                        .next_back()
+                        .unwrap();
+                    let mut calls = calls.lock().unwrap();
+                    calls.push(operation.to_owned());
+                    if operation == "ChangeMessageVisibility" {
+                        let body: Value = serde_json::from_slice(&body).unwrap();
+                        timeouts
+                            .lock()
+                            .unwrap()
+                            .push(body["VisibilityTimeout"].as_u64().unwrap());
+                    }
+                    let first_release = operation == "ChangeMessageVisibility" && calls.len() == 3;
+                    let response = match operation {
+                        "SendMessage" => {
+                            let body: Value = serde_json::from_slice(&body).unwrap();
+                            *payload.lock().unwrap() = body["MessageBody"].as_str().unwrap().to_owned();
+                            (StatusCode::OK, json!({"MessageId": "1"}))
+                        }
+                        "ReceiveMessage" => (
+                            StatusCode::OK,
+                            json!({"Messages": [{
+                                "MessageId": "1", "ReceiptHandle": "receipt", "Body": *payload.lock().unwrap(),
+                            }]}),
+                        ),
+                        "ChangeMessageVisibility" if first_release => {
+                            app.travel(if case == Fits { 50 } else { 200 }.milliseconds());
+                            if case == GatewayTimeout {
+                                (StatusCode::GATEWAY_TIMEOUT, json!({"__type": "GatewayTimeout"}))
+                            } else if let Denied(code) = case {
+                                let status = if code == "AccessDenied" {
+                                    StatusCode::FORBIDDEN
+                                } else {
+                                    StatusCode::BAD_REQUEST
+                                };
+                                (status, json!({"__type": code}))
+                            } else if case == Expired {
+                                (StatusCode::BAD_REQUEST, json!({"__type": "ThrottlingException"}))
+                            } else {
+                                (StatusCode::BAD_REQUEST, json!({"__type": "RequestThrottled"}))
+                            }
+                        }
+                        "ChangeMessageVisibility" | "DeleteMessage" => (StatusCode::OK, json!({})),
+                        other => panic!("unexpected SQS operation {other}"),
+                    };
+                    async move {
+                        if first_release && case == Capped {
+                            // The SQS receipt ages in real time, independently of the frozen worker clock.
+                            tokio::time::sleep(Duration::from_millis(1100)).await;
+                        }
+                        if let BareRejection(status) = case
+                            && first_release
+                        {
+                            status.into_response()
+                        } else if first_release && case == LostReply {
+                            // Break the HTTP connection after SQS has received the release.
+                            let body = futures_util::stream::once(async {
+                                Err::<Bytes, _>(std::io::Error::other("lost reply"))
+                            });
+                            Response::new(Body::from_stream(body))
+                        } else {
+                            (response.0, Json(response.1)).into_response()
+                        }
+                    }
+                }
+            };
+            let server =
+                tokio::spawn(async move { axum::serve(listener, Router::new().route("/", post(handler))).await });
+            if case == Capped {
+                app.scope(async || RetryTomorrow.dispatch().await).await.unwrap();
+            } else {
+                app.scope(async || crate::queue_worker::ChargeCard.dispatch().await)
+                    .await
+                    .unwrap();
+                // The 45-second backoff fits in the one-minute window with 100 ms to spare.
+                app.travel(14_900.milliseconds());
+            }
+            let (lines, _guard) = crate::support::Lines::capture();
+            let result = work(&app, "--max-jobs=1").await;
+            result.assert_successful();
+            if matches!(case, LostReply | GatewayTimeout) {
+                result.assert_error_output_contains("before the queue acknowledged the release");
+                assert!(failed(&app).await.is_empty());
+                assert_eq!(
+                    *calls.lock().unwrap(),
+                    ["SendMessage", "ReceiveMessage", "ChangeMessageVisibility"]
+                );
+                server.abort();
+                continue;
+            }
+            if !matches!(case, Expired | Denied(_) | BareRejection(_)) {
+                result.assert_error_output_contains(" retrying  ");
+                assert!(failed(&app).await.is_empty());
+                let timeouts = timeouts.lock().unwrap();
+                assert_eq!(timeouts.len(), 2);
+                if case == Capped {
+                    assert!(timeouts[0] < 43_200 && timeouts[1] < timeouts[0]);
+                } else {
+                    assert_eq!(*timeouts, [45, 45]);
+                }
+                assert!(
+                    lines
+                        .json()
+                        .iter()
+                        .any(|line| line["fields"]["retry_in_ms"] == timeouts[1] * 1000)
+                );
+            } else {
+                result.assert_error_output_contains(" failed  ");
+                let failures = failed(&app).await;
+                assert_eq!(failures.len(), 1);
+                assert!(
+                    failures[0]
+                        .1
+                        .ends_with("so it won't be retried: the payment gateway is down")
+                );
+            }
+            let last = if matches!(case, Expired | Denied(_) | BareRejection(_)) {
+                "DeleteMessage"
+            } else {
+                "ChangeMessageVisibility"
+            };
+            assert_eq!(
+                *calls.lock().unwrap(),
+                ["SendMessage", "ReceiveMessage", "ChangeMessageVisibility", last]
+            );
+            server.abort();
+        }
+    }
+
     #[tokio::test]
     #[ignore = "requires LARAVEL_TEST_SQS_ENDPOINT pointing to an SQS emulator"]
     async fn sqs_retries_must_fit_the_rounded_backoff_in_the_retry_window() {
