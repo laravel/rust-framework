@@ -29,6 +29,8 @@ pub struct User {
     pub roles: BelongsToMany<Role, Membership>,
     #[belongs_to_many(filter = Membership::level.eq("admin"))]
     pub admin_roles: BelongsToMany<Role, Membership>,
+    #[belongs_to_many(filter = Membership::level.ne("member") & Role::name.eq("billing"))]
+    pub elevated_billing_roles: BelongsToMany<Role, Membership>,
 }
 
 #[model]
@@ -176,7 +178,7 @@ async fn seed() -> laravel::Result<()> {
             table.big_integer("user_id");
             table.big_integer("role_id");
             table.string("level");
-            table.unique(["user_id", "role_id"]);
+            table.unique(["user_id", "role_id", "level"]);
         })
         .await?;
     connection
@@ -549,6 +551,34 @@ async fn a_filtered_belongs_to_many_reads_and_writes_only_its_join_rows(app: App
     .await
 }
 
+async fn filtered_writes_distinguish_memberships_for_the_same_role(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        seed().await?;
+        let taylor = User::find_or_fail(1).await?;
+        taylor
+            .roles()
+            .attach((1, joined!(Membership { level: "member" })))
+            .await?;
+
+        assert_eq!(taylor.admin_roles().detach(1).await?, 1);
+        assert_eq!(levels(&taylor).await?, ["1:member", "2:member"]);
+
+        taylor.admin_roles().attach([1, 2]).await?;
+        assert_eq!(
+            taylor
+                .elevated_billing_roles()
+                .update_join_row([1, 2], joined!(Membership { level: "owner" }))
+                .await?,
+            1
+        );
+        assert_eq!(taylor.elevated_billing_roles().toggle(1).await?.detached, [1]);
+        assert_eq!(taylor.admin_roles().sync(Vec::<i64>::new()).await?.detached, [2]);
+        assert_eq!(levels(&taylor).await?, ["1:member", "2:member"]);
+        Ok(())
+    })
+    .await
+}
+
 /// Each of `user`'s join rows, as the role's key and the row's level, such as `1:admin`.
 async fn levels(user: &User) -> laravel::Result<Vec<String>> {
     let rows = db::table("role_user")
@@ -615,6 +645,7 @@ on_each_database! {
     through_relations_apply_the_filters_of_both_relations => "laravel_filter_through",
     creating_through_a_filtered_relation_sets_its_equalities => "laravel_filter_create",
     a_filtered_belongs_to_many_reads_and_writes_only_its_join_rows => "laravel_filter_join_rows",
+    filtered_writes_distinguish_memberships_for_the_same_role => "laravel_filter_memberships",
     a_filtered_belongs_to_holds_only_a_parent_that_meets_it => "laravel_filter_belongs_to",
     nested_bindings_scope_through_the_filter => "laravel_filter_bindings",
 }

@@ -11,9 +11,9 @@ use futures_util::future::BoxFuture;
 use super::join_row::{JoinItem, JoinRow, JoinValues, Joined, JoinedQuery};
 
 use super::relation::{AnyRelation, JoinMorph, JoinTable};
-use super::{__create_many, CreateBuilder, CreateMany, IntoCreate, Model, Timestamps};
+use super::{__create_many, __query, CreateBuilder, CreateMany, IntoCreate, Model, Timestamps};
 use crate::Result;
-use crate::db::{Builder, Condition, Source, Values, col};
+use crate::db::{Builder, Condition, Source, Values, col, exists};
 use crate::str::Str;
 
 /// The related models of one parent through a `#[belongs_to_many]` relation, such as
@@ -251,14 +251,11 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
         related: K,
     ) -> impl Future<Output = Result<u64>> + Send + use<P, N, J, K> {
         let location = Location::caller();
-        let keys = self.in_relation(join_rows(related).keys(), location);
-        let relation = self.clone();
+        let keys = join_rows(related).keys();
+        let rows = (!keys.is_empty()).then(|| self.rows_of(&keys, location));
         async move {
-            let keys = keys.await?;
-            if keys.is_empty() {
-                return Ok(0);
-            }
-            relation.rows_of(&keys, location).delete().await
+            let Some(rows) = rows else { return Ok(0) };
+            rows.delete().await
         }
     }
 
@@ -353,15 +350,13 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
     ) -> impl Future<Output = Result<u64>> + Send + use<P, N, J, K, V> {
         let location = Location::caller();
         let values = J::__values(values.into());
-        let keys = (values.len() > 0).then(|| self.in_relation(join_rows(related).keys(), location));
-        let relation = self.clone();
+        let rows = (values.len() > 0)
+            .then(|| join_rows(related).keys())
+            .filter(|keys| !keys.is_empty())
+            .map(|keys| self.rows_of(&keys, location));
         async move {
-            let Some(keys) = keys else { return Ok(0) };
-            let keys = keys.await?;
-            if keys.is_empty() {
-                return Ok(0);
-            }
-            relation.rows_of(&keys, location).update(values).await
+            let Some(rows) = rows else { return Ok(0) };
+            rows.update(values).await
         }
     }
 
@@ -379,21 +374,6 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
                 .table(location)
                 .order_by(self.table.related_column)
                 .pluck::<N::Key>(self.table.related_column),
-        }
-    }
-
-    /// Returns `keys` without the ones that the relation's `filter` leaves out, so a write to a
-    /// filtered relation never touches another join row of the parent.
-    fn in_relation(
-        &self,
-        keys: Vec<N::Key>,
-        location: &'static Location<'static>,
-    ) -> impl Future<Output = Result<Vec<N::Key>>> + Send + use<P, N, J> {
-        let linked = (self.filter.is_some() && !keys.is_empty()).then(|| self.linked(location));
-        async move {
-            let Some(linked) = linked else { return Ok(keys) };
-            let linked: HashSet<N::Key> = linked.await?.into_iter().collect();
-            Ok(keys.into_iter().filter(|key| linked.contains(key)).collect())
         }
     }
 
@@ -460,7 +440,12 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
     /// Returns a query of the parent's join rows for `keys`.
     fn rows_of(&self, keys: &[N::Key], location: &'static Location<'static>) -> Builder {
         let column = col(format!("{}.{}", self.table.table, self.table.related_column));
-        self.table(location).filter(column.is_in(keys.iter().cloned()))
+        let rows = self.table(location).filter(column.clone().is_in(keys.iter().cloned()));
+        let Some(filter) = &self.filter else { return rows };
+
+        // The filter may use columns from both the related model and this particular join row.
+        let related = __query::<N>().filter(column.eq(N::META.key)).filter(filter.clone());
+        rows.filter(exists(related))
     }
 
     /// Returns a new join row for `key`, with `values`.
