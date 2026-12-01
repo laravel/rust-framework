@@ -3,12 +3,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use jiff::Timestamp;
 use serde_json::{Value, json};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::time::Instant;
 
-use super::sqs::{Opened, Reserved, Sqs, SqsDriver, SqsJob, released_for};
-use super::{Driver, Failed, QueueSizes, Reservation, ReservedJob};
+use super::sqs::{Opened, Reserved, Sqs, SqsDriver, SqsJob};
+use super::{Driver, Failed, QueueSizes, ReleaseDelay, Released, Reservation, ReservedJob};
 use crate::config::queue::CloudQueue;
 use crate::{Error, Result};
 
@@ -155,6 +156,23 @@ impl CloudJob {
         }
     }
 
+    async fn release_for(&self, timeout: i32) -> Result<Reservation> {
+        let released = match &self.source {
+            Source::Sqs(job) => job.release_for(timeout).await?,
+            Source::Agent(job) => {
+                job.agent
+                    .report(&job.message_id, job.receipt.as_deref(), "released", Some(timeout))
+                    .await?;
+                Reservation::Held
+            }
+        };
+        if released == Reservation::Held {
+            self.finished("released", timestamp()).await;
+        }
+
+        Ok(released)
+    }
+
     async fn finished(&self, kind: &str, timestamp: String) {
         let duration = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
@@ -175,6 +193,16 @@ impl ReservedJob for CloudJob {
         self.reserved().attempts
     }
 
+    fn prepare_release(
+        &self,
+        now: Timestamp,
+        delay: ReleaseDelay,
+        _deadline: Option<Timestamp>,
+    ) -> (Timestamp, impl Future<Output = Result<Released>> + Send) {
+        self.reserved()
+            .prepare_release(now, delay.remaining(now), |timeout| self.release_for(timeout))
+    }
+
     /// The agent keeps the reservations of the jobs it hands out.
     async fn renew(&self) -> Result<Reservation> {
         match &self.source {
@@ -193,25 +221,10 @@ impl ReservedJob for CloudJob {
     }
 
     async fn release(&self, delay: Duration) -> Result<Reservation> {
-        let released = match &self.source {
-            Source::Sqs(job) => job.release(delay).await?,
-            Source::Agent(job) => {
-                job.agent
-                    .report(
-                        &job.message_id,
-                        job.receipt.as_deref(),
-                        "released",
-                        Some(released_for(delay, job.reserved.received.elapsed())),
-                    )
-                    .await?;
-                Reservation::Held
-            }
-        };
-        if released == Reservation::Held {
-            self.finished("released", timestamp()).await;
-        }
-
-        Ok(released)
+        self.prepare_release(crate::clock::system_timestamp(), delay.into(), None)
+            .1
+            .await
+            .map(|released| released.reservation)
     }
 
     async fn fail(&self, error: &Error) -> Result<Failed> {

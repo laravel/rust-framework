@@ -24,10 +24,11 @@ use aws_sdk_sqs::config::{BehaviorVersion, Credentials, Region};
 use aws_sdk_sqs::error::{DisplayErrorContext, ProvideErrorMetadata};
 use aws_sdk_sqs::types::{MessageSystemAttributeName, QueueAttributeName, SendMessageBatchRequestEntry};
 use aws_smithy_http_client::tls::{Provider, rustls_provider::CryptoMode};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::payload::unix_now;
-use super::{Driver, LEASE, QueueSizes, Reservation, ReservedJob};
+use super::{Driver, LEASE, QueueSizes, ReleaseDelay, Released, Reservation, ReservedJob};
 use crate::cache::Repository;
 use crate::config::queue::{SqsOverflow, SqsQueue};
 use crate::{Error, Result};
@@ -517,6 +518,34 @@ pub(crate) struct Reserved {
     pub(crate) received: Instant,
 }
 
+impl Reserved {
+    pub(super) fn prepare_release<F: Future<Output = Result<Reservation>> + Send>(
+        &self,
+        now: Timestamp,
+        delay: Duration,
+        release: impl FnOnce(i32) -> F + Send,
+    ) -> (Timestamp, impl Future<Output = Result<Released>> + Send) {
+        let timeout = released_for(delay, self.received.elapsed());
+        let at = now
+            .checked_add(Duration::from_secs(u64::from(timeout.unsigned_abs())))
+            .unwrap_or(Timestamp::MAX);
+        (at, async move {
+            let seconds = seconds(delay);
+            if seconds > i64::from(timeout) {
+                tracing::warn!(
+                    target: "laravel::queue",
+                    seconds,
+                    "SQS hides a released job for at most 12 hours after it was received, so it's available sooner than its delay"
+                );
+            }
+            Ok(Released {
+                reservation: release(timeout).await?,
+                available_at: at,
+            })
+        })
+    }
+}
+
 pub(crate) struct SqsJob {
     sqs: Arc<Sqs>,
     url: String,
@@ -526,6 +555,13 @@ pub(crate) struct SqsJob {
 }
 
 impl SqsJob {
+    pub(super) async fn release_for(&self, timeout: i32) -> Result<Reservation> {
+        self.sqs
+            .hide(&self.url, &self.receipt, timeout)
+            .await
+            .map(Reservation::held_if)
+    }
+
     pub(crate) const fn reserved(&self) -> &Reserved {
         &self.reserved
     }
@@ -542,6 +578,16 @@ impl ReservedJob for SqsJob {
 
     fn attempts(&self) -> u32 {
         self.reserved.attempts
+    }
+
+    fn prepare_release(
+        &self,
+        now: Timestamp,
+        delay: ReleaseDelay,
+        _deadline: Option<Timestamp>,
+    ) -> (Timestamp, impl Future<Output = Result<Released>> + Send) {
+        self.reserved
+            .prepare_release(now, delay.remaining(now), |timeout| self.release_for(timeout))
     }
 
     async fn renew(&self) -> Result<Reservation> {
@@ -561,14 +607,10 @@ impl ReservedJob for SqsJob {
     /// Hide the message for the delay, so the job keeps its place, and a FIFO queue's group
     /// waits for it.
     async fn release(&self, delay: Duration) -> Result<Reservation> {
-        self.sqs
-            .hide(
-                &self.url,
-                &self.receipt,
-                released_for(delay, self.reserved.received.elapsed()),
-            )
+        self.prepare_release(crate::clock::system_timestamp(), delay.into(), None)
+            .1
             .await
-            .map(Reservation::held_if)
+            .map(|released| released.reservation)
     }
 }
 
@@ -578,19 +620,10 @@ pub(crate) fn is_fifo(url: &str) -> bool {
 
 /// How long to hide a released message, in whole seconds: its delay, up to the end of the 12
 /// hours SQS lets a message stay hidden after it was received, `held` ago.
-pub(crate) fn released_for(delay: Duration, held: Duration) -> i32 {
+fn released_for(delay: Duration, held: Duration) -> i32 {
     // A second more than `held` covers the time the receipt took to reach the worker...
     let left = (MAX_VISIBILITY - seconds(held) - 1).max(0);
-    let seconds = seconds(delay);
-    if seconds > left {
-        tracing::warn!(
-            target: "laravel::queue",
-            seconds,
-            "SQS hides a released job for at most 12 hours after it was received, so it's available sooner than its delay"
-        );
-    }
-
-    i32::try_from(seconds.min(left)).unwrap_or(0)
+    i32::try_from(seconds(delay).min(left)).unwrap_or(0)
 }
 
 fn encode(envelope: &Envelope) -> Result<String> {
@@ -645,6 +678,21 @@ mod tests {
             released_for(Duration::from_secs(60), Duration::from_secs(13 * 60 * 60)),
             0
         );
+    }
+
+    #[test]
+    fn retries_can_fit_before_a_deadline_when_sqs_caps_visibility() {
+        let reserved = Reserved {
+            payload: String::new(),
+            attempts: 1,
+            received: Instant::now(),
+        };
+        let now = jiff::Timestamp::UNIX_EPOCH;
+        let deadline = now.checked_add(Duration::from_hours(12)).unwrap();
+        let (at, _) = reserved.prepare_release(now, Duration::from_millis(43_199_500), |_| async {
+            Ok(Reservation::Held)
+        });
+        assert!(at < deadline);
     }
 
     #[test]

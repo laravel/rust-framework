@@ -535,6 +535,24 @@ mod sqs {
 
     #[tokio::test]
     #[ignore = "requires LARAVEL_TEST_SQS_ENDPOINT pointing to an SQS emulator"]
+    async fn sqs_retries_must_fit_the_rounded_backoff_in_the_retry_window() {
+        let (name, _) = create_queue(&client().await, "retry-window").await;
+        let directory = crate::support::TempDir::new("queue-sqs-retry-window");
+        let app = application(&directory, connection().queue(&name).into()).await;
+        app.freeze_time();
+        app.scope(async || laravel::queue::dispatch(crate::queue::RetryForHalfASecond).await)
+            .await
+            .unwrap();
+
+        work(&app, "").await.assert_error_output_contains(" failed  ");
+        assert_eq!(records(&app).await, ["ran attempt 1"]);
+        let failures = failed(&app).await;
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].1.ends_with("so it won't be retried: try again"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires LARAVEL_TEST_SQS_ENDPOINT pointing to an SQS emulator"]
     async fn sqs_queues_count_every_run_and_release_jobs_in_place() {
         let client = client().await;
         let (name, url) = create_queue(&client, "jobs").await;
@@ -1118,16 +1136,23 @@ mod sqs {
         cloud.connection.endpoint = Some(endpoint());
         let app = application(&directory, cloud.into()).await;
         app.scope(async || {
-            Flaky { id: 1, failures: 0 }.dispatch().await?;
-            Flaky { id: 2, failures: 0 }.dispatch().await
+            Flaky { id: 1, failures: 1 }.dispatch().await?;
+            Flaky { id: 2, failures: 1 }.dispatch().await
         })
         .await
         .unwrap();
 
+        let (lines, _guard) = crate::support::Lines::capture();
         work(&app, "")
             .await
             .assert_exit_code(1)
             .assert_error_output_contains("returned HTTP 500 from `POST /result`");
+        assert!(lines.json().iter().any(|line| {
+            line["fields"]["message"].as_str().is_some_and(|message| {
+                message.starts_with("The job failed and could not be released for retry: flaky")
+                    && message.ends_with(" broke")
+            })
+        }));
         assert_eq!(
             records(&app).await.len(),
             1,
