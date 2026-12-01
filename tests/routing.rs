@@ -556,6 +556,14 @@ async fn optional_routes_generate_unambiguous_urls() {
             "http://example.com:8000/archive/2026/10"
         );
         assert_eq!(
+            laravel::url::route(archive, [("year", Some(2026)), ("page", None)]).unwrap(),
+            "http://example.com:8000/archive/2026"
+        );
+        assert_eq!(
+            laravel::url::route(archive, [("year", Some(2026)), ("page", Some(2))]).unwrap(),
+            "http://example.com:8000/archive/2026?page=2"
+        );
+        assert_eq!(
             laravel::url::route(archive, (None::<u16>, Some(10)))
                 .unwrap_err()
                 .to_string(),

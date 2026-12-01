@@ -416,6 +416,7 @@ fn fill<'a>(uri: &'a str, params: &mut Params<'_>) -> std::result::Result<String
     let query: Vec<_> = std::mem::take(&mut params.named)
         .into_iter()
         .map(|(name, value)| (name, value.to_route_param()))
+        .filter(|(_, value)| !value.is_empty())
         .collect();
     if !query.is_empty() {
         path.push('?');
