@@ -20,8 +20,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use aws_sdk_sqs::Client;
-use aws_sdk_sqs::config::{BehaviorVersion, Credentials, Region};
-use aws_sdk_sqs::error::{DisplayErrorContext, ProvideErrorMetadata};
+use aws_sdk_sqs::config::interceptors::BeforeTransmitInterceptorContextRef;
+use aws_sdk_sqs::config::{BehaviorVersion, ConfigBag, Credentials, Intercept, Region, RuntimeComponents};
+use aws_sdk_sqs::error::{BoxError, DisplayErrorContext, ProvideErrorMetadata};
 use aws_sdk_sqs::types::{MessageSystemAttributeName, QueueAttributeName, SendMessageBatchRequestEntry};
 use aws_smithy_http_client::tls::{Provider, rustls_provider::CryptoMode};
 use jiff::Timestamp;
@@ -291,7 +292,7 @@ impl Sqs {
         }
     }
 
-    pub(crate) async fn open(&self, body: String, received: u32) -> Result<Opened> {
+    pub(crate) async fn open(&self, body: String, attempts: u32, received: Instant) -> Result<Opened> {
         let envelope = Envelope::read(body);
         let now = unix_now();
         if envelope.available_at > now {
@@ -311,14 +312,15 @@ impl Sqs {
 
         Ok(Opened::Due(Reserved {
             payload,
-            attempts: received.max(1),
-            received: Instant::now(),
+            attempts: attempts.max(1),
+            received,
         }))
     }
 
     async fn receive(self: &Arc<Self>, queue: &str) -> Result<Option<SqsJob>> {
         let url = self.url(queue).await?;
         loop {
+            let sent = ReceiveAttempt(Arc::new(Mutex::new(Instant::now())));
             let output = self
                 .client
                 .receive_message()
@@ -326,12 +328,15 @@ impl Sqs {
                 .max_number_of_messages(1)
                 .visibility_timeout(VISIBILITY)
                 .message_system_attribute_names(MessageSystemAttributeName::ApproximateReceiveCount)
+                .customize()
+                .interceptor(sent.clone())
                 .send()
                 .await
                 .map_err(|error| failure("receive a job from", &url, &error))?;
             let Some(message) = output.messages.and_then(|messages| messages.into_iter().next()) else {
                 return Ok(None);
             };
+            let received_at = *sent.0.lock().unwrap_or_else(PoisonError::into_inner);
             let receipt = message.receipt_handle.unwrap_or_default();
             let received = message
                 .attributes
@@ -340,7 +345,10 @@ impl Sqs {
                 .and_then(|count| count.parse().ok())
                 .unwrap_or(1);
 
-            match self.open(message.body.unwrap_or_default(), received).await? {
+            match self
+                .open(message.body.unwrap_or_default(), received, received_at)
+                .await?
+            {
                 Opened::Due(reserved) => {
                     return Ok(Some(SqsJob {
                         sqs: Arc::clone(self),
@@ -516,6 +524,26 @@ pub(crate) struct Reserved {
     pub(crate) payload: String,
     pub(crate) attempts: u32,
     pub(crate) received: Instant,
+}
+
+/// The start of the receive attempt that returned the receipt, including any long poll.
+#[derive(Clone, Debug)]
+struct ReceiveAttempt(Arc<Mutex<Instant>>);
+
+impl Intercept for ReceiveAttempt {
+    fn name(&self) -> &'static str {
+        "QueueReceiveAttempt"
+    }
+
+    fn read_before_transmit(
+        &self,
+        _context: &BeforeTransmitInterceptorContextRef<'_>,
+        _components: &RuntimeComponents,
+        _config: &mut ConfigBag,
+    ) -> std::result::Result<(), BoxError> {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+        Ok(())
+    }
 }
 
 impl Reserved {

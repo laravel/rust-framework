@@ -99,7 +99,7 @@ impl CloudDriver {
             let Some(message) = agent.next(sqs, queue).await? else {
                 return Ok(None);
             };
-            match sqs.open(message.body, message.received).await? {
+            match sqs.open(message.body, message.received, message.received_at).await? {
                 Opened::Due(reserved) => {
                     return Ok(Some(AgentJob {
                         agent: Arc::clone(agent),
@@ -271,6 +271,7 @@ struct AgentMessage {
     url: String,
     body: String,
     received: u32,
+    received_at: std::time::Instant,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -315,7 +316,8 @@ impl Agent {
 
     async fn next(&self, sqs: &Sqs, queue: &str) -> Result<Option<AgentMessage>> {
         let mut waits = [Duration::ZERO, Duration::from_millis(500)].into_iter();
-        let response = loop {
+        let (response, received_at) = loop {
+            let started = std::time::Instant::now();
             let sent = self
                 .client
                 .get("http://localhost/next")
@@ -328,7 +330,7 @@ impl Agent {
             };
             match waits.next() {
                 Some(wait) if retry => tokio::time::sleep(wait).await,
-                _ => break sent,
+                _ => break (sent, started),
             }
         };
         let response = response.map_err(|error| socket_unreachable(&error))?;
@@ -370,6 +372,7 @@ impl Agent {
             receipt: message["receiptHandle"].as_str().map(str::to_owned),
             url,
             body: message["body"].as_str().unwrap_or_default().to_owned(),
+            received_at,
             received: received.and_then(|count| u32::try_from(count).ok()).unwrap_or(1),
         }))
     }
