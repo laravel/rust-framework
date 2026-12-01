@@ -1921,14 +1921,20 @@ async fn vite_includes_sri_hashes_and_request_scoped_csp_nonces() {
         ],
     );
 
+    let nonce = std::process::id().to_string();
+    let route_nonce = nonce.clone();
+
     let app = Application::configure()
         .for_testing(&root)
-        .with_routing(|routing, _| {
-            routing.web(|route| {
-                route.get("/with-nonce", || async {
-                    laravel::view::use_csp_nonce("req-nonce-42");
-                    assert_eq!(laravel::view::csp_nonce().as_deref(), Some("req-nonce-42"));
-                    view("page", ())
+        .with_routing(move |routing, _| {
+            routing.web(move |route| {
+                route.get("/with-nonce", move || {
+                    let route_nonce = route_nonce.clone();
+                    async move {
+                        laravel::view::use_csp_nonce(&route_nonce);
+                        assert_eq!(laravel::view::csp_nonce().as_deref(), Some(route_nonce.as_str()));
+                        view("page", ())
+                    }
                 });
                 route.get("/without-nonce", || async {
                     assert_eq!(laravel::view::csp_nonce(), None);
@@ -1938,27 +1944,27 @@ async fn vite_includes_sri_hashes_and_request_scoped_csp_nonces() {
         })
         .create();
 
-    let with_nonce = app.get("/with-nonce").await.assert_ok().text().to_owned();
+    let with_nonce = app.get("/with-nonce").await.assert_ok().text();
     assert!(
-        with_nonce.contains(
-            r#"<link rel="stylesheet" href="/build/assets/app-3c4d.css" integrity="sha384-appcss" nonce="req-nonce-42">"#
-        ),
+        with_nonce.contains(&format!(
+            r#"<link rel="stylesheet" href="/build/assets/app-3c4d.css" integrity="sha384-appcss" nonce="{nonce}">"#
+        )),
         "{with_nonce}"
     );
     assert!(
-        with_nonce.contains(
-            r#"<link rel="modulepreload" href="/build/assets/vendor-9e0f.js" integrity="sha384-vendorjs" nonce="req-nonce-42">"#
-        ),
+        with_nonce.contains(&format!(
+            r#"<link rel="modulepreload" href="/build/assets/vendor-9e0f.js" integrity="sha384-vendorjs" nonce="{nonce}">"#
+        )),
         "{with_nonce}"
     );
     assert!(
-        with_nonce.contains(
-            r#"<script type="module" src="/build/assets/app-1a2b.js" integrity="sha384-appjs" nonce="req-nonce-42"></script>"#
-        ),
+        with_nonce.contains(&format!(
+            r#"<script type="module" src="/build/assets/app-1a2b.js" integrity="sha384-appjs" nonce="{nonce}"></script>"#
+        )),
         "{with_nonce}"
     );
     assert!(
-        with_nonce.contains(r#"<script nonce="req-nonce-42">ok()</script>"#),
+        with_nonce.contains(&format!(r#"<script nonce="{nonce}">ok()</script>"#)),
         "{with_nonce}"
     );
 
@@ -1992,14 +1998,23 @@ async fn csp_nonce_applies_to_hot_vite_tags_react_refresh_and_reload_script() {
         ],
     );
 
+    let pid = std::process::id();
+    let mut nonce = pid.to_string();
+    nonce.push('"');
+    nonce.push_str(&pid.to_string());
+    let escaped = format!("{pid}&quot;{pid}");
+
     let app = Application::configure()
         .for_testing(&root)
         .with_env("APP_DEBUG", "true")
-        .with_routing(|routing, _| {
-            routing.web(|route| {
-                route.get("/hot", || async {
-                    laravel::view::use_csp_nonce(r#"dev"nonce"#);
-                    view("hot", ())
+        .with_routing(move |routing, _| {
+            routing.web(move |route| {
+                route.get("/hot", move || {
+                    let nonce = nonce.clone();
+                    async move {
+                        laravel::view::use_csp_nonce(&nonce);
+                        view("hot", ())
+                    }
                 });
             });
         })
@@ -2008,23 +2023,23 @@ async fn csp_nonce_applies_to_hot_vite_tags_react_refresh_and_reload_script() {
     let html = app.get("/hot").await.assert_ok().text();
     let (refresh, tags) = html.split_once('|').unwrap();
     assert!(
-        refresh.starts_with(r#"<script type="module" nonce="dev&quot;nonce">"#),
+        refresh.starts_with(&format!(r#"<script type="module" nonce="{escaped}">"#)),
         "{refresh}"
     );
     assert!(
-        tags.contains(
-            r#"<script type="module" src="http://localhost:5173/@vite/client" nonce="dev&quot;nonce"></script>"#
-        ),
+        tags.contains(&format!(
+            r#"<script type="module" src="http://localhost:5173/@vite/client" nonce="{escaped}"></script>"#
+        )),
         "{tags}"
     );
     assert!(
-        tags.contains(
-            r#"<script type="module" src="http://localhost:5173/resources/js/app.tsx" nonce="dev&quot;nonce"></script>"#
-        ),
+        tags.contains(&format!(
+            r#"<script type="module" src="http://localhost:5173/resources/js/app.tsx" nonce="{escaped}"></script>"#
+        )),
         "{tags}"
     );
     assert!(
-        tags.contains(r#"<script type="module" nonce="dev&quot;nonce">"#),
+        tags.contains(&format!(r#"<script type="module" nonce="{escaped}">"#)),
         "dev reload script should include the escaped CSP nonce: {tags}"
     );
 }
