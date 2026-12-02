@@ -38,8 +38,8 @@ use crate::testing::fake_stack::{FakeGuard, FakeStack};
 ///
 /// The fake records one [`SentNotification`] for each notifiable that receives at least one
 /// channel. Each record holds the notification and the message each channel built. Laravel renders
-/// and checks the messages as it does for real sends, so a template error or an invalid number
-/// fails the test.
+/// and checks the messages as it does for real sends, so a template error, a missing attachment
+/// file, or an invalid number fails the test.
 ///
 /// While the fake is active, notifications don't reach the mail or SMS fakes. The fake records a
 /// queued notification when the current database transaction commits. Every request and scope in

@@ -631,6 +631,12 @@ impl<'a, N: Sync, T: Notification<N>> IntoFuture for PendingSend<'a, N, T> {
             let deliveries = prepare(&context, &self.notification, &self.notifiables)?;
 
             if let Some(recording) = context.part::<Fakes>().active() {
+                let files: Vec<_> = deliveries
+                    .iter()
+                    .flat_map(|(_, messages)| messages)
+                    .map(|message| message.attachments())
+                    .collect();
+                read_files(files).await?;
                 recording.record(self.notification, with_routes::<N, T>(deliveries), false);
                 return Ok(());
             }
@@ -705,6 +711,12 @@ impl<'a, N: Sync, T: Notification<N>> IntoFuture for PendingQueue<'a, N, T> {
                         message.queue_placement(&context, &self.placement)?;
                     }
                 }
+                let files: Vec<_> = deliveries
+                    .iter()
+                    .flat_map(|(_, messages)| messages)
+                    .map(|message| message.attachments())
+                    .collect();
+                read_files(files).await?;
                 let deliveries = with_routes::<N, T>(deliveries);
                 let notification = self.notification;
                 let record = move || async move {
@@ -767,6 +779,14 @@ fn with_routes<N, T: Notification<N>>(deliveries: Vec<(&N, Vec<sealed::Prepared>
         .collect()
 }
 
+/// Read each email's attachment files as its send would, so the fake fails where the send would.
+async fn read_files(emails: Vec<&[crate::mail::Attachment]>) -> Result<()> {
+    for attachments in emails {
+        crate::mail::Attachment::read_files(attachments).await?;
+    }
+    Ok(())
+}
+
 /// What a channel does: `Mail` and `Sms` implement it directly, and package channels through
 /// [`Channel`](super::Channel)...
 mod sealed {
@@ -814,6 +834,14 @@ mod sealed {
                     let (connection, queue) = placement.resolve(context.services(), None, None)?;
                     message.queue(display_name, connection, queue, placement.delay).await
                 }
+            }
+        }
+
+        /// The email's attachments, which the fake reads as the send would.
+        pub(crate) fn attachments(&self) -> &[crate::mail::Attachment] {
+            match self {
+                Self::Mail(email) => email.email.attachments(),
+                Self::Sms(_) | Self::Channel(_) => &[],
             }
         }
 

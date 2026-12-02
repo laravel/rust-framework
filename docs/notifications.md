@@ -362,7 +362,7 @@ impl DiscordWebhook {
 <a name="testing"></a>
 ## Testing
 
-Most tests should check that your code sent a notification, not that a provider delivered it. `notification::fake()` records notifications instead of sending them. The fake still builds and renders each message as a real send would, so a template error or an invalid phone number fails the test:
+Most tests should check that your code sent a notification, not that a provider delivered it. `notification::fake()` records notifications instead of sending them. The fake still builds and renders each message as a real send would, so a template error, a missing attachment file, or an invalid phone number fails the test:
 
 ```rust
 use laravel::model::create;

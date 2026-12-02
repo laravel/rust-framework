@@ -4,7 +4,7 @@ use laravel::config::Env;
 use laravel::config::mail::Resend;
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::http::client;
-use laravel::mail::{self, Address, Mailable};
+use laravel::mail::{self, Address, Attachment, Mailable};
 use laravel::notification;
 use laravel::notification::{
     Mail, Notification, Receives, ReceivesMail, ReceivesSms, Selected, Sms, ToChannel, ToMail, ToSms,
@@ -197,6 +197,21 @@ impl ToMail<User> for BrokenFor {
 impl ToSms<User> for BrokenFor {
     fn sms(&self, _: &User) -> laravel::Result<impl Into<sms::Message>> {
         Ok(sms::Message::new("Hi"))
+    }
+}
+
+struct Statement(Attachment);
+
+impl Notification<User> for Statement {
+    type Channels = Mail;
+}
+
+impl ToMail<User> for Statement {
+    fn mail(&self, _: &User) -> laravel::Result<impl Mailable> {
+        Ok(mail::Message::new()
+            .subject("Statement")
+            .text("Attached.")
+            .attach(self.0.clone()))
     }
 }
 
@@ -459,6 +474,44 @@ async fn the_notification_fake_rejects_a_queue_connection_that_queueing_rejects(
                 unfaked.map_err(|error| error.to_string())
             );
             notifications.assert_nothing_sent();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn the_notification_fake_fails_sends_and_queues_whose_attachment_files_are_missing() {
+    let root = views();
+    root.write("resources/statement.pdf", "statement");
+    app(&root)
+        .scope(async || {
+            let disk = laravel::storage::fake("local").unwrap();
+            disk.put("statements/42.pdf", "statement").await.unwrap();
+            let notifications = notification::fake();
+            let user = User::new("Taylor", Some("taylor@laravel.com"), None);
+
+            for (attachment, missing) in [
+                (Attachment::from_path("resources/missing.pdf"), "missing.pdf"),
+                (Attachment::from_storage("statements/43.pdf"), "statements/43.pdf"),
+            ] {
+                let sent = notification::to(&user)
+                    .send(Statement(attachment.clone()))
+                    .await
+                    .unwrap_err();
+                let queued = notification::to(&user).queue(Statement(attachment)).await.unwrap_err();
+                assert!(sent.to_string().contains(missing), "{sent}");
+                assert_eq!(sent.to_string(), queued.to_string());
+            }
+            notifications.assert_nothing_sent();
+
+            notification::to(&user)
+                .send(Statement(Attachment::from_path("resources/statement.pdf")))
+                .await
+                .unwrap();
+            notification::to(&user)
+                .queue(Statement(Attachment::from_storage("statements/42.pdf")))
+                .await
+                .unwrap();
+            notifications.assert_sent_times::<Statement>(2);
         })
         .await;
 }
