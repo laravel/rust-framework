@@ -150,6 +150,12 @@ native_from!(
 
 impl AnyConnection {
     pub(super) fn new(entry: Arc<Entry>) -> Result<Self> {
+        if let crate::config::database::Source::Custom(connection) = &entry.config.source {
+            return Err(crate::error::fail(format!(
+                "database connection `{}` uses the custom driver `{}`, so it has no SQL connection; get its client with `db::custom`",
+                entry.name, connection.driver
+            )));
+        }
         #[cfg(feature = "database-postgres")]
         if sqlx::Postgres::accepts(&entry.config.source) {
             return Connection::<sqlx::Postgres>::new(entry).map(Into::into);

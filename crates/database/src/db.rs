@@ -7,6 +7,7 @@ pub use laravel_core::db::callbacks;
 mod connection;
 pub(crate) use laravel_core::db::defaults;
 mod diagnostics;
+mod drivers;
 #[doc(hidden)]
 pub mod identifier;
 mod literal;
@@ -30,7 +31,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use crate::Result;
 use crate::config::database::{ConnectionConfig, Database as DatabaseConfig};
-use crate::container::Inject;
+use crate::container::{Container, Inject};
 use crate::context::Internals;
 
 use self::diagnostics::Diagnostics;
@@ -58,6 +59,9 @@ pub use self::diagnostics::{
     Binding, QueryError, QueryInfo, is_check_violation, is_foreign_key_violation, is_lost_connection,
     is_unique_violation,
 };
+#[doc(hidden)]
+pub use self::drivers::Factories;
+pub use self::drivers::{ConnectionDefinition, Drivers, DriversInternals};
 pub use self::literal::Literal;
 pub use self::migrations::Migrations;
 pub use self::migrations::schema_dump::SchemaDumps;
@@ -389,6 +393,9 @@ struct Entry {
     config: ConnectionConfig,
     base_path: PathBuf,
     pools: Mutex<Arc<Pools>>,
+    /// A custom connection's client, which its driver's factory creates on first use. Disconnecting
+    /// forgets it, as it swaps in fresh pools.
+    client: Mutex<Option<Arc<drivers::LazyClient>>>,
     diagnostics: Arc<Diagnostics>,
     global_diagnostics: Arc<Diagnostics>,
     lifecycle: Arc<Lifecycle>,
@@ -413,6 +420,7 @@ impl Entry {
             config,
             base_path: manager.base_path.clone(),
             pools: Mutex::new(Arc::new(pools)),
+            client: Mutex::default(),
             diagnostics: Arc::default(),
             global_diagnostics: Arc::clone(&manager.diagnostics),
             lifecycle: Arc::clone(&manager.lifecycle),
@@ -455,7 +463,13 @@ impl Entry {
     }
 
     fn disconnect(&self) {
+        self.forget_client();
         self.connect_with(self.pools().mode().clone());
+    }
+
+    /// Drop the custom connection's client, so the next lookup asks the driver for another.
+    fn forget_client(&self) {
+        *self.client.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// Replace the pools with fresh ones that connect as `mode` says, and retire the old ones.
@@ -475,6 +489,31 @@ impl Drop for Entry {
     fn drop(&mut self) {
         let pools = self.pools.get_mut().unwrap_or_else(PoisonError::into_inner);
         pools.retire();
+    }
+}
+
+/// Methods that Laravel's own crates use to build a [`DatabaseManager`].
+///
+/// The `laravel` crate doesn't export this trait, so applications can't call these methods.
+pub trait DatabaseManagerInternals: Sized {
+    /// Build the application's manager, whose custom connections create their clients with the
+    /// registered drivers' factories.
+    fn with_drivers(
+        config: &DatabaseConfig,
+        base_path: impl Into<PathBuf>,
+        factories: Factories,
+        services: Container,
+    ) -> Self;
+}
+
+impl DatabaseManagerInternals for DatabaseManager {
+    fn with_drivers(
+        config: &DatabaseConfig,
+        base_path: impl Into<PathBuf>,
+        factories: Factories,
+        services: Container,
+    ) -> Self {
+        Self::build(config, base_path.into(), Some((factories, services)))
     }
 }
 
@@ -510,22 +549,31 @@ pub struct DatabaseManager {
     diagnostics: Arc<Diagnostics>,
     lifecycle: Arc<Lifecycle>,
     refresh: OnceLock<Refresh>,
+    /// The factories of registered connection drivers, and the services they create clients with.
+    /// A manager built with [`new`](Self::new) has none.
+    drivers: Option<(Factories, Container)>,
 }
 
 impl DatabaseManager {
     /// Build a manager from the database configuration.
     ///
     /// Relative SQLite paths resolve against `base_path`. The manager doesn't parse a connection's
-    /// URL or create its pools until the connection is first used.
+    /// URL or create its pools until the connection is first used. A manager built this way has no
+    /// registered [drivers](Drivers), so its custom connections can't create clients.
     pub fn new(config: &DatabaseConfig, base_path: impl Into<PathBuf>) -> Self {
+        Self::build(config, base_path.into(), None)
+    }
+
+    fn build(config: &DatabaseConfig, base_path: PathBuf, drivers: Option<(Factories, Container)>) -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
         let manager = Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-            base_path: base_path.into(),
+            base_path,
             diagnostics: Arc::default(),
             lifecycle: Arc::default(),
             refresh: OnceLock::new(),
+            drivers,
             registry: Mutex::new(Registry {
                 default: config.default.clone(),
                 connections: BTreeMap::new(),
@@ -677,6 +725,76 @@ impl DatabaseManager {
         }
     }
 
+    /// Return the client of the custom connection registered under `name`, which its driver's
+    /// factory creates the first time.
+    ///
+    /// Lookups share the client until [`disconnect`](Self::disconnect) or
+    /// [`purge`](Self::purge) drops it, or [`shutdown`](Self::shutdown) closes the manager.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `name` isn't registered, isn't a custom connection, or uses a driver
+    /// that isn't registered, when the factory fails or creates a client of a type other than
+    /// `C`, or after the manager shuts down.
+    pub async fn custom<C: Send + Sync + 'static>(&self, name: &str) -> Result<Arc<C>> {
+        let entry = self.entry(name)?;
+        let client = self.client(&entry).await?;
+
+        client.downcast::<C>().map_err(|_| {
+            crate::error::fail(format!(
+                "database connection `{name}` doesn't hold a `{}`",
+                std::any::type_name::<C>()
+            ))
+        })
+    }
+
+    /// The custom connection's client, which its driver's factory creates the first time.
+    async fn client(&self, entry: &Entry) -> Result<drivers::Client> {
+        let client = self.lazy_client(entry)?.get().await?;
+        // A shutdown that ran while the factory did may have forgotten the client before this
+        // lookup stored it, so check again, as the SQL pools do, and forget it here.
+        if self.lifecycle.is_closed() {
+            entry.forget_client();
+            return Err(shut_down(entry));
+        }
+
+        Ok(client)
+    }
+
+    /// The custom connection's lazy client, which this lookup creates when the connection has none.
+    fn lazy_client(&self, entry: &Entry) -> Result<Arc<drivers::LazyClient>> {
+        let crate::config::database::Source::Custom(connection) = &entry.config.source else {
+            return Err(crate::error::fail(format!(
+                "database connection `{}` isn't a custom connection",
+                entry.name
+            )));
+        };
+        if self.lifecycle.is_closed() {
+            return Err(shut_down(entry));
+        }
+        let Some((factory, services)) = self
+            .drivers
+            .as_ref()
+            .and_then(|(factories, services)| Some((factories.get(&connection.driver)?, services)))
+        else {
+            return Err(crate::error::fail(format!(
+                "database connection `{}` uses driver `{}`, which isn't registered",
+                entry.name, connection.driver
+            )));
+        };
+        let mut client = entry.client.lock().unwrap_or_else(PoisonError::into_inner);
+        let lazy = client.get_or_insert_with(|| {
+            Arc::new(drivers::LazyClient::new(
+                format!("client of database connection `{}`", entry.name),
+                ConnectionDefinition::new(&entry.name, connection.clone()),
+                Arc::clone(factory),
+                services.clone(),
+            ))
+        });
+
+        Ok(Arc::clone(lazy))
+    }
+
     /// Create a connection that isn't registered under any name. Its [`name`](AnyConnection::name)
     /// is `on-demand`.
     ///
@@ -756,8 +874,24 @@ impl DatabaseManager {
     /// # }
     /// ```
     pub fn shutdown(&self) -> impl Future<Output = ()> + Send + use<> {
-        self.lifecycle.shutdown()
+        let closing = self.lifecycle.shutdown();
+        let entries: Vec<_> = {
+            let registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
+            registry.connections.values().cloned().collect()
+        };
+        for entry in entries {
+            entry.forget_client();
+        }
+
+        closing
     }
+}
+
+fn shut_down(entry: &Entry) -> crate::Error {
+    crate::error::fail(format!(
+        "database connection `{}` can't create its client after the database manager shut down",
+        entry.name
+    ))
 }
 
 impl fmt::Debug for DatabaseManager {
@@ -813,6 +947,29 @@ pub fn __query_default_connection() -> neutral::AnyQuery<'static> {
         Ok(connection) => connection.query(""),
         Err(error) => neutral::AnyQuery::Failed(error),
     }
+}
+
+/// Return the client of the custom connection registered under `name`, which its
+/// [driver's](Drivers) factory creates the first time.
+///
+/// `C` is the client's type, as the factory returns it. SQL connections have no client; use
+/// [`connection`] for them.
+///
+/// ```no_run
+/// # struct DocumentClient;
+/// # async fn example() -> laravel::Result<()> {
+/// use laravel::db;
+///
+/// let documents = db::custom::<DocumentClient>("documents").await?;
+/// # Ok(()) }
+/// ```
+///
+/// # Errors
+///
+/// Returns an error when `name` isn't a registered custom connection, its driver isn't
+/// registered, or its factory fails or creates a client of a type other than `C`.
+pub async fn custom<C: Send + Sync + 'static>(name: &str) -> Result<Arc<C>> {
+    manager().custom(name).await
 }
 
 /// Return a handle to the connection registered under `name`, without opening it.

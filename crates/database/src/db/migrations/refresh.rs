@@ -97,6 +97,12 @@ pub async fn refresh(
 ) -> Result<()> {
     let name = manager.default_connection_name();
     let entry = manager.entry(&name)?;
+    if let crate::config::database::Source::Custom(connection) = &entry.config.source {
+        return Err(crate::error::fail(format!(
+            "`refresh_database` can't refresh database connection `{name}`, which uses the custom driver `{}`",
+            connection.driver
+        )));
+    }
     let target = Build {
         migrations,
         dump: dumps.for_connection(&name, &entry.base_path)?,
