@@ -102,6 +102,24 @@ pub trait Str: sealed::Sealed {
     #[must_use]
     fn singular(&self) -> String;
 
+    /// Returns the form of an English word, or of the last word in a name, that agrees with
+    /// `count`: the [`singular`](Self::singular) for one, and the [`plural`](Self::plural) for any
+    /// other count, zero included.
+    ///
+    /// ```
+    /// use laravel::str::Str;
+    ///
+    /// assert_eq!("comment".pluralize(1), "comment");
+    /// assert_eq!("comment".pluralize(3), "comments");
+    /// assert_eq!("comment".pluralize(0), "comments");
+    ///
+    /// let comments = ["First!", "Nice post."];
+    /// let summary = format!("{} {}", comments.len(), "comment".pluralize(comments.len()));
+    /// assert_eq!(summary, "2 comments");
+    /// ```
+    #[must_use]
+    fn pluralize(&self, count: usize) -> String;
+
     /// Transliterates the string to ASCII, so `Ünïcödé` becomes `Unicode`.
     #[must_use]
     fn ascii(&self) -> String;
@@ -320,6 +338,10 @@ impl Str for str {
 
     fn singular(&self) -> String {
         inflect::singular(self)
+    }
+
+    fn pluralize(&self, count: usize) -> String {
+        inflect::pluralize(self, count)
     }
 
     fn ascii(&self) -> String {
