@@ -240,18 +240,25 @@ pub(super) fn decimal(field: &Field<'_>, min: usize, max: Option<usize>) -> Opti
         Some(_) => None,
         None => field.decoded.numeric_or_text(),
     };
-    let valid = text.is_some_and(|text| {
-        if Decimal::parse(&text).is_none() {
-            return false;
-        }
-        let unsigned = text.strip_prefix(['+', '-']).unwrap_or(&text);
-        let (integer, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
-        integer
-            .bytes()
-            .chain(fraction.bytes())
-            .all(|byte| byte.is_ascii_digit())
-            && (min..=max.unwrap_or(min)).contains(&fraction.len())
-    });
+    // Localized separators belong to presentation. Validate the decoded scale, including zero's
+    // trailing fractional zeros, which BigDecimal's Display omits.
+    let valid = if let super::decoded::Decoded::LocalizedDecimal(value) = field.decoded {
+        usize::try_from(value.fractional_digit_count().max(0))
+            .is_ok_and(|places| (min..=max.unwrap_or(min)).contains(&places))
+    } else {
+        text.is_some_and(|text| {
+            if Decimal::parse(&text).is_none() {
+                return false;
+            }
+            let unsigned = text.strip_prefix(['+', '-']).unwrap_or(&text);
+            let (integer, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+            integer
+                .bytes()
+                .chain(fraction.bytes())
+                .all(|byte| byte.is_ascii_digit())
+                && (min..=max.unwrap_or(min)).contains(&fraction.len())
+        })
+    };
     (!valid).then(|| {
         let places = max.map_or_else(|| min.to_string(), |max| format!("{min}-{max}"));
         Message::rule("decimal").with("decimal", places)

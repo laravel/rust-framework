@@ -743,6 +743,29 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
     }
 
     fn deserialize_newtype_struct<V: Visitor<'a>>(self, name: &'static str, visitor: V) -> Result<V::Value, Failure> {
+        if name == super::localized::LOCALIZED_DECIMAL_NEWTYPE {
+            let canonical = match self.slot {
+                Slot::Value(InputValue::String(text)) => crate::format::Formatter::current()
+                    .and_then(|formatter| formatter.parse_number(text))
+                    .map(|decimal| {
+                        if decimal.is_zero() && decimal.fractional_digit_count() > 0 {
+                            format!("0.{}", "0".repeat(decimal.fractional_digit_count() as usize))
+                        } else {
+                            decimal.to_string()
+                        }
+                    })
+                    .map_err(|_| Failure::new(Kind::Invalid).at(&self.path))?,
+                Slot::Value(InputValue::Number(number)) => {
+                    crate::numeric::validate_decimal_text(number.as_str())
+                        .map_err(|_| Failure::new(Kind::Invalid).at(&self.path))?;
+                    number.to_string()
+                }
+                Slot::Placeholder(_) => "0".to_owned(),
+                Slot::Value(InputValue::Null) => return Err(Failure::new(Kind::Required).at(&self.path)),
+                _ => return Err(Failure::new(Kind::Invalid).at(&self.path)),
+            };
+            return self.at(visitor.visit_string(canonical));
+        }
         if name == crate::http::upload::UPLOADED_FILE_NEWTYPE {
             return match self.slot {
                 Slot::Value(InputValue::File(file)) => self

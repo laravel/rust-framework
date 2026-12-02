@@ -2126,3 +2126,105 @@ async fn csp_nonce_applies_to_hot_vite_tags_react_refresh_and_reload_script() {
         "dev reload script should include the escaped CSP nonce: {tags}"
     );
 }
+
+#[tokio::test]
+async fn localized_filters_share_rust_formatting_and_preserve_date_timezones() {
+    let root = root(
+        "localized-formatting",
+        &[
+            ("resources/views/number.html", "{{ amount|number(2) }}"),
+            ("resources/views/override.html", "{{ amount|number(2, locale='en') }}"),
+            ("resources/views/currency.html", "{{ amount|currency('EUR') }}"),
+            ("resources/views/percent.html", "{{ amount|percent(1) }}"),
+            ("resources/views/date.html", "{{ when|date }}"),
+            ("resources/views/short.html", "{{ when|date(style='short') }}"),
+            (
+                "resources/views/tokyo.html",
+                "{{ when|date(locale='en', tz='Asia/Tokyo') }}",
+            ),
+            ("resources/views/strftime.html", "{{ when|date('%B %-d, %Y') }}"),
+            ("resources/views/bad.html", "{{ when|date('%Y', style='short') }}"),
+        ],
+    );
+    let app = Application::configure()
+        .replace_env(Env::from_iter([
+            ("APP_BASE_PATH", root.to_str().unwrap()),
+            ("APP_LOCALE", "de"),
+        ]))
+        .create();
+    app.scope(async || {
+        let formatter = laravel::format::Formatter::current().unwrap();
+        let amount: laravel::numeric::Decimal = "1234.5".parse().unwrap();
+        for (name, expected) in [
+            ("number", formatter.number(&amount, 2).unwrap()),
+            ("currency", formatter.currency(&amount, "EUR").unwrap()),
+            ("percent", formatter.percent(&amount, 1).unwrap()),
+            ("override", "1,234.50".to_owned()),
+        ] {
+            let actual = view(name, data! { amount }).render().unwrap().into_string();
+            assert_eq!(actual, expected);
+        }
+        assert_eq!(laravel::lang::locale(), "de");
+    })
+    .await;
+    let when = serde_json::json!("2026-10-05T23:30:00Z");
+    assert_eq!(
+        render_date(&app, "date", when.clone()).await.unwrap(),
+        "5. Oktober 2026"
+    );
+    assert_eq!(render_date(&app, "short", when.clone()).await.unwrap(), "05.10.26");
+    assert_eq!(
+        render_date(&app, "tokyo", when.clone()).await.unwrap(),
+        "October 6, 2026"
+    );
+    assert_eq!(
+        render_date(&app, "strftime", when.clone()).await.unwrap(),
+        "October 5, 2026"
+    );
+    assert!(render_date(&app, "bad", when).await.is_err());
+}
+
+#[tokio::test]
+async fn number_filters_reject_invalid_values_and_arguments() {
+    let root = root(
+        "invalid-number-formatting",
+        &[
+            ("resources/views/value.html", "{{ amount|number }}"),
+            (
+                "resources/views/named.html",
+                "{{ amount|number(decimals=3, locale='de') }}",
+            ),
+            ("resources/views/precision.html", "{{ amount|number(1025) }}"),
+            ("resources/views/negative.html", "{{ amount|number(-1) }}"),
+            ("resources/views/unknown.html", "{{ amount|number(typo=2) }}"),
+            ("resources/views/duplicate.html", "{{ amount|number(2, decimals=3) }}"),
+            (
+                "resources/views/locale.html",
+                "{{ amount|number(locale='invalid locale') }}",
+            ),
+            ("resources/views/currency.html", "{{ amount|currency('EURO') }}"),
+        ],
+    );
+    let app = app(&root, true);
+    app.scope(async || {
+        for amount in [
+            serde_json::json!(true),
+            serde_json::json!({}),
+            serde_json::json!("NaN"),
+            serde_json::json!("1.234,50"),
+        ] {
+            assert!(view("value", data! { amount }).render().is_err());
+        }
+        for name in ["precision", "negative", "unknown", "duplicate", "locale", "currency"] {
+            assert!(view(name, data! { amount => "1.25" }).render().is_err(), "{name}");
+        }
+        assert_eq!(
+            view("named", data! { amount => "1.25" })
+                .render()
+                .unwrap()
+                .into_string(),
+            "1,250"
+        );
+    })
+    .await;
+}

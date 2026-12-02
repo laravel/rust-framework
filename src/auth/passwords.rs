@@ -312,7 +312,7 @@ impl Mailable for ResetPasswordEmail {
         let minutes = LIFETIME.as_secs() / 60;
 
         Ok(Message::new()
-            .subject("Reset your password")
+            .subject(crate::lang::get!("Reset your password"))
             .view(view("laravel::auth.reset-password", data! { url => self.url, minutes })))
     }
 }
@@ -340,5 +340,5 @@ fn now() -> u128 {
 }
 
 fn invalid() -> Error {
-    InvalidInput::new().with("email", INVALID).into()
+    InvalidInput::new().with("email", crate::lang::get!(INVALID)).into()
 }

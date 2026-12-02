@@ -229,6 +229,8 @@ pub enum Decoded<'a> {
     F32(f32),
     F64(f64),
     Decimal(crate::numeric::Decimal),
+    /// A human-entered localized decimal, projected canonically for numeric rules.
+    LocalizedDecimal(crate::numeric::Decimal),
     String(String),
     Uuid(uuid::Uuid),
     Ulid(ulid::Ulid),
@@ -260,7 +262,7 @@ impl fmt::Debug for Decoded<'_> {
             Self::UInt(v) => f.debug_tuple("UInt").field(v).finish(),
             Self::F32(v) => f.debug_tuple("F32").field(v).finish(),
             Self::F64(v) => f.debug_tuple("F64").field(v).finish(),
-            Self::Decimal(v) => f.debug_tuple("Decimal").field(v).finish(),
+            Self::Decimal(v) | Self::LocalizedDecimal(v) => f.debug_tuple("Decimal").field(v).finish(),
             Self::String(v) => f.debug_tuple("String").field(v).finish(),
             Self::Uuid(v) => f.debug_tuple("Uuid").field(v).finish(),
             Self::Ulid(v) => f.debug_tuple("Ulid").field(v).finish(),
@@ -396,7 +398,7 @@ impl<'a> Decoded<'a> {
             Self::F64(n) => {
                 InputNumber::from_f64(*n).map_or_else(|| InputValue::String(n.to_string()), InputValue::Number)
             }
-            Self::Decimal(d) => InputValue::String(d.to_string()),
+            Self::Decimal(d) | Self::LocalizedDecimal(d) => InputValue::String(d.to_string()),
             Self::String(s) => InputValue::String(s.clone()),
             Self::Uuid(u) => InputValue::String(u.to_string()),
             Self::Ulid(u) => InputValue::String(u.to_string()),
@@ -510,7 +512,7 @@ impl<'a> Decoded<'a> {
             Self::F64(n) => RuleDecimal::parse(&n.to_string())
                 .and_then(|d| d.canonical_text())
                 .map(Cow::Owned),
-            Self::Decimal(d) => RuleDecimal::parse(&d.to_string())
+            Self::Decimal(d) | Self::LocalizedDecimal(d) => RuleDecimal::parse(&d.to_string())
                 .and_then(|d| d.canonical_text())
                 .map(Cow::Owned),
             Self::Json(Value::Number(n)) => Some(Cow::Owned(if n.is_f64() {
@@ -545,7 +547,7 @@ impl<'a> Decoded<'a> {
             Self::UInt(n) => RuleDecimal::parse(&n.to_string()),
             Self::F32(n) => n.is_finite().then(|| RuleDecimal::parse(&n.to_string())).flatten(),
             Self::F64(n) => n.is_finite().then(|| RuleDecimal::parse(&n.to_string())).flatten(),
-            Self::Decimal(d) => RuleDecimal::parse(&d.to_string()),
+            Self::Decimal(d) | Self::LocalizedDecimal(d) => RuleDecimal::parse(&d.to_string()),
             Self::String(text) => RuleDecimal::parse(text),
             Self::Json(Value::Number(n)) => RuleDecimal::parse(&n.to_string()),
             Self::Json(Value::String(text)) => RuleDecimal::parse(text),
@@ -565,7 +567,7 @@ impl<'a> Decoded<'a> {
             Self::UInt(n) => n.to_string(),
             Self::F32(n) => super::messages::float_text(f64::from(*n)),
             Self::F64(n) => super::messages::float_text(*n),
-            Self::Decimal(d) => d.to_string(),
+            Self::Decimal(d) | Self::LocalizedDecimal(d) => d.to_string(),
             Self::String(s) => s.clone(),
             Self::Uuid(u) => u.to_string(),
             Self::Ulid(u) => u.to_string(),
@@ -590,7 +592,7 @@ impl<'a> Decoded<'a> {
             Self::Missing => false,
             Self::Null => expected.is_empty(),
             Self::Bool(actual) => parse_bool_str(expected) == Some(*actual),
-            Self::Int(_) | Self::UInt(_) | Self::Decimal(_) => {
+            Self::Int(_) | Self::UInt(_) | Self::Decimal(_) | Self::LocalizedDecimal(_) => {
                 RuleDecimal::parse(expected).is_some_and(|exp| self.as_rule_decimal().as_ref() == Some(&exp))
             }
             Self::F32(actual) => {
@@ -657,7 +659,7 @@ impl<'a> Decoded<'a> {
                     parsed.is_some_and(|n| *actual == n)
                 }
                 Self::F64(actual) => exp.as_f64().filter(|n| n.is_finite()).is_some_and(|n| *actual == n),
-                Self::Int(_) | Self::UInt(_) | Self::Decimal(_) | Self::String(_) => {
+                Self::Int(_) | Self::UInt(_) | Self::Decimal(_) | Self::LocalizedDecimal(_) | Self::String(_) => {
                     RuleDecimal::parse(exp.as_str()).is_some_and(|n| self.as_rule_decimal().as_ref() == Some(&n))
                 }
                 _ => false,
@@ -668,6 +670,7 @@ impl<'a> Decoded<'a> {
                 Self::Int(_)
                 | Self::UInt(_)
                 | Self::Decimal(_)
+                | Self::LocalizedDecimal(_)
                 | Self::F32(_)
                 | Self::F64(_)
                 | Self::Uuid(_)
@@ -879,7 +882,12 @@ fn hash_raw_input<H: Hasher>(value: &InputValue, state: &mut H) {
 fn is_numeric_decoded(d: &Decoded<'_>) -> bool {
     matches!(
         d,
-        Decoded::Int(_) | Decoded::UInt(_) | Decoded::F32(_) | Decoded::F64(_) | Decoded::Decimal(_)
+        Decoded::Int(_)
+            | Decoded::UInt(_)
+            | Decoded::F32(_)
+            | Decoded::F64(_)
+            | Decoded::Decimal(_)
+            | Decoded::LocalizedDecimal(_)
     )
 }
 
@@ -889,7 +897,7 @@ impl PartialEq for Decoded<'_> {
             return match (self, other) {
                 (Self::F32(a), Self::F32(b)) => a == b,
                 (Self::F64(a), Self::F64(b)) => a == b,
-                (Self::Decimal(a), Self::Decimal(b)) => a == b,
+                (Self::Decimal(a), Self::Decimal(b)) | (Self::LocalizedDecimal(a), Self::LocalizedDecimal(b)) => a == b,
                 (Self::Int(a), Self::Int(b)) => a == b,
                 (Self::UInt(a), Self::UInt(b)) => a == b,
                 _ => match (self.as_rule_decimal(), other.as_rule_decimal()) {
@@ -1057,7 +1065,12 @@ impl Hash for Decoded<'_> {
                 map.len.hash(state);
                 hashes.hash(state);
             }
-            Self::Int(_) | Self::UInt(_) | Self::F32(_) | Self::F64(_) | Self::Decimal(_) => {
+            Self::Int(_)
+            | Self::UInt(_)
+            | Self::F32(_)
+            | Self::F64(_)
+            | Self::Decimal(_)
+            | Self::LocalizedDecimal(_) => {
                 unreachable!("handled by numeric branch above")
             }
         }

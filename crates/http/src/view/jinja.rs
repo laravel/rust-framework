@@ -1,5 +1,6 @@
 mod attributes;
 mod dates;
+mod numbers;
 mod routes;
 
 use std::fmt;
@@ -21,7 +22,7 @@ pub(crate) type Configure = Arc<dyn Fn(&mut Environment<'static>) + Send + Sync>
 /// Templates find each other with view names, as in `{% extends "layouts.app" %}`, and have
 /// the framework's helpers: the functions `vite(..)`, `vite_react_refresh()`, `url(..)`,
 /// `route(..)`, `vendor_asset(..)`, `head()`, `csrf_token()`, `csrf_field()`, `session(name)`,
-/// `old(name)`, `error(name)`, `feature(name)`, and `attributes(..)`, the filters `js`, `date`,
+/// `old(name)`, `error(name)`, `feature(name)`, and `attributes(..)`, the filters `js`, `number`, `currency`, `percent`, `date`,
 /// `for_humans`, and `compact_for_humans`, and the globals `app_name` and `app_url`. Strings escape HTML special
 /// characters without escaping slashes, `None` prints nothing, and printing or looping over
 /// data a view wasn't given is an error.
@@ -132,6 +133,9 @@ impl MiniJinja {
         environment.add_global("mail_text", template.format() == Format::TextVersion);
 
         environment.add_filter("date", dates::date);
+        environment.add_filter("number", numbers::number);
+        environment.add_filter("currency", numbers::currency);
+        environment.add_filter("percent", numbers::percent);
         environment.add_filter("for_humans", |value: &Value| dates::for_humans(value, false));
         environment.add_filter("compact_for_humans", |value: &Value| dates::for_humans(value, true));
         environment.add_filter("escape", escape_filter);
@@ -161,6 +165,7 @@ impl MiniJinja {
                 .map(|head| Value::from_safe_string(head.into_string()))
                 .map_err(|error| helper_error(&error))
         });
+        environment.add_function("__", translate);
         environment.add_function("url", |path: &str| crate::url::to(path));
         environment.add_function("route", routes::route);
         environment.add_function("attributes", attributes::attributes);
@@ -199,6 +204,21 @@ impl MiniJinja {
 
         environment
     }
+}
+
+/// `__("Welcome back, :name!", name=user.name)`: the text in the current language, with its
+/// placeholders filled in from the keyword arguments.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "MiniJinja passes keyword arguments by value"
+)]
+fn translate(text: &str, replacements: Kwargs) -> Result<String, minijinja::Error> {
+    let replacements = replacements
+        .args()
+        .map(|name| Ok((name, replacements.get::<Value>(name)?.to_string())))
+        .collect::<Result<Vec<_>, minijinja::Error>>()?;
+
+    Ok(crate::lang::replace(&crate::lang::translate(text), &replacements))
 }
 
 impl Default for MiniJinja {

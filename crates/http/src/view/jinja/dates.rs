@@ -6,23 +6,41 @@ use minijinja::{Error, ErrorKind};
 
 use crate::time::Dates;
 
-const DEFAULT_FORMAT: &str = "%B %-d, %Y";
+use super::numbers;
+use crate::format::DateStyle;
 
 /// `{{ post.created_at|date }}`, `{{ post.created_at|date("%b %-d, %H:%M") }}`,
-/// `{{ post.created_at|date(tz="America/Chicago") }}`: the date in strftime's
-/// format, in UTC unless given another timezone.
+/// `{{ post.created_at|date(style="short", tz="America/Chicago") }}`: a localized
+/// date, or an explicit strftime format, in UTC unless given another timezone.
 #[expect(
     clippy::needless_pass_by_value,
     reason = "MiniJinja passes keyword arguments by value"
 )]
 pub(super) fn date(value: &Value, format: Option<&str>, kwargs: Kwargs) -> Result<Value, Error> {
     let zone = zone(&kwargs)?;
+    let style = kwargs.get::<Option<&str>>("style")?;
+    if format.is_some() && style.is_some() {
+        return Err(numbers::error("date accepts either a strftime format or a style"));
+    }
+    let style = match style.unwrap_or("long") {
+        "short" => DateStyle::Short,
+        "medium" => DateStyle::Medium,
+        "long" => DateStyle::Long,
+        _ => return Err(numbers::error("date style must be short, medium, or long")),
+    };
+    let formatter = numbers::formatter(&kwargs)?;
     kwargs.assert_all_used()?;
     let Some(date) = read(value, "date", &zone)? else {
         return Ok(Value::from(()));
     };
 
-    jiff::fmt::strtime::format(format.unwrap_or(DEFAULT_FORMAT), &date)
+    let Some(format) = format else {
+        return formatter
+            .date(date.date(), style)
+            .map(Value::from)
+            .map_err(numbers::error);
+    };
+    jiff::fmt::strtime::format(format, &date)
         .map(Value::from)
         .map_err(|error| {
             Error::new(

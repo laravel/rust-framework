@@ -637,7 +637,9 @@ impl<U: Authenticatable> Auth<U> {
 
     async fn attempt_login(&self, login: &str, password: &Password, remember: bool) -> Result<U> {
         let Some(user) = self.validate(login, password).await? else {
-            return Err(InvalidInput::new().with(U::LOGIN_FIELD, FAILED).into());
+            return Err(InvalidInput::new()
+                .with(U::LOGIN_FIELD, crate::lang::get!(FAILED))
+                .into());
         };
 
         self.log_in(&user, remember).await?;

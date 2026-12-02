@@ -696,13 +696,16 @@ These are the filters you'll reach for most often. Check out [MiniJinja's filter
 
 | Numbers | Description |
 | --- | --- |
+| `number(decimals=2)` | Formats an exact number using the current locale. Pass `locale="de"` to override it. |
+| `currency(code)` | Formats an amount with the currency's standard precision and localized symbol placement, such as `price\|currency("EUR")`. |
+| `percent(decimals=2)` | Formats percent units: `12.5` means twelve and a half percent. |
 | `round(precision)` | Rounds to a number of decimal places: `price\|round(2)`. |
 | `abs` | Returns the absolute value. |
 | `int`, `float` | Converts to an integer or floating-point number. |
 
 | Dates | Description |
 | --- | --- |
-| `date(format)` | Formats a date in UTC using [strftime syntax](https://docs.rs/jiff/latest/jiff/fmt/strtime/): `created_at\|date` renders `October 5, 2026`, and `created_at\|date("%b %-d, %H:%M")` renders `Oct 5, 14:30`. Pass `tz="America/Chicago"` for another timezone. |
+| `date(format)` | Defaults to the current locale's long date style. Use `style="short"` or `style="medium"` for other lengths, `locale="de"` to override the locale, and `tz="America/Chicago"` for display conversion. An explicit [strftime pattern](https://docs.rs/jiff/latest/jiff/fmt/strtime/) retains the existing behavior and cannot be combined with `style=`. UTC remains the default timezone. |
 | `for_humans` | Formats a relative time such as `3 minutes ago` or `in 2 hours`, measured from [`laravel::now()`](time.md#the-current-time). |
 | `compact_for_humans` | Abbreviates the unit in a relative time: `{{ post.created_at\|compact_for_humans }}` renders `3m ago` instead of `3 minutes ago`. |
 
