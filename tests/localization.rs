@@ -29,7 +29,9 @@ const SPANISH: (&str, &str) = (
         "email address": "correo electrónico",
         "delivery method": "método de entrega",
         "shipping address": "dirección de envío",
-        "Previous": "Anterior"
+        "Previous": "Anterior",
+        "auth.welcome": "¡Bienvenido de nuevo, :name!",
+        "auth.goodbye": "Hasta pronto, :name."
     }"#,
 );
 
@@ -37,7 +39,7 @@ const PORTUGUESE: (&str, &str) = ("lang/pt_BR.json", r#"{"Dashboard": "Painel"}"
 
 const FRENCH: (&str, &str) = (
     "lang/fr.json",
-    r#"{"Settings": "Paramètres", "Dashboard": "Tableau de bord"}"#,
+    r#"{"Settings": "Paramètres", "Dashboard": "Tableau de bord", "auth.farewell": "Au revoir, :name."}"#,
 );
 
 fn root(name: &str, files: &[(&str, &str)]) -> TempDir {
@@ -82,6 +84,45 @@ async fn text_is_translated_into_the_chosen_locale_then_its_language_then_the_fa
                 lang::get!("Dashboard"),
                 "Tableau de bord",
                 "pt_BR is another variant of pt"
+            );
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_key_falls_back_to_its_default_text_when_no_language_translates_it() {
+    let root = root("defaults", &[SPANISH, FRENCH]);
+
+    configure(&root)
+        .create()
+        .scope(async || {
+            assert_eq!(
+                lang::get!("auth.welcome", "Welcome back, :name!", name = "Taylor"),
+                "Welcome back, Taylor!",
+                "English has no file, so the default is used"
+            );
+
+            lang::set_locale("es");
+            assert_eq!(
+                lang::get!("auth.welcome", "Welcome back, :name!", name = "Taylor"),
+                "¡Bienvenido de nuevo, Taylor!",
+                "the current locale has the key"
+            );
+            assert_eq!(
+                lang::get!("auth.farewell", "Goodbye, :name.", name = "Taylor"),
+                "Au revoir, Taylor.",
+                "the fallback locale has the key"
+            );
+            assert_eq!(
+                lang::get!("auth.missing", "Nothing here, :name.", name = "Taylor"),
+                "Nothing here, Taylor.",
+                "no locale has the key, and its placeholders are filled in"
+            );
+            assert_eq!(lang::get!("auth.missing", "Nothing here."), "Nothing here.");
+            assert_eq!(
+                lang::get!("auth.missing", "Nothing here.",),
+                "Nothing here.",
+                "a trailing comma is allowed"
             );
         })
         .await;
@@ -213,6 +254,36 @@ async fn templates_translate_text_and_escape_the_replacements() {
     assert_eq!(
         html.into_string(),
         "<h1>¡Bienvenido de nuevo, &lt;b&gt;Taylor&lt;/b&gt;!</h1>"
+    );
+}
+
+#[cfg(feature = "minijinja")]
+#[tokio::test]
+async fn templates_translate_a_key_with_a_default_text() {
+    let root = root(
+        "view-defaults",
+        &[
+            SPANISH,
+            (
+                "resources/views/welcome.html",
+                r#"<p>{{ __("auth.welcome", "Welcome back, :name!", name=name) }}</p><p>{{ __("auth.missing", "Nothing, :name.", name=name) }}</p><p>{{ __("Dashboard") }}</p>"#,
+            ),
+        ],
+    );
+
+    let html = configure(&root)
+        .create()
+        .scope(async || {
+            lang::set_locale("es");
+
+            laravel::view::view("welcome", laravel::view::data! { name => "Taylor" }).render()
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(
+        html.into_string(),
+        "<p>¡Bienvenido de nuevo, Taylor!</p><p>Nothing, Taylor.</p><p>Dashboard</p>"
     );
 }
 
