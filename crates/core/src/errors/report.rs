@@ -18,6 +18,9 @@ pub type Report = Arc<dyn Fn(&Error) + Send + Sync>;
 pub type Matches = fn(&Error) -> bool;
 /// The error of a type inside an error, as [`Error::downcast_ref`] finds it.
 pub type Find = fn(&Error) -> Option<&(dyn StdError + 'static)>;
+/// Returns a replacement for an error that the framework is about to print or log, or `None` to
+/// keep the original.
+pub type Redact = Arc<dyn Fn(&Error) -> Option<Error> + Send + Sync>;
 
 #[derive(Debug)]
 pub struct __Status {
@@ -98,15 +101,28 @@ pub struct Reporter {
     statuses: Vec<(Find, StatusCode)>,
     ignored: Vec<Matches>,
     reporters: Vec<Report>,
+    redactors: Vec<Redact>,
 }
 
 impl Reporter {
-    pub const fn new(statuses: Vec<(Find, StatusCode)>, ignored: Vec<Matches>, reporters: Vec<Report>) -> Self {
+    pub const fn new(
+        statuses: Vec<(Find, StatusCode)>,
+        ignored: Vec<Matches>,
+        reporters: Vec<Report>,
+        redactors: Vec<Redact>,
+    ) -> Self {
         Self {
             statuses,
             ignored,
             reporters,
+            redactors,
         }
+    }
+
+    /// The error to print or log in place of `error`: the first redactor's replacement, or `None`
+    /// when no redactor replaces it.
+    pub fn redact(&self, error: &Error) -> Option<Error> {
+        self.redactors.iter().find_map(|redact| redact(error))
     }
 
     /// The status the error responds with, and the error whose type gave it, when its type did.
@@ -125,10 +141,12 @@ impl Reporter {
             })
     }
 
-    pub fn report_with(&self, error: &Error, status: StatusCode, console_rendered: bool) -> bool {
-        if !status.is_server_error() || self.ignored.iter().any(|ignored| ignored(error)) {
+    pub fn report_with(&self, original: &Error, status: StatusCode, console_rendered: bool) -> bool {
+        if !status.is_server_error() || self.ignored.iter().any(|ignored| ignored(original)) {
             return false;
         }
+        let redacted = self.redact(original);
+        let error = redacted.as_ref().unwrap_or(original);
 
         for report in &self.reporters {
             // A reporter's panic would escape every error boundary, so log it instead...
