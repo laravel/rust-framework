@@ -105,7 +105,14 @@ laravel migrate
 
 If the database doesn't exist yet, `migrate` offers to create it.
 
-You may use SQLite or MySQL instead. In `Cargo.toml`, replace the `database-postgres` feature on `laravel-rust` with `database-sqlite` or `database-mysql`. Then point `.env` at your database:
+You may use SQLite or MySQL instead. In `Cargo.toml`, replace the `database-postgres` feature on `laravel-rust` with `database-sqlite` or `database-mysql`, keeping any other features:
+
+```toml
+[dependencies]
+laravel-rust = { version = "0.1", features = ["database-sqlite", "redis", "sqs"] }
+```
+
+Then point `.env` at your database:
 
 ```ini
 DB_CONNECTION=sqlite
