@@ -259,7 +259,17 @@ Now `/users?q=Alice` renders the full page, while `/users?q=Alice&fragment=resul
 
 In [debug mode](configuration.md#debug-mode), Laravel reloads templates from disk on every render so your edits appear immediately when you refresh the browser. Outside debug mode, Laravel compiles each view the first time it is rendered and caches it until the application restarts.
 
-Because your application reads views from `resources/views` at runtime rather than baking them into the binary, include `resources/views` alongside your compiled binary under your application's [base path](configuration.md#the-base-path) when deploying to your own servers. If you deploy to [Laravel Cloud](https://laravel.com/cloud), this is handled for you automatically.
+By default, your application reads views from `resources/views` at runtime rather than baking them into the binary, so include `resources/views` alongside your compiled binary under your application's [base path](configuration.md#the-base-path) when deploying to your own servers. If you deploy to [Laravel Cloud](https://laravel.com/cloud), this is handled for you automatically.
+
+To ship your views inside the binary instead, embed them with `laravel::embed!` inside `with_views` in `src/app.rs`:
+
+```rust
+.with_views(|views, _| {
+    views.embed(laravel::embed!("resources/views"));
+})
+```
+
+Every view without a namespace then comes from the binary, including the root view, your mail views, and your overrides of [package views](#views-from-packages) in `resources/views/vendor`. In debug mode, Laravel still reads them from `resources/views` while the directory exists, so your edits appear without recompiling. The [deployment guide](deployment.md#embedding-views-and-assets) shows how to embed your `public` directory alongside them.
 
 <a name="views-from-packages"></a>
 ## Views from packages

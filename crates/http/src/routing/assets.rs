@@ -79,7 +79,6 @@ impl Assets {
         let path = percent_decode_str(path).decode_utf8().ok()?;
         let asset = self.find(namespace, &path)?;
 
-        let etag = HeaderValue::from_str(&format!("\"{}\"", asset.hash)).expect("a hash is a valid header");
         let versioned = request
             .uri()
             .query()
@@ -90,38 +89,57 @@ impl Assets {
             "no-cache"
         };
 
-        let mut response = Response::builder()
-            .header(header::ETAG, etag.clone())
-            .header(header::CACHE_CONTROL, cache_control);
-
-        let fresh = request
-            .headers()
-            .get_all(header::IF_NONE_MATCH)
-            .iter()
-            .filter_map(|value| value.to_str().ok())
-            .flat_map(|value| value.split(','))
-            .any(|tag| matches!(tag.trim(), "*") || tag.trim().trim_start_matches("W/") == etag);
-        if fresh {
-            return Some(
-                response
-                    .status(StatusCode::NOT_MODIFIED)
-                    .body(Body::empty())
-                    .expect("a valid response"),
-            );
-        }
-
-        let content_type = mime_guess::from_path(path.as_ref()).first_or_octet_stream();
-        response = response
-            .header(header::CONTENT_TYPE, content_type.as_ref())
-            .header(header::CONTENT_LENGTH, asset.contents.len());
-
-        let body = match (request.method() == Method::HEAD, asset.contents) {
-            (true, _) => Body::empty(),
-            (false, Cow::Borrowed(contents)) => Body::from(Bytes::from_static(contents)),
-            (false, Cow::Owned(contents)) => Body::from(contents),
-        };
-        Some(response.body(body).expect("a valid response"))
+        Some(respond_with(
+            request,
+            &path,
+            asset.contents,
+            &asset.hash,
+            Some(cache_control),
+        ))
     }
+}
+
+/// A response with an embedded file at `path`, tagged with its hash, or `304 Not Modified` when
+/// the request names the hash in `If-None-Match`.
+pub(super) fn respond_with(
+    request: &Request,
+    path: &str,
+    contents: Cow<'static, [u8]>,
+    hash: &str,
+    cache_control: Option<&'static str>,
+) -> Response {
+    let etag = HeaderValue::from_str(&format!("\"{hash}\"")).expect("a hash is a valid header");
+
+    let mut response = Response::builder().header(header::ETAG, etag.clone());
+    if let Some(cache_control) = cache_control {
+        response = response.header(header::CACHE_CONTROL, cache_control);
+    }
+
+    let fresh = request
+        .headers()
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|tag| matches!(tag.trim(), "*") || tag.trim().trim_start_matches("W/") == etag);
+    if fresh {
+        return response
+            .status(StatusCode::NOT_MODIFIED)
+            .body(Body::empty())
+            .expect("a valid response");
+    }
+
+    let content_type = mime_guess::from_path(path).first_or_octet_stream();
+    response = response
+        .header(header::CONTENT_TYPE, content_type.as_ref())
+        .header(header::CONTENT_LENGTH, contents.len());
+
+    let body = match (request.method() == Method::HEAD, contents) {
+        (true, _) => Body::empty(),
+        (false, Cow::Borrowed(contents)) => Body::from(Bytes::from_static(contents)),
+        (false, Cow::Owned(contents)) => Body::from(contents),
+    };
+    response.body(body).expect("a valid response")
 }
 
 impl fmt::Debug for Assets {

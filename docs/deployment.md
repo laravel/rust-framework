@@ -3,6 +3,7 @@
 - [Introduction](#introduction)
 - [Building for production](#building-for-production)
 - [What goes on the server](#what-goes-on-the-server)
+    - [Embedding views and assets](#embedding-views-and-assets)
 - [Environment configuration](#environment-configuration)
 - [Running the server](#running-the-server)
     - [Stopping gracefully](#stopping-gracefully)
@@ -46,6 +47,50 @@ Start the binary from your application's directory, the one that contains `publi
 
 > [!NOTE]
 > A local `storage/` directory belongs to one server, and many hosts erase it on every deploy. In production, keep uploads in [Laravel Cloud Object Storage](filesystem.md#laravel-cloud-object-storage) or on an [S3-compatible disk](filesystem.md#s3-compatible-disks) instead.
+
+<a name="embedding-views-and-assets"></a>
+### Embedding views and assets
+
+To deploy fewer files, such as when your application runs on servers you don't manage, embed your views and your `public` directory in the binary with `laravel::embed!`. Register them in `src/app.rs`:
+
+```rust
+pub fn configure() -> ApplicationBuilder {
+    Application::configure()
+        .with_views(|views, _| {
+            views.embed(laravel::embed!("resources/views"));
+        })
+        .with_routing(|routing, _| {
+            routing
+                .public(laravel::embed!("public"))
+                .web(routes::web::routes)
+                .api(routes::api::routes)
+                .health("/up");
+        })
+}
+```
+
+Your views, including the root view and your mail views, then come from the binary. So do the files in `public/`, which Laravel serves with an `ETag` header so browsers revalidate them instead of downloading them again, and the Vite manifest the `vite` helper reads. Only `storage/`, and `bootstrap/ssr/` if you use server-side rendering, still go next to the binary, and nobody can edit a view on the server.
+
+Since the binary now holds your frontend build, build your assets first:
+
+```shell
+npm run build
+cargo build --release
+```
+
+Cargo rebuilds when an embedded file changes, but not when you add one, so watch both directories in `build.rs`, as you do your [migrations](migrations.md):
+
+```rust
+// build.rs
+fn main() {
+    println!("cargo::rerun-if-changed=database/migrations");
+    println!("cargo::rerun-if-changed=database/schema");
+    println!("cargo::rerun-if-changed=public");
+    println!("cargo::rerun-if-changed=resources/views");
+}
+```
+
+In [debug mode](configuration.md#debug-mode), Laravel reads the embedded directories from disk while they exist, so your edits, `npm run dev`, and `npm run build` show without recompiling. `laravel::embed!` skips files whose names start with a dot, so an embedded build needs its manifest at `public/build/manifest.json`, where `laravel-vite-plugin` writes it.
 
 <a name="environment-configuration"></a>
 ## Environment configuration

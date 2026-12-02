@@ -982,7 +982,7 @@ fn error_pages(inertia: ::inertia::Inertia, component: String) -> ErrorPages {
 
 fn config<T: Middleware>(middleware: &Arc<T>, failure: &Arc<Mutex<Option<Error>>>, request: &Request) -> Config {
     let settings = request.shared_config();
-    let vite = crate::view::assets(&settings);
+    let vite = crate::view::assets(&Context::expect("laravel::inertia::middleware()"));
     let capture = request.extension::<devtools::Capture>().cloned();
 
     let config = Config::new().root_view(AppRootView {
