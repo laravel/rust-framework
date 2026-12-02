@@ -1,8 +1,9 @@
-//! Events that the queue worker dispatches as it processes jobs.
+//! Events that the queue worker dispatches as it processes jobs, and that `queue:monitor`
+//! dispatches when a queue backs up.
 //!
-//! The `sync` connection and `dispatch_sync` don't dispatch these events. Listeners run in the
-//! job's context, so they see the context values that the job was dispatched with and the values
-//! it added while it ran:
+//! The `sync` connection and `dispatch_sync` don't dispatch the job events. Their listeners run in
+//! the job's context, so they see the context values that the job was dispatched with and the
+//! values it added while it ran:
 //!
 //! ```
 //! use laravel::Application;
@@ -64,6 +65,37 @@ pub struct JobFailed {
     /// Check what failed with [`Error::is`](crate::Error::is), such as
     /// `error.is::<JobTimedOut>()` for [`JobTimedOut`](crate::queue::JobTimedOut).
     pub error: crate::Error,
+}
+
+/// The event `queue:monitor` dispatches for each queue with at least `--max` jobs.
+///
+/// Schedule `queue:monitor` and listen for the event to hear about a queue backing up:
+///
+/// ```
+/// use laravel::Application;
+/// use laravel::event::Event;
+/// use laravel::queue::events::QueueBusy;
+///
+/// Application::configure().with_events(|events, _| {
+///     events.listen(|event: Event<QueueBusy>| async move {
+///         tracing::warn!(
+///             connection = %event.connection,
+///             queue = %event.queue,
+///             size = event.size,
+///             "A queue is backing up",
+///         );
+///     });
+/// });
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct QueueBusy {
+    /// The queue's connection.
+    pub connection: String,
+    /// The queue's name.
+    pub queue: String,
+    /// The number of jobs on the queue, counting pending, delayed, and reserved jobs.
+    pub size: u64,
 }
 
 /// How an attempt of a job ended.
