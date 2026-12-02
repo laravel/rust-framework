@@ -11,21 +11,41 @@ pub fn parse(contents: &str) -> Result<Vec<(String, String)>, String> {
     // dotenvy skips the byte order mark only when loading, not when iterating...
     let contents = contents.strip_prefix('\u{feff}').unwrap_or(contents);
 
-    dotenvy::from_read_iter(contents.as_bytes())
-        .collect::<Result<_, _>>()
-        .map_err(|error| match error {
-            dotenvy::Error::LineParse(text, _) => invalid_line(contents, &text),
-            error => error.to_string(),
-        })
+    let mut lines = LineByLine(contents.as_bytes());
+    let vars = dotenvy::from_read_iter(&mut lines).collect::<Result<_, _>>();
+
+    vars.map_err(|error| match error {
+        dotenvy::Error::LineParse(text, _) => invalid_line(&contents[..contents.len() - lines.0.len()], &text),
+        error => error.to_string(),
+    })
 }
 
-fn invalid_line(contents: &str, text: &str) -> String {
-    let Some(at) = contents.find(text) else {
+/// Hands dotenvy one line per read, so what it has taken ends with the line that failed. dotenvy
+/// reports a mistake by its text alone, and an earlier or later line may hold the same text.
+struct LineByLine<'a>(&'a [u8]);
+
+impl io::Read for LineByLine<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let line = self
+            .0
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(self.0.len(), |newline| newline + 1);
+        let (taken, rest) = self.0.split_at(line.min(buffer.len()));
+        buffer[..taken.len()].copy_from_slice(taken);
+        self.0 = rest;
+
+        Ok(taken.len())
+    }
+}
+
+fn invalid_line(read: &str, text: &str) -> String {
+    let Some(at) = read.rfind(text) else {
         return "a line is invalid".to_owned();
     };
-    let start = contents[..at].rfind('\n').map_or(0, |newline| newline + 1);
-    let number = contents[..start].matches('\n').count() + 1;
-    let line = contents[start..].lines().next().unwrap_or_default().trim_start();
+    let start = read[..at].rfind('\n').map_or(0, |newline| newline + 1);
+    let number = read[..start].matches('\n').count() + 1;
+    let line = read[start..].lines().next().unwrap_or_default().trim_start();
     let name = line.find('=').and_then(|equals| {
         let assignment = &line[..=equals];
         dotenvy::from_read_iter(assignment.as_bytes()).next()?.ok()
@@ -120,6 +140,23 @@ mod tests {
             assert!(message.contains(expected), "{message}");
             assert!(!message.contains("secret"), "{message}");
         }
+    }
+
+    #[test]
+    fn mistakes_name_their_own_line_when_an_earlier_line_holds_the_same_text() {
+        for contents in [
+            "APP_NAME=\"My App\"\nMAIL_FROM_NAME=My App\n",
+            "# MAIL_FROM_NAME=My App\nMAIL_FROM_NAME=My App\nAPP_NAME=\"My App\"\n",
+        ] {
+            assert_eq!(parse(contents).unwrap_err(), "line 2 (`MAIL_FROM_NAME`) is invalid");
+        }
+    }
+
+    #[test]
+    fn mistakes_on_lines_longer_than_a_read_name_their_own_line() {
+        let contents = format!("APP_NAME=\"My App\"\r\nAPP_KEY=x{} My App\r\n", "é".repeat(10_000));
+
+        assert_eq!(parse(&contents).unwrap_err(), "line 2 (`APP_KEY`) is invalid");
     }
 
     #[test]
