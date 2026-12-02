@@ -1,8 +1,13 @@
-//! Events that the queue worker dispatches as it processes jobs.
+//! Events that the queue dispatches as it pushes jobs, and that the queue worker dispatches as it
+//! processes them.
 //!
-//! The `sync` connection and `dispatch_sync` don't dispatch these events. Listeners run in the
-//! job's context, so they see the context values that the job was dispatched with and the values
-//! it added while it ran:
+//! The `sync` and `discard` connections, `dispatch_sync`, and the queue fake don't dispatch these
+//! events. [`JobQueued`] listeners run in the dispatching context, after the job is pushed, which
+//! inside a database transaction is after the transaction commits. `queue:retry` doesn't dispatch
+//! it. The worker's listeners run in the job's context, so they see the context values that the
+//! job was dispatched with, and [`JobProcessed`] and [`JobFailed`] listeners also see the values
+//! it added while it ran. A listener's error or panic is reported and doesn't fail the dispatch or
+//! the job:
 //!
 //! ```
 //! use laravel::Application;
@@ -39,6 +44,32 @@ pub struct JobInfo {
     pub queue: String,
     /// The number of this run, starting at 1.
     pub attempt: u32,
+}
+
+/// The event dispatched after a job is pushed to a connection that keeps it, such as `database`
+/// or `redis`. A bulk dispatch or a batch dispatches one for each job.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct JobQueued {
+    /// The ID that the job's dispatch returned.
+    pub id: JobId,
+    /// The job's registered name.
+    pub name: String,
+    /// The connection the job was pushed to.
+    pub connection: String,
+    /// The queue the job was pushed to.
+    pub queue: String,
+    /// How long the job waits before a worker may run it, zero when it may run at once.
+    pub delay: ExactDuration,
+}
+
+/// The event dispatched before each attempt of a job, including an attempt that fails because
+/// the job has no tries left.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct JobProcessing {
+    /// The job that's about to run.
+    pub job: JobInfo,
 }
 
 /// The event dispatched after each attempt of a job, however the attempt ended.

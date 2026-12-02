@@ -286,7 +286,6 @@ impl Fakes {
         Ok(())
     }
 
-    #[cfg(feature = "database")]
     pub(super) fn records(&self, id: TypeId) -> bool {
         self.active().is_some_and(|recording| recording.state().records(id))
     }

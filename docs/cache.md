@@ -19,6 +19,7 @@
     - [Managing locks across processes](#managing-locks-across-processes)
     - [Refreshing locks](#refreshing-locks)
 - [Logging](#logging)
+- [Events](#events)
 - [Custom drivers](#custom-drivers)
 - [Testing](#testing)
 
@@ -526,6 +527,36 @@ LOG_LEVEL=info,laravel::cache=debug
 | `Cache key written` | A value is stored. |
 | `Cache key forgotten` | A key is removed. |
 | `Cache flushed` | A store is flushed. |
+
+<a name="events"></a>
+## Events
+
+The cache dispatches [events](events.md) in `laravel::cache::events` for the same reads, writes, and removals it logs, so you may record cache hit rates or watch which keys your application writes:
+
+| Event | Dispatched when | Fields |
+| --- | --- | --- |
+| `CacheHit` | A read finds a value. | `store`, `key` |
+| `CacheMissed` | A read finds no value. | `store`, `key` |
+| `KeyWritten` | A value is stored. | `store`, `key`, `ttl` |
+| `KeyForgotten` | A key that had a value is removed. | `store`, `key` |
+
+`store` is the store's configured name and `key` is the key without the cache prefix. Events never include cached values. For example, this listener logs each miss so you can spot keys that are rarely cached:
+
+```rust
+use laravel::cache::events::CacheMissed;
+use laravel::event::{Event, listener};
+
+#[listener]
+pub async fn log_cache_misses(event: Event<CacheMissed>) -> laravel::Result<()> {
+    tracing::info!(store = %event.store, key = %event.key, "cache miss");
+
+    Ok(())
+}
+```
+
+Like the log lines, reads served from a [memo](#memoizing-reads), counters, `touch`, locks, flushes, and the internal keys of `flexible` do not dispatch events. Each key read by `many` or written by `put_many` dispatches its own event.
+
+Cache listeners run as soon as the cache dispatches the event, even inside a [database transaction](database.md#transactions), because cache operations do not roll back with the transaction. A listener's error or panic is [reported](errors.md#reporting-errors) instead of failing the cache operation. When nothing listens for a cache event, the cache skips building it, so applications without cache listeners pay nothing for these events.
 
 <a name="custom-drivers"></a>
 ## Custom drivers

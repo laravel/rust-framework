@@ -1355,9 +1355,31 @@ laravel queue:clear redis --queue=emails
 <a name="events"></a>
 ## Events
 
-Workers dispatch [events](events.md) in `laravel::queue::events` as they process jobs. Listeners run in the job's context, inheriting any [context values](context.md) it was dispatched with or added during execution.
+The queue dispatches [events](events.md) in `laravel::queue::events` as it pushes jobs, and workers dispatch them as they process jobs. Listeners of the worker's events run in the job's context, inheriting any [context values](context.md) it was dispatched with or added during execution. A listener's error or panic is [reported](errors.md#reporting-errors) and doesn't fail the dispatch or the job.
 
-Both `JobProcessed` and `JobFailed` include an `event.job` field of type `JobInfo` describing the job: `id`, `name`, `connection`, `queue`, and the 1-based `attempt` number.
+`JobQueued` fires after a job is pushed to a connection that keeps it, such as `database` or `redis`, with the job's `id` and `name`, the `connection` and `queue` it was pushed to, and its `delay`, which is zero when the job may run at once. Bulk dispatches and batches dispatch one `JobQueued` for each job. Inside a [database transaction](#database-transactions), the job is pushed and `JobQueued` fires after the transaction commits. Retrying a failed job with `queue:retry` does not dispatch it. For example, this listener counts the jobs pushed to each queue:
+
+```rust
+use laravel::event::{Event, listener};
+use laravel::queue::events::JobQueued;
+
+#[listener]
+pub async fn count_queued_jobs(event: Event<JobQueued>) -> laravel::Result<()> {
+    tracing::info!(
+        job = %event.name,
+        connection = %event.connection,
+        queue = %event.queue,
+        delay = %event.delay,
+        "job queued",
+    );
+
+    Ok(())
+}
+```
+
+`JobProcessing`, `JobProcessed`, and `JobFailed` include an `event.job` field of type `JobInfo` describing the job: `id`, `name`, `connection`, `queue`, and the 1-based `attempt` number.
+
+`JobProcessing` fires before every attempt, including an attempt that fails because the job has no tries left.
 
 `JobProcessed` fires after every attempt with `event.duration` and `event.outcome`, which is one of `Succeeded`, `Released`, `Deleted`, `Debounced`, `MissingModels`, `Retrying`, or `Failed`. A job the worker deleted because [a model's row was deleted](#models-in-jobs) reports `MissingModels`, so you may count or alert on those jobs without failing them. For example, this listener logs a warning whenever a job takes longer than 30 seconds:
 
@@ -1420,7 +1442,7 @@ Common error types you can match on `event.error` include:
 | `laravel::rate_limit::TooManyAttempts` | A rate-limited job could not run before its `retry_for` window expired |
 | Application errors | Any error type returned from `handle` or passed to `attempt.fail(error)` |
 
-The `sync` connection and `dispatch_sync` do not dispatch these events.
+The `sync` and `discard` connections, `dispatch_sync`, and the [queue fake](#faking-the-queue) do not dispatch these events.
 
 <a name="writing-a-driver"></a>
 ## Writing a driver

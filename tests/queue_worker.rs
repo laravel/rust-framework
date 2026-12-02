@@ -7,7 +7,7 @@ use laravel::container::Inject;
 use laravel::db;
 use laravel::event::Event;
 use laravel::queue::Queueable;
-use laravel::queue::events::{JobFailed, JobProcessed};
+use laravel::queue::events::{JobFailed, JobProcessed, JobProcessing, JobQueued};
 use laravel::queue::{Attempt, JobId, QueueSizes, job};
 use laravel::rate_limit::{self, Limit};
 use laravel::testing::{MakesConsoleRequests, TestCommandResult};
@@ -196,6 +196,10 @@ impl Hold {
 #[derive(Default)]
 struct Seen(Records);
 
+/// The jobs that were queued and started, as `JobQueued` and `JobProcessing` saw them.
+#[derive(Default)]
+struct Lifecycle(Records);
+
 /// The errors the application reported, each with the `step` context value it was reported with.
 #[derive(Clone, Default)]
 struct Reported(std::sync::Arc<Records>);
@@ -235,6 +239,7 @@ async fn application_with(url: impl Into<String>, configure: impl FnOnce(&mut Co
             move |services| {
                 services.instance(Records::default());
                 services.instance(Seen::default());
+                services.instance(Lifecycle::default());
                 services.instance(Meeting::default());
                 services.instance(Gate::default());
                 services.instance(reported);
@@ -253,6 +258,23 @@ async fn application_with(url: impl Into<String>, configure: impl FnOnce(&mut Co
             events.listen(|event: Event<JobFailed>, seen: Inject<Seen>| async move {
                 seen.0
                     .push(format!("{} failed for good: {}", event.job.name, event.error));
+            });
+            events.listen(|event: Event<JobQueued>, lifecycle: Inject<Lifecycle>| async move {
+                lifecycle.0.push(format!(
+                    "queued {} {} on {}:{} after {}s",
+                    event.name,
+                    event.id,
+                    event.connection,
+                    event.queue,
+                    event.delay.as_secs(),
+                ));
+            });
+            events.listen(|event: Event<JobProcessing>, lifecycle: Inject<Lifecycle>| async move {
+                let step = laravel::context::get::<String>("step");
+                lifecycle.0.push(format!(
+                    "processing {} {} on {}:{} as attempt {} with step {step:?}",
+                    event.job.name, event.job.id, event.job.connection, event.job.queue, event.job.attempt,
+                ));
             });
         })
         .create();
@@ -357,6 +379,10 @@ async fn reported(app: &Application) -> Vec<String> {
 
 async fn seen(app: &Application) -> Vec<String> {
     app.resolve::<Seen>().await.0.all()
+}
+
+async fn lifecycle(app: &Application) -> Vec<String> {
+    app.resolve::<Lifecycle>().await.0.all()
 }
 
 fn row(queue: &str, attempts: i64, available_in: i64) -> Row {
@@ -653,6 +679,88 @@ mod sqlite {
         assert_eq!(records(&app).await, ["high 1", "high 2", "low 1"]);
         assert_eq!(result.error_output().matches("queue::queue_worker::Note  ").count(), 3);
         assert_eq!(rows(&app).await, [row("low", 0, 0)]);
+    }
+
+    #[tokio::test]
+    async fn listeners_see_jobs_queued_and_each_attempt_start() {
+        let (_directory, url) = sqlite("queue-lifecycle");
+        let app = application(url).await;
+        let note = "queue::queue_worker::Note";
+        let flaky = "queue::queue_worker::Flaky";
+
+        let first = app
+            .scope(async || {
+                laravel::context::add("step", "dispatching");
+                Note("first".into()).dispatch().on_queue("notes").await
+            })
+            .await
+            .unwrap();
+        let later = app
+            .scope(async || Note("later".into()).dispatch().delay(30.seconds()).await)
+            .await
+            .unwrap();
+        let bulk = app
+            .scope(async || laravel::queue::bulk([Note("a".into()), Note("b".into())]).await)
+            .await
+            .unwrap();
+        let failing = dispatch(&app, Flaky { id: 1, failures: 1 }).await;
+        assert_eq!(
+            lifecycle(&app).await,
+            [
+                format!("queued {note} {first} on database:notes after 0s"),
+                format!("queued {note} {later} on database:default after 30s"),
+                format!("queued {note} {} on database:default after 0s", bulk[0]),
+                format!("queued {note} {} on database:default after 0s", bulk[1]),
+                format!("queued {flaky} {failing} on database:default after 0s"),
+            ]
+        );
+        app.resolve::<Lifecycle>().await.0.clear();
+
+        work(&app, "--queue=notes,default").await.assert_successful();
+        app.travel(30.seconds());
+        work(&app, "").await.assert_successful();
+        assert_eq!(
+            lifecycle(&app).await,
+            [
+                format!("processing {note} {first} on database:notes as attempt 1 with step Some(\"dispatching\")"),
+                format!(
+                    "processing {note} {} on database:default as attempt 1 with step None",
+                    bulk[0]
+                ),
+                format!(
+                    "processing {note} {} on database:default as attempt 1 with step None",
+                    bulk[1]
+                ),
+                format!("processing {flaky} {failing} on database:default as attempt 1 with step None"),
+                format!("processing {note} {later} on database:default as attempt 1 with step None"),
+                format!("processing {flaky} {failing} on database:default as attempt 2 with step None"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn retried_faked_and_inline_jobs_dispatch_no_queued_event() {
+        let (_directory, url) = sqlite("queue-lifecycle-quiet");
+        let app = application(url).await;
+        let id = dispatch(&app, Reject).await;
+        work(&app, "").await.assert_successful();
+        app.resolve::<Lifecycle>().await.0.clear();
+
+        app.command(&format!("queue:retry {id}")).await.assert_successful();
+        app.scope(async || {
+            let _queue = laravel::queue::fake();
+            Note("faked".into()).dispatch().await
+        })
+        .await
+        .unwrap();
+        app.scope(async || laravel::queue::dispatch_sync(Note("inline".into())).await)
+            .await
+            .unwrap();
+        app.scope(async || Note("sync".into()).dispatch().on_connection("sync").await)
+            .await
+            .unwrap();
+
+        assert!(lifecycle(&app).await.is_empty(), "{:?}", lifecycle(&app).await);
     }
 
     #[tokio::test]
