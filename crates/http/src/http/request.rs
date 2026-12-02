@@ -12,8 +12,10 @@ use http_body_util::LengthLimitError;
 use serde_json::{Map, Value};
 use sync_wrapper::SyncWrapper;
 
+use super::RequestId;
 use super::input::{self, InputObject, InputValue, PASSWORD_FIELDS, Transforms};
 use super::upload;
+use crate::auth::AuthCache;
 use crate::config::Config;
 use crate::config::config_of;
 use crate::context::Internals;
@@ -21,6 +23,19 @@ use crate::crypt::Encrypter;
 use crate::error::{Error, Result};
 use crate::http::middleware::{TrustedClient, limits};
 use crate::str::Str;
+
+/// The request's auth cache and ID, grouped into one extension so a request pays for one
+/// insert instead of one per value. Authentication reads the cache through the auth guard
+/// and middleware, and handlers read the ID through [`Request::id`], not through these
+/// types directly.
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct RequestDetails {
+    /// The cache the auth guard and middleware share for the request's user.
+    pub auth: AuthCache,
+    /// The request's ID.
+    pub id: RequestId,
+}
 
 /// The input of a request that hasn't loaded any, which each middleware's `Request` shares until one changes it.
 static NO_INPUT: LazyLock<Arc<InputObject>> = LazyLock::new(Arc::default);
@@ -690,7 +705,7 @@ impl Request {
     /// `None` for a request that didn't pass through the application, such as one built by hand.
     /// To learn where the ID comes from, check out [`RequestId`](crate::http::RequestId).
     pub fn id(&self) -> Option<&str> {
-        self.extension::<super::RequestId>().map(super::RequestId::as_str)
+        self.extension::<RequestDetails>().map(|details| details.id.as_str())
     }
 
     /// A value from the request extensions by its type, such as one an earlier middleware added.

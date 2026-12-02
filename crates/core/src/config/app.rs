@@ -50,6 +50,12 @@ pub struct App {
     /// process manager.
     #[env("APP_BASE_PATH", default = ".")]
     pub base_path: PathBuf,
+    /// Whether the server serves the files in `public`, such as the application's JavaScript
+    /// and stylesheets. An API that serves no files sets this to `false`, so unmatched
+    /// requests answer `404` without touching the filesystem. The server also skips the
+    /// files when there is no `public` directory.
+    #[env("APP_SERVE_STATIC_FILES", default = true)]
+    pub serve_static_files: bool,
     /// Whether the application runs on [Laravel Cloud](https://cloud.laravel.com), which sets
     /// `LARAVEL_CLOUD=1`. When it does, the application trusts Laravel Cloud's load balancers as
     /// proxies, unless the application configures its own trusted proxies.
@@ -180,6 +186,7 @@ impl fmt::Debug for App {
             .field("cipher", &self.cipher)
             .field("signed_url_ignore", &self.signed_url_ignore)
             .field("base_path", &self.base_path)
+            .field("serve_static_files", &self.serve_static_files)
             .field("laravel_cloud", &self.laravel_cloud)
             .finish()
     }

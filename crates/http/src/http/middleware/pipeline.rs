@@ -431,6 +431,12 @@ impl MiddlewareGroup {
     /// outer router, whose layers wrap the whole inner router.
     #[doc(hidden)]
     pub fn apply_to_router(&self, router: axum::Router) -> axum::Router {
+        // A group with no middleware adds no layers: returning the router unchanged keeps
+        // a removed default from costing a hop through an empty router on every request.
+        if self.entries.is_empty() {
+            return router;
+        }
+
         let mut router = axum::Router::new().fallback_service(router);
 
         // No boundary sits between these middleware, so a run of them shares one layer instead of

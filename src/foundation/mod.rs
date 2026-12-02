@@ -1195,6 +1195,10 @@ fn assemble(
             })
         },
     };
+    // The files in `public/` are served only when the application wants them and the
+    // directory exists, so an API without one never pays for a filesystem lookup on an
+    // unmatched request. Checked once here, not on every request.
+    let serve_static = config.app.serve_static_files && config.app.public_path("").is_dir();
     let (router, table) = table::compile(
         files,
         health_path.as_deref(),
@@ -1202,6 +1206,7 @@ fn assemble(
         &serving,
         &config.app.public_path(""),
         &assets,
+        serve_static,
     )
     .map_err(StartupError::Routes)?;
     auth_problems.extend(auth_pages.check_routes(&table));
@@ -1265,6 +1270,7 @@ fn assemble(
         app: Arc::clone(&shared),
         proxies: middleware.proxies.on_laravel_cloud(shared.config.app.laravel_cloud),
         health: health_path,
+        request_span: shared.config.logging.request_span && !logging::traces_active(&shared.config, &log_layers),
     };
     let router = kernel::wrap(router, kernel, boundary);
 

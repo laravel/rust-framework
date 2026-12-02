@@ -79,9 +79,8 @@ impl<S: Send + Sync> FromRequestParts<S> for RequestId {
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
         Ok(parts
             .extensions
-            .get::<Self>()
-            .cloned()
-            .unwrap_or_else(|| Self::of(&parts.headers)))
+            .get::<super::RequestDetails>()
+            .map_or_else(|| Self::of(&parts.headers), |details| details.id.clone()))
     }
 }
 

@@ -632,7 +632,7 @@ route.fallback(pages::not_found);
 Your application's fallback, `async || laravel::abort(404)`, renders unknown pages with its Inertia [error page](errors.md#error-pages). A fallback in your web route file runs the `web` middleware group, like the file's other routes. A fallback handles only URIs under its group's prefix, so, for example, an API's fallback handles `/api/..` and your web fallback handles everything else.
 
 <a name="static-files"></a>
-Before a request reaches your fallback, Laravel serves a matching file from your `public` directory, if there is one.
+Before a request reaches your fallback, Laravel serves a matching file from your `public` directory, if there is one. An API that serves no files sets `APP_SERVE_STATIC_FILES=false`, so unmatched requests answer `404` without touching the filesystem. Laravel also skips the files when there is no `public` directory.
 
 <a name="form-method-spoofing"></a>
 ## Form method spoofing

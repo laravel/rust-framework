@@ -63,6 +63,7 @@ use super::{Env, Section, UnknownValue};
 /// | `format` | `LOG_FORMAT` | `text` |
 /// | `channels` | `LOG_CHANNEL`, such as `daily,stderr` or `stderr,laravel-cloud-socket` | `stderr` |
 /// | A channel's `level` | `LOG_DAILY_LEVEL`, `LOG_STDERR_LEVEL`, `LOG_STDOUT_LEVEL`, or `LOG_LARAVEL_CLOUD_SOCKET_LEVEL` | `level` |
+/// | `request_span` | `LOG_REQUEST_SPAN` | `true` |
 /// | `path` | | `storage/logs` |
 /// | `days` | `LOG_DAILY_DAYS` | `14` |
 ///
@@ -94,6 +95,14 @@ pub struct Logging {
     /// against the application's [base path](super::app::App::base_path).
     #[section(default = "storage/logs")]
     pub path: PathBuf,
+    /// Whether each request runs in a `request` span, which carries the request's `id`,
+    /// `method`, `path`, and `route` into the lines written while handling it. An
+    /// application that logs at `warn` and exports no traces sets this to `false` to skip
+    /// creating the span on every request. Requests still keep their span when
+    /// OpenTelemetry exports traces or extra log layers are registered, since those may
+    /// read its fields.
+    #[env("LOG_REQUEST_SPAN", default = true)]
+    pub request_span: bool,
     /// How many days of files the `daily` channel keeps, or `0` to keep every file.
     #[env("LOG_DAILY_DAYS", default = 14)]
     pub days: usize,

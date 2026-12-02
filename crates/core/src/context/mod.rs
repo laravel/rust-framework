@@ -26,6 +26,7 @@ use crate::crypt::{Encrypter, KeyError};
 use crate::error::Result;
 use crate::errors::report::{RecordReports, Reporter};
 use crate::foundation::shutdown::{Background, Shutdown};
+use crate::foundation::telemetry::RequestSpan;
 use crate::type_map::TypeMap;
 
 tokio::task_local! {
@@ -92,6 +93,20 @@ pub struct RequestState {
     input: Mutex<Option<Arc<serde_json::Map<String, serde_json::Value>>>>,
     reports: Option<RecordReports>,
     locals: Locals,
+}
+
+/// The request's framework values, grouped into one extension so a request pays for one
+/// insert instead of one per value. Middleware and handlers read them through the config
+/// sections, the request's encrypter, and the request span route matching records into,
+/// not through these types directly.
+#[derive(Clone, Debug)]
+pub struct RequestExtensions {
+    /// The application's configuration.
+    pub config: Arc<Config>,
+    /// The application's encrypter, or the reason it has no valid key.
+    pub encrypter: Result<Encrypter, KeyError>,
+    /// The request's span, or a disabled span when the application turned request spans off.
+    pub span: RequestSpan,
 }
 
 impl std::fmt::Debug for RequestState {

@@ -1,12 +1,17 @@
 use laravel::Application;
 use laravel::config::Env;
 use laravel::crypt::{Cipher, Encrypter};
-use laravel::http::middleware::{LimitBody, ValidateSignature};
+use laravel::http::middleware::{
+    ConvertEmptyStringsToNull, HandleCors, LimitBody, SecurityHeaders, SpoofMethods, TrimStrings, TrustHosts,
+    ValidateSignature,
+};
 use laravel::http::{Json, Method, Middleware, Next, Redirect, Request, Response};
 use laravel::routing::{Params, Router};
 use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
 use serde::Deserialize;
 use serde_json::json;
+
+use crate::support::TempDir;
 
 fn configure(routes: impl FnOnce(&mut Router) + Send + 'static) -> laravel::foundation::ApplicationBuilder {
     Application::configure()
@@ -1394,4 +1399,70 @@ mod scoped_custom_key_ancestors {
 
         Ok(())
     }
+}
+
+fn app_with_base_path(root: &TempDir, serve_static_files: bool) -> Application {
+    Application::configure()
+        .replace_env(Env::from_iter([
+            ("APP_ENV", "testing"),
+            ("APP_BASE_PATH", root.to_str().unwrap()),
+        ]))
+        .with_config(move |config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.app.serve_static_files = serve_static_files;
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/hello", || async { "hello" });
+            });
+        })
+        .create()
+}
+
+#[tokio::test]
+async fn unmatched_requests_are_404_without_a_public_directory() {
+    let root = TempDir::new("routing-no-public");
+
+    let app = app_with_base_path(&root, true);
+
+    app.get("/hello").await.assert_ok().assert_see("hello");
+    app.get("/missing").await.assert_not_found();
+}
+
+#[tokio::test]
+async fn static_files_are_served_when_the_public_directory_exists() {
+    let root = TempDir::with_files("routing-public", &[("public/hello.txt", "hello from public")]);
+
+    let app = app_with_base_path(&root, true);
+
+    app.get("/hello.txt").await.assert_ok().assert_see("hello from public");
+}
+
+#[tokio::test]
+async fn static_files_are_not_served_when_disabled() {
+    let root = TempDir::with_files("routing-no-static", &[("public/hello.txt", "hello from public")]);
+
+    let app = app_with_base_path(&root, false);
+
+    app.get("/hello").await.assert_ok().assert_see("hello");
+    app.get("/hello.txt").await.assert_not_found();
+}
+
+#[tokio::test]
+async fn routes_still_answer_with_the_global_middleware_removed() {
+    let app = configure(|route| {
+        route.get("/hello", || async { "hello" });
+    })
+    .with_middleware(|middleware, _| {
+        middleware.remove::<SecurityHeaders>();
+        middleware.remove::<TrustHosts>();
+        middleware.remove::<HandleCors>();
+        middleware.remove::<SpoofMethods>();
+        middleware.remove::<TrimStrings>();
+        middleware.remove::<ConvertEmptyStringsToNull>();
+    })
+    .create();
+
+    app.get("/hello").await.assert_ok().assert_see("hello");
+    app.get("/missing").await.assert_not_found();
 }

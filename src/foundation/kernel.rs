@@ -14,19 +14,23 @@ use http_body::{Body as HttpBody, Frame, SizeHint};
 use tower::Service;
 use tracing::{Instrument, Span};
 
-use super::telemetry::REQUEST_TARGET;
-use crate::context::{App, Context, InContext, Internals, RequestState};
+use super::telemetry::{REQUEST_TARGET, RequestSpan};
+use crate::context::{App, Context, InContext, Internals, RequestExtensions, RequestState};
 use crate::errors::{Handled, ResponseBoundary};
 use crate::http::middleware::TrustProxies;
 use crate::http::request::origin;
 use crate::http::request_id;
-use crate::http::{Around, AroundLayer, RequestId, call_next};
+use crate::http::{Around, AroundLayer, RequestDetails, RequestId, call_next};
 use crate::session::Flash;
 
 pub(super) struct Kernel {
     pub(super) app: Arc<App>,
     pub(super) proxies: TrustProxies,
     pub(super) health: Option<String>,
+    /// Whether requests run in a `request` span. Decided once when the application is
+    /// assembled, from the logging configuration and whether traces or extra log layers
+    /// need the span.
+    pub(super) request_span: bool,
 }
 
 /// Wrap the router in the kernel. The kernel's parts make one layer, so a request pays for one boxed
@@ -87,17 +91,12 @@ where
 {
     kernel.proxies.apply(&mut request);
     trim_trailing_slashes(&mut request, &kernel.app.config).await;
-    request.extensions_mut().insert(Arc::clone(&kernel.app.config));
-    request.extensions_mut().insert(kernel.app.encrypter.clone());
-    request.extensions_mut().insert(crate::auth::AuthCache::default());
 
     let started = Instant::now();
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
 
     let id = RequestId::of(request.headers());
-    request.extensions_mut().insert(id.clone());
-
     let origin = origin(request.headers(), request.uri());
 
     let is_health_check =
@@ -105,12 +104,27 @@ where
 
     let is_reload_stream = kernel.app.config.app.debug && method == Method::GET && path == crate::view::reload::PATH;
 
-    // Load balancers poll the health check, and the reload stream stays open, so neither is worth a span...
-    let span = if is_health_check || is_reload_stream {
+    // Load balancers poll the health check, and the reload stream stays open, so neither is worth a span.
+    // An application that turned request spans off skips it too, unless traces or extra log layers
+    // need it, which the kernel already decided when the application was assembled.
+    let span = if is_health_check || is_reload_stream || !kernel.request_span {
         Span::none()
     } else {
-        request_span(&mut request, &id, &origin)
+        request_span(&request, &id, &origin)
     };
+
+    // The request's framework values go in as two grouped extensions instead of one insert per
+    // value, so a request pays for three inserts instead of six: these two, and the services
+    // the layer below inserts.
+    request.extensions_mut().insert(RequestExtensions {
+        config: Arc::clone(&kernel.app.config),
+        encrypter: kernel.app.encrypter.clone(),
+        span: RequestSpan(span.clone()),
+    });
+    request.extensions_mut().insert(RequestDetails {
+        auth: crate::auth::AuthCache::default(),
+        id: id.clone(),
+    });
 
     if let Some(RecordRoot(recorded)) = request.extensions().get::<RecordRoot>() {
         let _ = recorded.set(origin.clone());
@@ -184,7 +198,7 @@ where
 }
 
 /// The request's span, which its handler, its log lines, and its OpenTelemetry trace run in.
-fn request_span(request: &mut axum::extract::Request, id: &RequestId, origin: &str) -> Span {
+fn request_span(request: &axum::extract::Request, id: &RequestId, origin: &str) -> Span {
     let method = request.method();
     let path = request.uri().path();
     let otel_method = super::telemetry::http_method(method.as_str());
@@ -207,9 +221,6 @@ fn request_span(request: &mut axum::extract::Request, id: &RequestId, origin: &s
     );
     #[cfg(feature = "opentelemetry")]
     super::telemetry::continue_trace(&span, request.headers());
-    request
-        .extensions_mut()
-        .insert(super::telemetry::RequestSpan(span.clone()));
 
     span
 }
@@ -543,5 +554,41 @@ mod tests {
 
             assert!(body.expect("the body is cut off").is_err());
         }
+    }
+
+    fn span_app(request_span: bool) -> Application {
+        Application::configure()
+            .replace_env(crate::config::Env::from_iter([("APP_KEY", "")]))
+            .with_config(move |config, _| config.logging.request_span = request_span)
+            .with_routing(|routing, _| {
+                routing.api(move |route: &mut Router| {
+                    route.get("/span", || async {
+                        tracing::Span::current()
+                            .metadata()
+                            .map_or("none", |metadata| metadata.name())
+                    });
+                });
+            })
+            .create()
+    }
+
+    #[tokio::test]
+    async fn requests_run_in_a_span_by_default() {
+        // No subscriber is installed in tests, so spans would stay disabled without one.
+        let _subscriber = tracing::subscriber::set_default(tracing_subscriber::registry());
+
+        span_app(true).get("/api/span").await.assert_ok().assert_see("request");
+    }
+
+    #[tokio::test]
+    async fn requests_without_a_span_still_answer_and_keep_their_id() {
+        let _subscriber = tracing::subscriber::set_default(tracing_subscriber::registry());
+
+        let response = span_app(false).get("/api/span").await;
+
+        response
+            .assert_ok()
+            .assert_see("none")
+            .assert_header_present("x-request-id");
     }
 }

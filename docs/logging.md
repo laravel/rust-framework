@@ -43,6 +43,7 @@ Laravel reads these environment variables when configuring logging:
 | `LOG_CHANNEL` | The [channels](#channels) to write to, such as `stderr,daily` | `stderr` |
 | `LOG_DAILY_LEVEL`, `LOG_STDERR_LEVEL`, `LOG_STDOUT_LEVEL` | A [channel's own level](#channel-levels-and-formats) | `LOG_LEVEL` |
 | `LOG_DAILY_DAYS` | How many days of files the `daily` channel keeps, or `0` to keep all of them | `14` |
+| `LOG_REQUEST_SPAN` | Whether each request runs in a [`request` span](#request-context) | `true` |
 
 <a name="log-levels"></a>
 ### Log levels
@@ -195,6 +196,8 @@ INFO request{id=4bf92f3577b34da6a3ce929d0e0e4736 method=GET path=/users/1 route=
 ```
 
 When the request finishes, Laravel also writes a summary line recording its [status and duration](#framework-log-lines). For a [streamed response](responses.md#streamed-responses), download, or [event stream](responses.md#event-streams), Laravel writes that line after the last chunk is sent so the duration covers the entire response. If the client disconnects before the response finishes, Laravel logs the status as `499`.
+
+An API that logs at `warn` and exports no traces can skip creating the span on every request with `LOG_REQUEST_SPAN=false`, which also stops its lines from carrying the request's fields. Requests still keep their span when OpenTelemetry exports traces or extra log layers are registered, since those may read its fields.
 
 <a name="request-ids"></a>
 ### Request IDs

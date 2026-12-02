@@ -40,6 +40,8 @@ pub use self::middleware::pipeline::{
 };
 pub use self::redirect::Redirect;
 pub use self::request::Request;
+#[doc(hidden)]
+pub use self::request::RequestDetails;
 pub use self::request_id::RequestId;
 pub use self::response::Response;
 pub use self::status::IntoStatusCode;

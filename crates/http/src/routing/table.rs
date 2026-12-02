@@ -460,7 +460,8 @@ impl std::fmt::Debug for Serving<'_> {
 }
 
 /// Validate the routes, check that the health check at `health` hides none of them, and compile
-/// them into an Axum router.
+/// them into an Axum router. When `serve_static` is false, unmatched requests skip the files in
+/// `public/` and go straight to the embedded assets and the application's fallback.
 pub fn compile(
     files: RouteFiles,
     health: Option<&str>,
@@ -468,13 +469,22 @@ pub fn compile(
     serving: &Serving<'_>,
     public_path: &Path,
     assets: &Arc<Assets>,
+    serve_static: bool,
 ) -> std::result::Result<(axum::Router, RouteTable), Vec<String>> {
     let (table, domains) = partition(files, middleware);
 
     let mut problems = Vec::new();
     let mut hosts = Vec::new();
     for (pattern, routes) in &domains {
-        match compile_host(pattern.as_deref(), routes, middleware, serving, public_path, assets) {
+        match compile_host(
+            pattern.as_deref(),
+            routes,
+            middleware,
+            serving,
+            public_path,
+            assets,
+            serve_static,
+        ) {
             Ok(host) => hosts.push(host),
             Err(mut host_problems) => problems.append(&mut host_problems),
         }
@@ -546,6 +556,7 @@ fn compile_host(
     serving: &Serving<'_>,
     public_path: &Path,
     assets: &Arc<Assets>,
+    serve_static: bool,
 ) -> std::result::Result<super::dispatch::HostRoutes, Vec<String>> {
     let domain = pattern
         .map(Domain::parse)
@@ -624,6 +635,7 @@ fn compile_host(
             serving,
             public_path,
             Arc::clone(assets),
+            serve_static,
         ),
     })
 }
@@ -646,6 +658,7 @@ fn compile_paths(
     serving: &Serving<'_>,
     public_path: &Path,
     assets: Arc<Assets>,
+    serve_static: bool,
 ) -> axum::Router {
     let mut by_path: IndexMap<String, MethodRouter> = IndexMap::new();
 
@@ -680,24 +693,32 @@ fn compile_paths(
         fallback.fallback_service(root_fallback.unwrap_or_else(|| axum::routing::get(not_found).fallback(not_found)));
 
     let unmatched = serving.unmatched;
-    let static_files = ServeDir::new(public_path)
-        .call_fallback_on_method_not_allowed(true)
-        .fallback(ServeAssets { assets, fallback });
+    // The embedded assets are served whether or not the files in `public/` are: the static
+    // fallback is built only when it will run, so an unmatched request never pays for a
+    // filesystem lookup when the application serves no static files. The fallback service is
+    // chosen once here, so each unmatched request clones only the service that will serve it.
+    let serve_assets = ServeAssets { assets, fallback };
+    let static_files = serve_static.then(|| {
+        ServeDir::new(public_path)
+            .call_fallback_on_method_not_allowed(true)
+            .fallback(serve_assets.clone())
+    });
+
+    // One fallback service per configuration: an unmatched request clones only the service
+    // that serves it, never both.
+    let fallback_service = match static_files {
+        Some(static_files) => axum::routing::any(move |request: axum::extract::Request| {
+            let static_files = static_files.clone();
+            async move { serve_unmatched(request, unmatched, static_files).await }
+        }),
+        None => axum::routing::any(move |request: axum::extract::Request| {
+            let serve_assets = serve_assets.clone();
+            async move { serve_unmatched(request, unmatched, serve_assets).await }
+        }),
+    };
 
     router
-        .fallback_service(axum::routing::any(move |request: axum::extract::Request| {
-            let static_files = static_files.clone();
-            async move {
-                match unmatched(request).await {
-                    Ok(response) => response,
-                    Err(request) => static_files
-                        .oneshot(request)
-                        .await
-                        .expect("file serving is infallible")
-                        .into_response(),
-                }
-            }
-        }))
+        .fallback_service(fallback_service)
         // Axum adds Allow, and OPTIONS returns it with a successful response instead of a 405...
         .method_not_allowed_fallback(|method: Method| async move {
             if method == Method::OPTIONS {
@@ -706,6 +727,28 @@ fn compile_paths(
                 abort(405).into_response()
             }
         })
+}
+
+/// Serves an unmatched request from the static files or the embedded assets, after the
+/// application's unmatched handler has declined it.
+async fn serve_unmatched<S>(
+    request: axum::extract::Request,
+    unmatched: Unmatched,
+    service: S,
+) -> axum::response::Response
+where
+    S: tower::Service<axum::extract::Request, Error = std::convert::Infallible> + Send + 'static,
+    S::Response: axum::response::IntoResponse,
+    S::Future: Send,
+{
+    match unmatched(request).await {
+        Ok(response) => response,
+        Err(request) => service
+            .oneshot(request)
+            .await
+            .expect("serving an unmatched request is infallible")
+            .into_response(),
+    }
 }
 
 async fn not_found() -> Error {
@@ -792,8 +835,8 @@ where
     }
     let span = parts
         .extensions
-        .get::<crate::foundation::telemetry::RequestSpan>()
-        .map_or_else(tracing::Span::current, |span| span.0.clone());
+        .get::<crate::context::RequestExtensions>()
+        .map_or_else(tracing::Span::current, |extensions| extensions.span.0.clone());
     span.record("route", route.uri.as_str());
     span.record("http.route", route.uri.as_str());
     #[cfg(feature = "opentelemetry")]

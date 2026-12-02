@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::config::app::App;
-use crate::context::{Context, Internals};
+use crate::context::{Context, Internals, RequestExtensions};
 
 /// Encrypts a string with the application's key, as [`Encrypter::encrypt_string`] does.
 ///
@@ -432,8 +432,9 @@ impl fmt::Debug for Encrypter {
 /// Fails when the request has no encrypter, or when the application's key is missing or invalid.
 pub fn of_request(extensions: &http::Extensions) -> Result<&Encrypter, KeyError> {
     extensions
-        .get::<Result<Encrypter, KeyError>>()
+        .get::<RequestExtensions>()
         .ok_or(KeyError::Missing)?
+        .encrypter
         .as_ref()
         .map_err(Clone::clone)
 }

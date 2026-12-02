@@ -65,6 +65,19 @@ async fn request_ids_from_upstream_are_kept() {
 }
 
 #[tokio::test]
+async fn request_id_extractor_matches_the_response_header() {
+    let response = app(Env::default()).get("/id").await;
+    let id = response.header("x-request-id").expect("a request ID");
+
+    assert_eq!(id.len(), 32);
+    assert_eq!(
+        response.text(),
+        id,
+        "the extractor sees the same ID the kernel generated"
+    );
+}
+
+#[tokio::test]
 async fn log_lines_carry_the_requests_fields() {
     let (lines, _guard) = Lines::capture();
 

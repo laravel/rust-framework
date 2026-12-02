@@ -22,6 +22,7 @@ use super::telemetry::{
     CACHE_TARGET, COMMAND_TARGET, DB_TARGET, MAIL_TARGET, QUEUE_TARGET, REDIS_TARGET, REQUEST_TARGET, SCHEDULE_TARGET,
     SMS_TARGET, TICK_TARGET, UNTRACED_TARGET, WORKFLOW_TARGET,
 };
+use crate::config::Config;
 use crate::config::app::Environment;
 use crate::config::logging::{Destination, LogChannel, LogFormat, Logging};
 use crate::context::{Context, Internals};
@@ -263,6 +264,25 @@ fn use_ansi(is_terminal: bool) -> bool {
         return false;
     }
     std::env::var_os("FORCE_COLOR").map_or(is_terminal, |value| value != "0")
+}
+
+/// Whether requests keep their span even when the application turns request spans off:
+/// traces are exported to OpenTelemetry, or a layer outside the configured channels may
+/// read the span's fields. A layer added with `with_logging`, such as Sentry's, and a
+/// tracer provider set with `tracer_provider` both count.
+pub(super) fn traces_active(config: &Config, layers: &LogLayers) -> bool {
+    if !layers.layers.is_empty() {
+        return true;
+    }
+    #[cfg(feature = "opentelemetry")]
+    {
+        config.opentelemetry.endpoint.is_some() || layers.tracer_provider.is_some()
+    }
+    #[cfg(not(feature = "opentelemetry"))]
+    {
+        let _ = config;
+        false
+    }
 }
 
 fn channel_layer(
