@@ -545,6 +545,15 @@ let users = User::query()
     .await?;
 ```
 
+Use `with_where_has` to filter models by a related row and eager-load only the related rows that match the same condition. This query finds authors with at least one post with more than 10 votes and loads only those posts:
+
+```rust
+let authors = User::query()
+    .with_where_has(User::posts, Post::votes.gt(10))
+    .get()
+    .await?;
+```
+
 <a name="filtering-by-the-number-of-related-rows"></a>
 ### Filtering by the number of related rows
 
