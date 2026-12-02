@@ -14,7 +14,7 @@ use tokio::process::Command;
 use tokio::time::Instant;
 
 use super::expression::Expression;
-use super::{Action, Call, Filter, FilterResult, Hook, TaskInfo, TaskOutput, TaskResult, callback};
+use super::{Action, Call, Filter, FilterResult, Hook, TaskInfo, TaskKind, TaskOutput, TaskResult, callback};
 use crate::Result;
 use crate::config::Config;
 use crate::console::Invoke;
@@ -51,6 +51,7 @@ pub struct Task {
     after: Vec<(HookOn, Hook)>,
     output: Option<(PathBuf, OutputMode)>,
     pub(super) dependencies: Vec<Requirement>,
+    extensions: http::Extensions,
 }
 
 /// The executions a completion hook runs after.
@@ -118,6 +119,7 @@ impl Task {
             after: Vec::new(),
             output: None,
             dependencies: Vec::new(),
+            extensions: http::Extensions::new(),
         }
     }
 
@@ -464,7 +466,21 @@ impl Task {
         Expression::parse(&self.fields).map(drop)
     }
 
-    pub(super) fn info(&self) -> TaskInfo {
+    /// What the task runs and when, as [`events`](super::events) and [`TaskResult`] report it.
+    ///
+    /// ```
+    /// use laravel::schedule::{Schedule, TaskKind};
+    ///
+    /// let mut schedule = Schedule::default();
+    /// let task = schedule.command("emails:send --force").daily();
+    ///
+    /// let info = task.info();
+    /// assert_eq!(info.name, "emails:send --force");
+    /// assert_eq!(info.kind, TaskKind::Command);
+    /// assert_eq!(info.expression, "0 0 * * *");
+    /// ```
+    #[must_use]
+    pub fn info(&self) -> TaskInfo {
         TaskInfo {
             name: self.description.clone(),
             command: match &self.action {
@@ -478,7 +494,54 @@ impl Task {
                 .map(|argument| argument.to_string_lossy().into_owned())
                 .collect(),
             expression: self.fields.join(" "),
+            kind: match &self.action {
+                Action::Call(_) => TaskKind::Callback,
+                Action::Job(_) => TaskKind::Job,
+                Action::Command(_) => TaskKind::Command,
+                Action::Exec(_) => TaskKind::Exec,
+                Action::Shell(_) => TaskKind::Shell,
+            },
+            environments: self.environments.clone(),
         }
+    }
+
+    /// Values that packages attach to the task, one of each type.
+    ///
+    /// A package stores its own per-task options here, usually through an extension trait on
+    /// `Task`, and reads them back from [`Schedule::tasks`](super::Schedule::tasks):
+    ///
+    /// ```
+    /// use laravel::schedule::{Schedule, Task};
+    ///
+    /// #[derive(Clone)]
+    /// struct GraceTime(u32);
+    ///
+    /// trait Monitored {
+    ///     fn grace_time_in_minutes(&mut self, minutes: u32) -> &mut Self;
+    /// }
+    ///
+    /// impl Monitored for Task {
+    ///     fn grace_time_in_minutes(&mut self, minutes: u32) -> &mut Self {
+    ///         self.extensions_mut().insert(GraceTime(minutes));
+    ///         self
+    ///     }
+    /// }
+    ///
+    /// let mut schedule = Schedule::default();
+    /// schedule.command("reports:send").hourly().grace_time_in_minutes(10);
+    ///
+    /// let grace = schedule.tasks()[0].extensions().get::<GraceTime>();
+    /// assert_eq!(grace.map(|grace| grace.0), Some(10));
+    /// ```
+    #[must_use]
+    pub const fn extensions(&self) -> &http::Extensions {
+        &self.extensions
+    }
+
+    /// Mutable access to the values that packages attach to the task, as
+    /// [`extensions`](Self::extensions) describes.
+    pub const fn extensions_mut(&mut self) -> &mut http::Extensions {
+        &mut self.extensions
     }
 
     pub(super) fn command_line(&self) -> Option<String> {

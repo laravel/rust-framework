@@ -35,6 +35,7 @@ comfy-table.workspace = true
 cronexpr.workspace = true
 futures-util.workspace = true
 hex.workspace = true
+http.workspace = true
 inventory.workspace = true
 jiff.workspace = true
 laravel-rust-macros.workspace = true
