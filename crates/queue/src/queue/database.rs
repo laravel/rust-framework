@@ -30,8 +30,12 @@ impl Jobs {
         }
     }
 
+    fn connection(&self) -> Result<AnyConnection> {
+        connection(&self.database, self.connection.as_deref())
+    }
+
     fn table(&self) -> Result<Builder> {
-        Ok(connection(&self.database, self.connection.as_deref())?.table(self.table.as_str()))
+        Ok(self.connection()?.table(self.table.as_str()))
     }
 }
 
@@ -39,16 +43,23 @@ impl Driver for Jobs {
     type Job = Reserved;
 
     async fn push(&self, queue: &str, payload: String, delay: Duration) -> Result<()> {
+        let connection = self.connection()?;
+        let precision = connection.configuration().time_precision;
         let now = system_timestamp();
-        self.table()?
-            .insert(job(queue, payload, later(now, delay), now))
+        connection
+            .table(self.table.as_str())
+            .insert(job(queue, payload, later(now, delay, precision), now))
             .await?;
 
         Ok(())
     }
 
     async fn reserve(&self, queues: &[String]) -> Result<Option<Reserved>> {
-        let table = Table(self.table()?);
+        let connection = self.connection()?;
+        let table = Table {
+            builder: connection.table(self.table.as_str()),
+            precision: connection.configuration().time_precision,
+        };
         for queue in queues {
             if let Some(job) = table.reserve(queue).await? {
                 return Ok(Some(job));
@@ -118,26 +129,51 @@ fn lease_start(now: Timestamp) -> Timestamp {
     now.checked_sub(LEASE).unwrap_or(Timestamp::MIN)
 }
 
-/// When a job delayed by `delay` from `now` becomes available.
-fn later(now: Timestamp, delay: Duration) -> Timestamp {
-    now.checked_add(delay).unwrap_or(Timestamp::MAX)
+/// When a job delayed by `delay` from `now` becomes available, rounded up to the connection's
+/// `precision` so truncating the bind doesn't make a delayed job available early.
+fn later(now: Timestamp, delay: Duration, precision: u8) -> Timestamp {
+    let target = now.checked_add(delay).unwrap_or(Timestamp::MAX);
+    if delay.is_zero() {
+        return target;
+    }
+
+    ceil_timestamp(target, precision)
+}
+
+fn ceil_timestamp(value: Timestamp, precision: u8) -> Timestamp {
+    let step = i128::from(10_u32.pow(9 - u32::from(precision.min(9))));
+    let nanos = value.as_nanosecond();
+    let remainder = nanos.rem_euclid(step);
+    if remainder == 0 {
+        return value;
+    }
+
+    nanos
+        .checked_add(step - remainder)
+        .and_then(|nanos| Timestamp::from_nanosecond(nanos).ok())
+        .unwrap_or(Timestamp::MAX)
 }
 
 #[derive(Clone)]
-struct Table(Builder);
+struct Table {
+    builder: Builder,
+    precision: u8,
+}
 
 impl Table {
     /// The job with `id`, while it's on its `attempts`th attempt. A worker that claims it moves it to the next
     /// attempt, so a stale reservation matches nothing.
     fn attempt(&self, id: i64, attempts: i64) -> Builder {
-        self.0.clone().filter(col("id").eq(id) & col("attempts").eq(attempts))
+        self.builder
+            .clone()
+            .filter(col("id").eq(id) & col("attempts").eq(attempts))
     }
 
     async fn reserve(&self, queue: &str) -> Result<Option<Reserved>> {
         loop {
             let now = system_timestamp();
             let candidates: Vec<(i64, i64)> = self
-                .0
+                .builder
                 .clone()
                 .select(["id", "attempts"])
                 .filter(col("queue").eq(queue) & available(now))
@@ -236,7 +272,7 @@ impl ReservedJob for Reserved {
             .reservation()
             .update(values! {
                 reserved_at: None::<Expr>,
-                available_at: later(system_timestamp(), delay),
+                available_at: later(system_timestamp(), delay, self.table.precision),
             })
             .await?;
 
@@ -353,6 +389,34 @@ fn count(value: i64) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn later_rounds_delayed_timestamps_up_to_connection_precision() {
+        let exact = Timestamp::from_second(1_800_000_000).unwrap();
+        assert_eq!(
+            later(exact, Duration::from_secs(90), 0),
+            Timestamp::from_second(1_800_000_090).unwrap()
+        );
+        assert_eq!(
+            later(exact, Duration::from_secs(90), 6),
+            Timestamp::from_second(1_800_000_090).unwrap()
+        );
+
+        let subsec = Timestamp::new(1_700_000_000, 900_000_000).unwrap();
+        assert_eq!(later(subsec, Duration::ZERO, 0), subsec);
+        assert_eq!(
+            later(subsec, Duration::from_secs(5), 0),
+            Timestamp::from_second(1_700_000_006).unwrap()
+        );
+
+        let submicro = Timestamp::new(1_700_000_000, 123_456_900).unwrap();
+        assert_eq!(
+            later(submicro, Duration::from_secs(5), 6),
+            Timestamp::new(1_700_000_005, 123_457_000).unwrap()
+        );
+
+        assert_eq!(later(Timestamp::MAX, Duration::from_secs(1), 0), Timestamp::MAX);
+    }
 
     #[cfg(feature = "database-sqlite")]
     #[tokio::test]

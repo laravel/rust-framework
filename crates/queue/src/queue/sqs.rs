@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use aws_sdk_sqs::Client;
 use aws_sdk_sqs::config::{BehaviorVersion, Credentials, Region};
@@ -207,11 +207,9 @@ impl Sqs {
                 "the SQS FIFO queue `{url}` can't delay jobs, since a delayed job would hold up every job behind it in its group; dispatch delayed jobs to a standard queue"
             )));
         }
-        envelope.available_at = if seconds > MAX_DELAY {
-            unix_now().saturating_add(seconds)
-        } else {
-            0
-        };
+        if envelope.available_at == 0 && seconds > MAX_DELAY {
+            envelope.available_at = available_at(delay);
+        }
         let mut body = encode(&envelope)?;
         if body.len() > MAX_MESSAGE || self.overflow.as_ref().is_some_and(|overflow| overflow.always) {
             body = self.overflow(envelope.clone(), body.len()).await?;
@@ -624,6 +622,19 @@ where
     ))
 }
 
+/// The whole second at or after `now + delay`, so `open` doesn't release a multi-hop delay early.
+fn available_at(delay: Duration) -> i64 {
+    let elapsed = crate::clock::system_now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+
+    available_at_from(elapsed, delay)
+}
+
+fn available_at_from(elapsed: Duration, delay: Duration) -> i64 {
+    seconds(elapsed.saturating_add(delay))
+}
+
 fn seconds(delay: Duration) -> i64 {
     let seconds = delay.as_secs().saturating_add(u64::from(delay.subsec_nanos() > 0));
 
@@ -655,5 +666,21 @@ mod tests {
         assert_eq!(body, r#"{"payload":"{\"job\":\"app::Job\"}"}"#);
         assert_eq!(Envelope::read(body), envelope);
         assert_eq!(Envelope::read(r#"{"job":"app::Job"}"#.into()), envelope);
+    }
+
+    #[test]
+    fn multi_hop_available_at_rounds_up_to_whole_seconds() {
+        assert_eq!(
+            available_at_from(Duration::from_secs(1_700_000_000), Duration::from_secs(901)),
+            1_700_000_901
+        );
+        assert_eq!(
+            available_at_from(Duration::new(1_700_000_000, 900_000_000), Duration::from_secs(901)),
+            1_700_000_902
+        );
+        assert_eq!(
+            available_at_from(Duration::from_secs(1_700_000_000), Duration::new(900, 1)),
+            1_700_000_901
+        );
     }
 }

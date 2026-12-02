@@ -196,12 +196,14 @@ impl RedisDriver {
 
     async fn take(&self, connection: &Connection, queues: &[String], woken: Option<&str>) -> Result<Option<RedisJob>> {
         for queue in queues {
-            let now = unix_millis();
+            let now = elapsed();
+            let now_ms = floor_millis(now);
+            let lease_until = due_millis_from(now, LEASE);
             let pop_notify = u8::from(woken != Some(key(queue, ":notify").as_str()));
             let reserved: Option<(String, u32, String)> = RESERVE
                 .key(&keys(queue))
-                .arg(now)
-                .arg(now.saturating_add(millis(LEASE)))
+                .arg(now_ms)
+                .arg(lease_until)
                 .arg(pop_notify)
                 .invoke_async(&mut connection.clone())
                 .await?;
@@ -250,7 +252,7 @@ impl Driver for RedisDriver {
         let mut push = PUSH.key(&keys(queue));
         push.arg(crate::str::uuid7().to_string()).arg(payload);
         if !delay.is_zero() {
-            push.arg(unix_millis().saturating_add(millis(delay)));
+            push.arg(due_millis(delay));
         }
         let () = push.invoke_async(&mut self.connection()?).await?;
 
@@ -363,8 +365,7 @@ impl ReservedJob for RedisJob {
     }
 
     async fn renew(&self) -> Result<Reservation> {
-        self.run_owned(&RENEW, Some(unix_millis().saturating_add(millis(LEASE))))
-            .await
+        self.run_owned(&RENEW, Some(due_millis(LEASE))).await
     }
 
     async fn delete(&self) -> Result<Reservation> {
@@ -372,7 +373,7 @@ impl ReservedJob for RedisJob {
     }
 
     async fn release(&self, delay: Duration) -> Result<Reservation> {
-        let available_at = (!delay.is_zero()).then(|| unix_millis().saturating_add(millis(delay)));
+        let available_at = (!delay.is_zero()).then(|| due_millis(delay));
 
         self.run_owned(&RELEASE, available_at).await
     }
@@ -386,14 +387,55 @@ fn key(queue: &str, suffix: &str) -> String {
     format!("queues:{{{queue}}}{suffix}")
 }
 
+fn elapsed() -> Duration {
+    crate::clock::system_now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+}
+
+/// The current Unix time in whole milliseconds, rounded down so delayed jobs aren't due early.
 fn unix_millis() -> u64 {
-    millis(
-        crate::clock::system_now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default(),
-    )
+    floor_millis(elapsed())
+}
+
+/// The Unix time `delay` from now in whole milliseconds, rounded up so the job isn't due early.
+fn due_millis(delay: Duration) -> u64 {
+    due_millis_from(elapsed(), delay)
+}
+
+fn floor_millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn due_millis_from(elapsed: Duration, delay: Duration) -> u64 {
+    millis(elapsed.saturating_add(delay))
 }
 
 fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delayed_scores_round_up_while_current_time_rounds_down() {
+        let exact = Duration::from_secs(1_800_000_000);
+        assert_eq!(floor_millis(exact), 1_800_000_000_000);
+        assert_eq!(due_millis_from(exact, Duration::from_secs(10)), 1_800_000_010_000);
+
+        let t0 = Duration::new(1_700_000_000, 800_000);
+        let delay = Duration::from_secs(5);
+        let score = due_millis_from(t0, delay);
+        assert_eq!(score, 1_700_000_005_001);
+
+        // 700us before the target: must not be considered due.
+        let early = Duration::new(1_700_000_005, 100_000);
+        assert!(floor_millis(early) < score);
+
+        // At the next millisecond boundary past the target: now due.
+        let due = Duration::new(1_700_000_005, 1_000_000);
+        assert!(floor_millis(due) >= score);
+    }
 }
