@@ -47,6 +47,11 @@ pub enum AnyTransaction<'c> {
     /// A managed SQLite transaction.
     #[cfg(feature = "database-sqlite")]
     Sqlite(Transaction<'c, sqlx::Sqlite>),
+    /// A transaction without a backend, which cannot run.
+    #[cfg(not(feature = "database-driver"))]
+    #[doc(hidden)]
+    #[allow(private_interfaces, reason = "the payload is unconstructible outside this crate")]
+    Unsupported(super::NoBackend<'c>),
 }
 
 native_from!(
@@ -149,7 +154,7 @@ impl ManagedTransaction for AnyTransaction<'_> {
         self.commit().await
     }
 
-    async fn rollback_after_error(self, error: &Error) -> Result<()> {
-        dispatch!(self, AnyTransaction, tx => tx.rollback_after_error(error).await)
+    async fn rollback_after_error(self, _error: &Error) -> Result<()> {
+        dispatch!(self, AnyTransaction, tx => tx.rollback_after_error(_error).await)
     }
 }

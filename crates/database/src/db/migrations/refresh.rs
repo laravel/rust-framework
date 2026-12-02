@@ -365,13 +365,15 @@ impl Database {
 
     /// The name of the slots' lock files, unique to the driver and the database's name or path.
     fn key(&self) -> String {
-        let identity = match self {
+        let identity: String = match self {
             #[cfg(feature = "database-postgres")]
             Self::Postgres(_, name) => format!("postgres:{name}"),
             #[cfg(feature = "database-mysql")]
             Self::MySql(_, name) => format!("mysql:{name}"),
             #[cfg(feature = "database-sqlite")]
             Self::Sqlite(_, path) => format!("sqlite:{}", path.display()),
+            #[cfg(not(feature = "database-driver"))]
+            _ => unreachable!("no database driver is enabled"),
         };
         format!("{:016x}", fnv1a(identity.bytes()))
     }
@@ -393,6 +395,8 @@ impl Database {
             Self::MySql(_, name) => Some(name.len()),
             #[cfg(feature = "database-sqlite")]
             Self::Sqlite(..) => None,
+            #[cfg(not(feature = "database-driver"))]
+            _ => unreachable!("no database driver is enabled"),
         };
         // PostgreSQL truncates longer names, and MySQL refuses them. Leave room for an underscore and
         // up to four digits of the slot's number.
@@ -433,6 +437,8 @@ impl Database {
                         .create_if_missing(true),
                 )
             }
+            #[cfg(not(feature = "database-driver"))]
+            _ => unreachable!("no database driver is enabled"),
         }
     }
 }

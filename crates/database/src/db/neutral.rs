@@ -1,6 +1,9 @@
 //! Connections, queries, rows, and transactions that choose their backend at run time from the
 //! connection's configuration.
 
+// The driver-less arm panics instead of using `unreachable!`, because this macro is expanded
+// inside `const fn`s, where `unreachable!` is rejected. It never runs: no code outside this crate
+// can build the enums it falls back on.
 macro_rules! dispatch {
     ($receiver:expr, $kind:ident, $value:ident => $expression:expr) => {
         match $receiver {
@@ -10,6 +13,10 @@ macro_rules! dispatch {
             $kind::MySql($value) => $expression,
             #[cfg(feature = "database-sqlite")]
             $kind::Sqlite($value) => $expression,
+            // The scrutinee is uninhabited here, so the arm is only a fallback for the lint.
+            #[cfg(not(feature = "database-driver"))]
+            #[allow(unreachable_patterns, reason = "no driver is enabled, so the enums are empty")]
+            _ => panic!("no database driver is enabled"),
         }
     };
     ($receiver:expr, $kind:ident, $value:ident => $expression:expr, $error:ident => $failed:expr) => {
@@ -21,9 +28,17 @@ macro_rules! dispatch {
             #[cfg(feature = "database-sqlite")]
             $kind::Sqlite($value) => $expression,
             $kind::Failed($error) => $failed,
+            #[cfg(not(feature = "database-driver"))]
+            _ => panic!("no database driver is enabled"),
         }
     };
 }
+
+/// A backend that no enabled driver provides. The payload is deliberately unconstructible, so the
+/// fallback variant of the query and transaction enums cannot be built from outside this crate.
+#[cfg(not(feature = "database-driver"))]
+#[derive(Debug)]
+pub(super) struct NoBackend<'c>(std::marker::PhantomData<&'c ()>);
 
 macro_rules! native_from {
     ($kind:ident $(<$lifetime:lifetime>)?, $postgres:ty, $mysql:ty, $sqlite:ty) => {
@@ -290,7 +305,8 @@ impl AnyConnection {
     where
         F: AsyncFnOnce(&mut AnyTransaction<'_>) -> Result<T> + Clone,
     {
-        let (attempts, retryable) = dispatch!(self, AnyConnection, connection => connection.retry_policy(attempts));
+        let (attempts, retryable): (u32, fn(&crate::Error) -> bool) =
+            dispatch!(self, AnyConnection, connection => connection.retry_policy(attempts));
         super::transaction::run(attempts, || self.begin(), callback, retryable).await
     }
 

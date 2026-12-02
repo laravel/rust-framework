@@ -17,10 +17,13 @@ name = "laravel"
 doc = false
 
 [features]
-database = ["dep:async-stream", "dep:sqlx", "dep:sqlx-core", "dep:fake", "dep:regex", "dep:tempfile", "laravel_core/database"]
-database-mysql = ["database", "dep:time", "sqlx/mysql", "laravel_core/database-mysql"]
-database-postgres = ["database", "dep:time", "sqlx/postgres", "laravel_core/database-postgres"]
-database-sqlite = ["database", "sqlx/sqlite", "laravel_core/database-sqlite"]
+database = ["dep:async-stream", "dep:sqlx", "dep:sqlx-core", "dep:fake", "dep:regex", "laravel_core/database"]
+## Enabled by each driver feature below: internal code checks this instead of listing every
+## driver, so adding one cannot leave a stale `cfg` behind.
+database-driver = []
+database-mysql = ["database", "database-driver", "dep:time", "dep:tempfile", "sqlx/mysql", "laravel_core/database-mysql"]
+database-postgres = ["database", "database-driver", "dep:time", "sqlx/postgres", "laravel_core/database-postgres"]
+database-sqlite = ["database", "database-driver", "sqlx/sqlite", "laravel_core/database-sqlite"]
 inertia = ["dep:inertia-laravel-rust", "laravel_core/inertia"]
 
 [dependencies]

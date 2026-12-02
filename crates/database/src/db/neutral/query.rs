@@ -137,6 +137,8 @@ macro_rules! bind_query {
             #[cfg(feature = "database-sqlite")]
             AnyQuery::Sqlite(query) => bind_value!(query, $method, $value, Sqlite $(, $sql)?).into(),
             AnyQuery::Failed(error) => AnyQuery::Failed(error),
+            #[cfg(not(feature = "database-driver"))]
+            _ => AnyQuery::Failed(crate::error::fail("no database driver is enabled")),
         }
     };
 }
@@ -165,6 +167,11 @@ pub enum AnyQuery<'c> {
     /// Running it returns the error.
     #[doc(hidden)]
     Failed(Error),
+    /// A query without a backend, which cannot run.
+    #[cfg(not(feature = "database-driver"))]
+    #[doc(hidden)]
+    #[allow(private_interfaces, reason = "the payload is unconstructible outside this crate")]
+    Unsupported(super::NoBackend<'c>),
 }
 
 native_from!(
@@ -668,6 +675,8 @@ impl AnyQueryResult {
             Self::MySql(result) => <sqlx::MySql as super::super::Backend>::last_insert_id(result),
             #[cfg(feature = "database-sqlite")]
             Self::Sqlite(result) => <sqlx::Sqlite as super::super::Backend>::last_insert_id(result),
+            #[cfg(not(feature = "database-driver"))]
+            _ => unreachable!("no database driver is enabled"),
         }
     }
 }

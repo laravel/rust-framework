@@ -1,0 +1,89 @@
+#!/bin/sh
+# Verifies the build matrix of `laravel-rust` for the whole framework:
+# every real driver compiles, and enabling `database` without a driver reports the intended
+# one-line hint instead of internal compiler errors.
+#
+# Run from the repository root, outside any cargo-invoked test:
+#   sh scripts/verify-build-matrix
+set -u
+
+repo=$(cd "$(dirname "$0")/.." && pwd)
+cd "$repo" || exit 1
+
+status=0
+target_dir=${CARGO_TARGET_DIR:-"$repo/target"}
+report() { printf '%-52s %s\n' "$1" "$2"; }
+diagnostics() { printf '%s\n' "$1" | grep -E ': error(\[|:)' | head -5; }
+
+# The driver list is read from the manifest: every feature that enables `database-driver` is one.
+drivers=$(sed -n 's/^\(database-[a-z0-9-]*\) = .*"database-driver".*/\1/p' crates/database/Cargo.toml)
+if [ -z "$drivers" ]; then
+    report "driver features" "FAIL (none enables database-driver)"
+    exit 1
+fi
+
+for feature in $drivers; do
+    log=$(CARGO_TARGET_DIR="$target_dir" CARGO_TERM_COLOR=never \
+        cargo check -p laravel-rust --features "$feature" --message-format=short -j 4 2>&1)
+    if [ $? -eq 0 ]; then
+        report "driver: $feature" "ok"
+    else
+        report "driver: $feature" "FAIL"
+        diagnostics "$log"
+        status=1
+    fi
+done
+
+# No driver: the facade's hint must be the only error, and no compiler internals
+# from the database crate may leak before it.
+log=$(CARGO_TARGET_DIR="$target_dir" CARGO_TERM_COLOR=never \
+    cargo check -p laravel-rust --features database --message-format=short -j 4 2>&1)
+rc=$?
+
+if [ "$rc" -ne 0 ]; then
+    report "no driver: fails, as intended" "ok"
+else
+    report "no driver: fails, as intended" "FAIL"
+    status=1
+fi
+
+if printf '%s\n' "$log" | grep -qF "enable a database driver feature"; then
+    report "no driver: reports the intended hint" "ok"
+else
+    report "no driver: reports the intended hint" "FAIL"
+    status=1
+fi
+
+errors=$(printf '%s\n' "$log" | grep -cE ': error(\[|:)')
+if [ "$errors" -eq 1 ]; then
+    report "no driver: reports exactly one error" "ok"
+else
+    report "no driver: reports exactly one error" "FAIL ($errors errors)"
+    diagnostics "$log"
+    status=1
+fi
+
+# Unused-code warnings are expected: without a driver most of the crate is dead. The budget only
+# exists so that a new warning cannot hide under the old ones.
+warning_budget=96
+warnings=$(printf '%s\n' "$log" | grep -cE ': warning:')
+if [ "$warnings" -lt 1 ]; then
+    report "no driver: still reports warnings" "FAIL (none, the check would be vacuous)"
+    status=1
+elif [ "$warnings" -le "$warning_budget" ]; then
+    report "no driver: at most $warning_budget warnings" "ok ($warnings)"
+else
+    report "no driver: at most $warning_budget warnings" "FAIL ($warnings warnings)"
+    status=1
+fi
+
+for leak in E0004 E0283 "non-exhaustive patterns" E0392 E0599; do
+    if printf '%s\n' "$log" | grep -qF "$leak"; then
+        report "no driver: exposes $leak" "FAIL"
+        status=1
+    else
+        report "no driver: hides $leak" "ok"
+    fi
+done
+
+exit $status
