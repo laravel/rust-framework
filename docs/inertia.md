@@ -943,6 +943,12 @@ INERTIA_SSR=true
 
 During local development, Vite renders your pages on demand. In production, build the SSR bundle with `npm run build:ssr` and run the SSR server alongside your Laravel binary with `node bootstrap/ssr/app.js`. Make sure the bundle exists before starting your application, because outside debug mode Laravel checks for it only once on startup.
 
+Laravel sends pages to the SSR server at `http://127.0.0.1:13714`. If your SSR server listens elsewhere, such as when another application on the same machine already uses that port, set its URL in `.env`:
+
+```ini
+INERTIA_SSR_URL=http://127.0.0.1:13716
+```
+
 If the SSR server is unreachable or a page fails to render, Laravel falls back to normal client-side rendering automatically.
 
 > [!NOTE]

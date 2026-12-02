@@ -981,6 +981,7 @@ fn config<T: Middleware>(middleware: &Arc<T>, failure: &Arc<Mutex<Option<Error>>
     if settings.inertia.ssr {
         config.ssr(
             HttpGateway::new()
+                .url(settings.inertia.ssr_url.as_str())
                 .hot_file(settings.app.public_path("hot"))
                 .bundle(settings.app.base_path.join("bootstrap/ssr/app.js"))
                 .watch(settings.app.debug),
