@@ -114,6 +114,17 @@ async fn schema_dump_writes_the_sqlite_schema_with_the_migrations_rows() -> lara
     let dump = std::fs::read_to_string(root.join("dumps/schema.sql"))?;
     assert!(dump.contains("CREATE TABLE users"), "{dump}");
     assert!(!dump.contains("INSERT"), "{dump}");
+
+    // Loading that dumped SQLite schema into a fresh file-backed database works end to end.
+    let target_url = format!("sqlite://{}?mode=rwc", root.join("loaded.sqlite").display());
+    let loaded = application(&root, &target_url, audits(), None);
+    let migrate = loaded.command("migrate").await;
+    migrate.assert_successful();
+    migrate.assert_error_output_contains("Loading schema dump `database/schema/primary-schema.sql`...");
+    assert_eq!(recorded(&loaded).await?, ran(&[(USERS, 1), (INDEX, 1), (AUDITS, 2)]));
+    assert!(has_table(&loaded, "users").await?);
+    assert!(has_table(&loaded, "users_search").await?);
+    assert!(has_table(&loaded, "audits").await?);
     Ok(())
 }
 
