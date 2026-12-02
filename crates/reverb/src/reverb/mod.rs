@@ -7,6 +7,7 @@
 
 mod api;
 mod app;
+mod cache;
 mod channel;
 mod commands;
 mod connection;

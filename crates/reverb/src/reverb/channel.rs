@@ -9,6 +9,7 @@ use indexmap::IndexMap;
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 
+use super::cache::Publication;
 use super::connection::Outbox;
 use super::frame::{self, Frame};
 
@@ -58,15 +59,20 @@ pub(super) enum Kind {
     Presence,
 }
 
-/// Whether a channel replays its latest event to new subscribers.
-#[derive(Debug)]
-enum Cache {
-    /// The channel doesn't replay events.
-    Off,
-    /// The channel replays events, but hasn't had one yet.
-    Empty,
-    /// The latest event, which new subscribers receive.
-    Event(Frame),
+/// An application's publication survives a vacancy. A later client event takes precedence
+/// while the channel is occupied.
+#[derive(Debug, Default)]
+struct Cache {
+    publication: Option<Publication>,
+    client_event: Option<Frame>,
+}
+
+impl Cache {
+    fn latest(&self) -> Option<&Frame> {
+        self.client_event
+            .as_ref()
+            .or_else(|| self.publication.as_ref().and_then(Publication::frame))
+    }
 }
 
 /// A connection's subscription to a channel.
@@ -108,7 +114,7 @@ pub(super) fn user_key(id: &Value) -> String {
 #[derive(Debug)]
 pub(super) struct Channel {
     pub(super) kind: Kind,
-    cache: Cache,
+    cache: Option<Cache>,
     subscribers: IndexMap<SocketId, Subscriber>,
     /// A presence channel's members by user ID, in the order they joined, each with its
     /// connections in the order they subscribed. A member's first connection stands for them.
@@ -119,23 +125,17 @@ pub(super) struct Channel {
 
 impl Channel {
     pub(super) fn new(name: &str) -> Self {
-        let (kind, cache) = if name.starts_with("private-cache-") {
-            (Kind::Private, true)
-        } else if name.starts_with("presence-cache-") {
-            (Kind::Presence, true)
-        } else if name.starts_with("cache") {
-            (Kind::Public, true)
-        } else {
-            (Self::kind_of(name), false)
-        };
-
         Self {
-            kind,
-            cache: if cache { Cache::Empty } else { Cache::Off },
+            kind: Self::kind_of(name),
+            cache: Self::is_cache(name).then(Cache::default),
             subscribers: IndexMap::new(),
             members: IndexMap::new(),
             anonymous: 0,
         }
+    }
+
+    pub(super) fn is_cache(name: &str) -> bool {
+        name.starts_with("cache-") || name.starts_with("private-cache-") || name.starts_with("presence-cache-")
     }
 
     pub(super) fn kind_of(name: &str) -> Kind {
@@ -243,21 +243,25 @@ impl Channel {
         frame::json(&Roster::of(self))
     }
 
-    /// Remembers `frame` for later subscribers, if this is a cache channel.
-    pub(super) fn remember(&mut self, frame: &Frame) {
-        if !matches!(self.cache, Cache::Off) {
-            self.cache = Cache::Event(frame.clone());
+    pub(super) fn remember_publication(&mut self, publication: Publication) {
+        if let Some(cache) = &mut self.cache {
+            cache.publication = Some(publication);
+            cache.client_event = None;
+        }
+    }
+
+    pub(super) fn remember_client_event(&mut self, frame: &Frame) {
+        if let Some(cache) = &mut self.cache {
+            cache.client_event = Some(frame.clone());
         }
     }
 
     /// What a cache channel sends a new subscriber: its latest event, or a `pusher:cache_miss`.
     /// `None` for other channels.
     pub(super) fn replay(&self, name: &str) -> Option<Frame> {
-        match &self.cache {
-            Cache::Off => None,
-            Cache::Empty => Some(frame::cache_miss(name)),
-            Cache::Event(frame) => Some(frame.clone()),
-        }
+        self.cache
+            .as_ref()
+            .map(|cache| cache.latest().cloned().unwrap_or_else(|| frame::cache_miss(name)))
     }
 
     /// The channel's details that `info` asks for, from `occupied`, `user_count`,
@@ -267,18 +271,13 @@ impl Channel {
         if info.wants("occupied") {
             details.insert("occupied".into(), (!self.subscribers.is_empty()).into());
         }
-        if info.wants("user_count") && self.kind == Kind::Presence {
+        if !self.is_empty() && info.wants("user_count") && self.kind == Kind::Presence {
             details.insert("user_count".into(), self.user_count().into());
         }
-        if info.wants("subscription_count") && self.kind != Kind::Presence {
+        if !self.is_empty() && info.wants("subscription_count") && self.kind != Kind::Presence {
             details.insert("subscription_count".into(), self.subscribers.len().into());
         }
-        if info.wants("cache")
-            && let Cache::Event(frame) = &self.cache
-            && let Ok(event) = serde_json::from_str::<Value>(frame.as_str())
-        {
-            details.insert("cache".into(), event);
-        }
+        info.add_cache(&mut details, self.cache.as_ref().and_then(Cache::latest));
 
         details
     }
@@ -352,6 +351,15 @@ impl Info {
         self.0.push(attribute.to_owned());
 
         self
+    }
+
+    fn add_cache(&self, details: &mut Map<String, Value>, frame: Option<&Frame>) {
+        if self.wants("cache")
+            && let Some(frame) = frame
+            && let Ok(event) = serde_json::from_str::<Value>(frame.as_str())
+        {
+            details.insert("cache".into(), event);
+        }
     }
 
     fn wants(&self, attribute: &str) -> bool {

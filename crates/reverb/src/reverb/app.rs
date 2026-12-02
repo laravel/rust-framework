@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Map, Value};
 
+use super::cache::Publication;
 use super::channel::{Channel, Info, Kind, SocketId, Subscriber, vacant_info};
 use super::connection::Outbox;
 use super::frame::{self, Frame, PusherError};
@@ -166,8 +167,8 @@ impl App {
         for name in channels {
             let frame = frame::event(event, data, name);
             let Some(recipients) = self.with(name, |channel| {
-                if remembered {
-                    channel.remember(&frame);
+                if remembered && Channel::is_cache(name) {
+                    channel.remember_publication(Publication::new(&frame));
                 }
                 channel.broadcast(&frame, except)
             }) else {
@@ -367,7 +368,7 @@ impl Session {
 
         let frame = frame::client_event(&message);
         let relay = |channel: &mut Channel| {
-            channel.remember(&frame);
+            channel.remember_client_event(&frame);
             channel.broadcast(&frame, Some(self.id.as_str()))
         };
         let recipients = match membership {
