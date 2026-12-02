@@ -223,8 +223,13 @@ async fn list_checks_original_keys_and_order_while_sparse_lists_remain_supported
     for form in [
         vec![("labels[]", "a"), ("labels[]", "b")],
         vec![("labels[0]", "a"), ("labels[1]", "b")],
+        vec![("labels[0]", "a"), ("labels[]", "b")],
     ] {
-        app.post("/api/tags").form(&form).await.assert_ok();
+        app.post("/api/tags")
+            .form(&form)
+            .await
+            .assert_ok()
+            .assert_json(json!({"tags": ["a", "b"], "sparse": []}));
     }
     for tags in [
         json!({"7": "a", "42": ""}),

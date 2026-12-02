@@ -496,7 +496,7 @@ pub fn too_many_fields(max_fields: usize) -> Error {
 }
 
 pub fn parse_pairs(pairs: impl IntoIterator<Item = (String, String)>) -> Map<String, Value> {
-    let mut input = Value::Object(Map::new());
+    let mut input = Fields::default();
 
     for (key, value) in pairs {
         let Some(segments) = key_segments(&key) else { continue };
@@ -504,14 +504,10 @@ pub fn parse_pairs(pairs: impl IntoIterator<Item = (String, String)>) -> Map<Str
         let Some(first) = segments.next().filter(|first| !first.is_empty()) else {
             continue;
         };
-        insert(&mut input, first, segments, value);
+        input.insert(first, segments, value);
     }
 
-    let Value::Object(map) = input else {
-        unreachable!("nonempty field names keep the form root an object");
-    };
-
-    map
+    input.into_map()
 }
 
 /// The deepest bracket nesting a key may have. `insert` recurses once per level, so without
@@ -538,40 +534,118 @@ pub fn key_segments(key: &str) -> Option<Vec<String>> {
     Some(segments)
 }
 
-fn insert(target: &mut Value, segment: String, mut rest: impl Iterator<Item = String>, value: String) {
-    let next = rest.next();
+/// A form field while its pairs are parsed. Lists and named fields combine the way PHP's
+/// `parse_str` combines them, so no pair's value is lost when a form mixes `[]` and names.
+enum Field {
+    Text(String),
+    List(Vec<Field>),
+    Named(Fields),
+}
 
-    if segment.is_empty() {
-        if !target.is_array() {
-            *target = Value::Array(Vec::new());
+/// Named fields, with the highest integer name among them, after which PHP places a `[]` value.
+#[derive(Default)]
+struct Fields {
+    fields: IndexMap<String, Field>,
+    highest: Option<i64>,
+}
+
+impl Field {
+    /// The empty field that `segment` fills: a list for `[]`, named fields otherwise.
+    fn for_segment(segment: &str) -> Self {
+        if segment.is_empty() {
+            Self::List(Vec::new())
+        } else {
+            Self::Named(Fields::default())
         }
-        let Value::Array(items) = target else { unreachable!() };
+    }
 
-        match next {
-            None => items.push(Value::String(value)),
-            Some(next) => {
-                let mut item = Value::Object(Map::new());
-                insert(&mut item, next, rest, value);
+    fn insert(&mut self, segment: String, mut rest: impl Iterator<Item = String>, value: String) {
+        if let Self::List(items) = self {
+            if segment.is_empty() {
+                let item = match rest.next() {
+                    None => Self::Text(value),
+                    Some(next) => {
+                        let mut item = Self::for_segment(&next);
+                        item.insert(next, rest, value);
+                        item
+                    }
+                };
                 items.push(item);
+                return;
             }
+            let items = std::mem::take(items);
+            *self = Self::Named(Fields::from_list(items));
         }
-        return;
+        if let Self::Text(_) = self {
+            *self = Self::for_segment(&segment);
+            return self.insert(segment, rest, value);
+        }
+        let Self::Named(fields) = self else {
+            unreachable!("lists and text became named fields above");
+        };
+        fields.insert(segment, rest, value);
     }
 
-    if !target.is_object() {
-        *target = Value::Object(Map::new());
+    fn into_value(self) -> Value {
+        match self {
+            Self::Text(text) => Value::String(text),
+            Self::List(items) => Value::Array(items.into_iter().map(Self::into_value).collect()),
+            Self::Named(fields) => Value::Object(fields.into_map()),
+        }
     }
-    let Value::Object(map) = target else { unreachable!() };
+}
 
-    match next {
-        None => {
-            map.insert(segment, Value::String(value));
+impl Fields {
+    /// A list's items named by their positions, as when a name joins the list.
+    fn from_list(items: Vec<Field>) -> Self {
+        let highest = items.len().checked_sub(1).and_then(|last| i64::try_from(last).ok());
+        let fields = items
+            .into_iter()
+            .enumerate()
+            .map(|(position, item)| (position.to_string(), item))
+            .collect();
+
+        Self { fields, highest }
+    }
+
+    fn insert(&mut self, segment: String, mut rest: impl Iterator<Item = String>, value: String) {
+        let name = if segment.is_empty() {
+            // PHP drops a `[]` value when the highest integer name is already `i64::MAX`.
+            let Some(position) = self.highest.map_or(Some(0), |highest| highest.checked_add(1)) else {
+                return;
+            };
+            position.to_string()
+        } else {
+            segment
+        };
+        if let Some(position) = integer_name(&name) {
+            self.highest = Some(self.highest.map_or(position, |highest| highest.max(position)));
         }
-        Some(next) => {
-            let child = map.entry(segment).or_insert(Value::Null);
-            insert(child, next, rest, value);
+
+        match rest.next() {
+            None => {
+                self.fields.insert(name, Field::Text(value));
+            }
+            Some(next) => self
+                .fields
+                .entry(name)
+                .or_insert_with(|| Field::for_segment(&next))
+                .insert(next, rest, value),
         }
     }
+
+    fn into_map(self) -> Map<String, Value> {
+        self.fields
+            .into_iter()
+            .map(|(name, field)| (name, field.into_value()))
+            .collect()
+    }
+}
+
+/// The integer that PHP reads a field name as: a decimal `i64` written exactly as it prints, so
+/// `"5"` and `"-1"` are integers and `"05"` and `"+1"` are not.
+fn integer_name(name: &str) -> Option<i64> {
+    name.parse::<i64>().ok().filter(|integer| integer.to_string() == name)
 }
 
 pub fn get<'a>(input: &'a Map<String, Value>, path: &str) -> Option<&'a Value> {
@@ -679,6 +753,34 @@ mod tests {
                 "empty": "",
             })
         );
+    }
+
+    #[test]
+    fn mixing_list_and_named_brackets_keeps_every_value_as_php_does() {
+        for (form, expected) in [
+            ("tags[0]=a&tags[]=b", json!({ "tags": { "0": "a", "1": "b" } })),
+            (
+                "tags[]=a&tags[1]=b&tags[]=c",
+                json!({ "tags": { "0": "a", "1": "b", "2": "c" } }),
+            ),
+            ("tags[]=a&tags[x]=b", json!({ "tags": { "0": "a", "x": "b" } })),
+            ("a[b]=1&a[]=2&a[]=3", json!({ "a": { "b": "1", "0": "2", "1": "3" } })),
+            (
+                "rows[][name]=a&rows[0][age]=3",
+                json!({ "rows": { "0": { "name": "a", "age": "3" } } }),
+            ),
+            (
+                "a[-5]=x&a[05]=y&a[]=z",
+                json!({ "a": { "-5": "x", "05": "y", "-4": "z" } }),
+            ),
+            (
+                "a[9223372036854775807]=x&a[]=y",
+                json!({ "a": { "9223372036854775807": "x" } }),
+            ),
+            ("a[][]=1&a[][]=2", json!({ "a": [["1"], ["2"]] })),
+        ] {
+            assert_eq!(Value::Object(parse_form(form)), expected, "{form}");
+        }
     }
 
     #[test]
