@@ -25,6 +25,7 @@ use crate::Result;
 use crate::db::identifier::TableName;
 use crate::db::{AnyRow, Builder, Condition, Decode, Expr, FromRow, IntoCondition, IntoExpr, Requalify, Source};
 use crate::db::{Direction, SourceKind, col, exists, row_number, sub};
+use crate::pagination::MAX_ROWS;
 
 /// The most keys that one eager-loading query binds. Larger key lists run as several queries, so
 /// no query exceeds a database's limit on bound parameters.
@@ -2317,7 +2318,7 @@ where
 /// numbers are in range.
 fn ranked<N: Model>(mut query: Builder, through: Expr) -> Builder {
     let limit = query.select.limit.take();
-    let offset = query.select.offset.take().unwrap_or(0);
+    let offset = query.select.offset.take().unwrap_or(0).min(MAX_ROWS);
     let mut order = std::mem::take(&mut query.select.order_by);
     if order.is_empty() {
         order.push(N::META.key.asc());
@@ -2328,7 +2329,7 @@ fn ranked<N: Model>(mut query: Builder, through: Expr) -> Builder {
     query
         .wrapped(RANKED)
         .filter(row.clone().gt(offset))
-        .filter(limit.map(|limit| row.clone().le(offset.saturating_add(limit))))
+        .filter(limit.map(|limit| row.clone().le(offset.saturating_add(limit).min(MAX_ROWS))))
         .order_by(row)
 }
 

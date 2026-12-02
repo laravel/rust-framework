@@ -447,6 +447,14 @@ async fn a_limit_in_a_constrained_eager_load_applies_to_each_parent() -> laravel
             let posts: Vec<Vec<&str>> = users.iter().map(|user| titles(&user.posts)).collect();
             assert_eq!(posts, [vec!["Two"], vec!["Five"], vec![]]);
 
+            let users = User::query()
+                .with(User::posts.query(|posts| posts.order_by(Post::id).offset(1).limit(u64::MAX)))
+                .order_by(User::id)
+                .get()
+                .await?;
+            let posts: Vec<Vec<&str>> = users.iter().map(|user| titles(&user.posts)).collect();
+            assert_eq!(posts, [vec!["Two", "Three"], vec!["Five"], vec![]]);
+
             Ok(())
         })
         .await
