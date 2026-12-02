@@ -1233,6 +1233,52 @@ async fn commands_filter_by_attribute_print_json_and_cancel_in_bulk_with_a_reaso
     );
 }
 
+#[tokio::test]
+async fn list_reads_runs_by_status_workflow_and_attribute_newest_first() {
+    let app = app();
+    let workflow::Started::New(first) = start_charge(&app, 5).await else {
+        panic!("the start saves a run");
+    };
+    app.travel(1.seconds());
+    let workflow::Started::New(second) = start_charge(&app, 6).await else {
+        panic!("the start saves a run");
+    };
+    app.travel(1.seconds());
+    let other = app
+        .scope(async || Charge { order_id: 7 }.start().attribute("tenant", "globex").await)
+        .await
+        .unwrap();
+    app.scope(async || workflow::cancel(other).await).await.unwrap();
+
+    let acme = app
+        .scope(async || workflow::list().attribute("tenant", "acme").await)
+        .await
+        .unwrap();
+    assert_eq!(
+        acme.iter().map(workflow::RunInfo::id).collect::<Vec<_>>(),
+        [second, first]
+    );
+    assert_eq!(
+        acme[0].steps()[0].name(),
+        "charge card",
+        "each run comes with its steps"
+    );
+
+    let cancelled = app
+        .scope(async || {
+            workflow::list()
+                .status(workflow::Status::Cancelled)
+                .workflow("orders.charge")
+                .await
+        })
+        .await
+        .unwrap();
+    assert_eq!(cancelled.iter().map(workflow::RunInfo::id).collect::<Vec<_>>(), [other]);
+
+    let newest = app.scope(async || workflow::list().limit(1).await).await.unwrap();
+    assert_eq!(newest.iter().map(workflow::RunInfo::id).collect::<Vec<_>>(), [other]);
+}
+
 #[derive(Queueable)]
 struct ReadBankDetails;
 

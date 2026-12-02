@@ -878,6 +878,18 @@ pub async fn show(Params(run_id): Params<RunId>) -> laravel::Result<Json<RunInfo
 
 `RunInfo` provides `status()`, `steps()` with attempt counts and timing, `output::<T>()`, `error()`, `attributes()`, and `waiting_for()`. On a wait record, `timed_out()` distinguishes timed-out waits from resumed ones.
 
+`workflow::list` reads many runs at once, newest first, matching the `workflow:list` command. Narrow the list by status, workflow name, and attributes. It returns at most 50 runs unless you set a limit:
+
+```rust
+use laravel::workflow::{self, Status};
+
+let failed = workflow::list()
+    .status(Status::Failed)
+    .attribute("tenant", "acme")
+    .limit(10)
+    .await?;
+```
+
 Call `workflow::cancel(run_id)` to stop an active run and dispatch `RunCancelled`, matching the `workflow:cancel` command. Any currently executing step finishes, and no further steps start. You can optionally attach a reason that appears in `workflow:show`, `RunInfo::error()`, and the `RunCancelled` event:
 
 ```rust
