@@ -815,7 +815,9 @@ impl Ddl {
                 Type::Year => "integer".into(),
                 Type::Binary { .. } => "bytea".into(),
                 Type::Uuid => "uuid".into(),
-                Type::Ulid => "char(26)".into(),
+                // A `Ulid` binds as text, and PostgreSQL compares a `char(26)` column with text
+                // as text, which no index on the column serves. A `varchar(26)` uses its index.
+                Type::Ulid => "varchar(26)".into(),
                 Type::IpAddress => "varchar(45)".into(),
                 Type::MacAddress => "varchar(17)".into(),
                 Type::Geometry => "geometry".into(),
