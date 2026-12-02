@@ -941,6 +941,40 @@ async fn commands_list_show_retry_and_prune_runs() {
 }
 
 #[tokio::test]
+async fn retry_continues_a_failed_run_from_the_failing_step() {
+    let app = app();
+    let run = app.workflow(BookTrip { trip_id: 4 }).await;
+    run.assert_failed();
+    let id = run.id();
+
+    app.resolve::<Records>().await.push("rooms available");
+    assert!(app.scope(async || workflow::retry(id).await).await.unwrap());
+
+    let info = app.scope(async || workflow::find(id).await).await.unwrap().unwrap();
+    assert_eq!(info.status(), workflow::Status::Completed);
+    assert_eq!(
+        records(&app)
+            .await
+            .iter()
+            .filter(|record| *record == "book flight")
+            .count(),
+        1,
+        "the recorded step didn't run again"
+    );
+
+    assert!(
+        !app.scope(async || workflow::retry(id).await).await.unwrap(),
+        "a completed run can't be retried"
+    );
+    assert!(
+        !app.scope(async || workflow::retry(workflow::RunId::generate()).await)
+            .await
+            .unwrap(),
+        "an unknown run can't be retried"
+    );
+}
+
+#[tokio::test]
 async fn a_cancelled_run_doesnt_advance_again() {
     let app = app();
     let run = app.workflow(Onboard { user_id: 11 }).await;

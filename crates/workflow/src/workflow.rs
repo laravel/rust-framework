@@ -371,6 +371,39 @@ pub fn cancel(id: RunId) -> PendingCancel {
     }
 }
 
+/// Continue a failed run from the step that failed, as the `workflow:retry` command does.
+///
+/// The run keeps the steps it recorded before the failing one, the failing step starts again with
+/// its full [`tries`](Step::tries), and the run's next advance is queued. Returns `false` if the
+/// run doesn't exist, hasn't failed, or has lost its data.
+///
+/// ```no_run
+/// use laravel::prelude::*;
+/// use laravel::workflow::{self, RunId};
+///
+/// pub async fn retry(Params(run_id): Params<RunId>) -> laravel::Result<StatusCode> {
+///     if !workflow::retry(run_id).await? {
+///         return Err(laravel::abort_with(409, "only a failed run can be retried"));
+///     }
+///
+///     Ok(StatusCode::ACCEPTED)
+/// }
+/// ```
+///
+/// # Errors
+///
+/// Returns an error if the store or the queue fails.
+///
+/// # Panics
+///
+/// Panics if called outside an application context.
+#[track_caller]
+pub fn retry(id: RunId) -> impl std::future::Future<Output = Result<bool>> + Send + 'static {
+    let context = Context::expect("laravel::workflow::retry()");
+
+    async move { advance::retry(&*Manager::of(context.services()).store()?, id).await }
+}
+
 /// A cancel that [`cancel`] builds. Await it to cancel the run.
 ///
 /// # Errors
