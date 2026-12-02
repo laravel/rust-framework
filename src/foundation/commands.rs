@@ -58,6 +58,9 @@ impl Serve {
             return Ok(1);
         }
 
+        #[cfg(feature = "wayfinder")]
+        refresh_wayfinder(app, console);
+
         let host = self.host.unwrap_or_else(|| app.config().server.host.clone());
         let port = self.port.unwrap_or_else(|| app.config().server.port);
 
@@ -132,53 +135,82 @@ impl RouteList {
 }
 
 /// Generate TypeScript for the frontend's routes and types.
+///
+/// It reads only the routes and the types the binary links, so the application doesn't boot: a
+/// build machine without the application's database or services can run it.
 #[cfg(feature = "wayfinder")]
 #[derive(clap::Parser)]
 #[command(name = "wayfinder:generate")]
 struct WayfinderGenerate {
     /// The directory to write the files to.
-    #[arg(long, value_name = "PATH", default_value = "resources/js/wayfinder")]
+    #[arg(long, value_name = "PATH", default_value = crate::routing::wayfinder::DEFAULT_PATH)]
     path: std::path::PathBuf,
+    /// Fail when the files are out of date, without writing them, as CI checks committed files.
+    #[arg(long)]
+    check: bool,
 }
 
 #[cfg(feature = "wayfinder")]
 #[crate::console::command]
 impl WayfinderGenerate {
-    async fn handle(self, app: &Application, console: &mut Console) -> crate::Result<()> {
+    async fn handle(self, app: &Application, console: &mut Console) -> crate::Result<u8> {
         use crate::ErrorContext as _;
-        use crate::routing::wayfinder::{HEADER, generate};
-
-        // Replace only the files an earlier run wrote, so a mistyped `--path` loses nothing...
-        let mut stale = Vec::new();
-        let mut directories = vec![self.path.clone()];
-        while let Some(directory) = directories.pop() {
-            let Ok(entries) = std::fs::read_dir(&directory) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    directories.push(path);
-                } else if std::fs::read_to_string(&path).is_ok_and(|contents| contents.starts_with(HEADER)) {
-                    stale.push(path);
-                }
-            }
-        }
-        for path in stale {
-            std::fs::remove_file(&path).with_context(|| format!("failed to remove `{}`", path.display()))?;
-        }
+        use crate::routing::wayfinder::{generate, sync};
 
         let files = generate(app.routes());
-        for file in &files {
-            let path = self.path.join(&file.path);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).with_context(|| format!("failed to create `{}`", parent.display()))?;
-            }
-            std::fs::write(&path, &file.contents).with_context(|| format!("failed to write `{}`", path.display()))?;
-        }
-        console.success(format!("Wrote {} files to `{}`.", files.len(), self.path.display()));
+        let changes = sync(&self.path, &files, !self.check)
+            .with_context(|| format!("failed to generate TypeScript in `{}`", self.path.display()))?;
 
-        Ok(())
+        if !self.check {
+            console.success(format!(
+                "Wrote {} of {} files to `{}`.",
+                changes.written.len(),
+                files.len(),
+                self.path.display()
+            ));
+            return Ok(0);
+        }
+        if changes.is_empty() {
+            console.success(format!("The TypeScript in `{}` is up to date.", self.path.display()));
+            return Ok(0);
+        }
+        let mut stale: Vec<String> = changes
+            .written
+            .iter()
+            .map(|path| format!("`{}` is out of date", path.display()))
+            .collect();
+        stale.extend(
+            changes
+                .removed
+                .iter()
+                .map(|path| format!("`{}` is no longer generated", path.display())),
+        );
+        console.error(format!(
+            "The TypeScript in `{}` is out of date, so run `wayfinder:generate`:\n{}",
+            self.path.display(),
+            stale.join("\n")
+        ));
+        Ok(1)
+    }
+}
+
+/// In the local environment, bring the frontend's TypeScript up to date before serving, so
+/// `laravel dev` regenerates it each time it restarts the server. Only an application with a
+/// `resources/js` directory has a frontend to write to.
+#[cfg(feature = "wayfinder")]
+fn refresh_wayfinder(app: &Application, console: &mut Console) {
+    use crate::routing::wayfinder::{DEFAULT_PATH, generate, sync};
+
+    if !app.config().app.env.is_local() || !Path::new("resources/js").is_dir() {
+        return;
+    }
+    match sync(Path::new(DEFAULT_PATH), &generate(app.routes()), true) {
+        Ok(changes) if changes.is_empty() => {}
+        Ok(changes) => console.info(format!(
+            "Updated {} TypeScript files in `{DEFAULT_PATH}`.",
+            changes.written.len() + changes.removed.len()
+        )),
+        Err(error) => console.warn(format!("Wayfinder couldn't update `{DEFAULT_PATH}`: {error}")),
     }
 }
 
