@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use jiff::ZonedDateTimeArithmetic;
 
-use super::Env;
+use super::{DriverSettings, Env};
 use crate::time::ExactDuration;
 
 /// The named database connections, each to SQLite, PostgreSQL, MySQL, or MariaDB.
@@ -218,6 +218,35 @@ impl ConnectionConfig {
     /// connection is first used.
     pub fn new(url: impl Into<String>) -> Self {
         Self::from_source(Source::Url(url.into()))
+    }
+
+    /// Returns a connection that uses a driver registered with
+    /// [`Drivers::extend`](crate::db::Drivers::extend), such as a package's driver for a database
+    /// that isn't SQL.
+    ///
+    /// ```
+    /// use laravel::config::database::{ConnectionConfig, CustomConnection, Database};
+    ///
+    /// #[derive(Debug)]
+    /// struct DocumentSettings {
+    ///     database: String,
+    /// }
+    ///
+    /// let mut database = Database::default();
+    /// database.add_connection("documents", ConnectionConfig::custom("documents"));
+    /// database.add_connection(
+    ///     "archive",
+    ///     ConnectionConfig::custom(CustomConnection::new("documents").settings(DocumentSettings {
+    ///         database: "archive".into(),
+    ///     })),
+    /// );
+    /// ```
+    ///
+    /// The driver's factory creates the connection's client when the application first asks for
+    /// it. The connection's pool settings, initialization SQL, and read and write endpoints are
+    /// for SQL connections, and a custom connection ignores them.
+    pub fn custom(connection: impl Into<CustomConnection>) -> Self {
+        Self::from_source(Source::Custom(connection.into()))
     }
 
     /// Returns a SQLite connection that uses `SQLx`'s typed options.
@@ -493,6 +522,51 @@ pub enum Source {
     /// `SQLx`'s typed MySQL options for a MariaDB server.
     #[cfg(feature = "database-mysql")]
     MariaDb(sqlx::mysql::MySqlConnectOptions),
+    /// A connection whose driver the application or a package registers by name. To learn more,
+    /// read [`ConnectionConfig::custom`].
+    Custom(CustomConnection),
+}
+
+/// A connection that uses a driver the application or a package registers by name.
+///
+/// [`ConnectionConfig::custom`] takes one, or a driver's name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomConnection {
+    /// The driver's name, matched case-insensitively.
+    pub driver: String,
+    /// The connection's own settings, which the driver's factory reads with
+    /// [`ConnectionDefinition::settings`](crate::db::ConnectionDefinition::settings).
+    pub settings: Option<DriverSettings>,
+}
+
+impl CustomConnection {
+    /// Returns a connection that uses the driver named `driver`, without settings.
+    pub fn new(driver: impl Into<String>) -> Self {
+        Self {
+            driver: driver.into(),
+            settings: None,
+        }
+    }
+
+    /// Gives the connection settings of a type that the driver defines, for a driver that several
+    /// connections use with different options.
+    #[must_use]
+    pub fn settings<T: fmt::Debug + Send + Sync + 'static>(mut self, settings: T) -> Self {
+        self.settings = Some(DriverSettings::new(settings));
+        self
+    }
+}
+
+impl From<&str> for CustomConnection {
+    fn from(driver: &str) -> Self {
+        Self::new(driver)
+    }
+}
+
+impl From<String> for CustomConnection {
+    fn from(driver: String) -> Self {
+        Self::new(driver)
+    }
 }
 
 impl Source {
@@ -520,6 +594,7 @@ impl fmt::Debug for Source {
             Self::MySql(_) => "MySql",
             #[cfg(feature = "database-mysql")]
             Self::MariaDb(_) => "MariaDb",
+            Self::Custom(_) => "Custom",
         };
 
         write!(f, "{variant}([redacted])")
