@@ -631,6 +631,11 @@ impl Registry {
             .as_ref()
             .ok_or_else(|| crate::error::fail("there's no session guard: register one with `with_auth`"))
     }
+
+    fn session_guard(&self, request: &Request) -> Option<&Arc<dyn ErasedGuard>> {
+        request.extension::<crate::session::Session>()?;
+        self.guard.as_ref()
+    }
 }
 
 /// The request's user is the one a request guard authenticated, or else the session guard's.
@@ -642,10 +647,7 @@ impl Identify for Registry {
             if let Some(user) = request.extension::<ErasedRequestUser>() {
                 return Ok(Some(format!("{}:{}", user.user_type, user.id)));
             }
-            if request.extension::<crate::session::Session>().is_none() {
-                return Ok(None);
-            }
-            let Some(guard) = &self.guard else {
+            let Some(guard) = self.session_guard(request) else {
                 return Ok(None);
             };
 
@@ -667,8 +669,11 @@ impl Identify for Registry {
                     None => false,
                 });
             }
+            let Some(guard) = self.session_guard(request) else {
+                return Ok(false);
+            };
 
-            self.guard()?.check_password(request, password).await
+            guard.check_password(request, password).await
         })
     }
 }
@@ -718,12 +723,12 @@ pub(crate) trait ErasedGuard: Any + Send + Sync {
 
 /// The ID of the request's user, as JSON, and the column that holds it, for code that doesn't know
 /// the user type, such as the `unique` validation rule. The user is the one that a request guard
-/// authenticated, or else the session guard's user. When a request guard's user has the session
+/// authenticated, or else the session guard's. When a request guard's user has the session
 /// guard's user type, its ID is in that type's ID column. Other users' IDs are in `id`.
 ///
 /// # Errors
 ///
-/// Fails when no session guard is registered or resolving the authenticated user fails.
+/// Fails when resolving the authenticated user fails.
 #[cfg(feature = "database")]
 pub async fn user_id(request: &Request) -> Result<Option<(serde_json::Value, &'static str)>> {
     let registry = services(&request.parts().extensions)?.resolve::<Registry>().await?;
@@ -736,8 +741,9 @@ pub async fn user_id(request: &Request) -> Result<Option<(serde_json::Value, &'s
 
         return Ok(Some((user.id.clone(), column)));
     }
-
-    let guard = registry.guard()?;
+    let Some(guard) = registry.session_guard(request) else {
+        return Ok(None);
+    };
 
     Ok(guard.user_id(request).await?.map(|id| (id, guard.id_column())))
 }
