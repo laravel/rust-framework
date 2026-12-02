@@ -153,7 +153,9 @@ where
             .into_response(),
     };
 
-    if let Ok(value) = HeaderValue::try_from(id.as_str()) {
+    if kernel.app.config.server.request_id_header
+        && let Ok(value) = HeaderValue::try_from(id.as_str())
+    {
         response.headers_mut().entry(request_id::HEADER_NAME).or_insert(value);
     }
 

@@ -65,6 +65,47 @@ async fn request_ids_from_upstream_are_kept() {
 }
 
 #[tokio::test]
+async fn request_ids_can_be_kept_internal_without_a_response_header() {
+    let (lines, _guard) = Lines::capture();
+    let app = app(Env::from_iter([("SERVER_REQUEST_ID_HEADER", "false")]));
+
+    app.get("/id")
+        .header("x-request-id", "lb-42")
+        .await
+        .assert_ok()
+        .assert_header_missing("x-request-id")
+        .assert_see("lb-42");
+    app.get("/users/1")
+        .header("x-request-id", "lb-42")
+        .await
+        .assert_ok()
+        .assert_header_missing("x-request-id")
+        .assert_see("lb-42");
+
+    assert_eq!(lines.find("looking up the user")["span"]["id"], "lb-42");
+}
+
+#[rstest::rstest]
+#[case::missing(None)]
+#[case::invalid(Some("not a safe id"))]
+#[tokio::test]
+async fn internal_request_ids_are_still_generated(#[case] incoming: Option<&str>) {
+    let (lines, _guard) = Lines::capture();
+    let app = app(Env::from_iter([("SERVER_REQUEST_ID_HEADER", "false")]));
+    let mut request = app.get("/users/1");
+    if let Some(id) = incoming {
+        request = request.header("x-request-id", id);
+    }
+    let response = request.await;
+    response.assert_ok().assert_header_missing("x-request-id");
+    let id = response.text();
+
+    assert_eq!(id.len(), 32);
+    assert!(id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert_eq!(lines.find("looking up the user")["span"]["id"], id);
+}
+
+#[tokio::test]
 async fn log_lines_carry_the_requests_fields() {
     let (lines, _guard) = Lines::capture();
 

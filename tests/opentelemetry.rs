@@ -249,6 +249,7 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
     let app = Application::configure()
         .replace_env(Env::from_iter([("LOG_LEVEL", "warn"), ("WORKFLOW_STORE", "memory")]))
         .with_config(|config, _| {
+            config.server.request_id_header = false;
             config
                 .queue
                 .add_connection("memory", ConnectionConfig::custom("memory").queue("receipts"));
@@ -320,10 +321,11 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
 
     let response = app
         .post("/orders/7/charge")
+        .header("x-request-id", "lb-42")
         .header("traceparent", format!("00-{TRACE}-{CALLER}-01"))
         .header("tracestate", "vendor=value")
         .await;
-    response.assert_ok();
+    response.assert_ok().assert_header_missing("x-request-id");
     app.get("/up").await.assert_ok();
     app.post("/orders/7/refund").await.assert_status(500);
     app.request(laravel::http::Method::from_bytes(b"PURGE").unwrap(), "/orders/7/charge")
@@ -344,6 +346,7 @@ async fn traces_continue_across_services_and_are_exported_as_the_logger_stops() 
     assert_eq!(request.parent_span_id, SpanId::from_hex(CALLER).unwrap());
     assert!(request.parent_span_is_remote);
     let attributes = attributes_of(request);
+    assert_eq!(attributes["id"], Value::from("lb-42"));
     assert_eq!(attributes["http.request.method"], Value::from("POST"));
     assert_eq!(attributes["http.route"], Value::from("/orders/{order}/charge"));
     assert_eq!(attributes["url.path"], Value::from("/orders/7/charge"));
