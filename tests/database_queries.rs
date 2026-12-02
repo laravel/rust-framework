@@ -935,6 +935,62 @@ async fn postgres_replaces_connections_to_a_read_only_or_unavailable_server() ->
 #[cfg(feature = "database-postgres")]
 #[tokio::test]
 #[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn postgres_writers_skip_read_only_hosts() -> laravel::Result<()> {
+    use laravel::config::database::{Endpoint, Host};
+    use sqlx::Postgres;
+
+    let url = std::env::var("LARAVEL_TEST_POSTGRES_URL")?;
+    let server = url.rsplit_once('/').expect("the URL names a database").0.to_owned();
+    let manager = DatabaseManager::new(&Database::default(), "/tmp");
+    // A database whose sessions start read-only stands in for a standby.
+    crate::support::fresh_database(&url, "laravel_primary").await?;
+    crate::support::fresh_database(&url, "laravel_standby").await?;
+    let admin = manager.connect(ConnectionConfig::new(url.clone()))?;
+    admin
+        .query("ALTER DATABASE laravel_standby SET default_transaction_read_only = on")
+        .statement()
+        .await?;
+    admin.close().await;
+
+    let writer = |databases: &[&str]| Endpoint {
+        hosts: databases
+            .iter()
+            .map(|database| Host::Url(format!("{server}/{database}")))
+            .collect(),
+        skip_read_only: true,
+    };
+
+    // Hosts are tried in random order, so connect several times to start on each of them.
+    for _ in 0..8 {
+        let connection = manager
+            .connect(ConnectionConfig::new(url.clone()).write(writer(&["laravel_standby", "laravel_primary"])))?
+            .typed::<Postgres>()?;
+        let database = connection
+            .query("SELECT current_database()")
+            .use_write_connection()
+            .scalar::<String>()
+            .await?;
+        assert_eq!(database.as_deref(), Some("laravel_primary"));
+        connection.close().await;
+    }
+
+    let connection = manager
+        .connect(ConnectionConfig::new(url).write(writer(&["laravel_standby"])))?
+        .typed::<Postgres>()?;
+    let error = connection
+        .query("SELECT 1")
+        .use_write_connection()
+        .scalar::<i32>()
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("every host is read-only"), "{error:#}");
+    connection.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
 async fn postgres_queries_waiting_for_a_connection_survive_another_querys_lost_connection() -> laravel::Result<()> {
     use sqlx::Postgres;
     let manager = DatabaseManager::new(&Database::default(), "/tmp");

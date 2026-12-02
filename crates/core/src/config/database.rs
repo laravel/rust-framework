@@ -548,6 +548,9 @@ impl fmt::Debug for Source {
 pub struct Endpoint {
     /// The hosts to connect to, tried in random order.
     pub hosts: Vec<Host>,
+    /// Whether to skip hosts whose sessions are read-only. See
+    /// [`skip_read_only`](Self::skip_read_only).
+    pub skip_read_only: bool,
 }
 
 impl Endpoint {
@@ -555,6 +558,7 @@ impl Endpoint {
     pub fn new(url: impl Into<String>) -> Self {
         Self {
             hosts: vec![Host::Url(url.into())],
+            skip_read_only: false,
         }
     }
 
@@ -566,7 +570,28 @@ impl Endpoint {
                 .into_iter()
                 .map(|address| Host::Address(address.into()))
                 .collect(),
+            skip_read_only: false,
         }
+    }
+
+    /// Skips hosts whose sessions are read-only, such as a standby, so a write endpoint that lists
+    /// every PostgreSQL server reaches whichever one is the primary, including after a failover.
+    /// Each new connection checks `SHOW transaction_read_only`, and acquiring a connection fails
+    /// when every host is read-only. Only PostgreSQL supports it.
+    ///
+    /// ```
+    /// use laravel::config::database::{ConnectionConfig, Endpoint};
+    ///
+    /// let connection = ConnectionConfig::new("postgres://app:secret@db-1/app")
+    ///     .write(Endpoint::hosts(["db-1", "db-2", "db-3"]).skip_read_only());
+    ///
+    /// assert!(connection.write.is_some_and(|write| write.skip_read_only));
+    /// ```
+    #[must_use]
+    pub const fn skip_read_only(mut self) -> Self {
+        self.skip_read_only = true;
+
+        self
     }
 }
 
@@ -591,7 +616,10 @@ impl FromStr for Endpoint {
             })
             .collect();
 
-        Ok(Self { hosts })
+        Ok(Self {
+            hosts,
+            skip_read_only: false,
+        })
     }
 }
 

@@ -344,6 +344,20 @@ async fn endpoints_of_another_driver_or_with_invalid_urls_fail_without_showing_p
     Ok(())
 }
 
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+async fn only_postgres_endpoints_skip_read_only_hosts() -> laravel::Result<()> {
+    let config =
+        ConnectionConfig::new("mysql://app@127.0.0.1:1/app").write(Endpoint::hosts(["127.0.0.1:1"]).skip_read_only());
+    let connection = manager().connect(config)?;
+    let error = connection.query("SELECT 1").select().await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("only PostgreSQL supports it"),
+        "{error:#}"
+    );
+    Ok(())
+}
+
 /// Connects through `DB_READ_HOSTS` and `DB_WRITE_URL` to the server at `server_url`, and checks
 /// which database each query reads with `current`. `other` is another database on that server.
 #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]

@@ -23,6 +23,11 @@ pub trait Backend:
         connection: &'c mut Self::Connection,
         statements: &'c [sqlx::SqlStr],
     ) -> futures_util::future::BoxFuture<'c, sqlx::Result<()>>;
+    /// Whether a new connection's session is read-only, as on a standby. Only PostgreSQL checks.
+    #[doc(hidden)]
+    fn read_only(_: &mut Self::Connection) -> futures_util::future::BoxFuture<'_, sqlx::Result<bool>> {
+        Box::pin(std::future::ready(Ok(false)))
+    }
     #[doc(hidden)]
     fn native(source: &Source) -> Option<&<Self::Connection as sqlx::Connection>::Options>;
     #[doc(hidden)]
@@ -211,6 +216,15 @@ impl Backend for sqlx::Postgres {
     const DRIVER: Driver = Driver::Postgres;
 
     connection_methods!();
+
+    fn read_only(connection: &mut Self::Connection) -> futures_util::future::BoxFuture<'_, sqlx::Result<bool>> {
+        Box::pin(async move {
+            let setting: String = sqlx::query_scalar("SHOW transaction_read_only")
+                .fetch_one(&mut *connection)
+                .await?;
+            Ok(setting == "on")
+        })
+    }
 
     fn native(source: &Source) -> Option<&sqlx::postgres::PgConnectOptions> {
         match source {
