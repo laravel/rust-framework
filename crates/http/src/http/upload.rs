@@ -377,7 +377,7 @@ async fn next_chunk(field: &mut multer::Field<'_>, limit: usize) -> Result<Optio
 }
 
 fn multipart_error(error: &multer::Error, limit: usize) -> Error {
-    let too_large = matches!(error, multer::Error::StreamReadFailed(source) if is_over_limit(&**source));
+    let too_large = matches!(error, multer::Error::StreamReadFailed(source) if is_over_limit(&***source));
 
     if too_large {
         limits::too_large(BodyKind::Multipart, limit)
@@ -546,6 +546,35 @@ mod tests {
 
         assert_eq!(method.as_deref(), Some("PUT"));
         assert_eq!(replayed(body).await, form);
+    }
+
+    fn trickled(body: &str, size: usize) -> Body {
+        let pieces: Vec<Bytes> = body.as_bytes().chunks(size).map(Bytes::copy_from_slice).collect();
+        Body::from_stream(futures_util::stream::unfold(
+            pieces.into_iter(),
+            |mut pieces| async move {
+                let piece = pieces.next()?;
+                tokio::task::yield_now().await;
+                Some((Ok::<_, Infallible>(piece), pieces))
+            },
+        ))
+    }
+
+    #[tokio::test]
+    async fn a_trickled_form_is_scanned_once() {
+        let server = crate::config::server::Server::from_env(&crate::config::Env::from_iter([("APP_ENV", "testing")]));
+        let form = format!("{}\r\n{}", "-b".repeat(2 << 20), form(4096));
+
+        let (body, files, _) = tokio::time::timeout(
+            Duration::from_secs(2),
+            read(trickled(&form, 1024), CONTENT_TYPE, usize::MAX, usize::MAX, &server),
+        )
+        .await
+        .expect("each byte is scanned once, not once for every piece after it")
+        .expect("the form is valid");
+
+        assert_eq!(body["_method"], "PUT");
+        assert_eq!(files.len(), 1);
     }
 
     #[tokio::test]

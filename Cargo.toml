@@ -301,7 +301,7 @@ matchit = "=0.8.4"
 md-5 = "0.11"
 mime_guess = "2"
 minijinja = { version = "2", features = ["loader", "json", "urlencode", "loop_controls", "preserve_order"] }
-multer = "3"
+multer = "=4.0.0-rc.1"
 num-bigint = "0.5"
 opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
 # The exporter sends from the batch processor's own thread, so it needs the blocking client.
