@@ -1257,6 +1257,23 @@ async fn closures_are_listed_by_where_theyre_scheduled_and_functions_by_their_pa
 }
 
 #[tokio::test]
+async fn last_days_of_the_month_include_december() {
+    let app = configure()
+        .with_schedule(|schedule, _| {
+            schedule.call(|| async {}).name("month-end").last_day_of_month("15:00");
+            schedule.call(|| async {}).name("last-friday").cron("0 0 * * 5L");
+        })
+        .create();
+    at(&app, "2027-12-01T00:00:00Z");
+
+    let listing = app.command("schedule:list --json").await;
+    let listing: serde_json::Value = serde_json::from_str(listing.output()).unwrap();
+
+    assert_eq!(listing[0]["next_due_date"], "2027-12-31 15:00:00 +00:00");
+    assert_eq!(listing[1]["next_due_date"], "2027-12-31 00:00:00 +00:00");
+}
+
+#[tokio::test]
 async fn listing_respects_composed_frequencies_leap_days_and_empty_schedules() {
     let app = configure()
         .with_schedule(|schedule, _| {
