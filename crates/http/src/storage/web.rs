@@ -11,6 +11,7 @@ use super::{ByteStream, Disk, error};
 use crate::config::filesystems::{DiskConfig, Filesystems, LocalDisk};
 use crate::context::{Context, Internals};
 use crate::http::file::content_disposition;
+use crate::http::middleware::BodyTimedOut;
 use crate::routing::{signed, url::encode_segment};
 use crate::time::Moment;
 
@@ -449,6 +450,12 @@ fn encode(path: &str) -> String {
 }
 
 fn upload_error(error: crate::Error) -> crate::Error {
+    if let Some(timed_out) = error
+        .chain()
+        .find_map(<dyn std::error::Error>::downcast_ref::<BodyTimedOut>)
+    {
+        return crate::Error::new(StatusCode::REQUEST_TIMEOUT, *timed_out);
+    }
     if error
         .chain()
         .any(<dyn std::error::Error>::is::<http_body_util::LengthLimitError>)

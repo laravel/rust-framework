@@ -58,12 +58,14 @@ fn the_server_is_configured_from_the_environment() {
         ("SERVER_HOST", "0.0.0.0"),
         ("SERVER_PORT", "8080"),
         ("SERVER_SHUTDOWN_TIMEOUT", "5"),
+        ("SERVER_BODY_TIMEOUT", "7"),
     ]);
     let server = laravel::config::server::Server::from_env(&env);
 
     assert_eq!(server.host, "0.0.0.0");
     assert_eq!(server.port, 8080);
     assert_eq!(server.shutdown_timeout, Duration::from_secs(5));
+    assert_eq!(server.body_timeout, Duration::from_secs(7));
 }
 
 #[test]

@@ -410,6 +410,8 @@ route.get("/reports/export", reports::export).middleware(Timeout::after(2.minute
 
 `Timeout::none()` removes the limit, such as for a long poll. The timeout stops once your handler returns, so a [streamed response](responses.md#streamed-responses) may keep streaming past it.
 
+Even under a longer `Timeout`, or `Timeout::none()`, a request whose body sends nothing for 60 seconds gets a `408 Request Timeout` response: see [request body timeouts](deployment.md#request-body-timeouts).
+
 <a name="rate-limiting"></a>
 ## Rate limiting
 

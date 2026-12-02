@@ -107,7 +107,7 @@ impl PreventRequestForgery {
         let is_unread_multipart = request.has_unread_multipart();
 
         let field = if is_unread_multipart {
-            request.peek_field("_token").await
+            request.peek_field("_token").await?
         } else {
             if may_read_body && request.body_kind() != BodyKind::Other {
                 request.load_input().await?;

@@ -7,14 +7,18 @@
 //! as the request is routed, and enforces the other limits around the route's handler.
 
 use std::fmt;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::Request as HttpRequest;
 use axum::response::{IntoResponse, Response as HttpResponse};
 use http::{HeaderMap, header};
+use http_body::{Body as _, Frame, SizeHint};
 use http_body_util::Limited;
 use jiff::ZonedDateTimeArithmetic;
+use tokio::time::{Instant, Sleep};
 
 use crate::error::Error;
 use crate::http::request::BodyKind;
@@ -322,6 +326,96 @@ impl fmt::Display for TimedOut {
     }
 }
 
+/// The error a request fails with when its body sends nothing for `SERVER_BODY_TIMEOUT`. The
+/// response is `408 Request Timeout`, which Laravel doesn't report.
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+pub struct BodyTimedOut {
+    after: Duration,
+}
+
+impl BodyTimedOut {
+    /// How long the body was allowed to send nothing.
+    #[must_use]
+    pub fn after(&self) -> ExactDuration {
+        self.after.into()
+    }
+}
+
+impl fmt::Display for BodyTimedOut {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the request's body sent nothing for {:?}", self.after)
+    }
+}
+
+pub(crate) fn body_timeout(error: &(dyn std::error::Error + 'static)) -> Option<BodyTimedOut> {
+    std::iter::successors(Some(error), |&error| error.source()).find_map(|error| error.downcast_ref().copied())
+}
+
+/// Fails a request's body with [`BodyTimedOut`] once it sends nothing for `after`.
+#[doc(hidden)]
+pub fn stalling(body: Body, after: Option<Duration>) -> Body {
+    match after {
+        Some(after) if !body.is_end_stream() => Body::new(Stalling {
+            body,
+            after,
+            sleep: None,
+            armed: false,
+        }),
+        _ => body,
+    }
+}
+
+struct Stalling {
+    body: Body,
+    after: Duration,
+    sleep: Option<Pin<Box<Sleep>>>,
+    armed: bool,
+}
+
+impl http_body::Body for Stalling {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+        let this = self.get_mut();
+
+        let ready = Pin::new(&mut this.body).poll_frame(cx);
+        if ready.is_ready() {
+            this.armed = false;
+            return ready;
+        }
+
+        if !this.armed {
+            let Some(deadline) = Instant::now().checked_add(this.after) else {
+                return Poll::Pending;
+            };
+            match &mut this.sleep {
+                Some(sleep) => sleep.as_mut().reset(deadline),
+                None => this.sleep = Some(Box::pin(tokio::time::sleep_until(deadline))),
+            }
+            this.armed = true;
+        }
+
+        let sleep = this.sleep.as_mut().expect("armed above");
+        if sleep.as_mut().poll(cx).is_pending() {
+            return Poll::Pending;
+        }
+
+        this.body = Body::empty();
+        this.sleep = None;
+        this.armed = false;
+        Poll::Ready(Some(Err(axum::Error::new(BodyTimedOut { after: this.after }))))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+
 /// Enforces the request's limits around its route's handler.
 #[derive(Debug, Clone, Copy)]
 pub struct Enforce;
@@ -352,5 +446,94 @@ where
             .await
             .unwrap_or_else(|_| Error::new(503, TimedOut { after }).into_response()),
         None => crate::http::call_next(next, request).await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures_util::{FutureExt as _, Stream, StreamExt as _};
+    use http_body_util::BodyExt as _;
+
+    use super::*;
+
+    const AFTER: Duration = Duration::from_secs(1);
+
+    fn trickling(chunks: u32) -> impl Stream<Item = Result<Bytes, std::io::Error>> {
+        futures_util::stream::unfold(0, move |sent| async move {
+            if sent == chunks {
+                return None;
+            }
+            tokio::time::sleep(AFTER - Duration::from_millis(1)).await;
+            Some((Ok(Bytes::from_static(b"x")), sent + 1))
+        })
+    }
+
+    fn stalled() -> impl Stream<Item = Result<Bytes, std::io::Error>> {
+        futures_util::stream::pending()
+    }
+
+    async fn frame(body: &mut Body) -> Option<Result<Frame<Bytes>, axum::Error>> {
+        tokio::time::timeout(Duration::from_secs(10), body.frame())
+            .await
+            .expect("the body ends")
+    }
+
+    async fn collected(
+        stream: impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
+    ) -> Result<usize, BodyTimedOut> {
+        let body = stalling(Body::from_stream(stream), Some(AFTER));
+        match tokio::time::timeout(Duration::from_secs(10), body.collect())
+            .await
+            .expect("the body ends")
+        {
+            Ok(collected) => Ok(collected.to_bytes().len()),
+            Err(error) => Err(body_timeout(&error).expect("only the timeout fails")),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_that_sends_nothing_fails_after_the_timeout_and_then_ends() {
+        let mut body = stalling(Body::from_stream(stalled()), Some(AFTER));
+        let started = Instant::now();
+
+        let error = frame(&mut body).await.unwrap().unwrap_err();
+
+        assert_eq!(body_timeout(&error).unwrap().after(), AFTER);
+        assert_eq!(started.elapsed(), AFTER);
+        assert!(frame(&mut body).await.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_that_keeps_sending_is_never_cut_off() {
+        assert_eq!(collected(trickling(5)).await.unwrap(), 5);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_chunk_restarts_the_timeout() {
+        let started = Instant::now();
+
+        collected(trickling(3).chain(stalled())).await.unwrap_err();
+
+        assert_eq!(started.elapsed(), 3 * (AFTER - Duration::from_millis(1)) + AFTER);
+    }
+
+    #[test]
+    fn the_wrapped_body_keeps_its_length_and_end() {
+        let mut body = stalling(Body::from("abc"), Some(AFTER));
+        assert_eq!(body.size_hint().exact(), Some(3));
+
+        let _ = body.frame().now_or_never();
+
+        assert!(body.is_end_stream());
+        assert_eq!(stalling(Body::from("abc"), None).size_hint().exact(), Some(3));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_timeout_too_large_for_the_clock_never_fires() {
+        let body = stalling(Body::from_stream(stalled()), Some(Duration::MAX));
+
+        let collecting = tokio::time::timeout(Duration::from_secs(3600), body.collect()).await;
+
+        assert!(collecting.is_err());
     }
 }

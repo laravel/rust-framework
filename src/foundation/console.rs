@@ -991,6 +991,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_body_that_stalls_is_answered_with_a_408_and_the_connection_closes() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let app = Application::configure()
+            .replace_env(crate::config::Env::default())
+            .with_config(|config, _| config.server.body_timeout = Duration::from_millis(200).into())
+            .create();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop, stopped_by) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            app.serve_on(listener, &mut Console::captured(), async {
+                let _ = stopped_by.await;
+            })
+            .await
+        });
+
+        let started = Instant::now();
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        stream
+            .write_all(
+                b"POST /anything HTTP/1.1\r\nHost: localhost\r\n\
+                  Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 100\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let mut response = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut response))
+            .await
+            .expect("the server closes the connection")
+            .unwrap();
+        let elapsed = started.elapsed();
+
+        assert!(
+            response.starts_with(b"HTTP/1.1 408"),
+            "{}",
+            String::from_utf8_lossy(&response)
+        );
+        assert!(elapsed >= Duration::from_millis(150), "{elapsed:?}");
+
+        stop.send(()).unwrap();
+        stopped(server).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn serving_repeats_ticks_through_failures_then_runs_shutdown_ticks_once() {
         use crate::time::ToSpan;
 

@@ -16,7 +16,9 @@ pub use self::cache::CacheHeaders;
 pub use self::cors::HandleCors;
 pub use self::hosts::TrustHosts;
 pub use self::input::{ConvertEmptyStringsToNull, TrimStrings};
-pub use self::limits::{LimitBody, LimitUploads, TimedOut, Timeout};
+#[doc(hidden)]
+pub use self::limits::stalling;
+pub use self::limits::{BodyTimedOut, LimitBody, LimitUploads, TimedOut, Timeout};
 pub use self::proxies::InvalidProxy;
 #[doc(hidden)]
 pub use self::proxies::TrustProxies;

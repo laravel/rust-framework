@@ -47,7 +47,7 @@ async fn spoofed(request: &mut Request) -> Result<Option<Method>> {
         return Ok(spoofable(method));
     }
 
-    if let Some(method) = request.peek_field("_method").await {
+    if let Some(method) = request.peek_field("_method").await? {
         return Ok(spoofable(&method));
     }
 

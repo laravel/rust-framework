@@ -293,15 +293,17 @@ impl Request {
 
     /// A text field of an unread multipart body, read without consuming the body, so no files are
     /// written. Returns `None` when the body isn't an unread multipart body or has no such field.
-    pub(crate) async fn peek_field(&mut self, name: &str) -> Option<String> {
+    ///
+    /// Fails with `408 Request Timeout` when the body sends nothing for `SERVER_BODY_TIMEOUT`.
+    pub(crate) async fn peek_field(&mut self, name: &str) -> Result<Option<String>> {
         if !self.has_unread_multipart() {
-            return None;
+            return Ok(None);
         }
         let content_type = self.header(header::CONTENT_TYPE).unwrap_or_default().to_owned();
         let body = std::mem::take(self.body.get_mut());
-        let (value, body) = upload::peek_field(body, &content_type, name).await;
+        let (value, body) = upload::peek_field(body, &content_type, name).await?;
         self.body = SyncWrapper::new(body);
-        value
+        Ok(value)
     }
 
     pub(crate) fn max_body(&self) -> Option<usize> {
@@ -318,8 +320,9 @@ impl Request {
     /// with `413` in three cases: a multipart form is larger than its
     /// [`LimitUploads`](crate::http::middleware::LimitUploads), which defaults to 16 MB, the form's
     /// text fields together are larger than the `LimitBody`, or the form has more fields or files
-    /// than the `server` config section allows. It fails with `400 Bad Request` when the body
-    /// can't be read or isn't valid for its content type.
+    /// than the `server` config section allows. It fails with `408 Request Timeout` when the body
+    /// sends nothing for `SERVER_BODY_TIMEOUT`, and with `400 Bad Request` when the body can't be
+    /// read or isn't valid for its content type.
     pub async fn load_input(&mut self) -> Result<()> {
         let limit = self.max_body().unwrap_or(usize::MAX);
 
@@ -351,7 +354,9 @@ impl Request {
         }
 
         let bytes = axum::body::to_bytes(body, limit).await.map_err(|error| {
-            if is_over_limit(&error) {
+            if let Some(timed_out) = limits::body_timeout(&error) {
+                Error::new(StatusCode::REQUEST_TIMEOUT, timed_out)
+            } else if is_over_limit(&error) {
                 limits::too_large(kind, limit)
             } else {
                 Error::new(StatusCode::BAD_REQUEST, error)

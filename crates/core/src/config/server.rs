@@ -31,6 +31,11 @@ pub struct Server {
     /// they use.
     #[env("SERVER_MAX_CONNECTIONS", default = 8192)]
     pub max_connections: usize,
+    /// How long a request's body may send nothing before the request fails with `408 Request
+    /// Timeout`, or `0` for no limit. The clock restarts with every chunk that arrives, so this
+    /// limit doesn't cut off a slow upload that keeps sending. Read from `SERVER_BODY_TIMEOUT`.
+    #[env("SERVER_BODY_TIMEOUT", seconds, default = 60)]
+    pub body_timeout: ExactDuration,
     /// How many files one request may upload. The body limit caps the total size of the files
     /// but not their number, and the server writes each upload to a temporary file. A request
     /// with more files fails with a `413` response.

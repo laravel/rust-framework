@@ -9,6 +9,7 @@
     - [Behind a load balancer](#behind-a-load-balancer)
     - [Health checks](#health-checks)
     - [Limiting connections](#limiting-connections)
+    - [Request body timeouts](#request-body-timeouts)
 - [Running migrations](#running-migrations)
 - [Queue workers and the scheduler](#queue-workers-and-the-scheduler)
 - [Deploying to Laravel Cloud](#deploying-to-laravel-cloud)
@@ -121,6 +122,19 @@ SERVER_MAX_CONNECTIONS=2048
 ```
 
 Lower the limit on memory-constrained servers, such as a 512 MB container, or raise it if your application holds thousands of long-lived connections open at once. You may also set `SERVER_MAX_CONNECTIONS=0` to disable the limit.
+
+<a name="request-body-timeouts"></a>
+### Request body timeouts
+
+When a request's body sends nothing for 60 seconds, the server answers with a `408 Request Timeout` and closes the connection, so a client that stalls mid-upload can't hold a connection open. The clock restarts with every chunk that arrives, so a large upload on a slow connection still succeeds while it keeps sending. A route's [`Timeout`](middleware.md#timeouts), 30 seconds by default, still applies, so a handler waiting on a stalled body times out first whenever the `Timeout` is shorter.
+
+To change the limit, set the `SERVER_BODY_TIMEOUT` environment variable, in seconds:
+
+```ini
+SERVER_BODY_TIMEOUT=30
+```
+
+Set `SERVER_BODY_TIMEOUT=0` to disable the limit. The `408` applies to bodies that Laravel reads for you, such as a form, JSON input, or a signed upload. An extractor like `axum::Json` reports a stalled body as a `400 Bad Request` instead.
 
 <a name="running-migrations"></a>
 ## Running migrations

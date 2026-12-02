@@ -17,7 +17,7 @@ use tracing::{Instrument, Span};
 use super::telemetry::REQUEST_TARGET;
 use crate::context::{App, Context, InContext, Internals, RequestState};
 use crate::errors::{Handled, ResponseBoundary};
-use crate::http::middleware::TrustProxies;
+use crate::http::middleware::{TrustProxies, stalling};
 use crate::http::request::origin;
 use crate::http::request_id;
 use crate::http::{Around, AroundLayer, RequestId, call_next};
@@ -80,11 +80,14 @@ impl Around for Handle {
     }
 }
 
-async fn handle<S>(mut request: axum::extract::Request, next: S, kernel: Arc<Kernel>) -> Response
+async fn handle<S>(request: axum::extract::Request, next: S, kernel: Arc<Kernel>) -> Response
 where
     S: Service<axum::extract::Request, Response = Response, Error = Infallible> + Send + 'static,
     S::Future: Send,
 {
+    let after = Some(*kernel.app.config.server.body_timeout).filter(|after| !after.is_zero());
+    let mut request = request.map(|body| stalling(body, after));
+
     kernel.proxies.apply(&mut request);
     trim_trailing_slashes(&mut request, &kernel.app.config).await;
     request.extensions_mut().insert(Arc::clone(&kernel.app.config));
@@ -542,6 +545,109 @@ mod tests {
             .await;
 
             assert!(body.expect("the body is cut off").is_err());
+        }
+    }
+
+    fn forms(body_timeout: Duration, lifted: bool) -> Application {
+        Application::configure()
+            .replace_env(crate::config::Env::default())
+            .with_config(move |config, _| {
+                config.app.key = Some(crate::crypt::Encrypter::generate_key(crate::crypt::Cipher::Aes256Cbc));
+                config.session.driver = crate::config::session::Driver::Memory;
+                config.server.body_timeout = body_timeout.into();
+            })
+            .with_routing(move |routing, _| {
+                routing.web(move |route: &mut Router| {
+                    let submit = route.post("/submit", || async { "saved" });
+                    if lifted {
+                        submit.middleware(crate::http::middleware::Timeout::none());
+                    }
+                });
+            })
+            .create()
+    }
+
+    fn stalled() -> Body {
+        Body::from_stream(futures_util::stream::pending::<Result<Bytes, std::io::Error>>())
+    }
+
+    fn stalled_post(path: &str, content_type: &str) -> http::Request<Body> {
+        http::Request::post(path)
+            .header("host", "localhost")
+            .header("content-type", content_type)
+            .body(stalled())
+            .unwrap()
+    }
+
+    async fn stalled_form(path: &str, content_type: &str) -> (http::StatusCode, Duration) {
+        let router = forms(Duration::from_secs(1), false).into_router();
+        let started = tokio::time::Instant::now();
+
+        let response = tokio::time::timeout(
+            Duration::from_secs(10),
+            tower::ServiceExt::oneshot(router, stalled_post(path, content_type)),
+        )
+        .await
+        .expect("a stalled body is cut off")
+        .unwrap();
+
+        (response.status(), started.elapsed())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_that_stalls_in_middleware_fails_with_a_408() {
+        let outcome = stalled_form("/submit", "application/json").await;
+
+        assert_eq!(outcome, (http::StatusCode::REQUEST_TIMEOUT, Duration::from_secs(1)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_multipart_body_that_stalls_in_middleware_fails_with_a_408() {
+        let outcome = stalled_form("/nowhere", "multipart/form-data; boundary=x").await;
+
+        assert_eq!(outcome, (http::StatusCode::REQUEST_TIMEOUT, Duration::from_secs(1)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_timeout_of_zero_waits_for_the_body_indefinitely() {
+        let router = forms(Duration::ZERO, true).into_router();
+
+        let response = tokio::time::timeout(
+            Duration::from_secs(600),
+            tower::ServiceExt::oneshot(router, stalled_post("/submit", "application/json")),
+        )
+        .await;
+
+        assert!(response.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn extractors_report_a_stalled_body_as_a_400() {
+        let app = Application::configure()
+            .replace_env(crate::config::Env::default())
+            .with_config(|config, _| config.server.body_timeout = Duration::from_secs(1).into())
+            .with_routing(|routing, _| {
+                routing.api(|route: &mut Router| {
+                    route.post("/bytes", |body: Bytes| async move { body.len().to_string() });
+                    route.post("/json", |axum::Json(value): axum::Json<serde_json::Value>| async move {
+                        value.to_string()
+                    });
+                });
+            })
+            .create();
+
+        for (path, kind) in [("/api/bytes", "text/plain"), ("/api/json", "application/json")] {
+            let request = http::Request::post(path)
+                .header("host", "localhost")
+                .header("content-type", kind)
+                .body(stalled())
+                .unwrap();
+
+            let response = tower::ServiceExt::oneshot(app.clone().into_router(), request)
+                .await
+                .unwrap();
+
+            assert_eq!(response.status(), 400, "{path}");
         }
     }
 }

@@ -8,6 +8,7 @@ use laravel::http::{IntoResponse, Request};
 use laravel::routing::Params;
 use laravel::storage;
 use laravel::testing::MakesHttpRequests;
+use tower::ServiceExt as _;
 
 #[derive(serde::Deserialize, laravel::validation::Validate)]
 #[validate(anyone)]
@@ -17,6 +18,10 @@ struct Avatar {
 }
 
 fn app(root: &std::path::Path) -> Application {
+    app_with(root, |_| {})
+}
+
+fn app_with(root: &std::path::Path, configure: impl FnOnce(&mut laravel::config::Config) + 'static) -> Application {
     let root = root.to_owned();
     Application::configure()
         .replace_env(Env::default())
@@ -33,6 +38,7 @@ fn app(root: &std::path::Path) -> Application {
                 .filesystems
                 .add_disk("local", LocalDisk::new("private-files").mount("/media/private"));
             config.app.signed_url_ignore = vec!["operation".into()];
+            configure(config);
         })
         .with_middleware(|middleware, _| {
             middleware.prepend(laravel::http::middleware::LimitBody::bytes(1024));
@@ -306,6 +312,82 @@ async fn signed_uploads_stream_past_the_body_limit_up_to_the_upload_limit() {
                 .unwrap(),
             large
         );
+    })
+    .await;
+}
+
+async fn streamed_upload(
+    chunks: u32,
+    every: Duration,
+    then_stall: bool,
+) -> (Application, tempfile::TempDir, http::Request<laravel::axum::body::Body>) {
+    let root = tempfile::tempdir().unwrap();
+    let app = app_with(root.path(), |config| {
+        config.server.body_timeout = Duration::from_secs(1).into()
+    });
+    let upload = app
+        .scope(async || {
+            storage::disk("local")
+                .unwrap()
+                .temporary_upload_url("streamed.txt", Duration::from_secs(60))
+                .await
+                .unwrap()
+        })
+        .await;
+    let chunks = futures_util::stream::unfold(0, move |sent| async move {
+        if sent == chunks {
+            return None;
+        }
+        tokio::time::sleep(every).await;
+        Some((
+            Ok::<_, std::io::Error>(laravel::axum::body::Bytes::from_static(b"abc")),
+            sent + 1,
+        ))
+    });
+    let body = if then_stall {
+        laravel::axum::body::Body::from_stream(futures_util::StreamExt::chain(chunks, futures_util::stream::pending()))
+    } else {
+        laravel::axum::body::Body::from_stream(chunks)
+    };
+    let request = http::Request::put(&upload.url)
+        .header("host", "localhost")
+        .body(body)
+        .unwrap();
+
+    (app, root, request)
+}
+
+#[tokio::test(start_paused = true)]
+async fn signed_uploads_may_take_long_while_chunks_keep_arriving() {
+    let (app, _root, request) = streamed_upload(5, Duration::from_millis(800), false).await;
+
+    let response = tokio::time::timeout(Duration::from_secs(10), app.clone().into_router().oneshot(request))
+        .await
+        .expect("the upload ends")
+        .unwrap();
+
+    assert_eq!(response.status(), 204);
+    app.scope(async || {
+        assert_eq!(
+            storage::disk("local").unwrap().get("streamed.txt").await.unwrap(),
+            "abcabcabcabcabc"
+        );
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn signed_uploads_that_stall_fail_with_a_408_and_store_nothing() {
+    let (app, _root, request) = streamed_upload(1, Duration::from_millis(800), true).await;
+
+    let response = tokio::time::timeout(Duration::from_secs(10), app.clone().into_router().oneshot(request))
+        .await
+        .expect("the upload ends")
+        .unwrap();
+
+    assert_eq!(response.status(), 408);
+    app.scope(async || {
+        assert!(storage::disk("local").unwrap().missing("streamed.txt").await.unwrap());
     })
     .await;
 }

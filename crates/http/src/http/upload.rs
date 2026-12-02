@@ -377,6 +377,12 @@ async fn next_chunk(field: &mut multer::Field<'_>, limit: usize) -> Result<Optio
 }
 
 fn multipart_error(error: &multer::Error, limit: usize) -> Error {
+    if let multer::Error::StreamReadFailed(source) = error
+        && let Some(timed_out) = limits::body_timeout(&**source)
+    {
+        return Error::new(StatusCode::REQUEST_TIMEOUT, timed_out);
+    }
+
     let too_large = matches!(error, multer::Error::StreamReadFailed(source) if is_over_limit(&**source));
 
     if too_large {
@@ -395,9 +401,12 @@ const PEEKED: usize = 64 * 1024;
 ///
 /// One parser reads the body as it arrives, so each byte is parsed once, however the client
 /// splits the body into chunks.
-pub async fn peek_field(body: Body, content_type: &str, name: &str) -> (Option<String>, Body) {
+///
+/// Fails with `408 Request Timeout` when the body sends nothing for `SERVER_BODY_TIMEOUT`. Any
+/// other error in the body is left for the next reader.
+pub async fn peek_field(body: Body, content_type: &str, name: &str) -> Result<(Option<String>, Body)> {
     let Ok(boundary) = multer::parse_boundary(content_type) else {
-        return (None, body);
+        return Ok((None, body));
     };
 
     let peeking = Arc::new(Mutex::new(Peeking {
@@ -432,13 +441,16 @@ pub async fn peek_field(body: Body, content_type: &str, name: &str) -> (Option<S
     let mut peeking = peeking.lock().unwrap_or_else(PoisonError::into_inner);
     let read = std::mem::take(&mut peeking.read);
     let failed = peeking.failed.take();
+    if let Some(timed_out) = failed.as_ref().and_then(|error| limits::body_timeout(error)) {
+        return Err(Error::new(StatusCode::REQUEST_TIMEOUT, timed_out));
+    }
     let rest = std::mem::take(&mut peeking.body);
 
     let replayed = futures_util::stream::iter(read.into_iter().map(Ok))
         .chain(futures_util::stream::iter(failed.map(Err)))
         .chain(rest.into_data_stream());
 
-    (value, Body::from_stream(replayed))
+    Ok((value, Body::from_stream(replayed)))
 }
 
 struct Peeking {
@@ -542,7 +554,8 @@ mod tests {
             peek_field(in_pieces(&form, 1), CONTENT_TYPE, "_method"),
         )
         .await
-        .expect("each byte is parsed once, not once for every byte after it");
+        .expect("each byte is parsed once, not once for every byte after it")
+        .unwrap();
 
         assert_eq!(method.as_deref(), Some("PUT"));
         assert_eq!(replayed(body).await, form);
@@ -552,9 +565,39 @@ mod tests {
     async fn only_so_much_is_read_looking_for_the_method() {
         let form = form(PEEKED + 1);
 
-        let (method, body) = peek_field(in_pieces(&form, 1024), CONTENT_TYPE, "_method").await;
+        let (method, body) = peek_field(in_pieces(&form, 1024), CONTENT_TYPE, "_method")
+            .await
+            .unwrap();
 
         assert_eq!(method, None);
         assert_eq!(replayed(body).await, form);
+    }
+
+    #[tokio::test]
+    async fn an_error_in_the_body_is_left_for_the_next_reader() {
+        let start = "--b\r\nContent-Disposition: form-data; name=\"bio\"\r\n\r\nhello";
+        let chunks = vec![Ok(Bytes::from(start)), Err(std::io::Error::other("reset"))];
+
+        let (method, mut body) = peek_field(
+            Body::from_stream(futures_util::stream::iter(chunks)),
+            CONTENT_TYPE,
+            "_method",
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(method, None);
+        assert_eq!(body.frame().await.unwrap().unwrap().into_data().unwrap(), start);
+        assert!(body.frame().await.unwrap().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_that_stalls_fails_with_a_408() {
+        let stream = futures_util::stream::pending::<Result<Bytes, Infallible>>();
+        let body = limits::stalling(Body::from_stream(stream), Some(Duration::from_secs(1)));
+
+        let error = peek_field(body, CONTENT_TYPE, "_method").await.unwrap_err();
+
+        assert_eq!(error.status(), 408);
     }
 }

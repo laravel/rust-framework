@@ -23,9 +23,10 @@ use crate::error::Error;
 ///
 /// Extraction fails with a `400` when the body isn't valid JSON, and with a `415` when the
 /// request's `Content-Type` isn't JSON. A body larger than its
-/// [`LimitBody`](crate::http::middleware::LimitBody) fails with a `413`. JSON that doesn't fit `T`
-/// fails with an [`InvalidInput`](crate::validation::InvalidInput) error, a `422` that names each
-/// wrong field. The error handler renders each of these failures as it renders any other error.
+/// [`LimitBody`](crate::http::middleware::LimitBody) fails with a `413`, and a body that sends
+/// nothing for `SERVER_BODY_TIMEOUT` fails with a `408`. JSON that doesn't fit `T` fails with an
+/// [`InvalidInput`](crate::validation::InvalidInput) error, a `422` that names each wrong field.
+/// The error handler renders each of these failures as it renders any other error.
 ///
 /// As a response, a value that can't be serialized, such as a map whose keys aren't strings,
 /// becomes a `500` that Laravel reports.
