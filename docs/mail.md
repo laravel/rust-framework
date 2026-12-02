@@ -22,6 +22,7 @@
     - [Sending in the background](#sending-in-the-background)
 - [Attachments](#attachments)
     - [Inline images](#inline-images)
+- [Events](#events)
 - [Tracing and logging](#tracing-and-logging)
 - [Writing a transport](#writing-a-transport)
 - [Testing](#testing)
@@ -690,6 +691,30 @@ Message::new()
     .embed("logo", Attachment::from_path("resources/images/logo.png"))
     .html(r#"<img src="cid:logo" alt="Acme"><p>Thanks for signing up.</p>"#)
 ```
+
+<a name="events"></a>
+## Events
+
+Once a mailer's provider accepts an email, Laravel dispatches the `MessageSent` [event](events.md) from `laravel::mail::events`. Its `mailer` field names the mailer that sent the email, `email` is the rendered `Email`, and `sent` holds what the provider reported, such as its message ID. Listeners run in the context that sent the email, which is the queue worker's job for [queued mail](#queueing-mail). For example, this listener logs each subject and provider ID:
+
+```rust
+use laravel::event::{Event, listener};
+use laravel::mail::events::MessageSent;
+
+#[listener]
+pub async fn log_sent_mail(event: Event<MessageSent>) -> laravel::Result<()> {
+    tracing::info!(
+        mailer = %event.mailer,
+        subject = event.email.subject(),
+        provider_id = event.sent.id(),
+        "mail sent",
+    );
+
+    Ok(())
+}
+```
+
+A [failover mailer](#failing-over) dispatches the event once, under its own name. [`mail::fake()`](#testing) records email without sending it, so it doesn't dispatch the event. Laravel reports an error a listener returns, and the send still succeeds.
 
 <a name="tracing-and-logging"></a>
 ## Tracing and logging

@@ -1617,3 +1617,54 @@ async fn log_mailer_logs_text_body_at_info() -> laravel::Result<()> {
 
     Ok(())
 }
+
+#[tokio::test]
+async fn sending_dispatches_message_sent_with_the_mailer_and_the_providers_id() {
+    let root = views();
+    let sent: Arc<std::sync::Mutex<Vec<(String, String, Option<String>)>>> = Arc::default();
+    let recorded = Arc::clone(&sent);
+    let app = configure(&root)
+        .with_events(move |events, _| {
+            let recorded = Arc::clone(&recorded);
+            events.listen(move |event: laravel::event::Event<mail::events::MessageSent>| {
+                let recorded = Arc::clone(&recorded);
+                async move {
+                    recorded.lock().unwrap().push((
+                        event.mailer.clone(),
+                        event.email.subject().to_owned(),
+                        event.sent.id().map(str::to_owned),
+                    ));
+                }
+            });
+        })
+        .create();
+    app.scope(async || {
+        let _http = client::fake().with("api.resend.com/emails", resend_accepts("re_email_1"));
+
+        mail::to("taylor@laravel.com")
+            .send(Message::new().subject("Welcome").text("Hi"))
+            .await
+            .unwrap();
+        mail::mailer("log")
+            .to("taylor@laravel.com")
+            .send(Message::new().subject("Logged").text("Hi"))
+            .await
+            .unwrap();
+
+        let fake = mail::fake();
+        mail::to("taylor@laravel.com")
+            .send(Message::new().subject("Faked").text("Hi"))
+            .await
+            .unwrap();
+        drop(fake);
+    })
+    .await;
+
+    assert_eq!(
+        *sent.lock().unwrap(),
+        [
+            ("resend".to_owned(), "Welcome".to_owned(), Some("re_email_1".to_owned())),
+            ("log".to_owned(), "Logged".to_owned(), None),
+        ]
+    );
+}
