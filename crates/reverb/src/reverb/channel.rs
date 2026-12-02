@@ -381,7 +381,7 @@ impl Info {
         }
     }
 
-    fn wants(&self, attribute: &str) -> bool {
+    pub(super) fn wants(&self, attribute: &str) -> bool {
         self.0.iter().any(|wanted| wanted == attribute)
     }
 }

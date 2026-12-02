@@ -251,18 +251,18 @@ impl App {
         channels
             .iter()
             .map(|name| {
+                let mut cached = None;
                 let details = self.with_or_vacant(
                     name,
-                    |channel| channel.info(info),
+                    |channel| Some(channel.info(info)),
                     || {
-                        let frame = if Channel::is_cache(name) {
-                            lock(&self.vacant).frame(name).cloned()
-                        } else {
-                            None
-                        };
-                        vacant_info(info, frame.as_ref())
+                        if info.wants("cache") && Channel::is_cache(name) {
+                            cached = lock(&self.vacant).frame(name).cloned();
+                        }
+                        None
                     },
                 );
+                let details = details.unwrap_or_else(|| vacant_info(info, cached.as_ref()));
 
                 (name.clone(), Value::Object(details))
             })
