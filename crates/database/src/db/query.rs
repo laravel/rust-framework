@@ -1,8 +1,9 @@
+use std::collections::HashMap;
 use std::fmt;
 use std::marker::PhantomData;
 use std::panic::Location;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use futures_util::TryStreamExt;
@@ -10,7 +11,8 @@ use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 use sqlx::error::BoxDynError;
 use sqlx::{
-    Arguments, AssertSqlSafe, Column, ColumnIndex, Decode, Either, Encode, Execute, Executor, Row, Type, ValueRef,
+    Arguments, AssertSqlSafe, Column, ColumnIndex, Decode, Either, Encode, Execute, Executor, Row, Type, TypeInfo,
+    ValueRef,
 };
 use tracing::Instrument;
 
@@ -132,6 +134,8 @@ pub struct Query<'c, DB: Backend> {
     arguments: std::result::Result<DB::Arguments, BoxDynError>,
     force_write: bool,
     bindings: Vec<Binding>,
+    /// Encoded MySQL/MariaDB parameter wire-type names (`'\0'`-terminated), to detect mixed types.
+    param_types: String,
     replay: bool,
     location: &'static Location<'static>,
 }
@@ -158,6 +162,7 @@ impl<'c, DB: Backend> Query<'c, DB> {
             arguments: Ok(DB::Arguments::default()),
             force_write: false,
             bindings: Vec::new(),
+            param_types: String::new(),
             replay: false,
             location: Location::caller(),
         }
@@ -174,6 +179,11 @@ impl<'c, DB: Backend> Query<'c, DB> {
             type_name: std::any::type_name::<T>(),
             value: shown,
         });
+        if matches!(DB::DRIVER, Driver::MySql) && self.arguments.is_ok() {
+            let param_type = value.produces().unwrap_or_else(T::type_info);
+            self.param_types.push_str(param_type.name());
+            self.param_types.push('\0');
+        }
         if let Ok(arguments) = &mut self.arguments
             && let Err(error) = arguments.add(value)
         {
@@ -250,7 +260,7 @@ impl<'c, DB: Backend> Query<'c, DB> {
     /// Resolve the transaction the query joins and run the before-query guards. Returns the query's
     /// diagnostics, its connection and its arguments, leaving `self.source` ready to acquire and the
     /// bindings in the diagnostics.
-    fn start(&mut self, read: bool) -> Result<(QueryInfo, Arc<Entry>, DB::Arguments)> {
+    fn start(&mut self, read: bool) -> Result<(QueryInfo, Arc<Entry>, DB::Arguments, bool)> {
         let entry = self.source.entry();
         let mut info = QueryInfo {
             connection: entry.name.clone(),
@@ -268,8 +278,11 @@ impl<'c, DB: Backend> Query<'c, DB> {
         entry.before_query(&info)?;
         let arguments = std::mem::replace(&mut self.arguments, Ok(DB::Arguments::default()))
             .map_err(|error| info.error(sqlx::Error::Encode(error)))?;
+        let param_types = std::mem::take(&mut self.param_types);
+        let persistent =
+            !matches!(DB::DRIVER, Driver::MySql) || entry.statement_types.is_persistent(&info.sql, &param_types);
 
-        Ok((info, entry, arguments))
+        Ok((info, entry, arguments, persistent))
     }
 
     fn span(&self) -> tracing::Span {
@@ -799,7 +812,7 @@ where
         + Sync,
     ) -> Result<T> {
         let read = matches!(access, Access::Read);
-        let (mut info, entry, arguments) = self.start(read)?;
+        let (mut info, entry, arguments, persistent) = self.start(read)?;
         let sql = self.sql;
         let pooled = match &self.source {
             Source::Connection(connection) => Some(connection.clone()),
@@ -820,7 +833,11 @@ where
 
         let started = Instant::now();
         let result = session
-            .run(&info, sqlx::query_with(sql.clone(), arguments), &execute)
+            .run(
+                &info,
+                sqlx::query_with(sql.clone(), arguments).persistent(persistent),
+                &execute,
+            )
             .await;
         info.elapsed = started.elapsed().into();
         drop(session);
@@ -837,7 +854,7 @@ where
                     .await
                     .map_err(|error| info.locate(error))?;
                 let started = Instant::now();
-                let retry = sqlx::query_with(sql, retry_arguments);
+                let retry = sqlx::query_with(sql, retry_arguments).persistent(persistent);
                 let result = session.run(&info, retry, &execute).await;
                 info.elapsed += started.elapsed();
                 result
@@ -920,7 +937,7 @@ where
         let span = self.span();
         let stream = async_stream::try_stream! {
             let mut query = self;
-            let (mut info, entry, arguments) = query.start(true)?;
+            let (mut info, entry, arguments, persistent) = query.start(true)?;
 
             let execution = match query.source {
                 Source::Transaction { pinned, .. } => {
@@ -986,7 +1003,7 @@ where
                 }
             };
             let mut observed = false;
-            let mut rows = sqlx::query_with(query.sql, arguments).fetch(connection);
+            let mut rows = sqlx::query_with(query.sql, arguments).persistent(persistent).fetch(connection);
             let error = loop {
                 match rows.try_next().await {
                     Ok(row) => {
@@ -1610,9 +1627,95 @@ fn is_word_continue(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_' || c == b'$'
 }
 
+const MAX_TRACKED_STATEMENTS: usize = 2048;
+
+/// Tracks the driver parameter types bound to each MySQL/MariaDB statement on an [`Entry`] so
+/// SQLx's SQL-keyed statement cache isn't reused after a call binds a different type.
+#[derive(Default)]
+pub(super) struct StatementTypes {
+    entries: Mutex<HashMap<Box<str>, StatementKind>>,
+}
+
+enum StatementKind {
+    Single(Box<str>),
+    Mixed,
+}
+
+impl StatementTypes {
+    pub(super) fn is_persistent(&self, sql: &str, param_types: &str) -> bool {
+        if param_types.is_empty() {
+            return true;
+        }
+
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(kind) = entries.get_mut(sql) {
+            return match kind {
+                StatementKind::Single(existing) if existing.as_ref() == param_types => true,
+                StatementKind::Single(_) => {
+                    *kind = StatementKind::Mixed;
+                    false
+                }
+                StatementKind::Mixed => false,
+            };
+        }
+
+        // Never evict tracked entries: a physical connection may still hold a statement in SQLx's
+        // cache, so exceeding the cap falls back to uncached statements rather than forgetting types.
+        if entries.len() >= MAX_TRACKED_STATEMENTS {
+            return false;
+        }
+        entries.insert(sql.into(), StatementKind::Single(param_types.into()));
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::statement_target;
+    use super::{MAX_TRACKED_STATEMENTS, StatementTypes};
+
+    #[test]
+    fn statement_types_stays_persistent_until_bound_types_change() {
+        let tracker = StatementTypes::default();
+        let sql = "SELECT COUNT(*) FROM orders WHERE status = ?";
+        let text = "VARCHAR\0";
+        let number = "BIGINT\0";
+
+        assert!(tracker.is_persistent(sql, ""));
+        assert!(tracker.is_persistent(sql, text));
+        assert!(tracker.is_persistent(sql, text));
+        // A different parameter type for the same SQL stops using the statement cache.
+        assert!(!tracker.is_persistent(sql, number));
+        // Returning to the original type stays uncached so poisoned statements are never reused.
+        assert!(!tracker.is_persistent(sql, text));
+        // Distinct SQL text keeps its own cached entry.
+        assert!(tracker.is_persistent("SELECT * FROM orders WHERE id = ?", number));
+
+        // Multi-parameter statements distinguish per-position types and boundaries.
+        let pair_sql = "SELECT * FROM orders WHERE id > ? AND status = ?";
+        assert!(tracker.is_persistent(pair_sql, "BIGINT\0VARCHAR\0"));
+        assert!(!tracker.is_persistent(pair_sql, "BIGINT\0BIGINT\0"));
+    }
+
+    #[test]
+    fn statement_types_falls_back_to_uncached_past_capacity_without_forgetting_entries() {
+        let tracker = StatementTypes::default();
+        let tracked_sql = "SELECT * FROM orders WHERE status = ?";
+        let text = "VARCHAR\0";
+        let number = "BIGINT\0";
+
+        assert!(tracker.is_persistent(tracked_sql, text));
+        for index in 1..MAX_TRACKED_STATEMENTS {
+            assert!(tracker.is_persistent(&format!("SELECT {index} FROM orders WHERE id = ?"), number));
+        }
+
+        // Unseen SQL beyond the cap stays uncached, while existing records are preserved.
+        assert!(!tracker.is_persistent("SELECT * FROM orders WHERE other = ?", number));
+        assert!(tracker.is_persistent(tracked_sql, text));
+        assert!(!tracker.is_persistent(tracked_sql, number));
+        assert!(!tracker.is_persistent(tracked_sql, text));
+        assert_eq!(tracker.entries.lock().unwrap().len(), MAX_TRACKED_STATEMENTS);
+    }
 
     #[test]
     fn extracts_operation_and_table_from_sql() {

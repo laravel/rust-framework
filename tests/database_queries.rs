@@ -1099,3 +1099,113 @@ async fn mysql_does_not_reuse_a_connection_whose_query_was_cancelled() -> larave
     connection.close().await;
     Ok(())
 }
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable database"]
+async fn mysql_reprepares_when_bound_parameter_types_change_for_same_sql() -> laravel::Result<()> {
+    use sqlx::Row;
+
+    let mut config = ConnectionConfig::new(std::env::var("LARAVEL_TEST_MYSQL_URL")?);
+    config.max_connections = 1;
+    let connection = DatabaseManager::new(&Database::default(), "/tmp").connect(config)?;
+    connection
+        .query(
+            "CREATE TEMPORARY TABLE laravel_stmt_cache_orders (id BIGINT PRIMARY KEY, status VARCHAR(32) NOT NULL);
+             INSERT INTO laravel_stmt_cache_orders VALUES (1, 'paid'), (2, 'paid'), (3, 'reserved')",
+        )
+        .unprepared()
+        .await?;
+
+    let paid = || async {
+        connection
+            .table("laravel_stmt_cache_orders")
+            .filter(db::col("status").eq("paid"))
+            .count()
+            .await
+    };
+    assert_eq!(paid().await?, 2);
+    assert_eq!(
+        connection
+            .table("laravel_stmt_cache_orders")
+            .filter(db::col("status").eq(0_i64))
+            .count()
+            .await?,
+        3
+    );
+    assert_eq!(paid().await?, 2);
+
+    // Binding a number first must not poison later string bindings on the same SQL text.
+    let typed = connection.clone().typed::<sqlx::MySql>()?;
+    assert_eq!(
+        typed
+            .query("SELECT COUNT(*) FROM laravel_stmt_cache_orders WHERE id > ? AND status = ?")
+            .bind(0_i64)
+            .bind(0_i64)
+            .scalar::<i64>()
+            .await?,
+        Some(3)
+    );
+    assert_eq!(
+        typed
+            .query("SELECT COUNT(*) FROM laravel_stmt_cache_orders WHERE id > ? AND status = ?")
+            .bind(0_i64)
+            .bind("paid")
+            .scalar::<i64>()
+            .await?,
+        Some(2)
+    );
+
+    // Streaming cursors also bypass stale cached statements when bound parameter types change.
+    let cursor_sql = "SELECT id FROM laravel_stmt_cache_orders WHERE status = ? ORDER BY id";
+    async fn collect_cursor(
+        mut cursor: futures_util::stream::BoxStream<'_, laravel::Result<sqlx::mysql::MySqlRow>>,
+    ) -> laravel::Result<Vec<i64>> {
+        let mut ids = Vec::new();
+        while let Some(row) = cursor.try_next().await? {
+            ids.push(row.try_get::<i64, _>(0)?);
+        }
+        Ok(ids)
+    }
+    assert_eq!(
+        collect_cursor(typed.query(cursor_sql).bind("paid").cursor()).await?,
+        [1, 2]
+    );
+    assert_eq!(
+        collect_cursor(typed.query(cursor_sql).bind(0_i64).cursor()).await?,
+        [1, 2, 3]
+    );
+    assert_eq!(
+        collect_cursor(typed.query(cursor_sql).bind("paid").cursor()).await?,
+        [1, 2]
+    );
+
+    // Consistent driver types keep reusing SQLx's prepared statement cache.
+    let prepares = async || -> laravel::Result<u64> {
+        let row = typed
+            .query("SHOW SESSION STATUS LIKE 'Com_stmt_prepare'")
+            .select_one()
+            .await?
+            .expect("MySQL reports Com_stmt_prepare");
+        Ok(row.try_get::<String, _>(1)?.parse().expect("counter is a number"))
+    };
+    let before = prepares().await?;
+    let stable_sql = "SELECT COUNT(*) FROM laravel_stmt_cache_orders WHERE status = ? AND id >= 1";
+    assert_eq!(typed.query(stable_sql).bind("paid").scalar::<i64>().await?, Some(2));
+    assert_eq!(
+        typed
+            .query(stable_sql)
+            .bind(String::from("reserved"))
+            .scalar::<i64>()
+            .await?,
+        Some(1)
+    );
+    assert_eq!(
+        typed.query(stable_sql).bind(None::<&str>).scalar::<i64>().await?,
+        Some(0)
+    );
+    assert_eq!(prepares().await? - before, 1);
+
+    connection.close().await;
+    Ok(())
+}

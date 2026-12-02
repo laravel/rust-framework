@@ -36,6 +36,7 @@ use crate::context::Internals;
 use self::diagnostics::Diagnostics;
 use self::migrations::refresh::Refresh;
 use self::pools::{Lifecycle, Mode, Pools};
+use self::query::StatementTypes;
 use self::routing::RoutingState;
 
 pub use self::backend::Backend;
@@ -389,6 +390,7 @@ struct Entry {
     config: ConnectionConfig,
     base_path: PathBuf,
     pools: Mutex<Arc<Pools>>,
+    statement_types: StatementTypes,
     diagnostics: Arc<Diagnostics>,
     global_diagnostics: Arc<Diagnostics>,
     lifecycle: Arc<Lifecycle>,
@@ -413,6 +415,7 @@ impl Entry {
             config,
             base_path: manager.base_path.clone(),
             pools: Mutex::new(Arc::new(pools)),
+            statement_types: StatementTypes::default(),
             diagnostics: Arc::default(),
             global_diagnostics: Arc::clone(&manager.diagnostics),
             lifecycle: Arc::clone(&manager.lifecycle),
