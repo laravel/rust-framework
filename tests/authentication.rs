@@ -1903,7 +1903,6 @@ async fn request_guard_or_session_accepts_bearer_tokens_or_sessions_and_rejects_
     let app = configure(&users)
         .with_routing(move |routing, _| {
             let web_hybrid = hybrid.clone();
-            let api_hybrid = hybrid.clone();
             routing.web(move |route| {
                 route.get("/hybrid", me).middleware(web_hybrid);
             });
@@ -1912,7 +1911,7 @@ async fn request_guard_or_session_accepts_bearer_tokens_or_sessions_and_rejects_
                     .get("/hybrid-stateful", me)
                     .middleware(laravel::cookie::EncryptCookies::default())
                     .middleware(laravel::session::StartSession)
-                    .middleware(api_hybrid);
+                    .middleware(hybrid);
                 route
                     .get("/hybrid-stateless", me)
                     .middleware(Authenticate::via::<EmailTokens>().or_session());
