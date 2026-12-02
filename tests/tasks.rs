@@ -63,6 +63,87 @@ async fn spawned_work_shares_request_context_services_and_memos() {
 }
 
 #[tokio::test]
+async fn spawn_detached_runs_in_a_fresh_application_context_without_request_span() {
+    let (_lines, _subscriber) = crate::support::Lines::capture();
+    let release = Arc::new(Notify::new());
+    let finished = Arc::new(Notify::new());
+    let observed = Arc::new(Mutex::new(None));
+
+    let app = app()
+        .with_services(|services| {
+            services.instance(37u64);
+        })
+        .with_routing({
+            let release = Arc::clone(&release);
+            let finished = Arc::clone(&finished);
+            let observed = Arc::clone(&observed);
+            move |routing, _| {
+                routing.routes(move |routes| {
+                    routes.get("/detached", move || {
+                        let release = Arc::clone(&release);
+                        let finished = Arc::clone(&finished);
+                        let observed = Arc::clone(&observed);
+                        async move {
+                            assert!(
+                                !tracing::Span::current().is_none(),
+                                "request handler runs inside a request span"
+                            );
+                            assert!(
+                                !task::spawn(async { tracing::Span::current().is_none() }).await.unwrap(),
+                                "task::spawn inherits the request span"
+                            );
+                            context::add("tenant", "acme");
+                            let original = memo().await;
+
+                            let (is_request, tenant, span_is_none, service, recomputed) =
+                                task::spawn_detached(async move {
+                                    let is_request = Context::current().unwrap().is_request();
+                                    let tenant: Option<String> = context::get("tenant");
+                                    let span_is_none = tracing::Span::current().is_none();
+                                    let service = *laravel::resolve::<u64>().await.unwrap();
+                                    context::add("detached_child", 99u64);
+                                    let recomputed = memo().await;
+                                    (is_request, tenant, span_is_none, service, recomputed)
+                                })
+                                .await
+                                .unwrap();
+
+                            assert!(!is_request);
+                            assert_eq!(tenant, None);
+                            assert!(span_is_none, "detached task does not inherit request tracing span");
+                            assert_eq!(service, 37);
+                            assert!(!Arc::ptr_eq(&recomputed, &original));
+                            assert_eq!(context::get::<u64>("detached_child"), None);
+                            assert_eq!(context::get::<String>("tenant").as_deref(), Some("acme"));
+
+                            task::spawn_detached(async move {
+                                release.notified().await;
+                                let service = *laravel::resolve::<u64>().await.unwrap();
+                                *observed.lock().unwrap() = Some((
+                                    Context::current().unwrap().is_request(),
+                                    tracing::Span::current().is_none(),
+                                    service,
+                                ));
+                                finished.notify_one();
+                            });
+
+                            "ok"
+                        }
+                    });
+                });
+            }
+        })
+        .create();
+
+    app.get("/detached").await.assert_ok().assert_see("ok");
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), finished.notified())
+        .await
+        .expect("detached task finished after handler returned");
+    assert_eq!(*observed.lock().unwrap(), Some((false, true, 37)));
+}
+
+#[tokio::test]
 async fn handles_return_operation_errors_and_panics_without_automatic_reporting() {
     let reports = Arc::new(Mutex::new(Vec::new()));
     let app = app()
@@ -178,6 +259,12 @@ fn task_helpers_name_missing_context() {
             }) as fn(),
         ),
         (
+            "laravel::task::spawn_detached()",
+            (|| {
+                drop(task::spawn_detached(async {}));
+            }) as fn(),
+        ),
+        (
             "laravel::task::spawn_blocking()",
             (|| {
                 drop(task::spawn_blocking(|| ()));
@@ -187,6 +274,12 @@ fn task_helpers_name_missing_context() {
             "laravel::task::background()",
             (|| {
                 task::background(async { Ok(()) }).unwrap();
+            }) as fn(),
+        ),
+        (
+            "laravel::task::shutdown()",
+            (|| {
+                drop(task::shutdown());
             }) as fn(),
         ),
     ] {

@@ -6,7 +6,9 @@
 - [Time limits and pauses](#time-limits-and-pauses)
 - [Background work](#managed-background-work)
 - [Spawned tasks](#spawned-tasks)
+    - [Detached tasks](#detached-tasks)
 - [Blocking work](#blocking-work)
+- [Graceful shutdown](#graceful-shutdown)
 - [Ticks](#ticks)
     - [Choosing where ticks run](#choosing-where-ticks-run)
     - [Testing ticks](#testing-ticks)
@@ -194,6 +196,21 @@ A spawned task must own any data it uses, so capture values with `async move`. A
 
 Dropping the handle does not cancel the task; it continues running in the background, though server shutdown will not wait for it. Use [`task::background`](#managed-background-work) for work that graceful shutdown should wait for.
 
+<a name="detached-tasks"></a>
+### Detached tasks
+
+Because `task::spawn` shares the caller's context and tracing span, a long-lived task started from a request handler would keep that request's state, `once` memos, and tracing span alive for as long as the task runs. When work outlives the request, spawn it with `task::spawn_detached` instead:
+
+```rust
+use laravel::task;
+
+task::spawn_detached(async {
+    // Runs in a fresh application context without request state or a parent span...
+});
+```
+
+`task::spawn_detached` creates a fresh context for the same application (detached from any request, context values, `once` memos, open database transaction, and tracing span) so helpers such as `resolve`, `config`, and `db` still work. If an external API spawns the future for you, call [`Context::detached`](context.md#detached-tasks) on the current context and wrap the future with `context.scope(...)`.
+
 <a name="blocking-work"></a>
 ## Blocking work
 
@@ -214,6 +231,34 @@ pub async fn export() -> laravel::Result<String> {
 ```
 
 Database queries and HTTP client requests are already async and do not need `spawn_blocking`. Once a blocking closure starts running, it cannot be cancelled mid-flight; wrapping its handle in `task::timeout` stops waiting for the output, but the closure itself still runs to completion.
+
+<a name="graceful-shutdown"></a>
+## Graceful shutdown
+
+Long-lived tasks that manage their own loop can observe the application's graceful shutdown with `task::shutdown()`. Call `track()` to keep shutdown open while the task finishes cleaning up, and wait on `wait()` (or `cut_off()` for the hard deadline):
+
+```rust
+use laravel::task;
+
+let shutdown = task::shutdown();
+
+if let Some(guard) = shutdown.track() {
+    task::spawn_detached(async move {
+        let _guard = guard;
+
+        task::select! {
+            () = shutdown.wait() => {
+                // Flush state or close connections before exiting...
+            }
+            () = run_consumer() => {}
+        }
+    });
+}
+```
+
+Shutdown begins when the server receives `SIGTERM` or Ctrl+C, or when a console command finishes under `Application::run`. Once shutdown begins, `is_stopping()` returns `true`, `wait()` resolves, and `track()` returns `None`. Dropping the `ShutdownGuard` tells the application that the task has finished draining. Graceful shutdown waits for all held guards alongside `task::background` work (up to `SERVER_SHUTDOWN_TIMEOUT`) before running `run_on_shutdown` ticks and closing database pools. If that deadline expires while work is still running, `cut_off()` resolves so remaining tasks can stop immediately.
+
+For handling `SIGTERM` or Ctrl+C inside a console command loop itself, use [`console.trap_shutdown`](console.md#handling-signals).
 
 <a name="ticks"></a>
 ## Ticks

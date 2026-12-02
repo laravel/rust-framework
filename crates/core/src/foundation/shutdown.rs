@@ -89,7 +89,7 @@ impl Shutdown {
         self.stage.send_if_modified(|stage| advance(stage, Stage::CutOff));
     }
 
-    pub fn begun(&self) -> impl Future<Output = ()> + Send + 'static {
+    pub fn begun(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
         let mut stage = self.stage.subscribe();
         async move {
             let _ = stage.wait_for(|stage| *stage >= Stage::Stopping).await;
@@ -99,7 +99,7 @@ impl Shutdown {
     /// Resolves once requests still running are cut off. Unlike
     /// [`Shutdown::begun`], it never resolves once the application is gone,
     /// since a request may outlive the application it was sent to.
-    pub(crate) fn cutting_off(&self) -> impl Future<Output = ()> + Send + 'static {
+    pub(crate) fn cutting_off(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
         let mut stage = self.stage.subscribe();
         async move {
             if stage.wait_for(|stage| *stage == Stage::CutOff).await.is_err() {

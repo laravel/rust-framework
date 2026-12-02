@@ -1236,6 +1236,207 @@ mod tests {
             assert_eq!(*events.lock().unwrap(), expected);
         }
     }
+
+    #[tokio::test]
+    async fn task_shutdown_notifies_and_tracks_long_lived_work() {
+        let app = Application::configure()
+            .replace_env(crate::config::Env::default())
+            .with_config(|config, _| {
+                config.server.shutdown_timeout = Duration::from_secs(2).into();
+            })
+            .create();
+        let (shutdown, guard) = app
+            .scope(async || {
+                let shutdown = crate::task::shutdown();
+                assert!(!shutdown.is_stopping());
+                let guard = shutdown.track().expect("admitted before shutdown");
+                (shutdown, guard)
+            })
+            .await;
+
+        let (stop, server) = serving(app);
+        let saw_shutdown = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let waiter = {
+            let shutdown = shutdown.clone();
+            let saw_shutdown = Arc::clone(&saw_shutdown);
+            let release = Arc::clone(&release);
+            tokio::spawn(async move {
+                let _guard = guard;
+                shutdown.wait().await;
+                assert!(shutdown.is_stopping());
+                assert!(shutdown.track().is_none());
+                saw_shutdown.notify_one();
+                release.notified().await;
+            })
+        };
+
+        stop.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), saw_shutdown.notified())
+            .await
+            .expect("shutdown.wait() resolves once shutdown begins");
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!server.is_finished(), "held ShutdownGuard keeps server shutdown open");
+
+        release.notify_one();
+        waiter.await.unwrap();
+        stopped(server).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn task_shutdown_cut_off_resolves_when_deadline_expires() {
+        let app = Application::configure()
+            .replace_env(crate::config::Env::default())
+            .with_config(|config, _| {
+                config.server.shutdown_timeout = Duration::from_millis(100).into();
+            })
+            .create();
+        let (shutdown, _guard) = app
+            .scope(async || {
+                let shutdown = crate::task::shutdown();
+                let guard = shutdown.track().expect("admitted before shutdown");
+                (shutdown, guard)
+            })
+            .await;
+
+        let (stop, server) = serving(app);
+        let cut_off = shutdown.cut_off();
+
+        stop.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), cut_off)
+            .await
+            .expect("cut_off resolves once shutdown deadline expires");
+        stopped(server).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn task_shutdown_stored_in_a_singleton_does_not_leak_the_application() {
+        struct Hub {
+            shutdown: crate::task::Shutdown,
+        }
+
+        let app = Application::configure()
+            .replace_env(crate::config::Env::default())
+            .with_services(|services| {
+                services.singleton(|_| async {
+                    Ok(Hub {
+                        shutdown: crate::task::shutdown(),
+                    })
+                });
+            })
+            .create();
+        let shutdown = app.resolve::<Hub>().await.shutdown.clone();
+        assert!(!shutdown.is_stopping());
+        let shared = Arc::downgrade(&app.shared);
+
+        drop(app);
+
+        assert!(shared.upgrade().is_none(), "the application is freed");
+        assert!(shutdown.is_stopping());
+        assert!(shutdown.track().is_none());
+        assert!(shutdown.wait().now_or_never().is_some());
+        assert!(shutdown.cut_off().now_or_never().is_none());
+    }
+
+    #[tokio::test]
+    async fn task_shutdown_wait_and_cut_off_resolve_immediately_once_reached() {
+        let app = Application::configure()
+            .replace_env(crate::config::Env::default())
+            .create();
+        let shutdown = app.scope(async || crate::task::shutdown()).await;
+
+        assert!(shutdown.wait().now_or_never().is_none());
+        assert!(shutdown.cut_off().now_or_never().is_none());
+
+        app.shared.shutdown.begin();
+        assert!(shutdown.is_stopping());
+        assert!(shutdown.track().is_none());
+        assert!(shutdown.wait().now_or_never().is_some());
+        assert!(shutdown.cut_off().now_or_never().is_none());
+
+        app.shared.shutdown.cut_off();
+        let wait = shutdown.wait();
+        let cut_off = shutdown.cut_off();
+        drop(shutdown);
+        assert!(wait.now_or_never().is_some());
+        assert!(cut_off.now_or_never().is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_command_notifies_task_shutdown_and_waits_for_tracked_work() {
+        struct Tracked {
+            saw_shutdown: Arc<Notify>,
+            release: Arc<Notify>,
+            finished: Arc<AtomicUsize>,
+        }
+
+        #[derive(clap::Parser)]
+        #[command(name = "track")]
+        struct TrackCommand;
+
+        #[crate::console::command]
+        impl TrackCommand {
+            async fn handle(self, tracked: Inject<Tracked>) {
+                let shutdown = crate::task::shutdown();
+                let guard = shutdown.track().expect("admitted before command finishes");
+                let saw_shutdown = Arc::clone(&tracked.saw_shutdown);
+                let release = Arc::clone(&tracked.release);
+                let finished = Arc::clone(&tracked.finished);
+                crate::task::spawn_detached(async move {
+                    let _guard = guard;
+                    shutdown.wait().await;
+                    assert!(shutdown.is_stopping());
+                    assert!(shutdown.track().is_none());
+                    saw_shutdown.notify_one();
+                    release.notified().await;
+                    finished.store(1, Ordering::SeqCst);
+                });
+            }
+        }
+
+        let saw_shutdown = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let finished = Arc::new(AtomicUsize::new(0));
+        let app = Application::configure()
+            .replace_env(crate::config::Env::default())
+            .with_config(|config, _| {
+                config.server.shutdown_timeout = Duration::from_secs(2).into();
+            })
+            .with_services({
+                let saw_shutdown = Arc::clone(&saw_shutdown);
+                let release = Arc::clone(&release);
+                let finished = Arc::clone(&finished);
+                move |services| {
+                    services.instance(Tracked {
+                        saw_shutdown,
+                        release,
+                        finished,
+                    });
+                }
+            })
+            .with_commands(|commands, _| {
+                commands.add::<TrackCommand>();
+            })
+            .create();
+
+        let running = tokio::spawn({
+            let app = app.clone();
+            async move { run_and_finish(&app, "track", std::future::pending()).await }
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), saw_shutdown.notified())
+            .await
+            .expect("command shutdown notifies task::shutdown()");
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!running.is_finished(), "held ShutdownGuard keeps command shutdown open");
+
+        release.notify_one();
+        let (code, _) = running.await.unwrap();
+        assert_eq!(code, 0);
+        assert_eq!(finished.load(Ordering::SeqCst), 1);
+    }
 }
 
 /// The application a command runs in, for a command that takes `&Application`.
