@@ -48,17 +48,20 @@ use url::Url;
 
 pub(crate) use self::drivers::Registered;
 use self::drivers::Registration;
-pub use self::drivers::{Driver, Drivers, Profile, Tokens};
+pub use self::drivers::{ClientAuthentication, Driver, Drivers, Profile, Tokens};
 pub(crate) use self::fake::Fakes;
 pub use self::fake::{FakeUser, SocialFake, fake};
 use crate::config::social::{Credentials, Social};
 use crate::context::{Context, Internals};
-use crate::http::Redirect;
 use crate::http::client::Client;
+use crate::http::{Redirect, Request};
 use crate::session::{Session, SessionInternals as _};
 use crate::time::Timestamp;
 
 static CLIENT: LazyLock<Client> = LazyLock::new(Client::for_provider);
+
+/// The query parameter that carries a posted callback's fields, encrypted, to the callback route.
+const FORM_POST: &str = "form_post";
 
 /// The parameters social login sets on the authorization URL itself.
 const RESERVED: [&str; 7] = [
@@ -426,8 +429,11 @@ impl PendingRedirect {
             .append_pair("scope", &scopes.join(" "))
             .append_pair("state", &login.state)
             .append_pair("code_challenge", &challenge)
-            .append_pair("code_challenge_method", "S256")
-            .extend_pairs(&self.parameters);
+            .append_pair("code_challenge_method", "S256");
+        if driver.form_post() {
+            url.query_pairs_mut().append_pair("response_mode", "form_post");
+        }
+        url.query_pairs_mut().extend_pairs(&self.parameters);
 
         Ok(url.into())
     }
@@ -471,13 +477,14 @@ pub async fn user(provider: impl Into<Provider>) -> Result<User, Error> {
 
     let config = context.config();
     let credentials = credentials(&config.social, &provider, &driver.label)?;
-    let (login, code) = callback(&context, &provider, &driver.label)?;
+    let (login, parameters) = callback(&context, &provider, &driver.label)?;
 
-    let response = exchange(driver, credentials, &login, &code).await?;
+    let response = exchange(driver, credentials, &login, &parameters["code"]).await?;
     let tokens = Tokens {
         label: &driver.label,
         client_id: &credentials.client_id,
         response: &response,
+        callback: &parameters,
     };
     let profile = driver.user(&tokens).await?;
     if profile.id.is_empty() {
@@ -504,18 +511,65 @@ fn registration<'a>(context: &'a Context, provider: &Provider) -> Result<&'a Reg
         .ok_or_else(|| Error::UnknownProvider(provider.clone()))
 }
 
-/// Checks the callback's query against the session's pending login, which it pulls so each state
-/// works once, and returns the login with the callback's code.
-fn callback(context: &Context, provider: &Provider, label: &str) -> Result<(PendingLogin, String), Error> {
+/// Sends a callback that the provider posted as a form, as Apple does, on to the same URL as a
+/// `GET`, with the form's fields encrypted in the query. Register it as the `POST` route of the
+/// callback's path, outside the `web` group:
+///
+/// ```no_run
+/// use laravel::auth::social;
+/// use laravel::routing::Routing;
+///
+/// fn routes(routing: &mut Routing) {
+///     routing.routes(|route| {
+///         route.post("/auth/{provider}/callback", social::forward_form_post);
+///     });
+/// }
+/// ```
+///
+/// The provider posts the form from its own site, so the browser leaves out the session cookie,
+/// whose `SameSite=Lax` keeps it off cross-site `POST` requests. The `GET` this handler redirects
+/// to is a top-level navigation, which carries the cookie, so [`user`] checks the state against
+/// the session that started the login, as it does for every other provider.
+///
+/// The route needs no CSRF protection, since it changes nothing: it only redirects. It must run
+/// without a session, because a session would start empty and replace the user's session cookie
+/// before the `GET` could use it.
+///
+/// # Errors
+///
+/// Fails when the form can't be read, or when the application has no encryption key.
+pub async fn forward_form_post(request: Request) -> crate::Result<Redirect> {
+    let form: serde_json::Map<String, serde_json::Value> = request.parse()?;
+    let fields: HashMap<&str, &str> = form
+        .iter()
+        .filter_map(|(name, value)| Some((name.as_str(), value.as_str()?)))
+        .collect();
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair(FORM_POST, &crate::crypt::encrypt(fields)?)
+        .finish();
+
+    Ok(Redirect::to(format!("{}?{query}", request.path())).status(303))
+}
+
+/// Checks the callback's parameters against the session's pending login, which it pulls so each
+/// state works once, and returns the login with the parameters, which include the code.
+fn callback(
+    context: &Context,
+    provider: &Provider,
+    label: &str,
+) -> Result<(PendingLogin, HashMap<String, String>), Error> {
     let Some(session) = Session::of(context) else {
         panic!("social login needs a session: use it in routes of the `web` group, which start one");
     };
     let login: Option<PendingLogin> = session.pull(&session_key(provider));
-    let query: HashMap<String, String> = context.request().map_or_else(HashMap::new, |request| {
+    let mut query: HashMap<String, String> = context.request().map_or_else(HashMap::new, |request| {
         url::form_urlencoded::parse(request.query().as_bytes())
             .into_owned()
             .collect()
     });
+    if let Some(form) = query.get(FORM_POST) {
+        query = crate::crypt::decrypt(form).map_err(|_| Error::InvalidState)?;
+    }
 
     if let Some(error) = query.get("error") {
         if error == "access_denied" {
@@ -537,9 +591,11 @@ fn callback(context: &Context, provider: &Provider, label: &str) -> Result<(Pend
                 .is_some_and(|state| bool::from(state.as_bytes().ct_eq(login.state.as_bytes())))
         })
         .ok_or(Error::InvalidState)?;
-    let code = query.get("code").cloned().ok_or(Error::InvalidState)?;
+    if !query.contains_key("code") {
+        return Err(Error::InvalidState);
+    }
 
-    Ok((login, code))
+    Ok((login, query))
 }
 
 /// Exchanges the callback's code for the provider's tokens.
@@ -550,17 +606,21 @@ async fn exchange(
     code: &str,
 ) -> Result<TokenResponse, Error> {
     let label = &driver.label;
-    let response = CLIENT
-        .post(driver.token_url())
-        .accept_json()
-        .form([
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("redirect_uri", &login.callback_url),
-            ("client_id", &credentials.client_id),
-            ("client_secret", &credentials.client_secret),
-            ("code_verifier", &login.verifier),
-        ])
+    let secret = driver.client_secret(credentials)?;
+    let mut form = vec![
+        ("grant_type", "authorization_code"),
+        ("code", code),
+        ("redirect_uri", &login.callback_url),
+        ("client_id", &credentials.client_id),
+        ("code_verifier", &login.verifier),
+    ];
+    let mut request = CLIENT.post(driver.token_url()).accept_json();
+    match driver.client_authentication() {
+        ClientAuthentication::Basic => request = request.basic_auth(&credentials.client_id, &secret),
+        ClientAuthentication::Form => form.push(("client_secret", &secret)),
+    }
+    let response = request
+        .form(form)
         .send()
         .await
         .map_err(|error| Error::Provider(format!("couldn't reach {label}'s token endpoint: {error}")))?;

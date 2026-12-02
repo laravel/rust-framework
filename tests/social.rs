@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use laravel::auth::social::{self, Provider, User};
+use laravel::config::social::Credentials;
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::client;
 use laravel::testing::TestResponse;
@@ -753,6 +754,210 @@ async fn fakes_replace_added_providers() {
         social.assert_redirected("gitlab");
 
         app.get("/auth/bitbucket/redirect").await.assert_not_found();
+    })
+    .await;
+}
+
+/// A provider like Apple: it posts the callback as a form, its client secret is signed for each
+/// login, and the user's name arrives only in the posted `user` field.
+struct Apple;
+
+impl social::Driver for Apple {
+    fn authorize_url(&self) -> String {
+        "https://appleid.apple.com/auth/authorize".to_owned()
+    }
+
+    fn token_url(&self) -> String {
+        "https://appleid.apple.com/auth/token".to_owned()
+    }
+
+    fn scopes(&self) -> &[&str] {
+        &["name", "email"]
+    }
+
+    fn form_post(&self) -> bool {
+        true
+    }
+
+    fn client_secret(&self, credentials: &Credentials) -> Result<String, social::Error> {
+        Ok(format!(
+            "signed({}, {})",
+            credentials.client_id, credentials.client_secret
+        ))
+    }
+
+    async fn user(&self, tokens: &social::Tokens<'_>) -> Result<social::Profile, social::Error> {
+        let claims = tokens.id_token()?;
+        let user: Value = tokens
+            .callback("user")
+            .and_then(|user| serde_json::from_str(user).ok())
+            .unwrap_or_default();
+        let name = &user["name"];
+
+        Ok(social::Profile {
+            id: claims["sub"].as_str().unwrap_or_default().to_owned(),
+            name: name["firstName"]
+                .as_str()
+                .map(|first| format!("{first} {}", name["lastName"].as_str().unwrap_or_default())),
+            raw: claims,
+            ..social::Profile::default()
+        })
+    }
+}
+
+fn with_apple() -> ApplicationBuilder {
+    configure()
+        .with_envs([
+            ("APPLE_CLIENT_ID", "com.example.web"),
+            ("APPLE_CLIENT_SECRET", "private-key"),
+        ])
+        .with_services(|app| {
+            app.social().extend("apple", |_| Apple);
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.post("/auth/{provider}/callback", social::forward_form_post);
+            });
+        })
+}
+
+#[tokio::test]
+async fn posted_callbacks_are_forwarded_to_the_session_that_started_the_login() {
+    let app = with_apple().create();
+    app.scope(async || {
+        let claims = json!({ "iss": "https://appleid.apple.com", "aud": "com.example.web", "sub": "001234.abcd" });
+        let http = client::fake()
+            .with(
+                "appleid.apple.com/auth/token",
+                json!({ "access_token": "apple-token", "id_token": id_token(claims.clone()) }),
+            )
+            .prevent_stray_requests();
+
+        let (started, query) = start(&app, Provider::new("apple")).await;
+        assert_eq!(query["response_mode"], "form_post");
+
+        // Apple posts from its own site, so the browser sends no session cookie...
+        let user = json!({ "name": { "firstName": "Taylor", "lastName": "Otwell" }, "email": "taylor@laravel.com" });
+        let posted = app
+            .post("/auth/apple/callback")
+            .header("sec-fetch-site", "cross-site")
+            .form(json!({ "state": query["state"], "code": "c0de", "user": user.to_string() }))
+            .await;
+        posted.assert_status(303).assert_header_missing("set-cookie");
+        let forwarded = posted.header("location").unwrap().to_owned();
+        assert!(forwarded.starts_with("/auth/apple/callback?form_post="));
+        assert!(!forwarded.contains("Taylor") && !forwarded.contains("c0de"));
+
+        let response = app.get(&forwarded).with_cookies_from(&started).await;
+        response.assert_ok();
+        assert_eq!(response.json()["id"], "001234.abcd");
+        assert_eq!(response.json()["name"], "Taylor Otwell");
+        assert_eq!(response.json()["raw"], claims);
+
+        let form = http.sent()[0].data();
+        assert_eq!(form["code"], "c0de");
+        assert_eq!(form["client_secret"], "signed(com.example.web, private-key)");
+
+        app.get(&forwarded).with_cookies_from(&started).await.assert_forbidden();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn forwarded_callbacks_need_the_state_and_a_genuine_form() {
+    let app = with_apple().create();
+    app.scope(async || {
+        let _http = client::fake().prevent_stray_requests();
+
+        let (started, _) = start(&app, Provider::new("apple")).await;
+        let posted = app
+            .post("/auth/apple/callback")
+            .form(json!({ "state": "forged", "code": "c0de" }))
+            .await;
+        app.get(posted.header("location").unwrap())
+            .with_cookies_from(&started)
+            .await
+            .assert_forbidden();
+
+        let (started, _) = start(&app, Provider::new("apple")).await;
+        app.get("/auth/apple/callback?form_post=tampered")
+            .with_cookies_from(&started)
+            .await
+            .assert_forbidden();
+
+        let (started, query) = start(&app, Provider::new("apple")).await;
+        let posted = app
+            .post("/auth/apple/callback")
+            .form(json!({ "state": query["state"], "error": "user_cancelled_authorize" }))
+            .await;
+        app.get(posted.header("location").unwrap())
+            .with_cookies_from(&started)
+            .await
+            .assert_status(502)
+            .assert_error_where(|error: &social::Error| {
+                error.to_string() == "apple returned `user_cancelled_authorize` to the callback"
+            });
+    })
+    .await;
+}
+
+/// A provider like X, whose token endpoint takes the client's credentials in a Basic header.
+struct X;
+
+impl social::Driver for X {
+    fn authorize_url(&self) -> String {
+        "https://x.com/i/oauth2/authorize".to_owned()
+    }
+
+    fn token_url(&self) -> String {
+        "https://api.x.com/2/oauth2/token".to_owned()
+    }
+
+    fn scopes(&self) -> &[&str] {
+        &["users.read", "tweet.read"]
+    }
+
+    fn client_authentication(&self) -> social::ClientAuthentication {
+        social::ClientAuthentication::Basic
+    }
+
+    async fn user(&self, _tokens: &social::Tokens<'_>) -> Result<social::Profile, social::Error> {
+        Ok(social::Profile {
+            id: "2244994945".to_owned(),
+            ..social::Profile::default()
+        })
+    }
+}
+
+#[tokio::test]
+async fn providers_may_take_the_client_credentials_in_a_basic_header() {
+    let app = configure()
+        .with_envs([("X_CLIENT_ID", "x-id"), ("X_CLIENT_SECRET", "x-secret")])
+        .with_services(|app| {
+            app.social().extend("x", |_| X);
+        })
+        .create();
+    app.scope(async || {
+        let http = client::fake()
+            .with("api.x.com/2/oauth2/token", json!({ "access_token": "x-token" }))
+            .prevent_stray_requests();
+
+        let (started, query) = start(&app, Provider::new("x")).await;
+        assert!(!query.contains_key("response_mode"));
+        finish(
+            &app,
+            Provider::new("x"),
+            &started,
+            &format!("state={}&code=c0de", query["state"]),
+        )
+        .await
+        .assert_ok();
+
+        let sent = http.sent();
+        // "x-id:x-secret", encoded...
+        assert_eq!(sent[0].header("authorization"), Some("Basic eC1pZDp4LXNlY3JldA=="));
+        assert_eq!(sent[0].data()["client_id"], "x-id");
+        assert_eq!(sent[0].data().get("client_secret"), None);
     })
     .await;
 }
