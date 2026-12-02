@@ -22,6 +22,9 @@ fn app() -> Application {
                 route
                     .get("/own", || async { ([(header::CACHE_CONTROL, "no-store")], "mine") })
                     .middleware(cached());
+                route
+                    .get("/versioned", || async { ([(header::ETAG, "\"v3\"")], "Version 3") })
+                    .middleware(cached());
                 route.get("/revised", || async { "revised" }).middleware(
                     CacheHeaders::new()
                         .public()
@@ -87,6 +90,33 @@ async fn a_client_with_the_contents_gets_not_modified() {
         .await
         .assert_ok()
         .assert_see("Pro: $19");
+}
+
+#[tokio::test]
+async fn a_handlers_own_etag_answers_not_modified() {
+    let app = app();
+
+    app.get("/api/versioned")
+        .await
+        .assert_ok()
+        .assert_header("etag", "\"v3\"")
+        .assert_see("Version 3");
+
+    let again = app.get("/api/versioned").header("if-none-match", "\"v3\"").await;
+    again.assert_status(304).assert_header("etag", "\"v3\"");
+    assert!(again.text().is_empty());
+
+    app.get("/api/versioned")
+        .header("if-none-match", "W/\"v3\"")
+        .await
+        .assert_status(304);
+
+    app.get("/api/versioned")
+        .header("if-none-match", "\"v2\"")
+        .await
+        .assert_ok()
+        .assert_header("etag", "\"v3\"")
+        .assert_see("Version 3");
 }
 
 #[tokio::test]

@@ -33,9 +33,10 @@ use crate::http::{Request, Response};
 /// are never cached. A `Cache-Control` header that the handler sets itself wins.
 ///
 /// With `etag`, a `200` response whose body is in memory and at most 1 MB gets an `ETag` computed
-/// from its contents, unless it already has one. A request whose `If-None-Match` header lists that
-/// tag gets a `304 Not Modified` response with no body. An Inertia page gets its tag once it's
-/// rendered. Streamed responses and files get no tag.
+/// from its contents, unless the handler set one itself. A request whose `If-None-Match` header
+/// lists the response's tag, computed or the handler's own, gets a `304 Not Modified` response with
+/// no body. An Inertia page gets its tag once it's rendered. Streamed responses and files get no
+/// computed tag.
 ///
 /// The `web` group sets cookies on its responses, such as the session cookie, and shared caches
 /// shouldn't keep a response that sets cookies. Use `public` only on routes outside the `web`
@@ -206,10 +207,26 @@ pub(crate) async fn tag_rendered(mut response: Response) -> Result<Response> {
 }
 
 async fn tag(response: Response, if_none_match: Option<&str>) -> Result<Response> {
+    if response.status() != StatusCode::OK {
+        return Ok(response);
+    }
+
+    // A tag the handler set needs no hashing, so answer from it whatever the body is...
+    if let Some(etag) = response.headers().get(header::ETAG) {
+        let matches = etag
+            .to_str()
+            .is_ok_and(|etag| if_none_match.is_some_and(|tags| matches_etag(tags, etag.trim_start_matches("W/"))));
+        return Ok(if matches {
+            not_modified(response.into_http().into_parts().0)
+        } else {
+            response
+        });
+    }
+
     let in_memory = http_body::Body::size_hint(response.body())
         .exact()
         .is_some_and(|length| length <= ETAG_LIMIT);
-    if response.status() != StatusCode::OK || !in_memory || response.headers().contains_key(header::ETAG) {
+    if !in_memory {
         return Ok(response);
     }
 
@@ -221,17 +238,23 @@ async fn tag(response: Response, if_none_match: Option<&str>) -> Result<Response
         .insert(header::ETAG, HeaderValue::try_from(etag.as_str())?);
 
     if if_none_match.is_some_and(|tags| matches_etag(tags, &etag)) {
-        parts.status = StatusCode::NOT_MODIFIED;
-        for name in [header::CONTENT_LENGTH, header::CONTENT_TYPE, header::CONTENT_ENCODING] {
-            parts.headers.remove(name);
-        }
-        return Ok(Response::from_http(http::Response::from_parts(parts, Body::empty())));
+        return Ok(not_modified(parts));
     }
 
     Ok(Response::from_http(http::Response::from_parts(
         parts,
         Body::from(bytes),
     )))
+}
+
+/// A `304 Not Modified` response that keeps the headers, `ETag` included, but drops the body and the
+/// headers that describe it.
+fn not_modified(mut parts: http::response::Parts) -> Response {
+    parts.status = StatusCode::NOT_MODIFIED;
+    for name in [header::CONTENT_LENGTH, header::CONTENT_TYPE, header::CONTENT_ENCODING] {
+        parts.headers.remove(name);
+    }
+    Response::from_http(http::Response::from_parts(parts, Body::empty()))
 }
 
 /// Whether an `If-None-Match` list matches the tag, either with `*` or with the tag itself. Weak
