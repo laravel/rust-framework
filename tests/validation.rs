@@ -326,6 +326,22 @@ async fn nul_bytes_that_skip_rules_as_blank_dont_reach_the_handler() {
 }
 
 #[tokio::test]
+async fn invisible_characters_are_trimmed_so_required_rejects_a_string_of_only_them() {
+    let app = app();
+
+    app.post("/api/addresses")
+        .json(json!({ "city": "\u{FEFF}Paris\u{200B}", "country": "France" }))
+        .await
+        .assert_ok()
+        .assert_json_path("city", "Paris");
+    app.post("/api/addresses")
+        .json(json!({ "city": "\u{200B}\u{3164}\u{2800}", "country": "France" }))
+        .await
+        .assert_status(422)
+        .assert_json_path("errors", json!({ "city": ["The city field is required."] }));
+}
+
+#[tokio::test]
 async fn browser_forms_redirect_with_errors_and_old_input_for_one_request() {
     let app = app();
     let response = app

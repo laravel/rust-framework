@@ -9,9 +9,11 @@ use crate::http::input::PASSWORD_FIELDS;
 use crate::http::{Middleware, Next};
 use crate::http::{Request, Response};
 
-/// Trims leading and trailing whitespace and NUL bytes from string input, except passwords and the
-/// fields you name. Validation skips most rules on a string of only those characters, as Laravel
-/// does, so trimming them keeps such a string from reaching a handler unchecked.
+/// Trims leading and trailing whitespace, NUL bytes, and invisible characters such as zero-width
+/// spaces from string input, except passwords and the fields you name, as Laravel does.
+/// Validation skips most rules on a string of only whitespace and NUL bytes, so trimming them keeps
+/// such a string from reaching a handler unchecked. A string of only invisible characters looks
+/// empty, and trimming it lets `required` reject it.
 ///
 /// `TrimStrings` is in the default global middleware. It trims the input when the handler reads
 /// it, including strings inside arrays and nested objects, and it never reads the body only to
@@ -57,7 +59,7 @@ impl TrimStrings {
                 if let Value::String(string) = value
                     && !except.iter().any(|field| field == path)
                 {
-                    let trimmed = string.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+                    let trimmed = string.trim_matches(trimmable);
                     if trimmed.len() != string.len() {
                         *string = trimmed.to_owned();
                     }
@@ -127,6 +129,31 @@ impl Middleware for ConvertEmptyStringsToNull {
         request.transform_input(self.transform());
         Ok(next.run(request).await)
     }
+}
+
+fn trimmable(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '\0' | '\u{AD}'
+                | '\u{34F}'
+                | '\u{61C}'
+                | '\u{115F}'
+                | '\u{1160}'
+                | '\u{17B4}'
+                | '\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2060}'..='\u{2065}'
+                | '\u{206A}'..='\u{206F}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{1D159}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0020}'
+        )
 }
 
 fn each_string(input: &mut Map<String, Value>, visit: &impl Fn(&str, &mut Value)) {
