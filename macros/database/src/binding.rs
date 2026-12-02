@@ -244,6 +244,8 @@ pub(crate) fn expand_newtype(input: DeriveInput) -> syn::Result<TokenStream> {
                 + ::core::marker::Sync
                 + 'static,
         {
+            const AGGREGATES: bool = <#inner as ::laravel::model::ModelKey>::AGGREGATES;
+
             fn source() -> ::laravel::model::KeySource<Self> {
                 match <#inner as ::laravel::model::ModelKey>::source() {
                     ::laravel::model::KeySource::Database => ::laravel::model::KeySource::Database,

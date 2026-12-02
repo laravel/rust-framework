@@ -20,11 +20,11 @@ use super::loaded::Slot;
 use super::morph::{JoinMorphPath, MorphPair, MorphType, Variant, fill_morph};
 use super::query::__query;
 use super::write::attributes;
-use super::{Column, CreateBuilder, Creates, Entries, Loader, ManyToMany, Model, Parent, QueryTable};
+use super::{Column, CreateBuilder, Creates, Entries, Loader, ManyToMany, Model, ModelKey, Parent, QueryTable};
 use crate::Result;
 use crate::db::identifier::TableName;
 use crate::db::{AnyRow, Builder, Condition, Decode, Expr, FromRow, IntoCondition, IntoExpr, Requalify, Source};
-use crate::db::{Direction, Order, SourceKind, col, exists, row_number};
+use crate::db::{Direction, SourceKind, col, exists, row_number, sub};
 
 /// The most keys that one eager-loading query binds. Larger key lists run as several queries, so
 /// no query exceeds a database's limit on bound parameters.
@@ -33,6 +33,8 @@ pub(super) const CHUNK: usize = 1000;
 const THROUGH: &str = "laravel_through_key";
 const ROW: &str = "laravel_row";
 const RANKED: &str = "laravel_ranked";
+const PARTITION: &str = "laravel_partition";
+const EXTREME: &str = "laravel_extreme";
 /// The alias of a through relation's intermediate table when the parent or related model reads
 /// the same table.
 const INTERMEDIATE: &str = "laravel_through";
@@ -1413,13 +1415,13 @@ impl OfMany {
     }
 }
 
-/// The related rows that an `of_many` relation picks from, with the key and partition columns
-/// under their aliases, and the order that puts the picked row first.
+/// The related rows that an `of_many` relation picks from, read under aliases, with their key,
+/// the column that holds their parent's key, and the column the relation picks by.
 struct Candidates<N> {
     query: Builder<N>,
     key: Expr,
     partition: Expr,
-    order: Vec<Order>,
+    column: Expr,
 }
 
 /// Returns a new alias for a table that a subquery reads again, so its columns don't clash with
@@ -1815,11 +1817,7 @@ where
     /// Returns `query` with the joins and conditions that reach the related rows from the parent.
     /// For a relation with `of_many`, the query keeps only the row it picks for each parent.
     fn related(&self, query: Builder<N>) -> Builder<N> {
-        let query = self.joined(query, self.intermediate());
-        match self.of_many {
-            Some(of_many) => query.filter(self.picked(of_many)),
-            None => query,
-        }
+        self.joined(query, self.intermediate()).filter(self.picked(None))
     }
 
     /// Returns `query` joined to the table that links it to the parent.
@@ -1874,50 +1872,66 @@ where
         }
     }
 
-    /// Returns the condition that a related row is the one that `of_many` picks among its
-    /// parent's related rows.
+    /// Returns the condition that a related row is the one that `of_many` picks for its parent, or
+    /// `None` for a relation without `of_many`.
     ///
-    /// The row's key must equal the key of the first related row in `of_many`'s order, which a
-    /// correlated subquery finds. Conditions that a caller adds apply after the pick.
-    fn picked(&self, of_many: OfMany) -> Condition {
+    /// With `keys`, the pick reads only the related rows of the parents with those keys. Without
+    /// them, as in `has`, it reads every parent's related rows. Either way the subquery doesn't
+    /// correlate with the outer query, so a database runs it once.
+    ///
+    /// As in Eloquent, a grouped subquery finds each parent's largest or smallest value of the
+    /// column, which an index answers without reading every row, and `max` and `min` skip NULLs.
+    /// Ranking by key then breaks ties among the rows that hold that value, which works for keys
+    /// such as PostgreSQL's `uuid` that have no `max`. A relation that picks by such a key ranks
+    /// all of a parent's rows instead. Conditions that a caller adds apply after the pick.
+    fn picked(&self, keys: Option<&[K]>) -> Option<Condition> {
+        let of_many = self.of_many?;
+        let by_key = of_many.column == N::META.key.name();
+        let only_keys = |query: Builder<N>, partition: &Expr| match keys {
+            Some(keys) => query.filter(partition.clone().is_in(keys.iter().cloned())),
+            None => query,
+        };
+
         let Candidates {
             mut query,
             key,
             partition,
-            order,
+            column,
         } = self.candidates(of_many);
-        query.select.columns = vec![key.into()];
-        query.select.order_by = order;
-        let first = query.filter(partition.eq(self.through_column())).limit(1);
+        if by_key && !<N::Key as ModelKey>::AGGREGATES {
+            query = only_keys(query, &partition);
+        } else {
+            let Candidates {
+                query: mut extremes,
+                partition: group,
+                column: value,
+                ..
+            } = self.candidates(of_many);
+            let value = match of_many.direction {
+                Direction::Desc => value.max(),
+                Direction::Asc => value.min(),
+            };
+            extremes.select.columns = vec![group.clone().alias(PARTITION), value.alias(EXTREME)];
+            extremes.select.group_by = vec![group.clone()];
+            let alias = reserved_alias();
+            let on = col(format!("{alias}.{PARTITION}")).eq(partition.clone())
+                & col(format!("{alias}.{EXTREME}")).eq(column.clone());
+            query = query.join(sub(only_keys(extremes, &group), &alias), on);
+        }
 
-        col(format!("{}.{}", N::META.table, N::META.key.name())).eq(first)
-    }
-
-    /// Returns the condition that a related row is the one that `of_many` picks among the related
-    /// rows of the parents with `keys`, or `None` for a relation without `of_many`.
-    ///
-    /// Unlike [`Self::picked`], one subquery numbers the rows of all the parents at once, so a
-    /// database runs it once rather than for every related row, and it reads only these parents'
-    /// rows. Conditions that a caller adds apply after the pick.
-    fn picked_among(&self, keys: &[K]) -> Option<Condition> {
-        let Candidates {
-            mut query,
-            key,
-            partition,
-            order,
-        } = self.candidates(self.of_many?);
-        query.select.columns = vec![key.into(), row_number(vec![partition.clone()], order).alias(ROW)];
-        let mut first = query
-            .filter(partition.is_in(keys.iter().cloned()))
-            .wrapped(RANKED)
-            .filter(col(format!("{RANKED}.{ROW}")).eq(1));
+        let mut order = vec![key.clone().order(of_many.direction)];
+        if !by_key {
+            order.insert(0, column.order(of_many.direction));
+        }
+        query.select.columns = vec![key.into(), row_number(vec![partition], order).alias(ROW)];
+        let mut first = query.wrapped(RANKED).filter(col(format!("{RANKED}.{ROW}")).eq(1));
         first.select.columns = vec![col(format!("{RANKED}.{}", N::META.key.name())).into()];
 
         Some(col(format!("{}.{}", N::META.table, N::META.key.name())).is_in(first))
     }
 
     /// Returns the related rows that `of_many` picks from, under aliases so they don't clash with
-    /// an outer query's tables, with the expressions that pick among them.
+    /// an outer query's tables.
     fn candidates(&self, of_many: OfMany) -> Candidates<N> {
         let alias = reserved_alias();
         let intermediate = reserved_alias();
@@ -1932,20 +1946,11 @@ where
         requalify.expr(&mut partition);
         query.select.from = Source::from(format!("{} as {alias}", N::META.table));
 
-        let key = col(format!("{alias}.{}", N::META.key.name()));
-        let mut order = Vec::new();
-        if of_many.column != N::META.key.name() {
-            let column = col(format!("{alias}.{}", of_many.column));
-            query = query.filter(!column.clone().is_null());
-            order.push(column.order(of_many.direction));
-        }
-        order.push(key.clone().order(of_many.direction));
-
         Candidates {
             query,
-            key,
+            key: col(format!("{alias}.{}", N::META.key.name())),
             partition,
-            order,
+            column: col(format!("{alias}.{}", of_many.column)),
         }
     }
 
@@ -2007,7 +2012,7 @@ where
     ) -> Result<()> {
         let keys = self.keys(parents);
         let query = self.joined(on_parents(query, parents), self.intermediate());
-        let pick = |keys: &[K]| self.picked_among(keys);
+        let pick = |keys: &[K]| self.picked(Some(keys));
         let rows = related_rows::<N, K, S::Join>(query, self.through_column(), keys, pick, location).await?;
         self.distribute(parents, rows).map_err(|error| error.at(location))
     }
@@ -2037,7 +2042,7 @@ where
             let chunk = grouped
                 .clone()
                 .filter(through.clone().is_in(keys.iter().cloned()))
-                .filter(self.picked_among(keys));
+                .filter(self.picked(Some(keys)));
             for row in chunk.into_query().select().await? {
                 rows.insert(row.try_get::<K>(THROUGH)?, row);
             }
@@ -2065,10 +2070,7 @@ where
     }
 
     fn query(&self, parent: &P) -> Builder<N> {
-        let picked = (self.parent_key)(parent).and_then(|key| self.picked_among(std::slice::from_ref(key)));
-        let mut query = self
-            .joined(parent.__connection().relate(__query::<N>()), self.intermediate())
-            .filter(picked);
+        let mut query = self.joined(parent.__connection().relate(__query::<N>()), self.intermediate());
         if let Kind::Through(through) = &self.kind {
             query.creates = Creates::ReadOnly {
                 relation: self.name,
@@ -2087,7 +2089,9 @@ where
         }
         query.creates.extend(Creates::Sets(creates));
 
-        query.filter(self.through_column().eq(key.clone()))
+        query
+            .filter(self.through_column().eq(key.clone()))
+            .filter(self.picked(Some(std::slice::from_ref(key))))
     }
 
     fn load<'a>(

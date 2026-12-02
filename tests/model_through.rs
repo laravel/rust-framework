@@ -7,6 +7,7 @@ use laravel::model::{
     HasMany, HasManyThrough, HasOne, HasOneThrough, ModelList, MorphMany, MorphOne, MorphTo, MorphType, Relation,
     create, model, morph, update,
 };
+use laravel::str::Uuid;
 use laravel::testing::prelude::*;
 
 #[model]
@@ -42,6 +43,18 @@ pub struct Environment {
     pub largest_deployment: HasOne<Option<Deployment>>,
     #[morph_many(Note::notable)]
     pub notes: MorphMany<Note>,
+    #[has_one(latest_of_many)]
+    pub latest_release: HasOne<Option<Release>>,
+    #[has_one(of_many(Release::size, max))]
+    pub largest_release: HasOne<Option<Release>>,
+}
+
+/// A row with a `Uuid` key, which PostgreSQL's `max` and `min` don't accept.
+#[model]
+pub struct Release {
+    pub id: Uuid,
+    pub environment_id: i64,
+    pub size: i64,
 }
 
 #[model]
@@ -111,6 +124,8 @@ pub struct Category {
     pub children: HasMany<Category>,
     #[has_many_through(Category::children, Category::children)]
     pub grandchildren: HasManyThrough<Category>,
+    #[has_one(foreign_key = "parent_id", latest_of_many)]
+    pub latest_child: HasOne<Option<Category>>,
 }
 
 fn app(connection: ConnectionConfig) -> Application {
@@ -218,6 +233,14 @@ async fn seed() -> laravel::Result<()> {
             table.id();
             table.big_integer("car_id");
             table.string("name");
+        })
+        .await?;
+    connection
+        .schema()
+        .create("releases", |table| {
+            table.uuid("id").primary();
+            table.big_integer("environment_id");
+            table.big_integer("size");
         })
         .await?;
     connection
@@ -721,6 +744,76 @@ async fn of_many_picks_among_the_parents_rows_at_once(app: Application) -> larav
     .await
 }
 
+/// `has`, `count`, and eager loading pick by a `Uuid` key, which PostgreSQL can't `max`, and
+/// through a self-relation, whose pick must compare each child with its own parent.
+async fn of_many_picks_by_uuid_keys_and_in_self_relations(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        seed().await?;
+        db::table("releases")
+            .insert([
+                db::values! { id: Uuid::from_u128(1), environment_id: 1, size: 20 },
+                db::values! { id: Uuid::from_u128(2), environment_id: 1, size: 10 },
+                db::values! { id: Uuid::from_u128(3), environment_id: 1, size: 20 },
+                db::values! { id: Uuid::from_u128(4), environment_id: 2, size: 5 },
+            ])
+            .await?;
+        let ids = |environments: Vec<Environment>| environments.into_iter().map(|it| it.id).collect::<Vec<_>>();
+
+        let environments = Environment::query()
+            .with((Environment::latest_release, Environment::largest_release))
+            .order_by(Environment::id)
+            .get()
+            .await?;
+        let latest: Vec<Option<Uuid>> = environments
+            .iter()
+            .map(|it| it.latest_release.as_ref().map(|it| it.id))
+            .collect();
+        assert_eq!(latest, [Some(Uuid::from_u128(3)), Some(Uuid::from_u128(4)), None, None]);
+        // Releases 1 and 3 tie on size, so the larger key wins.
+        let largest: Vec<Option<Uuid>> = environments
+            .iter()
+            .map(|it| it.largest_release.as_ref().map(|it| it.id))
+            .collect();
+        assert_eq!(
+            largest,
+            [Some(Uuid::from_u128(3)), Some(Uuid::from_u128(4)), None, None]
+        );
+
+        let small = Environment::query()
+            .has_where(Environment::latest_release, Release::size.lt(10))
+            .get()
+            .await?;
+        assert_eq!(ids(small), [2]);
+        let counted = Environment::query()
+            .filter(Environment::largest_release.count().ge(1))
+            .order_by(Environment::id)
+            .get()
+            .await?;
+        assert_eq!(ids(counted), [1, 2]);
+
+        let names = |categories: Vec<Category>| categories.into_iter().map(|it| it.name).collect::<Vec<_>>();
+        let parents = Category::query()
+            .has(Category::latest_child)
+            .order_by(Category::id)
+            .get()
+            .await?;
+        assert_eq!(names(parents), ["root", "a", "b"]);
+        let on_a = Category::query()
+            .has_where(Category::latest_child, Category::name.eq("a"))
+            .get()
+            .await?;
+        assert_eq!(names(on_a), Vec::<String>::new(), "`a` isn't root's latest child");
+        let on_b = Category::query()
+            .has_where(Category::latest_child, Category::name.eq("b"))
+            .get()
+            .await?;
+        assert_eq!(names(on_b), ["root"]);
+
+        Ok(())
+    })
+    .await
+}
+
 async fn conditions_on_of_many_apply_after_the_pick(app: Application) -> laravel::Result<()> {
     app.scope(async || {
         seed().await?;
@@ -798,6 +891,7 @@ on_each_database! {
     a_through_relation_of_one_table_aliases_the_intermediate_rows => "laravel_through_self",
     of_many_picks_one_row_per_parent => "laravel_of_many_pick",
     of_many_picks_among_the_parents_rows_at_once => "laravel_of_many_ranked",
+    of_many_picks_by_uuid_keys_and_in_self_relations => "laravel_of_many_uuid",
     conditions_on_of_many_apply_after_the_pick => "laravel_of_many_conditions",
     a_nested_binding_scopes_through_has_many_through => "laravel_through_bindings",
     aggregates_and_count_filters_reach_rows_through_the_intermediate_table => "laravel_through_aggregates",
