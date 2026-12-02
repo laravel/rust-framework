@@ -62,7 +62,7 @@ impl MiniJinja {
         let prepare = || {
             Arc::new(Prepared {
                 environment: self.environment(template),
-                shared: json_map(template.data_layers().shared),
+                shared: Value::from_object(LazyJson::root(template.data_arcs().shared)),
             })
         };
 
@@ -210,6 +210,7 @@ impl Default for MiniJinja {
 impl Engine for MiniJinja {
     fn render(&self, template: &Template<'_>) -> Result<Html> {
         let layers = template.data_layers();
+        let arcs = template.data_arcs();
         let prepared = self.prepared(template);
 
         let markup: std::collections::BTreeMap<&str, Value> = layers
@@ -227,8 +228,8 @@ impl Engine for MiniJinja {
             session.unwrap_or_default(),
             old.unwrap_or_default(),
             prepared.shared.clone(),
-            json_map(layers.request),
-            json_map(layers.view),
+            Value::from_object(LazyJson::root(arcs.request)),
+            Value::from_object(LazyJson::root(arcs.view)),
             error_context(&layers),
             Value::from(markup),
         ]);
@@ -338,6 +339,142 @@ impl Object for FormErrors {
     }
 }
 
+/// A JSON map or sequence the template reads lazily: a key is converted into a template
+/// value only when the template reads it, so a list page pays for the fields it prints and
+/// not for the fields it passes.
+///
+/// The object holds the layer's whole map and the path to the value it stands for, so
+/// reading a nested value never copies the JSON it skips over.
+#[derive(Debug)]
+struct LazyJson {
+    root: Arc<serde_json::Map<String, serde_json::Value>>,
+    path: Vec<Segment>,
+}
+
+/// One step down a JSON tree: a map's key or a sequence's index.
+#[derive(Debug, Clone)]
+enum Segment {
+    Key(String),
+    Index(usize),
+}
+
+/// The JSON value a [`LazyJson`] stands for, borrowed from its layer's map.
+enum Node<'a> {
+    Map(&'a serde_json::Map<String, serde_json::Value>),
+    Seq(&'a [serde_json::Value]),
+    Leaf,
+}
+
+fn classify(value: &serde_json::Value) -> Node<'_> {
+    match value {
+        serde_json::Value::Object(map) => Node::Map(map),
+        serde_json::Value::Array(values) => Node::Seq(values),
+        _ => Node::Leaf,
+    }
+}
+
+impl LazyJson {
+    /// A lazy object for a whole data layer.
+    fn root(map: Arc<serde_json::Map<String, serde_json::Value>>) -> Self {
+        Self {
+            root: map,
+            path: Vec::new(),
+        }
+    }
+
+    /// The value this object stands for, or `None` when its path no longer resolves.
+    fn resolve(&self) -> Option<Node<'_>> {
+        let mut node = Node::Map(self.root.as_ref());
+        for segment in &self.path {
+            node = match (node, segment) {
+                (Node::Map(map), Segment::Key(key)) => classify(map.get(key)?),
+                (Node::Seq(values), Segment::Index(index)) => classify(values.get(*index)?),
+                _ => return None,
+            };
+        }
+        Some(node)
+    }
+
+    /// A lazy object for one step down from this one.
+    fn child(&self, segment: Segment) -> Self {
+        let mut path = self.path.clone();
+        path.push(segment);
+        Self {
+            root: Arc::clone(&self.root),
+            path,
+        }
+    }
+
+    /// The template value for a child of this object: a map or sequence stays lazy, and
+    /// anything else converts with [`json_value`].
+    fn convert(&self, segment: Segment, value: &serde_json::Value) -> Value {
+        match value {
+            serde_json::Value::Object(_) | serde_json::Value::Array(_) => Value::from_object(self.child(segment)),
+            value => json_value(value),
+        }
+    }
+}
+
+impl Object for LazyJson {
+    fn repr(self: &Arc<Self>) -> ObjectRepr {
+        match self.resolve() {
+            Some(Node::Map(_)) => ObjectRepr::Map,
+            Some(Node::Seq(_)) => ObjectRepr::Seq,
+            // A lazy object always stands for a map or a sequence; anything else is
+            // unreachable, and reads as a plain value.
+            _ => ObjectRepr::Plain,
+        }
+    }
+
+    fn get_value(self: &Arc<Self>, key: &Value) -> Option<Value> {
+        match self.resolve()? {
+            Node::Map(map) => {
+                let key = key.as_str()?;
+                let value = map.get(key)?;
+                Some(self.convert(Segment::Key(key.to_owned()), value))
+            }
+            Node::Seq(values) => {
+                let index = key.as_usize()?;
+                let value = values.get(index)?;
+                Some(self.convert(Segment::Index(index), value))
+            }
+            Node::Leaf => None,
+        }
+    }
+
+    fn get_value_by_str(self: &Arc<Self>, key: &str) -> Option<Value> {
+        match self.resolve()? {
+            Node::Map(map) => {
+                let value = map.get(key)?;
+                Some(self.convert(Segment::Key(key.to_owned()), value))
+            }
+            // Sequences take their index from the string the same way `get_value` does,
+            // so `values.0` reads like `values[0]`.
+            _ => self.get_value(&Value::from(key)),
+        }
+    }
+
+    fn enumerate(self: &Arc<Self>) -> Enumerator {
+        match self.resolve() {
+            Some(Node::Map(map)) => Enumerator::Values(map.keys().cloned().map(Value::from).collect()),
+            Some(Node::Seq(values)) => Enumerator::Seq(values.len()),
+            _ => Enumerator::Empty,
+        }
+    }
+
+    fn enumerator_len(self: &Arc<Self>) -> Option<usize> {
+        match self.resolve() {
+            Some(Node::Map(map)) => Some(map.len()),
+            Some(Node::Seq(values)) => Some(values.len()),
+            _ => None,
+        }
+    }
+
+    fn is_true(self: &Arc<Self>) -> bool {
+        self.enumerator_len().is_some_and(|len| len > 0)
+    }
+}
+
 fn error_context(layers: &DataLayers<'_>) -> Value {
     let find = |name: &str| {
         layers
@@ -411,12 +548,6 @@ fn strings(args: &[Value]) -> Result<Vec<String>, minijinja::Error> {
     Ok(strings)
 }
 
-fn json_map(map: &serde_json::Map<String, serde_json::Value>) -> Value {
-    map.iter()
-        .map(|(name, value)| (name.clone(), json_value(value)))
-        .collect()
-}
-
 /// Converts a JSON value into a template value.
 ///
 /// `Value::from_serialize` can't do this, because `serde_json` serializes a number as a map when
@@ -427,7 +558,10 @@ pub fn json_value(value: &serde_json::Value) -> Value {
         serde_json::Value::Bool(value) => Value::from(*value),
         serde_json::Value::String(value) => Value::from(value.clone()),
         serde_json::Value::Array(values) => values.iter().map(json_value).collect(),
-        serde_json::Value::Object(map) => json_map(map),
+        serde_json::Value::Object(map) => map
+            .iter()
+            .map(|(name, value)| (name.clone(), json_value(value)))
+            .collect(),
         serde_json::Value::Number(number) => {
             if let Some(value) = number.as_i64() {
                 Value::from(value)
@@ -595,4 +729,57 @@ fn hidden_helpers<'e>(
 
 fn helper_error(error: &crate::Error) -> minijinja::Error {
     minijinja::Error::new(ErrorKind::InvalidOperation, error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lazy(value: serde_json::Value) -> Value {
+        let serde_json::Value::Object(map) = value else {
+            panic!("a lazy object needs a JSON map");
+        };
+        Value::from_object(LazyJson::root(Arc::new(map)))
+    }
+
+    #[test]
+    fn lazy_maps_read_one_key_without_converting_the_rest() {
+        let value = lazy(serde_json::json!({
+            "name": "Taylor",
+            "address": {"city": "London", "postcode": "E1 1AA"},
+            "tags": ["a", "b"],
+        }));
+
+        assert_eq!(value.kind(), ValueKind::Map);
+        assert_eq!(value.len(), Some(3));
+        assert!(value.is_true());
+        assert_eq!(value.get_attr("name").unwrap().as_str(), Some("Taylor"));
+        assert!(value.get_attr("missing").unwrap().is_undefined());
+
+        let address = value.get_attr("address").unwrap();
+        assert_eq!(address.kind(), ValueKind::Map);
+        assert_eq!(address.get_attr("city").unwrap().as_str(), Some("London"));
+
+        let tags = value.get_attr("tags").unwrap();
+        assert_eq!(tags.kind(), ValueKind::Seq);
+        assert_eq!(tags.len(), Some(2));
+        assert_eq!(tags.get_item_by_index(1).unwrap().as_str(), Some("b"));
+    }
+
+    #[test]
+    fn lazy_maps_compare_equal_by_content_and_serialize() {
+        let value = lazy(serde_json::json!({"name": "Taylor", "age": 30}));
+        let same = Value::from_iter([("age", Value::from(30)), ("name", Value::from("Taylor"))]);
+
+        assert_eq!(value, same);
+        assert_eq!(value.to_string(), "{\"name\": \"Taylor\", \"age\": 30}");
+    }
+
+    #[test]
+    fn empty_lazy_maps_are_falsy() {
+        let value = lazy(serde_json::json!({}));
+
+        assert!(!value.is_true());
+        assert_eq!(value.len(), Some(0));
+    }
 }

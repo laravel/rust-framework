@@ -85,9 +85,9 @@ pub enum Format {
 pub struct Template<'a> {
     pub(super) name: &'a str,
     pub(super) file: &'a ViewFile,
-    pub(super) shared: &'a Map<String, Value>,
-    pub(super) request: &'a Map<String, Value>,
-    pub(super) data: &'a Map<String, Value>,
+    pub(super) shared: Arc<Map<String, Value>>,
+    pub(super) request: Arc<Map<String, Value>>,
+    pub(super) data: Arc<Map<String, Value>>,
     pub(super) markup: &'a [(String, Html)],
     pub(super) old_input: Option<&'a Map<String, Value>>,
     pub(super) block: Option<&'a str>,
@@ -136,8 +136,8 @@ impl Template<'_> {
     /// strings. An engine that escapes values must display those strings unescaped.
     #[must_use]
     pub fn data(&self) -> Map<String, Value> {
-        let mut data = self.shared.clone();
-        for layer in [self.request, self.data] {
+        let mut data = self.shared.as_ref().clone();
+        for layer in [&self.request, &self.data] {
             data.extend(layer.iter().map(|(key, value)| (key.clone(), value.clone())));
         }
         for (name, markup) in self.markup {
@@ -149,12 +149,23 @@ impl Template<'_> {
     /// The view's data in its three layers, plus its markup. Each layer replaces the ones
     /// before it where names collide.
     #[must_use]
-    pub const fn data_layers(&self) -> DataLayers<'_> {
+    pub fn data_layers(&self) -> DataLayers<'_> {
         DataLayers {
-            shared: self.shared,
-            request: self.request,
-            view: self.data,
+            shared: self.shared.as_ref(),
+            request: self.request.as_ref(),
+            view: self.data.as_ref(),
             markup: self.markup,
+        }
+    }
+
+    /// The view's data layers as shared JSON maps, for engines that hand the template values
+    /// it converts lazily instead of converting them up front.
+    #[cfg(feature = "minijinja")]
+    pub(crate) fn data_arcs(&self) -> SharedDataLayers {
+        SharedDataLayers {
+            shared: Arc::clone(&self.shared),
+            request: Arc::clone(&self.request),
+            view: Arc::clone(&self.data),
         }
     }
 
@@ -234,6 +245,18 @@ pub struct DataLayers<'a> {
     pub view: &'a Map<String, Value>,
     /// Markup to display unescaped. It replaces data with the same names in every layer above.
     pub markup: &'a [(String, Html)],
+}
+
+/// A view's data in layers as shared JSON maps, as [`Template::data_arcs`] returns it.
+#[derive(Debug, Clone)]
+#[cfg(feature = "minijinja")]
+pub(crate) struct SharedDataLayers {
+    /// The data the application shares with every view.
+    pub shared: Arc<Map<String, Value>>,
+    /// The data shared with the views of this request.
+    pub request: Arc<Map<String, Value>>,
+    /// The view's own data.
+    pub view: Arc<Map<String, Value>>,
 }
 
 /// An error in a template, at a file and line. Engines return these errors so that the debug page

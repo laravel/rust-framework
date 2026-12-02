@@ -11,7 +11,6 @@ pub mod reload;
 mod routes;
 
 use crate::session::SessionInternals as _;
-use std::borrow::Cow;
 use std::panic::Location;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -199,7 +198,7 @@ impl View {
 
         // Point every failure at the `view()` call that made the view, not at the framework...
         request_data(&shared, session.as_ref())
-            .and_then(|request| self.render_with(&context, Format::Html, &request, session.as_ref()))
+            .and_then(|request| self.render_with(&context, Format::Html, request, session.as_ref()))
             .map_err(|error| error.at(self.location))
     }
 
@@ -207,18 +206,18 @@ impl View {
         &self,
         context: &Context,
         format: Format,
-        request: &Map<String, Value>,
+        request: Arc<Map<String, Value>>,
         session: Option<&Session>,
     ) -> Result<Html> {
         let views = context.part::<crate::view::Views>();
-        let data = self.data.values()?;
+        let data = self.data.values_arc()?;
         let (file, engine) = views.find(&self.name)?;
 
         let started = std::time::Instant::now();
         let html = engine.render(&Template {
             name: &self.name,
             file: &file,
-            shared: &views.shared,
+            shared: Arc::clone(&views.shared),
             request,
             data,
             markup: &self.markup,
@@ -260,29 +259,30 @@ impl ViewInternals for View {
     fn render_for_mail(&self, format: Format) -> Result<Html> {
         let context = Context::expect("laravel::view()");
 
-        self.render_with(&context, format, &Map::new(), None)
+        self.render_with(&context, format, Arc::new(Map::new()), None)
             .map_err(|error| error.at(self.location))
     }
 }
 
 /// The data shared with the request's views. It includes the form errors that the session
 /// flashed, unless the view was given errors of its own.
-fn request_data<'a>(shared: &'a ViewData, session: Option<&Session>) -> Result<Cow<'a, Map<String, Value>>> {
-    let mut request = Cow::Borrowed(shared.values()?);
+fn request_data(shared: &Arc<ViewData>, session: Option<&Session>) -> Result<Arc<Map<String, Value>>> {
+    let values = shared.values_arc()?;
 
-    if !request.contains_key("form_errors")
+    if !values.contains_key("form_errors")
         && let Some(forms) = session.and_then(|session| session.get::<Value>("errors"))
     {
-        let request = request.to_mut();
-        if !request.contains_key("errors")
+        let mut values = values.as_ref().clone();
+        if !values.contains_key("errors")
             && let Some(errors) = forms.get("default")
         {
-            request.insert("errors".to_owned(), errors.clone());
+            values.insert("errors".to_owned(), errors.clone());
         }
-        request.insert("form_errors".to_owned(), forms);
+        values.insert("form_errors".to_owned(), forms);
+        return Ok(Arc::new(values));
     }
 
-    Ok(request)
+    Ok(values)
 }
 
 /// Renders the view, or the error that kept the view from rendering. The view's name and data
@@ -323,7 +323,7 @@ pub struct RenderedView {
 /// struct.
 #[derive(Debug, Clone, Default)]
 pub struct ViewData {
-    values: Map<String, Value>,
+    values: Arc<Map<String, Value>>,
     error: Option<Arc<str>>,
 }
 
@@ -342,7 +342,7 @@ impl ViewData {
     pub(crate) fn insert_serialized(&mut self, name: String, value: serde_json::Result<Value>) {
         match value {
             Ok(value) => {
-                self.values.insert(name, value);
+                Arc::make_mut(&mut self.values).insert(name, value);
             }
             Err(error) => {
                 self.error
@@ -372,7 +372,13 @@ impl ViewData {
     pub(crate) fn values(&self) -> Result<&Map<String, Value>> {
         self.error
             .as_ref()
-            .map_or_else(|| Ok(&self.values), |error| Err(crate::error::fail(&**error)))
+            .map_or_else(|| Ok(self.values.as_ref()), |error| Err(crate::error::fail(&**error)))
+    }
+
+    /// The values as a shared map, for engines that hand the template values it converts
+    /// lazily, or the serialization error that [`values`](Self::values) reports.
+    pub(crate) fn values_arc(&self) -> Result<Arc<Map<String, Value>>> {
+        self.values().map(|_| Arc::clone(&self.values))
     }
 }
 
@@ -399,10 +405,13 @@ pub trait IntoViewData {
 impl<T: Serialize> IntoViewData for T {
     fn into_view_data(self) -> ViewData {
         match serde_json::to_value(self) {
-            Ok(Value::Object(values)) => ViewData { values, error: None },
+            Ok(Value::Object(values)) => ViewData {
+                values: Arc::new(values),
+                error: None,
+            },
             Ok(Value::Null) => ViewData::new(),
             Ok(other) => ViewData {
-                values: Map::new(),
+                values: Arc::new(Map::new()),
                 error: Some(format!("a view's data must be a struct or a map, not `{other}`").into()),
             },
             Err(error) => {
@@ -413,7 +422,7 @@ impl<T: Serialize> IntoViewData for T {
                     format!("the view's data can't be serialized: {error}")
                 };
                 ViewData {
-                    values: Map::new(),
+                    values: Arc::new(Map::new()),
                     error: Some(error.into()),
                 }
             }
