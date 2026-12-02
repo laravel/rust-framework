@@ -22,6 +22,9 @@ pub mod signed;
 pub mod table;
 #[doc(hidden)]
 pub mod url;
+#[cfg(feature = "wayfinder")]
+#[doc(hidden)]
+pub mod wayfinder;
 
 pub use self::files::Routing;
 #[doc(hidden)]

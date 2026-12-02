@@ -48,6 +48,14 @@ pub(crate) fn expand(input: Input, mut item: ItemStruct) -> syn::Result<TokenStr
             }
         }
     }
+    // `Valid<Self>` names a type only when the input says who may submit it, which makes the
+    // `Validate` derive implement `ValidatesRequest`...
+    let extractors: &[&str] = if says_who(&item.attrs) {
+        &["validation::Valid", "validation::ValidRequest"]
+    } else {
+        &[]
+    };
+    let typescript = typescript(&item, true, extractors, "Body")?;
     let fill = input
         .fills
         .map(|model| quote!(#[derive(::laravel::model::Fill)] #[fills(#model)]));
@@ -57,7 +65,60 @@ pub(crate) fn expand(input: Input, mut item: ItemStruct) -> syn::Result<TokenStr
         #[serde(crate = "::laravel::validation::__private::serde")]
         #fill
         #item
+        #typescript
     })
+}
+
+/// Whether a struct-level `#[validate(..)]` says who may submit the input.
+fn says_who(attrs: &[syn::Attribute]) -> bool {
+    attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("validate"))
+        .any(|attr| {
+            let mut who = false;
+            let _ = attr.parse_nested_meta(|meta| {
+                who |= ["anyone", "authenticated", "authorize"]
+                    .iter()
+                    .any(|setting| meta.path.is_ident(setting));
+                // Skip the setting's value or arguments, such as `form = ".."` or `authorize(..)`...
+                if meta.input.peek(syn::Token![=]) {
+                    meta.value()?.parse::<syn::Expr>()?;
+                } else if meta.input.peek(syn::token::Paren) {
+                    meta.input.parse::<proc_macro2::TokenTree>()?;
+                }
+                Ok(())
+            });
+            who
+        })
+}
+
+/// The input's TypeScript for `wayfinder:generate`, and the handler arguments that receive it as
+/// the route's `role`, such as `Valid<Self>` for the request body.
+pub(crate) fn typescript(item: &ItemStruct, input: bool, extractors: &[&str], role: &str) -> syn::Result<TokenStream> {
+    let name = &item.ident;
+    let role = syn::Ident::new(role, proc_macro2::Span::call_site());
+    let extra = item.generics.params.is_empty().then(|| {
+        let extractors = extractors.iter().map(|path| {
+            let path: syn::Path = syn::parse_str(&format!("::laravel::{path}")).expect("extractor paths parse");
+            quote! {
+                ::laravel::__inventory::submit! {
+                    ::laravel::wayfinder::__Argument {
+                        type_id: ::core::any::TypeId::of::<#path<#name>>,
+                        describe: |__types| ::laravel::wayfinder::__Role::#role(
+                            <#name as ::laravel::wayfinder::TypeScript>::typescript(__types),
+                        ),
+                    }
+                }
+            }
+        });
+        quote!(#(#extractors)*)
+    });
+    let options = crate::syntax::typescript::Options {
+        input,
+        extra: extra.unwrap_or_default(),
+        ..Default::default()
+    };
+    crate::syntax::typescript::expand(&item.clone().into(), &options)
 }
 
 #[cfg(test)]

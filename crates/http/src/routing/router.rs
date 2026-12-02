@@ -398,6 +398,7 @@ impl Router {
             excluded: self.attributes.excluded.clone(),
             scoped_bindings: self.attributes.scoped_bindings,
             target,
+            arguments: H::__arguments(),
             problem: None,
             handler,
             location: Location::caller(),
@@ -549,6 +550,8 @@ pub struct Route {
     pub(crate) excluded: Vec<TypeId>,
     pub(crate) scoped_bindings: ScopedBindings,
     pub(crate) target: Target,
+    /// The types of the handler's arguments, for `wayfinder:generate`.
+    pub(crate) arguments: Vec<TypeId>,
     pub(crate) problem: Option<String>,
     pub(crate) handler: MethodRouter,
     pub(crate) location: &'static Location<'static>,

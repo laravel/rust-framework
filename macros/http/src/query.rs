@@ -85,6 +85,8 @@ pub(crate) fn expand(_: NoArguments, mut item: ItemStruct) -> syn::Result<TokenS
         }
     });
 
+    let typescript = crate::input::typescript(&item, true, &["http::Query"], "Query")?;
+
     Ok(quote! {
         #[derive(
             ::laravel::validation::__private::serde::Deserialize,
@@ -94,6 +96,7 @@ pub(crate) fn expand(_: NoArguments, mut item: ItemStruct) -> syn::Result<TokenS
         #[serde(crate = "::laravel::validation::__private::serde")]
         #item
         #defaults_impl
+        #typescript
     })
 }
 

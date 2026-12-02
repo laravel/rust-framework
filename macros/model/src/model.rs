@@ -555,10 +555,34 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
     let (embedded_constants, embedded_access): (Vec<_>, Vec<_>) = embedded.unzip();
 
     let derives = derives();
+    // The model's TypeScript, and the handler arguments that bind it from a route parameter...
+    let binding = [quote!(#name), quote!(::laravel::routing::Bound<#name>)].map(|argument| {
+        quote! {
+            ::laravel::__inventory::submit! {
+                ::laravel::wayfinder::__Argument {
+                    type_id: ::core::any::TypeId::of::<#argument>,
+                    describe: |__types| ::laravel::wayfinder::__Role::Binding {
+                        parameter: #parameter,
+                        key: #route_key_field,
+                        fields: <#name as ::laravel::wayfinder::TypeScript>::__fields(__types).unwrap_or_default(),
+                    },
+                }
+            }
+        }
+    });
+    let typescript = syntax::typescript::expand(
+        &item.clone().into(),
+        &syntax::typescript::Options {
+            relations: relations.iter().map(|relation| relation.ident.clone()).collect(),
+            extra: quote!(#(#binding)*),
+            ..Default::default()
+        },
+    )?;
 
     Ok(quote! {
         #derives
         #item
+        #typescript
 
         #(#definitions)*
 
@@ -1427,6 +1451,7 @@ pub(crate) fn derives_deserialize(attrs: &[Attribute], attribute: &str) -> syn::
             if ["Clone", "Debug", "Serialize"]
                 .iter()
                 .any(|derived| segment.ident == derived)
+                || (attribute == "model" && segment.ident == "TypeScript")
             {
                 return Err(syn::Error::new_spanned(
                     derive,

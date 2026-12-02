@@ -495,6 +495,8 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
         "search:flush",
         "search:import",
         "search:index",
+        "wayfinder",
+        "wayfinder:generate",
         "workflow",
         "workflow:cancel",
         "workflow:list",
@@ -524,6 +526,7 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
     });
     expected.retain(|name| cfg!(feature = "search") || !name.starts_with("search"));
     expected.retain(|name| cfg!(feature = "reverb") || !name.starts_with("reverb"));
+    expected.retain(|name| cfg!(feature = "wayfinder") || !name.starts_with("wayfinder"));
 
     for invocation in ["list", "help", "--help", "-h"] {
         let result = app.command(invocation).await;

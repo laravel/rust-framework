@@ -21,6 +21,8 @@ impl ServiceProvider for ConsoleServiceProvider {
         let commands = app.commands();
         commands.add::<Serve>();
         commands.add::<RouteList>();
+        #[cfg(feature = "wayfinder")]
+        commands.add::<WayfinderGenerate>();
         commands.add::<KeyGenerate>();
         commands.add::<List>();
         commands.add::<Help>();
@@ -124,6 +126,57 @@ impl RouteList {
 
         let (headers, rows) = route_rows(&routes, self.middleware || console.is_verbose(), console);
         console.listing(headers, rows);
+
+        Ok(())
+    }
+}
+
+/// Generate TypeScript for the frontend's routes and types.
+#[cfg(feature = "wayfinder")]
+#[derive(clap::Parser)]
+#[command(name = "wayfinder:generate")]
+struct WayfinderGenerate {
+    /// The directory to write the files to.
+    #[arg(long, value_name = "PATH", default_value = "resources/js/wayfinder")]
+    path: std::path::PathBuf,
+}
+
+#[cfg(feature = "wayfinder")]
+#[crate::console::command]
+impl WayfinderGenerate {
+    async fn handle(self, app: &Application, console: &mut Console) -> crate::Result<()> {
+        use crate::ErrorContext as _;
+        use crate::routing::wayfinder::{HEADER, generate};
+
+        // Replace only the files an earlier run wrote, so a mistyped `--path` loses nothing...
+        let mut stale = Vec::new();
+        let mut directories = vec![self.path.clone()];
+        while let Some(directory) = directories.pop() {
+            let Ok(entries) = std::fs::read_dir(&directory) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    directories.push(path);
+                } else if std::fs::read_to_string(&path).is_ok_and(|contents| contents.starts_with(HEADER)) {
+                    stale.push(path);
+                }
+            }
+        }
+        for path in stale {
+            std::fs::remove_file(&path).with_context(|| format!("failed to remove `{}`", path.display()))?;
+        }
+
+        let files = generate(app.routes());
+        for file in &files {
+            let path = self.path.join(&file.path);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).with_context(|| format!("failed to create `{}`", parent.display()))?;
+            }
+            std::fs::write(&path, &file.contents).with_context(|| format!("failed to write `{}`", path.display()))?;
+        }
+        console.success(format!("Wrote {} files to `{}`.", files.len(), self.path.display()));
 
         Ok(())
     }

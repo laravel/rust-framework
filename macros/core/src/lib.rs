@@ -9,6 +9,7 @@
 //! - `laravel::errors::Status`
 //! - `#[laravel::feature::flag]`
 //! - `#[laravel::schedule::tasks]`
+//! - `laravel::wayfinder::TypeScript`
 
 mod command;
 mod embed;
@@ -41,6 +42,32 @@ pub fn flag(args: TokenStream, input: TokenStream) -> TokenStream {
         "`#[flag]` goes on the function that resolves a feature",
         feature::expand,
     )
+}
+
+#[proc_macro_derive(TypeScript)]
+pub fn typescript(input: TokenStream) -> TokenStream {
+    expand(input, |input: syn::DeriveInput| {
+        // A struct with named fields may receive a route's parameters, as `Params<T>` does...
+        let named = matches!(&input.data, syn::Data::Struct(data) if matches!(data.fields, syn::Fields::Named(_)));
+        let extra = (named && input.generics.params.is_empty()).then(|| {
+            let name = &input.ident;
+            quote::quote! {
+                ::laravel::__inventory::submit! {
+                    ::laravel::wayfinder::__Argument {
+                        type_id: ::core::any::TypeId::of::<::laravel::routing::Params<#name>>,
+                        describe: |__types| ::laravel::wayfinder::__Role::Params(
+                            <#name as ::laravel::wayfinder::TypeScript>::__fields(__types).unwrap_or_default(),
+                        ),
+                    }
+                }
+            }
+        });
+        let options = syntax::typescript::Options {
+            extra: extra.unwrap_or_default(),
+            ..Default::default()
+        };
+        syntax::typescript::expand(&input, &options)
+    })
 }
 
 #[proc_macro_derive(Status, attributes(status))]
