@@ -422,6 +422,7 @@ mod tests {
             ("private-orders.1", Kind::Private, false),
             ("presence-team.1", Kind::Presence, false),
             ("cache-prices", Kind::Public, true),
+            ("cacheable-orders", Kind::Public, false),
             ("private-cache-prices", Kind::Private, true),
             ("presence-cache-room", Kind::Presence, true),
         ];

@@ -322,6 +322,33 @@ async fn whispers_reach_other_members_with_the_senders_user_id() {
 }
 
 #[tokio::test]
+async fn cache_channels_replay_the_last_event_published_before_anyone_subscribes() {
+    let server = Server::start(|_| {}).await;
+    let channels = ["cache-prices", "private-cache-prices", "presence-cache-prices"];
+    for price in [10, 12] {
+        let (status, _) = server
+            .publish(
+                json!({ "name": "PriceChanged", "channels": channels, "data": json!({ "price": price }).to_string() }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    let mut browser = server.browser().await;
+    for channel in channels {
+        let member = channel.starts_with("presence-").then(|| json!({ "user_id": 1 }));
+        assert_eq!(
+            browser.subscribe(channel, member).await["event"],
+            "pusher_internal:subscription_succeeded"
+        );
+        assert_eq!(
+            browser.receive().await,
+            json!({ "event": "PriceChanged", "channel": channel, "data": { "price": 12 } })
+        );
+    }
+}
+
+#[tokio::test]
 async fn cache_channels_replay_their_latest_event() {
     let server = Server::start(|_| {}).await;
     let mut early = server.browser().await;

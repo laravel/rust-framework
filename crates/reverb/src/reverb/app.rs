@@ -480,6 +480,7 @@ impl Drop for Session {
 
 #[cfg(test)]
 mod tests {
+    use super::super::cache::CACHE_TTL;
     use super::*;
 
     fn subscription(channel: &str) -> Subscription {
@@ -489,6 +490,100 @@ mod tests {
             channel_data: None,
             data: Map::new(),
         }
+    }
+
+    #[test]
+    fn a_whisper_only_supersedes_a_publication_while_the_channel_is_occupied() {
+        let app = Arc::new(App::new(Settings::new("app", "key", "secret"), Log::default()));
+        let name = "cache-prices";
+        let names = [name.to_owned()];
+        let info = Info::parse("occupied,cache");
+        app.publish("First", "1", &names, None);
+        let (outbox, _inbox) = Outbox::new();
+        let mut session = app.open(outbox).unwrap();
+        session.subscribe(subscription(name)).unwrap();
+        session
+            .whisper(ClientEvent {
+                channel: name.to_owned(),
+                event: "client-typing".into(),
+                message: Map::new(),
+            })
+            .unwrap();
+        assert_eq!(app.info(&names, &info)[name]["cache"]["event"], "client-typing");
+        session.unsubscribe(name);
+        assert!(app.channels("", &info).is_empty());
+        assert_eq!(app.info(&names, &info)[name]["cache"]["event"], "First");
+
+        let (outbox, mut inbox) = Outbox::new();
+        let mut next = app.open(outbox).unwrap();
+        next.subscribe(subscription(name)).unwrap();
+        let replay = std::iter::from_fn(|| inbox.try_recv().ok()).last().unwrap();
+        assert_eq!(replay, frame::event("First", "1", name));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_vacant_channels_cache_expires_from_its_last_publication() {
+        let app = App::new(Settings::new("app", "key", "secret"), Log::default());
+        let name = "cache-prices";
+        let names = [name.to_owned()];
+        let info = Info::parse("occupied,cache");
+        app.publish("First", "1", &names, None);
+
+        tokio::time::advance(CACHE_TTL / 2).await;
+        app.publish("Last", "2", &names, None);
+        app.publish("pusher_internal:member_added", "{}", &names, None);
+        tokio::time::advance(CACHE_TTL / 2).await;
+        app.prune_cache();
+        assert_eq!(
+            app.info(&names, &info)[name],
+            serde_json::json!({ "occupied": false, "cache": { "event": "Last", "channel": name, "data": "2" } })
+        );
+
+        tokio::time::advance(CACHE_TTL / 2).await;
+        assert_eq!(app.info(&names, &info)[name], serde_json::json!({ "occupied": false }));
+        app.prune_cache();
+        assert!(lock(&app.vacant).take(name).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_subscribable_cache_channels_use_slots_in_the_vacant_cache() {
+        let mut app = App::new(Settings::new("app", "key", "secret"), Log::default());
+        *app.vacant.get_mut().unwrap() = VacantCache::new(NonZeroUsize::new(2).unwrap());
+        for name in ["cache-a", "cache-b", "cache-a", "cache-c"] {
+            app.publish("Tick", "1", &[name.into()], None);
+            tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        }
+        let overlong = format!("cache-{}", "x".repeat(MAX_CHANNEL_NAME));
+        app.publish("Tick", "2", &["cacheable-orders".into(), overlong], None);
+        app.publish("pusher_internal:member_added", "{}", &["cache-d".into()], None);
+
+        let cache = lock(&app.vacant);
+        assert!(cache.frame("cache-a").is_some());
+        assert!(cache.frame("cache-b").is_none());
+        assert!(cache.frame("cache-c").is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pruning_an_occupied_channel_frees_the_publication_but_keeps_its_whisper() {
+        let app = Arc::new(App::new(Settings::new("app", "key", "secret"), Log::default()));
+        let name = "cache-prices";
+        let (outbox, _inbox) = Outbox::new();
+        let mut session = app.open(outbox).unwrap();
+        session.subscribe(subscription(name)).unwrap();
+        app.publish("PriceChanged", "1", &[name.into()], None);
+        session
+            .whisper(ClientEvent {
+                channel: name.into(),
+                event: "client-typing".into(),
+                message: Map::new(),
+            })
+            .unwrap();
+
+        tokio::time::advance(CACHE_TTL).await;
+        app.prune_cache();
+        let mut channel = lock(&session.channels[name].channel);
+        assert!(channel.take_publication().is_none());
+        assert_eq!(channel.info(&Info::parse("cache"))["cache"]["event"], "client-typing");
     }
 
     #[test]

@@ -93,3 +93,24 @@ impl VacantCache {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_vacancy_does_not_evict_a_fresher_publication() {
+        let mut cache = VacantCache::new(NonZeroUsize::new(2).unwrap());
+        let frame = Frame::from_static("event");
+        let early = Publication::new(&frame);
+        tokio::time::advance(CACHE_TTL / 2).await;
+        cache.insert("fresh", Publication::new(&frame));
+        cache.insert("just-vacated", early);
+
+        tokio::time::advance(CACHE_TTL / 2).await;
+        cache.insert("new", Publication::new(&frame));
+        assert!(cache.take("just-vacated").is_none());
+        assert_eq!(cache.frame("fresh"), Some(&frame));
+        assert_eq!(cache.frame("new"), Some(&frame));
+    }
+}
