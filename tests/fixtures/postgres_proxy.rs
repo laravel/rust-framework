@@ -9,6 +9,9 @@ use tokio::task::{JoinHandle, JoinSet};
 pub(super) struct PostgresProxy {
     pub(super) url: String,
     pub(super) pause_next: Arc<AtomicBool>,
+    pub(super) pause_select: Arc<AtomicBool>,
+    pub(super) pause_write: Arc<AtomicBool>,
+    pub(super) disconnect_after_release: Arc<AtomicBool>,
     pub(super) started: Arc<Notify>,
     pub(super) release: Arc<Notify>,
     task: JoinHandle<()>,
@@ -24,10 +27,16 @@ impl PostgresProxy {
         url.set_port(Some(listener.local_addr()?.port())).unwrap();
         url.query_pairs_mut().append_pair("sslmode", "disable");
         let pause_next = Arc::new(AtomicBool::new(false));
+        let pause_select = Arc::new(AtomicBool::new(false));
+        let pause_write = Arc::new(AtomicBool::new(false));
+        let disconnect_after_release = Arc::new(AtomicBool::new(false));
         let started = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
         let task = tokio::spawn({
             let pause_next = Arc::clone(&pause_next);
+            let pause_select = Arc::clone(&pause_select);
+            let pause_write = Arc::clone(&pause_write);
+            let disconnect_after_release = Arc::clone(&disconnect_after_release);
             let started = Arc::clone(&started);
             let release = Arc::clone(&release);
             async move {
@@ -38,6 +47,9 @@ impl PostgresProxy {
                             let Ok((client, _)) = accepted else { break };
                             let host = host.clone();
                             let pause_next = Arc::clone(&pause_next);
+                            let pause_select = Arc::clone(&pause_select);
+                            let pause_write = Arc::clone(&pause_write);
+                            let disconnect_after_release = Arc::clone(&disconnect_after_release);
                             let started = Arc::clone(&started);
                             let release = Arc::clone(&release);
                             connections.spawn(async move {
@@ -54,11 +66,16 @@ impl PostgresProxy {
                                             let mut body = vec![0; length as usize - 4];
                                             server_read.read_exact(&mut body).await?;
                                             if header[0] == b'C'
-                                                && matches!(body.as_slice(), b"BEGIN\0" | b"SAVEPOINT\0" | b"COMMIT\0" | b"RELEASE\0" | b"ROLLBACK\0")
-                                                && pause_next.swap(false, Ordering::AcqRel)
+                                                && ((matches!(body.as_slice(), b"BEGIN\0" | b"SAVEPOINT\0" | b"COMMIT\0" | b"RELEASE\0" | b"ROLLBACK\0")
+                                                    && pause_next.swap(false, Ordering::AcqRel))
+                                                    || (body.starts_with(b"SELECT ") && pause_select.swap(false, Ordering::AcqRel))
+                                                    || (body.starts_with(b"INSERT ") && pause_write.swap(false, Ordering::AcqRel)))
                                             {
                                                 started.notify_one();
                                                 release.notified().await;
+                                                if disconnect_after_release.swap(false, Ordering::AcqRel) {
+                                                    return Ok(());
+                                                }
                                             }
                                             client_write.write_all(&header).await?;
                                             client_write.write_all(&body).await?;
@@ -75,6 +92,9 @@ impl PostgresProxy {
         Ok(Self {
             url: url.into(),
             pause_next,
+            pause_select,
+            pause_write,
+            disconnect_after_release,
             started,
             release,
             task,

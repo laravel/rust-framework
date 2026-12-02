@@ -28,6 +28,16 @@ name = "database"
 path = "tests/suite_database.rs"
 
 [[test]]
+name = "postgres_session_failover"
+path = "tests/postgres_session_failover.rs"
+required-features = ["database-postgres"]
+
+[[test]]
+name = "postgres_session_benchmark"
+path = "tests/benchmarks/postgres_sessions.rs"
+required-features = ["database-postgres"]
+
+[[test]]
 name = "http"
 path = "tests/suite_http.rs"
 

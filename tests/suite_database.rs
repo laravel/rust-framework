@@ -49,6 +49,8 @@ mod pagination;
 #[cfg(all(feature = "database-sqlite", feature = "database-postgres"))]
 #[path = "fixtures/postgres_proxy.rs"]
 mod postgres_proxy;
+#[cfg(all(feature = "database-sqlite", feature = "database-postgres"))]
+mod postgres_sessions;
 #[cfg(feature = "database-sqlite")]
 mod refresh_database;
 #[cfg(feature = "database-sqlite")]

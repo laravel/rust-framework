@@ -11,7 +11,7 @@ use sqlx::{ConnectOptions as _, Connection as _, Pool, SqlStr};
 use sqlx_core::transaction::TransactionManager;
 use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
 
-use crate::config::database::{ConnectionConfig, Endpoint, Host as EndpointHost, Source};
+use crate::config::database::{ConnectionConfig, Endpoint, Host as EndpointHost, Source, TargetSessionAttrs};
 use crate::{Error, Result};
 
 use super::routing::RoutingState;
@@ -25,7 +25,7 @@ trait ManagedPools: Any + Send + Sync {
 
 impl<DB: Backend> ManagedPools for Vec<Host<DB>> {
     fn retire(&self) {
-        for Host { pool, parking } in self {
+        for Host { pool, parking, .. } in self {
             let closing = pool.is_closed();
             // Initiate closure even if there is no runtime available to await the drain...
             drop(pool.close());
@@ -62,6 +62,7 @@ pub(super) struct Host<DB: Backend> {
     pool: Pool<DB>,
     /// `None` for a test's pool, whose checkout and release hooks run on every query.
     parking: Option<Arc<Parking<DB>>>,
+    target_session_attrs: TargetSessionAttrs,
 }
 
 /// How long a connection stays parked before it goes back to `SQLx`, which closes it once it has been
@@ -161,6 +162,7 @@ pub struct Lease<DB: Backend> {
     parking: Option<(Arc<Parking<DB>>, OwnedSemaphorePermit)>,
     leased_at: Instant,
     clean: bool,
+    checking_session: bool,
 }
 
 impl<DB: Backend> std::fmt::Debug for Lease<DB> {
@@ -216,9 +218,14 @@ impl<DB: Backend> DerefMut for Lease<DB> {
 
 impl<DB: Backend> Drop for Lease<DB> {
     fn drop(&mut self) {
-        let Some(connection) = self.connection.take() else {
+        let Some(mut connection) = self.connection.take() else {
             return;
         };
+        // A canceled or failed probe must never return its connection to either cache.
+        if self.checking_session {
+            connection.close_on_drop();
+            return;
+        }
         // Park before the permit drops, so the query that gets the permit finds the connection.
         if let Some((parking, _permit)) = self.parking.take()
             && self.clean
@@ -439,7 +446,7 @@ impl Group {
             // this future, which keeps that depth out of every future that acquires, which rustc's layout and
             // `Send` checks walk.
             let deadline = tokio::time::Instant::now() + *entry.config.acquire_timeout;
-            match lease(&pools[index], deadline).await {
+            match checked_lease(&pools[index], deadline).await {
                 Ok(connection) => {
                     if let Some(state) = state {
                         *state.reader.lock().unwrap_or_else(PoisonError::into_inner) = Some((self.id, index));
@@ -493,6 +500,23 @@ impl Group {
     }
 }
 
+async fn checked_lease<DB: Backend>(host: &Host<DB>, deadline: tokio::time::Instant) -> sqlx::Result<Lease<DB>> {
+    let mut connection = lease(host, deadline).await?;
+    if host.target_session_attrs == TargetSessionAttrs::ReadWrite {
+        connection.checking_session = true;
+        let accepted = tokio::time::timeout_at(deadline, DB::accepts_read_write_session(&mut **connection))
+            .await
+            .map_err(|_| sqlx::Error::PoolTimedOut)??;
+        if !accepted {
+            return Err(sqlx::Error::Configuration(
+                "PostgreSQL session does not satisfy target_session_attrs=read-write".into(),
+            ));
+        }
+        connection.checking_session = false;
+    }
+    Ok(connection)
+}
+
 /// Check out a connection from `host` by `deadline`: a parked one when there is one, otherwise one from
 /// `SQLx`.
 fn lease<DB: Backend>(
@@ -509,6 +533,7 @@ fn lease<DB: Backend>(
                 parking: None,
                 leased_at: Instant::now(),
                 clean: false,
+                checking_session: false,
             });
         };
         let permit = tokio::time::timeout_at(deadline, Arc::clone(&parking.permits).acquire_owned())
@@ -528,6 +553,7 @@ fn lease<DB: Backend>(
             parking: Some((parking, permit)),
             leased_at,
             clean: false,
+            checking_session: false,
         })
     }
 }
@@ -633,6 +659,7 @@ fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mo
     targets
         .into_iter()
         .map(|(source, host)| {
+            let (source, target_session_attrs) = super::session::resolve(&source, endpoint, DB::DRIVER)?;
             let options = DB::options(&source, &entry.base_path, host)?;
             let statements = Arc::new(config.init_sql.clone());
             let pool = match mode {
@@ -662,6 +689,7 @@ fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mo
             Ok(Host {
                 pool: pool.min_connections(0).connect_lazy_with(options),
                 parking,
+                target_session_attrs,
             })
         })
         .collect()

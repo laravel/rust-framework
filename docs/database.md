@@ -1001,6 +1001,26 @@ database.add_connection(
 
 `Endpoint::hosts` keeps the connection's credentials, database, and options, and changes only the host. To connect with other credentials, use `Endpoint::new(url)` instead. To read a list in the same format as `DB_READ_HOSTS` from a variable of your own, use `env.get::<Endpoint>("REPORTING_READ_HOSTS")`.
 
+For PostgreSQL nodes whose primary can change, require a writable session when selecting the writer:
+
+```rust
+use laravel::config::database::{ConnectionConfig, Endpoint, TargetSessionAttrs};
+
+let connection = ConnectionConfig::new("postgres://app:password@node-a/app")
+    .write(
+        Endpoint::hosts(["node-a:5432", "node-b:5432"])
+            .target_session_attrs(TargetSessionAttrs::ReadWrite),
+    );
+```
+
+You may also use `target_session_attrs=read-write` in a PostgreSQL URL, such as `DB_WRITE_URL=postgres://app:password@writer/app?target_session_attrs=read-write`. Laravel checks that the server is outside recovery and that `default_transaction_read_only` is `off`, including after initialization SQL. A reachable standby or read-only session is skipped, just like an unavailable host. If no host qualifies, acquisition fails. The same host list can select a promoted node on later acquisitions without waiting for DNS to change.
+
+`TargetSessionAttrs::Any`, or `target_session_attrs=any`, accepts any session and adds no check; this remains the default. A typed endpoint option overrides the effective URL, even when it explicitly selects `Any`. Address-only hosts inherit the source URL's options; a complete host URL replaces them. The last occurrence of the URL parameter wins. Other session-selection modes and invalid values are rejected. `ReadWrite` is PostgreSQL-only. Selection applies to whichever endpoint declares it, so put a writer-only requirement on the write endpoint rather than on a source URL shared with read replicas.
+
+`ReadWrite` adds a database round trip on each acquisition, including reuse of a parked connection. The check shares that host's acquisition timeout. Active transactions keep their original connection, and interrupted writes are not automatically replayed by this option. A failover between the check and a write can still make the write fail. Session writability also does not imply permission to modify a particular table.
+
+To reproduce the session-selection tests and a real two-node promotion in disposable Docker databases, run `python3 scripts/test-postgres-session-selection`. Add `--benchmark` to measure acquisition overhead in an optimized build and verify the number of checks using `pg_stat_statements`. The fixture keeps the application's host addresses unchanged, brings the old primary back as a standby, and removes its containers, volumes, and network afterward. `--image` selects another PostgreSQL version; `--report-dir` saves the benchmark and promotion measurements in a new directory.
+
 When you configure the default connection in code and call `apply_env`, each of these variables that's set replaces the setting it names, and the connection keeps the settings whose variables aren't set.
 
 Laravel routes each query by the method that runs it. `select`, `select_one`, `scalar`, and cursors read from a replica. Writes, the returning methods, and every query in a transaction use the writer: `DB_WRITE_URL` when it's set, and `DATABASE_URL` otherwise. Raw queries, the query builder, and models all follow these rules.

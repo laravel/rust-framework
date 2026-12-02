@@ -19,6 +19,10 @@ pub trait Backend:
     #[doc(hidden)]
     const INSERT_ID_FROM_RESULT: bool = false;
     #[doc(hidden)]
+    fn accepts_read_write_session(_: &mut Self::Connection) -> futures_util::future::BoxFuture<'_, sqlx::Result<bool>> {
+        Box::pin(async { Ok(true) })
+    }
+    #[doc(hidden)]
     fn initialize<'c>(
         connection: &'c mut Self::Connection,
         statements: &'c [sqlx::SqlStr],
@@ -211,6 +215,15 @@ impl Backend for sqlx::Postgres {
     const DRIVER: Driver = Driver::Postgres;
 
     connection_methods!();
+
+    fn accepts_read_write_session(
+        connection: &mut Self::Connection,
+    ) -> futures_util::future::BoxFuture<'_, sqlx::Result<bool>> {
+        Box::pin(async move {
+            sqlx::query_scalar("SELECT NOT pg_catalog.pg_is_in_recovery() AND pg_catalog.current_setting('default_transaction_read_only') = 'off'")
+                .fetch_one(connection).await
+        })
+    }
 
     fn native(source: &Source) -> Option<&sqlx::postgres::PgConnectOptions> {
         match source {
