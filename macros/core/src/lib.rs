@@ -44,7 +44,7 @@ pub fn flag(args: TokenStream, input: TokenStream) -> TokenStream {
     )
 }
 
-#[proc_macro_derive(TypeScript)]
+#[proc_macro_derive(TypeScript, attributes(typescript))]
 pub fn typescript(input: TokenStream) -> TokenStream {
     expand(input, |input: syn::DeriveInput| {
         // A struct with named fields may receive a route's parameters, as `Params<T>` does...

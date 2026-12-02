@@ -22,6 +22,40 @@ pub struct Options {
     /// More items to expand when the `wayfinder` feature is on, such as the handler arguments
     /// the type registers.
     pub extra: TokenStream,
+    /// The `#[typescript(..)]` attributes that an attribute macro took off its item with [`take`].
+    pub attrs: Vec<Attribute>,
+}
+
+/// Take the `#[typescript(..)]` attributes off an item, as an attribute macro must before it
+/// emits the item, since no derive on the item declares them.
+pub fn take(attrs: &mut Vec<Attribute>) -> Vec<Attribute> {
+    let (taken, kept) = std::mem::take(attrs)
+        .into_iter()
+        .partition(|attr| attr.path().is_ident("typescript"));
+    *attrs = kept;
+    taken
+}
+
+/// The name that `#[typescript(rename = "..")]` gives a type in TypeScript.
+fn renamed<'a>(attrs: impl Iterator<Item = &'a Attribute>) -> syn::Result<Option<String>> {
+    let mut name = None;
+    for attr in attrs.filter(|attr| attr.path().is_ident("typescript")) {
+        attr.parse_nested_meta(|meta| {
+            if !meta.path.is_ident("rename") {
+                return Err(meta.error("`typescript` takes `rename = \"..\"`"));
+            }
+            let value = meta.value()?.parse::<LitStr>()?;
+            if syn::parse_str::<Ident>(&value.value()).is_err() {
+                return Err(syn::Error::new_spanned(
+                    value,
+                    "a TypeScript type's name is an identifier",
+                ));
+            }
+            name = Some(value.value());
+            Ok(())
+        })?;
+    }
+    Ok(name)
 }
 
 /// `impl TypeScript` for the type, wrapped in `::laravel::__wayfinder!` so that it expands only
@@ -73,7 +107,7 @@ pub fn expand(input: &DeriveInput, options: &Options) -> syn::Result<TokenStream
         Data::Union(_) => return Err(syn::Error::new_spanned(name, "`TypeScript` doesn't support unions")),
     };
 
-    let name_text = name.unraw().to_string();
+    let name_text = renamed(input.attrs.iter().chain(&options.attrs))?.unwrap_or_else(|| name.unraw().to_string());
     let typescript = if generic {
         quote!(#body)
     } else if let Data::Enum(data) = &input.data

@@ -6,8 +6,11 @@
 //! implements it for any other type that derives `Serialize` or `Deserialize`. Each follows the
 //! type's Serde attributes, so the TypeScript type matches the JSON that Serde reads and writes.
 //!
-//! A named type is declared in `types.d.ts` under its Rust module path, so `app::models::Post`
-//! is `app.models.Post`.
+//! Each named type is written to the file of its crate's top-level module, so
+//! `app::models::post::Post` and `app::models::customer::Plan` are both imported from
+//! `@/wayfinder/models`, as Rust code imports them from `crate::models`. An enum of unit variants is
+//! a constant and a type of the same name, so `PostStatus.InReview` is the value `"in_review"`.
+//! Two types with the same name in one module need `#[typescript(rename = "..")]` on one of them.
 
 use std::any::TypeId;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -32,7 +35,7 @@ use std::sync::Arc;
 /// }
 /// ```
 pub trait TypeScript: 'static {
-    /// The TypeScript type expression, such as `string` or `app.models.Post[]`.
+    /// The TypeScript type expression, such as `string` or a reference to a named type.
     fn typescript(types: &mut Types) -> String;
 
     /// The fields of a struct with named fields, as the JSON names them.
@@ -42,25 +45,25 @@ pub trait TypeScript: 'static {
     }
 }
 
-/// The named types that TypeScript types refer to, which `wayfinder:generate` declares in
-/// `types.d.ts`.
+/// The named types that TypeScript types refer to, which `wayfinder:generate` writes to a file for
+/// each top-level module.
 #[derive(Debug, Default)]
 pub struct Types {
     declarations: Vec<Declaration>,
     by_type: HashMap<TypeId, usize>,
 }
 
-/// A named type, as `export type Post = { .. }` declares it in its module's namespace.
+/// A named type, as `export type Post = { .. }` declares it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declaration {
-    /// The Rust path of the type, such as `app::models::Post`.
+    /// The Rust path of the type, such as `app::models::Post`, with the name it has in TypeScript.
     pub path: String,
     /// The type's documentation comment.
     pub docs: String,
-    /// The TypeScript type it names.
+    /// The TypeScript type it names, whose references [`resolve`] names.
     pub body: String,
     /// For an enum of unit variants, each variant's name and its TypeScript literal, which
-    /// `wayfinder:generate` writes as constants the frontend can compare values with.
+    /// `wayfinder:generate` writes as a constant the frontend can compare values with.
     pub constants: Option<Vec<(String, String)>>,
 }
 
@@ -71,12 +74,11 @@ impl Declaration {
         self.path.rsplit("::").next().unwrap_or(&self.path)
     }
 
-    /// The module path of the namespace the type is declared in, such as `["app", "models"]`.
+    /// The file the type is written to, without `.ts`: `models` for `app::models::post::Post`,
+    /// or `types` for a type at the crate's root.
     #[must_use]
-    pub fn namespace(&self) -> Vec<&str> {
-        let mut segments: Vec<_> = self.path.split("::").collect();
-        segments.pop();
-        segments
+    pub fn module(&self) -> String {
+        module_of(&self.path)
     }
 }
 
@@ -112,9 +114,8 @@ impl Types {
         constants: Option<Vec<(String, String)>>,
         body: impl FnOnce(&mut Self) -> String,
     ) -> String {
-        let reference = path.replace("::", ".");
         if self.by_type.contains_key(&TypeId::of::<T>()) {
-            return reference;
+            return reference(path);
         }
 
         let index = self.declarations.len();
@@ -127,23 +128,7 @@ impl Types {
         });
         self.declarations[index].body = body(self);
 
-        reference
-    }
-
-    /// Declare a named alias for a type expression at `path`, such as the request body of a
-    /// handler at `app::http::handlers::posts::store::Request`. A later alias at the same path
-    /// is ignored.
-    pub fn alias(&mut self, path: String, docs: &str, body: String) -> String {
-        let reference = path.replace("::", ".");
-        if !self.declarations.iter().any(|declaration| declaration.path == path) {
-            self.declarations.push(Declaration {
-                path,
-                docs: docs.to_owned(),
-                body,
-                constants: None,
-            });
-        }
-        reference
+        reference(path)
     }
 
     /// Declare every type that a macro listed for `wayfinder:generate`, such as each model and
@@ -160,49 +145,133 @@ impl Types {
         &self.declarations
     }
 
-    /// The contents of `types.d.ts`: each declaration in its module's nested namespace, sorted by
-    /// path.
-    #[must_use]
-    pub fn render(&self) -> String {
-        #[derive(Default)]
-        struct Namespace<'a> {
-            children: BTreeMap<&'a str, Namespace<'a>>,
-            types: BTreeMap<&'a str, &'a Declaration>,
-        }
-
-        fn write(output: &mut String, namespace: &Namespace<'_>, depth: usize) {
-            let indent = "    ".repeat(depth);
-            let mut first = true;
-            for (name, declaration) in &namespace.types {
-                if !std::mem::take(&mut first) {
-                    output.push('\n');
-                }
-                comment(output, &declaration.docs, &indent);
-                let body = declaration.body.replace('\n', &format!("\n{indent}"));
-                let _ = writeln!(output, "{indent}export type {name} = {body};");
-            }
-            for (name, child) in &namespace.children {
-                if !std::mem::take(&mut first) {
-                    output.push('\n');
-                }
-                let _ = writeln!(output, "{indent}export namespace {name} {{");
-                write(output, child, depth + 1);
-                let _ = writeln!(output, "{indent}}}");
-            }
-        }
-
-        let mut root = Namespace::default();
+    /// The file of each top-level module, by its path without `.ts`, such as `models`, with its
+    /// types sorted by name.
+    ///
+    /// # Errors
+    ///
+    /// Fails when two types in one module have the same name.
+    pub fn modules(&self) -> Result<BTreeMap<String, Module>, String> {
+        let mut named: BTreeMap<(String, &str), &Declaration> = BTreeMap::new();
         for declaration in &self.declarations {
-            let mut namespace = &mut root;
-            for segment in declaration.namespace() {
-                namespace = namespace.children.entry(segment).or_default();
+            if let Some(other) = named.insert((declaration.module(), declaration.name()), declaration) {
+                return Err(format!(
+                    "`{}` and `{}` would both be `{}` in `{}.ts`: give one of them another name with \
+                     `#[typescript(rename = \"..\")]`",
+                    other.path,
+                    declaration.path,
+                    declaration.name(),
+                    declaration.module()
+                ));
             }
-            namespace.types.insert(declaration.name(), declaration);
         }
 
-        let mut output = String::new();
-        write(&mut output, &root, 0);
-        output
+        let mut modules: BTreeMap<String, Module> = BTreeMap::new();
+        for ((path, name), declaration) in named {
+            let module = modules.entry(path.clone()).or_default();
+            if !module.body.is_empty() {
+                module.body.push('\n');
+            }
+            comment(&mut module.body, &declaration.docs, "");
+            if let Some(constants) = &declaration.constants {
+                let _ = writeln!(module.body, "export const {name} = {{");
+                for (variant, value) in constants {
+                    let _ = writeln!(module.body, "    {}: {value},", __private::key(variant));
+                }
+                let _ = writeln!(
+                    module.body,
+                    "}} as const;\n\nexport type {name} = (typeof {name})[keyof typeof {name}];"
+                );
+            } else {
+                let body = resolve(&declaration.body, &path, &mut module.imports);
+                let _ = writeln!(module.body, "export type {name} = {body};");
+            }
+        }
+        Ok(modules)
+    }
+}
+
+/// A file of TypeScript: the types it imports from other files, and its code.
+#[derive(Debug, Default)]
+pub struct Module {
+    pub imports: Imports,
+    pub body: String,
+}
+
+impl Module {
+    /// The file's contents, at `path` without `.ts`, such as `models`.
+    #[must_use]
+    pub fn render(&self, path: &str) -> String {
+        let imports = self.imports.render(path);
+        if imports.is_empty() {
+            self.body.clone()
+        } else {
+            format!("{imports}\n{}", self.body)
+        }
+    }
+}
+
+/// The types a file imports from each other file.
+#[derive(Debug, Default)]
+pub struct Imports(BTreeMap<String, BTreeSet<String>>);
+
+impl Imports {
+    /// The `import type` lines of the file at `from`, such as `http/handlers/posts`.
+    #[must_use]
+    pub fn render(&self, from: &str) -> String {
+        let prefix = relative(from);
+        self.0.iter().fold(String::new(), |mut lines, (module, names)| {
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            let _ = writeln!(
+                lines,
+                "import type {{ {} }} from \"{prefix}{module}\";",
+                names.join(", ")
+            );
+            lines
+        })
+    }
+}
+
+/// Replace the references in `text`, written in the file `from`, with the names of the types they
+/// refer to, and add the types of other files to `imports`.
+pub fn resolve(text: &str, from: &str, imports: &mut Imports) -> String {
+    let mut parts = text.split(MARK);
+    let mut resolved = parts.next().unwrap_or_default().to_owned();
+    while let (Some(path), Some(rest)) = (parts.next(), parts.next()) {
+        let name = path.rsplit("::").next().unwrap_or(path);
+        let module = module_of(path);
+        if module != from {
+            imports.0.entry(module).or_default().insert(name.to_owned());
+        }
+        resolved.push_str(name);
+        resolved.push_str(rest);
+    }
+    resolved
+}
+
+/// The path from the file at `from` to the output directory, such as `../../` for
+/// `http/handlers/posts`.
+#[must_use]
+pub fn relative(from: &str) -> String {
+    match from.matches('/').count() {
+        0 => "./".to_owned(),
+        depth => "../".repeat(depth),
+    }
+}
+
+/// Marks a reference to a named type until the file it's written in is known.
+const MARK: char = '\u{1}';
+
+fn reference(path: &str) -> String {
+    format!("{MARK}{path}{MARK}")
+}
+
+/// The file of a type: its crate's top-level module that holds it, or `types` at the crate's root.
+fn module_of(path: &str) -> String {
+    let mut segments = path.split("::").skip(1);
+    match (segments.next(), segments.next()) {
+        (Some(module), Some(_)) => module.to_owned(),
+        _ => "types".to_owned(),
     }
 }
 
@@ -500,10 +569,11 @@ mod tests {
     struct Post;
     struct Status;
     struct Node;
+    struct AdminPost;
 
     impl TypeScript for Post {
         fn typescript(types: &mut Types) -> String {
-            types.declare::<Self>("app::models::Post", "A blog post.", |types| {
+            types.declare::<Self>("app::models::post::Post", "A blog post.", |types| {
                 let status = Status::typescript(types);
                 __private::object(
                     &[__Field {
@@ -540,34 +610,51 @@ mod tests {
         }
     }
 
+    impl TypeScript for AdminPost {
+        fn typescript(types: &mut Types) -> String {
+            types.declare::<Self>("app::models::admin::Post", "", |_| "{}".to_owned())
+        }
+    }
+
     #[test]
-    fn declarations_render_in_nested_namespaces_sorted_by_path() {
+    fn types_are_written_to_the_file_of_their_top_level_module() {
         let mut types = Types::default();
-        assert_eq!(
-            <Vec<Option<Post>>>::typescript(&mut types),
-            "(app.models.Post | null)[]"
-        );
-        assert_eq!(Node::typescript(&mut types), "app.Node");
+        let posts = <Vec<Option<Post>>>::typescript(&mut types);
+        Node::typescript(&mut types);
+        let modules = types.modules().unwrap();
+        let render = |path: &str| modules[path].render(path);
 
         assert_eq!(
-            types.render(),
-            r#"export namespace app {
-    export type Node = { children: app.Node[] };
-
-    export namespace enums {
-        export type Status = "draft" | "published";
-    }
-
-    export namespace models {
-        /**
-         * A blog post.
-         */
-        export type Post = {
-            status: app.enums.Status;
-        };
-    }
-}
-"#
+            render("models"),
+            "import type { Status } from \"./enums\";\n\n/**\n * A blog post.\n */\nexport type Post = {\n    status: Status;\n};\n"
         );
+        assert_eq!(
+            render("enums"),
+            "export const Status = {\n    Draft: \"draft\",\n    Published: \"published\",\n} as const;\n\nexport type Status = (typeof Status)[keyof typeof Status];\n"
+        );
+        assert_eq!(render("types"), "export type Node = { children: Node[] };\n");
+
+        let mut imports = Imports::default();
+        assert_eq!(resolve(&posts, "http/handlers/posts", &mut imports), "(Post | null)[]");
+        assert_eq!(
+            imports.render("http/handlers/posts"),
+            "import type { Post } from \"../../models\";\n"
+        );
+    }
+
+    #[test]
+    fn types_that_share_a_name_in_a_module_need_another_name() {
+        let mut types = Types::default();
+        Post::typescript(&mut types);
+        AdminPost::typescript(&mut types);
+
+        let error = types.modules().unwrap_err();
+        assert!(
+            error.contains(
+                "`app::models::post::Post` and `app::models::admin::Post` would both be `Post` in `models.ts`"
+            ),
+            "{error}"
+        );
+        assert!(error.contains("#[typescript(rename = \"..\")]"), "{error}");
     }
 }

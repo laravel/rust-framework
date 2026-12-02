@@ -1,6 +1,6 @@
 //! The TypeScript that the framework's macros describe for `wayfinder:generate`.
 
-use laravel::wayfinder::{TypeScript, Types};
+use laravel::wayfinder::Types;
 
 mod models {
     use laravel::model::{BelongsTo, HasMany, model};
@@ -89,25 +89,36 @@ mod http {
     pub struct Totals {
         pub views: u64,
     }
+
+    /// A post as a list shows it, which shares its Rust name with the model.
+    #[derive(Serialize, TypeScript)]
+    #[typescript(rename = "PostSummary")]
+    pub struct Post {
+        pub title: String,
+    }
 }
 
-fn declaration<'a>(types: &'a Types, path: &str) -> &'a str {
-    &types
-        .declarations()
-        .iter()
-        .find(|declaration| declaration.path == path)
-        .unwrap_or_else(|| panic!("no declaration at {path}: {:#?}", types.declarations()))
-        .body
+/// The file of the top-level module `path`, such as `models`, as `wayfinder:generate` writes it.
+fn module(path: &str) -> String {
+    let mut types = Types::default();
+    types.declare_all();
+    let modules = types.modules().unwrap();
+    modules
+        .get(path)
+        .unwrap_or_else(|| panic!("no module `{path}`: {:?}", modules.keys().collect::<Vec<_>>()))
+        .render(path)
 }
 
 #[test]
 fn models_declare_their_serialized_columns_and_loaded_relations() {
-    let mut types = Types::default();
-    assert_eq!(models::Post::typescript(&mut types), "wayfinder.models.Post");
+    let models = module("models");
 
-    assert_eq!(
-        declaration(&types, "wayfinder::models::Post"),
-        r#"{
+    assert!(
+        models.contains(
+            r#"/**
+ * A blog post.
+ */
+export type Post = {
     id: number;
     user_id: number;
     slug: string;
@@ -116,88 +127,76 @@ fn models_declare_their_serialized_columns_and_loaded_relations() {
      */
     title: string;
     body: string | null;
-    status: wayfinder.models.PostStatus;
-    user?: wayfinder.models.User;
-}"#
+    status: PostStatus;
+    user?: User;
+};"#
+        ),
+        "{models}"
     );
-    assert_eq!(
-        declaration(&types, "wayfinder::models::User"),
-        "{\n    id: number;\n    name: string;\n    emailVerifiedAt: string | null;\n    posts?: wayfinder.models.Post[];\n}"
+    assert!(
+        models.contains(
+            "export type User = {\n    id: number;\n    name: string;\n    emailVerifiedAt: string | null;\n    posts?: Post[];\n};"
+        ),
+        "{models}"
     );
+    // Types of the same module need no imports...
+    assert!(!models.contains("import"), "{models}");
 }
 
 #[test]
-fn enums_declare_their_serde_names_and_constants() {
-    let mut types = Types::default();
-    models::PostStatus::typescript(&mut types);
+fn enums_are_a_constant_and_a_type_of_the_same_name() {
+    let models = module("models");
 
-    let status = &types.declarations()[0];
-    assert_eq!(status.body, r#""draft" | "in_review" | "live""#);
-    assert_eq!(
-        status.constants.as_deref(),
-        Some(
-            &[
-                ("Draft".to_owned(), r#""draft""#.to_owned()),
-                ("InReview".to_owned(), r#""in_review""#.to_owned()),
-                ("Published".to_owned(), r#""live""#.to_owned()),
-            ][..]
-        )
+    assert!(
+        models.contains(
+            "export const PostStatus = {\n    Draft: \"draft\",\n    InReview: \"in_review\",\n    Published: \"live\",\n} as const;\n\nexport type PostStatus = (typeof PostStatus)[keyof typeof PostStatus];"
+        ),
+        "{models}"
     );
 }
 
 #[test]
 fn inputs_and_queries_make_fields_that_may_be_left_out_optional() {
-    let mut types = Types::default();
-    http::NewPost::typescript(&mut types);
-    http::PostFilters::typescript(&mut types);
+    let http = module("http");
 
-    assert_eq!(
-        declaration(&types, "wayfinder::http::NewPost"),
-        "{\n    title: string;\n    body?: string | null;\n    status?: wayfinder.models.PostStatus;\n    tags: string[];\n}"
+    assert!(
+        http.starts_with("import type { PostStatus } from \"./models\";\n"),
+        "{http}"
     );
-    assert_eq!(
-        declaration(&types, "wayfinder::http::PostFilters"),
-        "{\n    page?: number;\n    status?: wayfinder.models.PostStatus | null;\n}"
+    assert!(
+        http.contains(
+            "export type NewPost = {\n    title: string;\n    body?: string | null;\n    status?: PostStatus;\n    tags: string[];\n};"
+        ),
+        "{http}"
     );
-}
-
-#[test]
-fn derived_types_follow_tagging_skipping_and_flattening() {
-    let mut types = Types::default();
-    http::Stats::typescript(&mut types);
-
-    assert_eq!(
-        declaration(&types, "wayfinder::http::Stats"),
-        "{\n    counts: Record<string, number>;\n    notice?: wayfinder.http.Notice | null;\n    views: number;\n}"
-    );
-    assert_eq!(
-        declaration(&types, "wayfinder::http::Notice"),
-        "{\n    type: \"plain\";\n    text: string;\n} | {\n    type: \"linked\";\n    text: string;\n    href: string;\n} | { type: \"cleared\" }"
+    assert!(
+        http.contains("export type PostFilters = {\n    page?: number;\n    status?: PostStatus | null;\n};"),
+        "{http}"
     );
 }
 
 #[test]
-fn every_described_type_is_listed_for_generation() {
-    let mut types = Types::default();
-    types.declare_all();
-    let rendered = types.render();
+fn derived_types_follow_tagging_skipping_flattening_and_renames() {
+    let http = module("http");
 
-    for name in [
-        "Post",
-        "User",
-        "PostStatus",
-        "NewPost",
-        "PostFilters",
-        "Stats",
-        "Notice",
-        "Totals",
-    ] {
-        assert!(
-            rendered.contains(&format!("export type {name} = ")),
-            "{name}:\n{rendered}"
-        );
-    }
-    assert!(rendered.contains("export namespace wayfinder {"), "{rendered}");
+    assert!(
+        http.contains(
+            "export type Stats = {\n    counts: Record<string, number>;\n    notice?: Notice | null;\n    views: number;\n};"
+        ),
+        "{http}"
+    );
+    assert!(
+        http.contains(
+            "export type Notice = {\n    type: \"plain\";\n    text: string;\n} | {\n    type: \"linked\";\n    text: string;\n    href: string;\n} | { type: \"cleared\" };"
+        ),
+        "{http}"
+    );
+    // `#[typescript(rename)]` lets two types that share a Rust name live side by side...
+    assert!(
+        http.contains("export type PostSummary = {\n    title: string;\n};"),
+        "{http}"
+    );
+    assert!(!http.contains("export type Post ="), "{http}");
 }
 
 mod handlers {
@@ -281,7 +280,7 @@ async fn generate_writes_route_functions_types_and_enum_constants() {
         .assert_successful();
 
     let read = |path: &str| std::fs::read_to_string(directory.path().join(path)).unwrap();
-    let posts = read("wayfinder/handlers/posts.ts");
+    let posts = read("handlers/posts.ts");
 
     // A model parameter takes the model or its route key, or the field that the URI names...
     assert!(
@@ -294,10 +293,15 @@ async fn generate_writes_route_functions_types_and_enum_constants() {
         "{posts}"
     );
     // The query string has the handler's query type...
+    assert!(posts.contains("RouteQueryOptions<PostFilters>"), "{posts}");
+    // The handler's input types are named after it, and imported from their modules...
+    assert!(posts.contains("export type StoreRequest = NewPost;"), "{posts}");
+    assert!(posts.contains("export type IndexQuery = PostFilters;"), "{posts}");
     assert!(
-        posts.contains("RouteQueryOptions<wayfinder.handlers.posts.index.Query>"),
+        posts.contains("import type { NewPost, PostFilters } from \"../http\";"),
         "{posts}"
     );
+    assert!(posts.contains("import * as __wayfinder from \"../index\";"), "{posts}");
     // Optional parameters keep their types and come last...
     assert!(posts.contains("args?: { year?: number; month?: number }"), "{posts}");
     // A handler of several routes is a dictionary by URI, and a reserved name gains `Method`...
@@ -309,21 +313,9 @@ async fn generate_writes_route_functions_types_and_enum_constants() {
     assert!(posts.contains("formSafeOptions(\"delete\", options)"), "{posts}");
     assert!(!posts.contains("closure"), "{posts}");
 
-    let types = read("types.d.ts");
-    assert!(
-        types.contains("export type Request = wayfinder.http.NewPost;"),
-        "{types}"
-    );
-    assert!(
-        types.contains("export type Query = wayfinder.http.PostFilters;"),
-        "{types}"
-    );
-
-    let status = read("wayfinder/models/PostStatus.ts");
-    assert!(
-        status.contains("export const PostStatus = { Draft, InReview, Published } as const;"),
-        "{status}"
-    );
+    let models = read("models.ts");
+    assert!(models.contains("export const PostStatus = {"), "{models}");
+    assert!(!directory.path().join("types.d.ts").exists());
     assert!(read("index.ts").contains("export const routeArgs"));
 
     let command = format!("wayfinder:generate --path={}", directory.path().display());
@@ -340,27 +332,27 @@ async fn generate_writes_route_functions_types_and_enum_constants() {
             .modified()
             .unwrap()
     };
-    let before = modified("types.d.ts");
+    let before = modified("models.ts");
     std::thread::sleep(std::time::Duration::from_millis(20));
     app.command(&command).await.assert_successful();
-    assert_eq!(modified("types.d.ts"), before);
+    assert_eq!(modified("models.ts"), before);
 
     // `--check` fails for a changed or stale file without writing, and a run replaces only the
     // files that a run wrote...
     let header = "// Generated by `wayfinder:generate`. Run the command again instead of editing it.\n";
-    std::fs::write(directory.path().join("types.d.ts"), header).unwrap();
-    std::fs::write(directory.path().join("wayfinder/stale.ts"), header).unwrap();
+    std::fs::write(directory.path().join("models.ts"), header).unwrap();
+    std::fs::write(directory.path().join("handlers/stale.ts"), header).unwrap();
     std::fs::write(directory.path().join("mine.ts"), "export {};").unwrap();
     app.command(&check)
         .await
         .assert_exit_code(1)
-        .assert_error_output_contains("types.d.ts` is out of date")
+        .assert_error_output_contains("models.ts` is out of date")
         .assert_error_output_contains("stale.ts` is no longer generated");
-    assert_eq!(read("types.d.ts"), header);
+    assert_eq!(read("models.ts"), header);
 
     app.command(&command).await.assert_successful();
-    assert_eq!(read("types.d.ts"), types);
-    assert!(!directory.path().join("wayfinder/stale.ts").exists());
+    assert_eq!(read("models.ts"), models);
+    assert!(!directory.path().join("handlers/stale.ts").exists());
     assert_eq!(read("mine.ts"), "export {};");
 
     // A file the command didn't write is never replaced...

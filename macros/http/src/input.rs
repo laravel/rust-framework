@@ -34,6 +34,7 @@ impl Parse for Input {
 }
 
 pub(crate) fn expand(input: Input, mut item: ItemStruct) -> syn::Result<TokenStream> {
+    let typescript_attrs = crate::syntax::typescript::take(&mut item.attrs);
     let Fields::Named(fields) = &mut item.fields else {
         return Err(syn::Error::new_spanned(
             &item.ident,
@@ -55,7 +56,7 @@ pub(crate) fn expand(input: Input, mut item: ItemStruct) -> syn::Result<TokenStr
     } else {
         &[]
     };
-    let typescript = typescript(&item, true, extractors, "Body")?;
+    let typescript = typescript(&item, typescript_attrs, extractors, "Body")?;
     let fill = input
         .fills
         .map(|model| quote!(#[derive(::laravel::model::Fill)] #[fills(#model)]));
@@ -94,7 +95,12 @@ fn says_who(attrs: &[syn::Attribute]) -> bool {
 
 /// The input's TypeScript for `wayfinder:generate`, and the handler arguments that receive it as
 /// the route's `role`, such as `Valid<Self>` for the request body.
-pub(crate) fn typescript(item: &ItemStruct, input: bool, extractors: &[&str], role: &str) -> syn::Result<TokenStream> {
+pub(crate) fn typescript(
+    item: &ItemStruct,
+    attrs: Vec<syn::Attribute>,
+    extractors: &[&str],
+    role: &str,
+) -> syn::Result<TokenStream> {
     let name = &item.ident;
     let role = syn::Ident::new(role, proc_macro2::Span::call_site());
     let extra = item.generics.params.is_empty().then(|| {
@@ -114,8 +120,9 @@ pub(crate) fn typescript(item: &ItemStruct, input: bool, extractors: &[&str], ro
         quote!(#(#extractors)*)
     });
     let options = crate::syntax::typescript::Options {
-        input,
+        input: true,
         extra: extra.unwrap_or_default(),
+        attrs,
         ..Default::default()
     };
     crate::syntax::typescript::expand(&item.clone().into(), &options)

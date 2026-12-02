@@ -157,7 +157,13 @@ impl WayfinderGenerate {
         use crate::ErrorContext as _;
         use crate::routing::wayfinder::{generate, sync};
 
-        let files = generate(app.routes());
+        let files = match generate(app.routes()) {
+            Ok(files) => files,
+            Err(error) => {
+                console.error(error);
+                return Ok(1);
+            }
+        };
         let changes = sync(&self.path, &files, !self.check)
             .with_context(|| format!("failed to generate TypeScript in `{}`", self.path.display()))?;
 
@@ -204,7 +210,14 @@ fn refresh_wayfinder(app: &Application, console: &mut Console) {
     if !app.config().app.env.is_local() || !Path::new("resources/js").is_dir() {
         return;
     }
-    match sync(Path::new(DEFAULT_PATH), &generate(app.routes()), true) {
+    let files = match generate(app.routes()) {
+        Ok(files) => files,
+        Err(error) => {
+            console.warn(format!("Wayfinder couldn't update `{DEFAULT_PATH}`: {error}"));
+            return;
+        }
+    };
+    match sync(Path::new(DEFAULT_PATH), &files, true) {
         Ok(changes) if changes.is_empty() => {}
         Ok(changes) => console.info(format!(
             "Updated {} TypeScript files in `{DEFAULT_PATH}`.",
