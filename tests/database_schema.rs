@@ -331,7 +331,7 @@ fn starting_values_restart_the_sequence_in_the_tables_schema() {
         })),
         [
             r#"create table "billing"."invoices" ("id" bigserial not null primary key)"#,
-            r#"alter sequence "billing"."invoices_id_seq" restart with 1000"#,
+            r#"do $sequence$ declare serial_sequence text := pg_get_serial_sequence(E'"billing"."invoices"', E'id'); begin if serial_sequence is null then raise exception 'column % has no sequence', E'id'; end if; execute format('alter sequence %s restart with 1000', serial_sequence); end $sequence$"#,
         ]
     );
 }
@@ -1121,6 +1121,27 @@ async fn execution_contract(db: AnyConnection) -> laravel::Result<()> {
         "the new values are still checked"
     );
     assert_eq!(tickets().pluck::<i64>("id").await?, [1, 2]);
+
+    // PostgreSQL keeps a serial column's sequence name when its table is renamed.
+    if driver == Driver::Postgres {
+        for table in ["sb_counters", "sb_old_counters"] {
+            db.schema().drop_if_exists(table).await?;
+        }
+        db.schema()
+            .create("sb_old_counters", |table| {
+                table.increments("id");
+                table.string("name");
+            })
+            .await?;
+        db.schema().rename("sb_old_counters", "sb_counters").await?;
+        db.schema()
+            .alter("sb_counters", |table| {
+                table.big_increments("id").starting_value(100).change();
+            })
+            .await?;
+        db.table("sb_counters").insert(values! { name: "first" }).await?;
+        assert_eq!(db.table("sb_counters").pluck::<i64>("id").await?, [100]);
+    }
 
     db.schema()
         .alter("sb_tickets", |table| {

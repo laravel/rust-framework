@@ -196,8 +196,9 @@ impl Ddl {
                 let table = self.table(&blueprint.table);
                 match self.driver {
                     Driver::Postgres => {
-                        let sequence = sequence(self.driver, &blueprint.table, &column.name);
-                        self.sql(format!("alter sequence {sequence} restart with {value}"));
+                        let sql =
+                            self.alter_sequence(&blueprint.table, &column.name, &format!("restart with {value}"))?;
+                        self.sql(sql);
                     }
                     Driver::MySql | Driver::MariaDb => {
                         self.sql(format!("alter table {table} auto_increment = {value}"))
@@ -428,8 +429,8 @@ impl Ddl {
                     ..
                 } = column.kind
                 {
-                    let sequence = sequence(self.driver, &blueprint.table, &column.name);
-                    self.sql(format!("alter sequence {sequence} as bigint"));
+                    let sql = self.alter_sequence(&blueprint.table, &column.name, "as bigint")?;
+                    self.sql(sql);
                 }
             }
             Driver::Sqlite => unreachable!("SQLite rebuilds the table to change a column"),
@@ -915,8 +916,8 @@ impl Ddl {
         Ok(literals.join(", "))
     }
 
-    /// A string literal for comments and enumeration values, where MySQL and MariaDB take only a
-    /// quoted string.
+    /// A string literal for comments, enumeration values and names passed to functions, where MySQL
+    /// and MariaDB take only a quoted string.
     fn text(&self, text: &str) -> Result<String> {
         match self.driver {
             Driver::MySql | Driver::MariaDb => quoted(text).ok_or_else(|| {
@@ -954,6 +955,18 @@ impl Ddl {
 
     fn table(&self, table: &TableName) -> String {
         table.quoted(self.driver)
+    }
+
+    /// Alters the sequence behind a serial column. PostgreSQL keeps a sequence's name when its table
+    /// or column is renamed, and shortens a long one, so the name is looked up, not built.
+    fn alter_sequence(&self, table: &TableName, column: &str, change: &str) -> Result<String> {
+        let table = self.text(&self.table(table))?;
+        let column = self.text(column)?;
+        Ok(format!(
+            "do $sequence$ declare serial_sequence text := pg_get_serial_sequence({table}, {column}); begin \
+             if serial_sequence is null then raise exception 'column % has no sequence', {column}; end if; \
+             execute format('alter sequence %s {change}', serial_sequence); end $sequence$"
+        ))
     }
 
     /// An index's name, qualified with its table's schema, where PostgreSQL and SQLite look for it.
@@ -1048,11 +1061,6 @@ fn current_timestamp(driver: Driver, kind: &Type) -> String {
         }
         _ => "current_timestamp".into(),
     }
-}
-
-/// The sequence PostgreSQL creates for a serial column, in its table's schema.
-fn sequence(driver: Driver, table: &TableName, column: &str) -> String {
-    table.in_schema(driver, &format!("{}_{column}_seq", table.name))
 }
 
 const fn postgres_integer(size: IntegerSize) -> &'static str {
