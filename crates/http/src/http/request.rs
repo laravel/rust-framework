@@ -181,6 +181,26 @@ impl Request {
         }
     }
 
+    /// Build a request carrying `parts` and already-parsed JSON `input`, avoiding a body roundtrip.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __with_input(mut parts: http::request::Parts, input: Value) -> Self {
+        parts.extensions.remove::<LoadedInput>();
+        parts.extensions.remove::<HiddenPasswords>();
+        let input = match input::InputValue::from(input) {
+            input::InputValue::Object(object) => Arc::new(object),
+            _ => Arc::clone(&NO_INPUT),
+        };
+        Self {
+            parts,
+            body: SyncWrapper::new(Body::empty()),
+            loaded: Some(Loaded::Bytes(bytes::Bytes::new())),
+            input,
+            conflicts: Vec::new(),
+            passwords: Mutex::new(Vec::new()),
+        }
+    }
+
     fn redacted_input(&self) -> Map<String, Value> {
         let passwords = self.passwords.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let mut input = input::to_json_map(&self.input);
