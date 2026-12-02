@@ -1679,6 +1679,675 @@ mod database {
         events.assert_dispatched_times::<super::RunCompleted>(1);
     }
 
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use laravel::container::Inject;
+    use laravel::queue::{Driver, Queueable, Reservation, ReservedJob};
+    use laravel::time::Timestamp;
+    use laravel::workflow::{Run, workflow};
+
+    #[derive(Queueable)]
+    struct NapWorkflow;
+
+    #[workflow(name = "workflows.nap")]
+    impl NapWorkflow {
+        async fn handle(self, run: &Run, records: Inject<Records>) -> laravel::Result<String> {
+            run.step("before", async {
+                records.push("before");
+                Ok(())
+            })
+            .await?;
+            run.sleep(5.seconds()).await?;
+            run.step("after", async {
+                records.push("after");
+                Ok(())
+            })
+            .await?;
+
+            Ok("woke up".into())
+        }
+    }
+
+    struct QueuedJob {
+        queue: String,
+        payload: String,
+        attempts: u32,
+        available_at: Timestamp,
+    }
+
+    #[derive(Default)]
+    struct TestQueueState {
+        jobs: Mutex<Vec<QueuedJob>>,
+        pushes: AtomicU32,
+        early_once: Mutex<Option<Duration>>,
+        fail_push_number: AtomicU32,
+    }
+
+    struct TestQueueDriver(Arc<TestQueueState>);
+
+    struct TestQueueJob {
+        state: Arc<TestQueueState>,
+        queue: String,
+        payload: String,
+        attempts: u32,
+    }
+
+    impl Driver for TestQueueDriver {
+        type Job = TestQueueJob;
+
+        async fn push(&self, queue: &str, payload: String, delay: Duration) -> laravel::Result<()> {
+            let push_number = self.0.pushes.fetch_add(1, Ordering::SeqCst) + 1;
+            if self.0.fail_push_number.load(Ordering::SeqCst) == push_number {
+                return Err(laravel::abort_with(500, "transient queue push error"));
+            }
+
+            let effective_delay = if !delay.is_zero() {
+                if let Some(early_by) = self.0.early_once.lock().unwrap().take() {
+                    delay.saturating_sub(early_by)
+                } else {
+                    delay
+                }
+            } else {
+                delay
+            };
+            let available_at = laravel::now()
+                .timestamp()
+                .checked_add(effective_delay)
+                .unwrap_or(Timestamp::MAX);
+            self.0.jobs.lock().unwrap().push(QueuedJob {
+                queue: queue.to_owned(),
+                payload,
+                attempts: 0,
+                available_at,
+            });
+            Ok(())
+        }
+
+        async fn reserve(&self, queues: &[String]) -> laravel::Result<Option<TestQueueJob>> {
+            let now = laravel::now().timestamp();
+            let mut jobs = self.0.jobs.lock().unwrap();
+            for queue in queues {
+                if let Some(index) = jobs
+                    .iter()
+                    .position(|job| job.queue == *queue && job.available_at <= now)
+                {
+                    let job = jobs.remove(index);
+                    return Ok(Some(TestQueueJob {
+                        state: Arc::clone(&self.0),
+                        queue: job.queue,
+                        payload: job.payload,
+                        attempts: job.attempts + 1,
+                    }));
+                }
+            }
+            Ok(None)
+        }
+
+        async fn clear(&self, queue: &str) -> laravel::Result<u64> {
+            let mut jobs = self.0.jobs.lock().unwrap();
+            let before = jobs.len();
+            jobs.retain(|job| job.queue != queue);
+            Ok(u64::try_from(before - jobs.len()).unwrap_or(u64::MAX))
+        }
+    }
+
+    impl ReservedJob for TestQueueJob {
+        fn queue(&self) -> &str {
+            &self.queue
+        }
+        fn payload(&self) -> &str {
+            &self.payload
+        }
+        fn attempts(&self) -> u32 {
+            self.attempts
+        }
+        async fn renew(&self) -> laravel::Result<Reservation> {
+            Ok(Reservation::Held)
+        }
+        async fn delete(&self) -> laravel::Result<Reservation> {
+            Ok(Reservation::Held)
+        }
+        async fn release(&self, delay: Duration) -> laravel::Result<Reservation> {
+            let available_at = laravel::now().timestamp().checked_add(delay).unwrap_or(Timestamp::MAX);
+            self.state.jobs.lock().unwrap().push(QueuedJob {
+                queue: self.queue.clone(),
+                payload: self.payload.clone(),
+                attempts: self.attempts,
+                available_at,
+            });
+            Ok(Reservation::Held)
+        }
+    }
+
+    async fn app_with_test_queue(name: &str) -> (crate::support::TempDir, Application, Arc<TestQueueState>) {
+        let directory = crate::support::TempDir::new(name);
+        let url = format!("sqlite://{}?mode=rwc", directory.join("workflows.sqlite").display());
+        let state = Arc::new(TestQueueState::default());
+        let shared = Arc::clone(&state);
+        let app = Application::configure()
+            .for_testing(env!("CARGO_MANIFEST_DIR"))
+            .with_env("WORKFLOW_STORE", "database")
+            .with_config(move |config, _| {
+                config.database.default = "primary".into();
+                config
+                    .database
+                    .connections
+                    .insert("primary".into(), DatabaseConnection::new(url));
+                config.queue.add_connection(
+                    "testq",
+                    laravel::config::queue::ConnectionConfig::custom("testq").queue("default"),
+                );
+                config.queue.default = "testq".into();
+            })
+            .with_services(|services| {
+                services.instance(Records::default());
+            })
+            .with_services(move |app| {
+                app.queue().extend("testq", move |_app, _def| {
+                    let state = Arc::clone(&shared);
+                    async move { Ok(TestQueueDriver(state)) }
+                });
+            })
+            .create();
+        app.scope(async || migrate(&db::default_connection()?).await)
+            .await
+            .unwrap();
+
+        (directory, app, state)
+    }
+
+    #[tokio::test]
+    async fn an_early_wake_up_re_queues_instead_of_stranding_the_run() {
+        let (_dir, app, state) = app_with_test_queue("workflows-early-wake").await;
+        let t0 = Timestamp::from_second(1_700_000_000).unwrap();
+        app.travel_to(t0);
+
+        let id = app.scope(async || NapWorkflow.start().await).await.unwrap();
+
+        // Deliver the sleep wake-up 500ms early (as with SQS jitter or clock skew).
+        *state.early_once.lock().unwrap() = Some(Duration::from_millis(500));
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        assert_eq!(state.jobs.lock().unwrap().len(), 1);
+
+        // At 4.5s, the early wake-up re-queues for 5.0s without dropping the wake-up or running `after`.
+        app.travel_to(Timestamp::new(1_700_000_004, 500_000_000).unwrap());
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        assert_eq!(state.jobs.lock().unwrap().len(), 1, "early wake-up must re-queue");
+        assert_eq!(app.resolve::<Records>().await.all(), ["before"]);
+
+        // At 5.0s, the re-queued wake-up finishes the workflow.
+        app.travel_to(Timestamp::from_second(1_700_000_005).unwrap());
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        let finished = app.scope(async || workflow::find(id).await).await.unwrap().unwrap();
+        assert_eq!(finished.status(), workflow::Status::Completed);
+        assert_eq!(finished.output::<String>().unwrap().as_deref(), Some("woke up"));
+        assert_eq!(app.resolve::<Records>().await.all(), ["before", "after"]);
+    }
+
+    #[tokio::test]
+    async fn an_early_delayed_start_waits_for_its_due_time_and_cancelled_runs_do_not_re_queue() {
+        let (_dir, app, state) = app_with_test_queue("workflows-early-start-cancel").await;
+        let t0 = Timestamp::from_second(1_700_000_000).unwrap();
+        app.travel_to(t0);
+
+        // Delayed start delivered 500ms early must wait until its due time.
+        *state.early_once.lock().unwrap() = Some(Duration::from_millis(500));
+        let delayed = app
+            .scope(async || NapWorkflow.start().delay(5.seconds()).await)
+            .await
+            .unwrap();
+        app.travel_to(Timestamp::new(1_700_000_004, 500_000_000).unwrap());
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        let pending = app
+            .scope(async || workflow::find(delayed).await)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(pending.status(), workflow::Status::Pending);
+        assert!(app.resolve::<Records>().await.all().is_empty());
+
+        app.travel_to(Timestamp::from_second(1_700_000_005).unwrap());
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        assert_eq!(app.resolve::<Records>().await.all(), ["before"]);
+
+        // Cancelling before an early wake-up arrives drops it without re-queueing.
+        app.scope(async || workflow::cancel(delayed).await).await.unwrap();
+        state.jobs.lock().unwrap()[0].available_at = Timestamp::from_second(1_700_000_006).unwrap();
+        app.travel_to(Timestamp::from_second(1_700_000_006).unwrap());
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        assert!(
+            state.jobs.lock().unwrap().is_empty(),
+            "cancelled run must not re-queue an early wake-up"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_retry_after_a_failed_wake_up_push_still_schedules_the_wake_up() {
+        let (_dir, app, state) = app_with_test_queue("workflows-retry-push").await;
+        let t0 = Timestamp::from_second(1_700_000_000).unwrap();
+        app.travel_to(t0);
+
+        // Push #1 starts the run; fail push #2 (the sleep wake-up after `store.release` commits).
+        state.fail_push_number.store(2, Ordering::SeqCst);
+        let id = app.scope(async || NapWorkflow.start().await).await.unwrap();
+
+        // Attempt 1 releases the run as Waiting(t0 + 5s), then fails to push the wake-up and is released with 1s backoff.
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        let waiting = app.scope(async || workflow::find(id).await).await.unwrap().unwrap();
+        assert_eq!(waiting.status(), workflow::Status::Waiting);
+        assert_eq!(
+            state.jobs.lock().unwrap().len(),
+            1,
+            "failed attempt should be released for retry"
+        );
+
+        // Attempt 2 runs at t0 + 1s (while wake_at is still in the future) and must schedule the wake-up.
+        app.travel_to(Timestamp::from_second(1_700_000_001).unwrap());
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        assert_eq!(state.jobs.lock().unwrap().len(), 1, "retry must queue the wake-up");
+
+        // At t0 + 5s, the scheduled wake-up completes the run.
+        app.travel_to(Timestamp::from_second(1_700_000_005).unwrap());
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        let finished = app.scope(async || workflow::find(id).await).await.unwrap().unwrap();
+        assert_eq!(finished.status(), workflow::Status::Completed);
+        assert_eq!(app.resolve::<Records>().await.all(), ["before", "after"]);
+    }
+
+    #[tokio::test]
+    async fn a_duplicate_advance_while_sleeping_does_not_queue_a_second_wake_up() {
+        let (_dir, app, state) = app_with_test_queue("workflows-no-dupe-wake").await;
+        let t0 = Timestamp::from_second(1_700_000_000).unwrap();
+        app.travel_to(t0);
+
+        let id = app.scope(async || NapWorkflow.start().await).await.unwrap();
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        assert_eq!(state.jobs.lock().unwrap().len(), 1);
+
+        // Simulate an extra immediate advance (such as an unrelated wake-up or stale duplicate)
+        // arriving before the sleep ends: `queued` suppression must keep only the original timer.
+        let duplicate_payload = serde_json::json!({
+            "version": 1,
+            "id": laravel::str::uuid7().to_string(),
+            "job": "laravel.workflow.advance.v1",
+            "data": { "run_id": id },
+            "dispatched_at": t0.as_second(),
+        })
+        .to_string();
+        state.jobs.lock().unwrap().push(QueuedJob {
+            queue: "default".into(),
+            payload: duplicate_payload,
+            attempts: 0,
+            available_at: t0,
+        });
+
+        app.travel_to(Timestamp::from_second(1_700_000_002).unwrap());
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        assert_eq!(
+            state.jobs.lock().unwrap().len(),
+            1,
+            "an extra advance while sleeping must not queue a duplicate wake-up"
+        );
+        assert_eq!(state.pushes.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_held_advance_schedules_a_retry_that_re_queues_if_delivered_early() {
+        let (_dir, app, state) = app_with_test_queue("workflows-held-retry").await;
+        let t0 = Timestamp::from_second(1_700_000_000).unwrap();
+        app.travel_to(t0);
+
+        let id = app.scope(async || NapWorkflow.start().await).await.unwrap();
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+
+        // Simulate another worker holding the run's lease when the sleep wake-up arrives.
+        let held_until = Timestamp::from_second(1_900_000_000).unwrap();
+        app.scope(async || {
+            db::table("workflow_runs")
+                .filter(db::col("id").eq(id.to_string()))
+                .update(db::values! { status: "running", leased_until: held_until, lease_token: "other" })
+                .await
+        })
+        .await
+        .unwrap();
+
+        *state.early_once.lock().unwrap() = Some(Duration::from_millis(500));
+        app.travel_to(Timestamp::from_second(1_700_000_005).unwrap());
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        assert_eq!(
+            state.jobs.lock().unwrap().len(),
+            1,
+            "held advance must queue a 10s retry"
+        );
+
+        // Release the simulated lease, then deliver the 10s Held retry 500ms early (at +14.5s).
+        app.scope(async || {
+            db::table("workflow_runs")
+                .filter(db::col("id").eq(id.to_string()))
+                .update(db::values! {
+                    status: "waiting",
+                    leased_until: None::<Timestamp>,
+                    lease_token: None::<String>,
+                })
+                .await
+        })
+        .await
+        .unwrap();
+        app.travel_to(Timestamp::new(1_700_000_014, 500_000_000).unwrap());
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        assert_eq!(app.resolve::<Records>().await.all(), ["before"]);
+
+        app.travel_to(Timestamp::from_second(1_700_000_015).unwrap());
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        let finished = app.scope(async || workflow::find(id).await).await.unwrap().unwrap();
+        assert_eq!(finished.status(), workflow::Status::Completed);
+        assert_eq!(app.resolve::<Records>().await.all(), ["before", "after"]);
+    }
+
+    #[tokio::test]
+    async fn a_database_queue_at_second_precision_wakes_sleeping_runs_without_spinning() {
+        let directory = crate::support::TempDir::new("workflows-dbq-prec0");
+        let wf_url = format!("sqlite://{}?mode=rwc", directory.join("wf.sqlite").display());
+        let q_url = format!("sqlite://{}?mode=rwc", directory.join("q.sqlite").display());
+        let app = Application::configure()
+            .for_testing(env!("CARGO_MANIFEST_DIR"))
+            .with_env("WORKFLOW_STORE", "database")
+            .with_config(move |config, _| {
+                config.database.default = "primary".into();
+                config
+                    .database
+                    .connections
+                    .insert("primary".into(), DatabaseConnection::new(wf_url));
+                config
+                    .database
+                    .connections
+                    .insert("queue_db".into(), DatabaseConnection::new(q_url).time_precision(0));
+                config
+                    .queue
+                    .add_connection("database", DatabaseQueue::new().connection("queue_db"));
+                config.queue.default = "database".into();
+            })
+            .with_services(|services| {
+                services.instance(Records::default());
+            })
+            .create();
+
+        // 900ms into a second: workflow DB keeps microseconds while the queue DB stores whole seconds.
+        let t0 = Timestamp::new(1_700_000_000, 900_000_000).unwrap();
+        app.travel_to(t0);
+
+        let id = app
+            .scope(async || {
+                migrate(&db::default_connection()?).await?;
+                let q = db::connection("queue_db")?;
+                q.query(create_table(q.driver())).statement().await?;
+                q.query(create_failed_table(q.driver())).statement().await?;
+                NapWorkflow.start().await
+            })
+            .await
+            .unwrap();
+
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        let wake_job_id: i64 = app
+            .scope(async || db::connection("queue_db")?.table("jobs").value("id").await)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // At +5.100s (800ms before wake_at = +5.900s), the delayed job must not be popped early.
+        app.travel_to(Timestamp::new(1_700_000_005, 100_000_000).unwrap());
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        let same_job_id: Option<i64> = app
+            .scope(async || db::connection("queue_db")?.table("jobs").value("id").await)
+            .await
+            .unwrap();
+        assert_eq!(
+            same_job_id,
+            Some(wake_job_id),
+            "delayed job must stay untouched until the next whole second rather than popping early or spinning"
+        );
+
+        // At +6.000s, the job becomes due and completes the workflow.
+        app.travel_to(Timestamp::from_second(1_700_000_006).unwrap());
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        let finished = app.scope(async || workflow::find(id).await).await.unwrap().unwrap();
+        assert_eq!(finished.status(), workflow::Status::Completed);
+        assert_eq!(app.resolve::<Records>().await.all(), ["before", "after"]);
+    }
+
+    #[cfg(feature = "sqs")]
+    #[derive(Queueable)]
+    struct LongSleepWorkflow {
+        seconds: u64,
+    }
+
+    #[cfg(feature = "sqs")]
+    #[workflow(name = "workflows.long_sleep")]
+    impl LongSleepWorkflow {
+        async fn handle(self, run: &Run, records: Inject<Records>) -> laravel::Result<String> {
+            run.step("before", async {
+                records.push("before");
+                Ok(())
+            })
+            .await?;
+            run.sleep(Duration::from_secs(self.seconds)).await?;
+            run.step("after", async {
+                records.push("after");
+                Ok(())
+            })
+            .await?;
+
+            Ok("woke up".into())
+        }
+    }
+
+    #[cfg(feature = "sqs")]
+    #[tokio::test]
+    async fn a_long_sqs_sleep_completes_across_hops_without_stranding_or_drifting() {
+        use axum::extract::State;
+        use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+        use axum::response::{IntoResponse, Response};
+        use axum::routing::post;
+
+        #[derive(Clone)]
+        struct SqsMsg {
+            id: String,
+            receipt: String,
+            body: String,
+            available_at: Timestamp,
+            in_flight: bool,
+        }
+
+        struct FakeSqs {
+            clock: Mutex<Timestamp>,
+            next_id: Mutex<u64>,
+            messages: Mutex<Vec<SqsMsg>>,
+        }
+
+        let t0 = Timestamp::new(1_700_000_000, 900_000_000).unwrap();
+        let sqs_state = Arc::new(FakeSqs {
+            clock: Mutex::new(t0),
+            next_id: Mutex::new(1),
+            messages: Mutex::new(Vec::new()),
+        });
+
+        let router = axum::Router::new()
+            .route(
+                "/",
+                post(
+                    |State(state): State<Arc<FakeSqs>>, headers: HeaderMap, body: String| async move {
+                        let target = headers
+                            .get("x-amz-target")
+                            .and_then(|value| value.to_str().ok())
+                            .unwrap_or_default()
+                            .to_owned();
+                        let req: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                        let now = *state.clock.lock().unwrap();
+                        let payload = match target.as_str() {
+                            "AmazonSQS.SendMessage" => {
+                                let delay_secs = req["DelaySeconds"].as_i64().unwrap_or(0).max(0) as u64;
+                                let mut next = state.next_id.lock().unwrap();
+                                let id = format!("msg-{}", *next);
+                                *next += 1;
+                                let available_at = now.checked_add(Duration::from_secs(delay_secs)).unwrap();
+                                state.messages.lock().unwrap().push(SqsMsg {
+                                    id: id.clone(),
+                                    receipt: format!("rcpt-{id}"),
+                                    body: req["MessageBody"].as_str().unwrap_or_default().to_owned(),
+                                    available_at,
+                                    in_flight: false,
+                                });
+                                serde_json::json!({ "MessageId": id })
+                            }
+                            "AmazonSQS.ReceiveMessage" => {
+                                let mut msgs = state.messages.lock().unwrap();
+                                if let Some(msg) = msgs.iter_mut().find(|msg| !msg.in_flight && msg.available_at <= now)
+                                {
+                                    msg.in_flight = true;
+                                    serde_json::json!({
+                                        "Messages": [{
+                                            "MessageId": msg.id,
+                                            "ReceiptHandle": msg.receipt,
+                                            "Body": msg.body,
+                                            "Attributes": { "ApproximateReceiveCount": "1" },
+                                        }]
+                                    })
+                                } else {
+                                    serde_json::json!({})
+                                }
+                            }
+                            "AmazonSQS.DeleteMessage" => {
+                                let receipt = req["ReceiptHandle"].as_str().unwrap_or_default();
+                                state.messages.lock().unwrap().retain(|msg| msg.receipt != receipt);
+                                serde_json::json!({})
+                            }
+                            other => panic!("unexpected SQS action: {other}"),
+                        };
+                        let mut response = Response::new(axum::body::Body::from(payload.to_string()));
+                        *response.status_mut() = StatusCode::OK;
+                        response.headers_mut().insert(
+                            header::CONTENT_TYPE,
+                            HeaderValue::from_static("application/x-amz-json-1.0"),
+                        );
+                        response.into_response()
+                    },
+                ),
+            )
+            .with_state(Arc::clone(&sqs_state));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await });
+
+        let endpoint = format!("http://{addr}");
+        let directory = crate::support::TempDir::new("workflows-sqs-long-sleep");
+        let url = format!("sqlite://{}?mode=rwc", directory.join("wf.sqlite").display());
+        let sqs_config = laravel::config::queue::SqsQueue::new()
+            .region("us-east-1")
+            .endpoint(endpoint.clone())
+            .prefix(endpoint)
+            .queue("default")
+            .credentials("test", "test");
+
+        let app = Application::configure()
+            .for_testing(env!("CARGO_MANIFEST_DIR"))
+            .with_env("WORKFLOW_STORE", "database")
+            .with_config(move |config, _| {
+                config.database.default = "primary".into();
+                config
+                    .database
+                    .connections
+                    .insert("primary".into(), DatabaseConnection::new(url));
+                config.queue.add_connection("sqs", sqs_config);
+                config.queue.default = "sqs".into();
+            })
+            .with_services(|services| {
+                services.instance(Records::default());
+            })
+            .create();
+        app.travel_to(t0);
+
+        // Case 1: 15m1s sleep starting at .900s (wake_at = +901.900s) whose first 900s delivery
+        // lands at +901.050s (across the second boundary, 850ms before wake_at).
+        let short_hop = app
+            .scope(async || {
+                migrate(&db::default_connection()?).await?;
+                LongSleepWorkflow { seconds: 15 * 60 + 1 }.start().await
+            })
+            .await
+            .unwrap();
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        let envelope: serde_json::Value = serde_json::from_str(&sqs_state.messages.lock().unwrap()[0].body).unwrap();
+        assert_eq!(envelope["available_at"], 1_700_000_902);
+
+        let t1 = Timestamp::new(1_700_000_901, 50_000_000).unwrap();
+        *sqs_state.clock.lock().unwrap() = t1;
+        app.travel_to(t1);
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        assert_eq!(
+            sqs_state.messages.lock().unwrap().len(),
+            1,
+            "SQS open must treat +901.050s as early and re-hop for 1s"
+        );
+
+        let t2 = Timestamp::new(1_700_000_902, 50_000_000).unwrap();
+        *sqs_state.clock.lock().unwrap() = t2;
+        app.travel_to(t2);
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        let finished = app
+            .scope(async || workflow::find(short_hop).await)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(finished.status(), workflow::Status::Completed);
+        assert_eq!(app.resolve::<Records>().await.all(), ["before", "after"]);
+
+        // Case 2: 35m sleep (3 hops) must preserve available_at across hops with zero drift.
+        *sqs_state.clock.lock().unwrap() = t0;
+        app.travel_to(t0);
+        let multi_hop = app
+            .scope(async || LongSleepWorkflow { seconds: 35 * 60 }.start().await)
+            .await
+            .unwrap();
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        let first_env: serde_json::Value = serde_json::from_str(&sqs_state.messages.lock().unwrap()[0].body).unwrap();
+        assert_eq!(first_env["available_at"], 1_700_002_101);
+
+        // Hop 1 arrives at +901.050s -> still >15m left, must keep available_at = 1_700_002_101.
+        let hop1 = Timestamp::new(1_700_000_901, 50_000_000).unwrap();
+        *sqs_state.clock.lock().unwrap() = hop1;
+        app.travel_to(hop1);
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        let hop2_env: serde_json::Value = serde_json::from_str(&sqs_state.messages.lock().unwrap()[0].body).unwrap();
+        assert_eq!(
+            hop2_env["available_at"], 1_700_002_101,
+            "intermediate hops must preserve available_at without drifting"
+        );
+
+        // Hop 2 arrives at +1801.050s -> final 300s hop lands at +2101.050s >= wake_at (+2100.900s).
+        let hop2 = Timestamp::new(1_700_001_801, 50_000_000).unwrap();
+        *sqs_state.clock.lock().unwrap() = hop2;
+        app.travel_to(hop2);
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+
+        let done = Timestamp::new(1_700_002_101, 50_000_000).unwrap();
+        *sqs_state.clock.lock().unwrap() = done;
+        app.travel_to(done);
+        app.command("queue:work --stop-when-empty").await.assert_successful();
+        let finished = app
+            .scope(async || workflow::find(multi_hop).await)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(finished.status(), workflow::Status::Completed);
+        assert_eq!(
+            app.resolve::<Records>().await.all(),
+            ["before", "after", "before", "after"]
+        );
+    }
+
     #[tokio::test]
     #[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
     async fn postgres_keeps_runs() {

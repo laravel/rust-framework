@@ -43,7 +43,8 @@ pub enum Advanced {
     Waiting {
         /// When it next has something to do, or `None` until a resume.
         wake_at: Option<Timestamp>,
-        /// Whether the advance must queue the wake-up, because no earlier one is queued for it.
+        /// Whether this advance observed a new wake-up time that must be queued. A retried advance
+        /// job still queues `wake_at`, since the earlier attempt may have failed after releasing.
         schedule: bool,
         workflow: String,
         connection: String,
@@ -351,7 +352,7 @@ pub(super) async fn schedule(
         return Ok(());
     }
 
-    let mut dispatch = crate::queue::dispatch(Advance { run_id: id })
+    let mut dispatch = crate::queue::dispatch(Advance { run_id: id, at: due })
         .on_connection(connection)
         .on_queue(queue)
         .display_name(format!("workflow {}", crate::console::theme::type_label(workflow)));
@@ -396,6 +397,9 @@ fn decode_context(context: &str) -> (Map<String, Value>, Map<String, Value>) {
 #[derive(Serialize, Deserialize)]
 pub(super) struct Advance {
     pub(super) run_id: RunId,
+    /// When this wake-up is due, for an advance queued with a delay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) at: Option<Timestamp>,
 }
 
 crate::queue::__queueable::serde_queueable!(Advance);
@@ -412,14 +416,29 @@ impl Job for Advance {
     }
 
     async fn handle(self, attempt: &Attempt) -> Result<()> {
+        // A queue may deliver a delayed wake-up a little early: re-queue it for its due time
+        // rather than advancing early, which would drop the wake-up.
+        if let Some(at) = self.at.filter(|at| *at > now()) {
+            let store = Manager::of(Context::expect("a workflow advance").services()).store()?;
+            let Some(run) = store.find(self.run_id).await?.filter(|run| !run.status.has_ended()) else {
+                return Ok(());
+            };
+
+            return schedule(self.run_id, &run.workflow, &run.connection, &run.queue, Some(at)).await;
+        }
+
         match advance(self.run_id, HashMap::new()).await? {
             Advanced::Waiting {
-                wake_at,
-                schedule: true,
+                wake_at: Some(wake_at),
+                schedule: should_schedule,
                 workflow,
                 connection,
                 queue,
-            } => schedule(self.run_id, &workflow, &connection, &queue, wake_at).await,
+            } if should_schedule || attempt.number() > 1 => {
+                // On a retry, an earlier attempt may have released the run as waiting and then
+                // failed before queueing its wake-up, so queue it even when `wake_at` matches.
+                schedule(self.run_id, &workflow, &connection, &queue, Some(wake_at)).await
+            }
             Advanced::Held => {
                 let store = Manager::of(Context::expect("a workflow advance").services()).store()?;
                 let Some(run) = store.find(self.run_id).await? else {
@@ -440,3 +459,26 @@ impl Job for Advance {
 }
 
 inventory::submit! { crate::queue::__Registration::new::<Advance>() }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn advance_payload_stays_compatible_with_legacy_jobs() {
+        let run_id = RunId::generate();
+
+        let immediate = serde_json::to_value(Advance { run_id, at: None }).unwrap();
+        assert_eq!(immediate, serde_json::json!({ "run_id": run_id }));
+
+        let legacy: Advance = serde_json::from_value(serde_json::json!({ "run_id": run_id })).unwrap();
+        assert_eq!(legacy.run_id, run_id);
+        assert_eq!(legacy.at, None);
+
+        let at = Timestamp::new(1_700_000_005, 123_456_789).unwrap();
+        let delayed = serde_json::to_string(&Advance { run_id, at: Some(at) }).unwrap();
+        let decoded: Advance = serde_json::from_str(&delayed).unwrap();
+        assert_eq!(decoded.run_id, run_id);
+        assert_eq!(decoded.at, Some(at));
+    }
+}
