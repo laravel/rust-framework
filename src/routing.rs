@@ -27,3 +27,22 @@ pub use laravel_http::routing::{
     Action, Actions, Bound, CurrentRoute, Handler, Params, Resource, ResourceRoutes, Route, RouteGroup, RouteHandler,
     RouteInfo, RouteModel, RouteTable, Router, Routing, debug_handler, resource,
 };
+
+/// Return a snapshot of the application's registered routes.
+///
+/// This is useful to development tooling that runs inside the application and needs route
+/// metadata without keeping an [`Application`](crate::Application) handle.
+///
+/// # Panics
+///
+/// Panics outside the application context.
+#[must_use]
+pub fn registered() -> Vec<RouteInfo> {
+    use crate::context::Internals as _;
+
+    crate::context::Context::expect("routing::registered")
+        .part::<RouteTable>()
+        .iter()
+        .cloned()
+        .collect()
+}
