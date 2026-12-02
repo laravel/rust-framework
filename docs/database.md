@@ -14,6 +14,7 @@
     - [Mapping rows to structs](#mapping-rows-to-structs)
     - [Returning inserted IDs and rows](#typed-and-bulk-returning-writes)
     - [JSON columns](#json-collections-and-identifiers)
+    - [Array columns](#array-columns)
     - [Enums, UUIDs, and IP addresses](#enums-and-ip-addresses)
     - [Dates and timestamps](#dates-and-timestamps)
     - [Decimals](#decimals)
@@ -492,6 +493,26 @@ let preferences: Preferences = row.try_get("preferences")?;
 ```
 
 A `Vec` or other collection captured as `{roles}` binds as a single JSON value, while `{...roles}` spreads it into one parameter per item. PostgreSQL and MySQL store JSON in native JSON columns, and SQLite stores it as text.
+
+<a name="array-columns"></a>
+### Array columns
+
+To bind a PostgreSQL array, such as a `text[]` or `bigint[]` column, wrap a `Vec` in `db::Array`. PostgreSQL receives a native array, so array operators like `= ANY` and `&&` work with it:
+
+```rust
+use laravel::db::{self, Array};
+
+let commits = Array(vec!["4f2a9c1".to_string(), "e81b0d7".to_string()]);
+
+let builds = db::query!("SELECT id FROM builds WHERE commit_sha = ANY({commits})")
+    .select()
+    .await?;
+
+let row = db::query!("SELECT parent_commits FROM builds WHERE id = 1").select_one().await?.or_abort(404)?;
+let parents: Array<String> = row.try_get("parent_commits")?;
+```
+
+An `Array` holds `bool`, `i16`, `i32`, `i64`, `f64`, `String`, or `Uuid` values and dereferences to its `Vec`. MySQL and SQLite have no array columns, so there it binds and reads as a JSON array instead. A `Vec` without `db::Array` always binds as JSON.
 
 <a name="enums-and-ip-addresses"></a>
 ### Enums, UUIDs, and IP addresses

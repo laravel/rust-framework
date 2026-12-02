@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use futures_util::stream::BoxStream;
 use futures_util::{StreamExt, TryStreamExt};
 
@@ -79,6 +81,25 @@ macro_rules! bind_temporal {
     };
 }
 
+/// Binds an array as a native array on PostgreSQL, and as a JSON array on MySQL and SQLite.
+macro_rules! bind_array {
+    ($query:expr, $method:ident, $value:expr, Postgres $(, $sql:expr)?) => {
+        match $value {
+            super::ArrayValue::Boolean(values) => $query.$method($($sql,)? values.map(Cow::into_owned)),
+            super::ArrayValue::SmallInteger(values) => $query.$method($($sql,)? values.map(Cow::into_owned)),
+            super::ArrayValue::Integer(values) => $query.$method($($sql,)? values.map(Cow::into_owned)),
+            super::ArrayValue::BigInteger(values) => $query.$method($($sql,)? values.map(Cow::into_owned)),
+            super::ArrayValue::Double(values) => $query.$method($($sql,)? values.map(Cow::into_owned)),
+            super::ArrayValue::Text(values) => $query.$method($($sql,)? values.map(Cow::into_owned)),
+            super::ArrayValue::Uuid(values) => $query.$method($($sql,)? values.map(Cow::into_owned)),
+        }
+    };
+    ($query:expr, $method:ident, $value:expr, $driver:ident $(, $sql:expr)?) => {{
+        let json = if $value.is_null() { None } else { $value.to_json().ok() };
+        $query.$method($($sql,)? json.map(sqlx::types::Json))
+    }};
+}
+
 macro_rules! bind_value {
     ($query:expr, $method:ident, $value:expr, $driver:ident $(, $sql:expr)?) => {{
         let precision = $query.time_precision();
@@ -123,6 +144,7 @@ macro_rules! bind_value {
             // A query builder writes vectors with each database's vector syntax, so only raw SQL
             // binds one.
             Value::Vector(value) => bind_vector!($query, $method, value, $driver $(, $sql)?),
+            Value::Array(value) => bind_array!($query, $method, value, $driver $(, $sql)?),
         }
     }};
 }
