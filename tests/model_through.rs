@@ -688,6 +688,39 @@ async fn of_many_picks_one_row_per_parent(app: Application) -> laravel::Result<(
     .await
 }
 
+/// A subquery correlated with each related row runs once per row, which MySQL makes quadratic in a
+/// parent's related rows, so loading picks among the parents' rows with one ranked subquery.
+async fn of_many_picks_among_the_parents_rows_at_once(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        seed().await?;
+        let ranked = |sql: &String| sql.contains("row_number() over (partition by");
+
+        let (environments, queries) = statements(async || {
+            Environment::query()
+                .with(Environment::largest_deployment)
+                .with_count(Environment::latest_deployment)
+                .order_by(Environment::id)
+                .get()
+                .await
+        })
+        .await?;
+        assert_eq!(queries.len(), 3, "{queries:#?}");
+        assert!(queries[1..].iter().all(ranked), "{queries:#?}");
+        let largest: Vec<Option<&str>> = environments.iter().map(|it| commit(&it.largest_deployment)).collect();
+        assert_eq!(largest, [Some("c"), Some("f"), Some("e"), None]);
+        let counts: Vec<u64> = environments.iter().map(|it| it.latest_deployment.count()).collect();
+        assert_eq!(counts, [1, 1, 1, 0]);
+
+        let production = Environment::find_or_fail(1).await?;
+        let (latest, queries) = statements(async || production.latest_deployment().first().await).await?;
+        assert!(queries.iter().all(ranked), "{queries:#?}");
+        assert_eq!(latest.map(|it| it.commit), Some("c".to_owned()));
+
+        Ok(())
+    })
+    .await
+}
+
 async fn conditions_on_of_many_apply_after_the_pick(app: Application) -> laravel::Result<()> {
     app.scope(async || {
         seed().await?;
@@ -764,6 +797,7 @@ on_each_database! {
     a_through_relation_from_morph_many_reads_only_the_parents_type => "laravel_through_morph",
     a_through_relation_of_one_table_aliases_the_intermediate_rows => "laravel_through_self",
     of_many_picks_one_row_per_parent => "laravel_of_many_pick",
+    of_many_picks_among_the_parents_rows_at_once => "laravel_of_many_ranked",
     conditions_on_of_many_apply_after_the_pick => "laravel_of_many_conditions",
     a_nested_binding_scopes_through_has_many_through => "laravel_through_bindings",
     aggregates_and_count_filters_reach_rows_through_the_intermediate_table => "laravel_through_aggregates",

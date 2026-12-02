@@ -24,7 +24,7 @@ use super::{Column, CreateBuilder, Creates, Entries, Loader, ManyToMany, Model, 
 use crate::Result;
 use crate::db::identifier::TableName;
 use crate::db::{AnyRow, Builder, Condition, Decode, Expr, FromRow, IntoCondition, IntoExpr, Requalify, Source};
-use crate::db::{Direction, SourceKind, col, exists, row_number};
+use crate::db::{Direction, Order, SourceKind, col, exists, row_number};
 
 /// The most keys that one eager-loading query binds. Larger key lists run as several queries, so
 /// no query exceeds a database's limit on bound parameters.
@@ -1413,6 +1413,15 @@ impl OfMany {
     }
 }
 
+/// The related rows that an `of_many` relation picks from, with the key and partition columns
+/// under their aliases, and the order that puts the picked row first.
+struct Candidates<N> {
+    query: Builder<N>,
+    key: Expr,
+    partition: Expr,
+    order: Vec<Order>,
+}
+
 /// Returns a new alias for a table that a subquery reads again, so its columns don't clash with
 /// the outer query's columns.
 fn reserved_alias() -> String {
@@ -1871,31 +1880,73 @@ where
     /// The row's key must equal the key of the first related row in `of_many`'s order, which a
     /// correlated subquery finds. Conditions that a caller adds apply after the pick.
     fn picked(&self, of_many: OfMany) -> Condition {
+        let Candidates {
+            mut query,
+            key,
+            partition,
+            order,
+        } = self.candidates(of_many);
+        query.select.columns = vec![key.into()];
+        query.select.order_by = order;
+        let first = query.filter(partition.eq(self.through_column())).limit(1);
+
+        col(format!("{}.{}", N::META.table, N::META.key.name())).eq(first)
+    }
+
+    /// Returns the condition that a related row is the one that `of_many` picks among the related
+    /// rows of the parents with `keys`, or `None` for a relation without `of_many`.
+    ///
+    /// Unlike [`Self::picked`], one subquery numbers the rows of all the parents at once, so a
+    /// database runs it once rather than for every related row, and it reads only these parents'
+    /// rows. Conditions that a caller adds apply after the pick.
+    fn picked_among(&self, keys: &[K]) -> Option<Condition> {
+        let Candidates {
+            mut query,
+            key,
+            partition,
+            order,
+        } = self.candidates(self.of_many?);
+        query.select.columns = vec![key.into(), row_number(vec![partition.clone()], order).alias(ROW)];
+        let mut first = query
+            .filter(partition.is_in(keys.iter().cloned()))
+            .wrapped(RANKED)
+            .filter(col(format!("{RANKED}.{ROW}")).eq(1));
+        first.select.columns = vec![col(format!("{RANKED}.{}", N::META.key.name())).into()];
+
+        Some(col(format!("{}.{}", N::META.table, N::META.key.name())).is_in(first))
+    }
+
+    /// Returns the related rows that `of_many` picks from, under aliases so they don't clash with
+    /// an outer query's tables, with the expressions that pick among them.
+    fn candidates(&self, of_many: OfMany) -> Candidates<N> {
         let alias = reserved_alias();
         let intermediate = reserved_alias();
-        let mut candidates = self.joined(__query::<N>(), &intermediate);
+        let mut query = self.joined(__query::<N>(), &intermediate);
         let table: Vec<String> = N::META.table.split('.').map(str::to_owned).collect();
         let requalify = Requalify {
             table: &table,
             alias: &alias,
         };
-        requalify.select(&mut candidates.select);
+        requalify.select(&mut query.select);
         let mut partition = self.through_on(&intermediate);
         requalify.expr(&mut partition);
-        candidates.select.from = Source::from(format!("{} as {alias}", N::META.table));
+        query.select.from = Source::from(format!("{} as {alias}", N::META.table));
 
         let key = col(format!("{alias}.{}", N::META.key.name()));
-        candidates.select.columns = vec![key.clone().into()];
-        let mut candidates = candidates.filter(partition.eq(self.through_column()));
+        let mut order = Vec::new();
         if of_many.column != N::META.key.name() {
             let column = col(format!("{alias}.{}", of_many.column));
-            candidates = candidates
-                .filter(!column.clone().is_null())
-                .order_by(column.order(of_many.direction));
+            query = query.filter(!column.clone().is_null());
+            order.push(column.order(of_many.direction));
         }
-        let first = candidates.order_by(key.order(of_many.direction)).limit(1);
+        order.push(key.clone().order(of_many.direction));
 
-        col(format!("{}.{}", N::META.table, N::META.key.name())).eq(first)
+        Candidates {
+            query,
+            key,
+            partition,
+            order,
+        }
     }
 
     /// Returns the distinct keys of `parents`, in order.
@@ -1955,8 +2006,9 @@ where
         location: &'static Location<'static>,
     ) -> Result<()> {
         let keys = self.keys(parents);
-        let query = self.related(on_parents(query, parents));
-        let rows = related_rows::<N, K, S::Join>(query, self.through_column(), keys, location).await?;
+        let query = self.joined(on_parents(query, parents), self.intermediate());
+        let pick = |keys: &[K]| self.picked_among(keys);
+        let rows = related_rows::<N, K, S::Join>(query, self.through_column(), keys, pick, location).await?;
         self.distribute(parents, rows).map_err(|error| error.at(location))
     }
 
@@ -1971,7 +2023,7 @@ where
     ) -> Result<()> {
         let through = self.through_column();
         let mut grouped = self
-            .related(on_parents(query, parents))
+            .joined(on_parents(query, parents), self.intermediate())
             .retyped::<()>()
             .called_at(location);
         grouped.select.columns = vec![through.clone().alias(THROUGH), aggregate.select()];
@@ -1982,7 +2034,10 @@ where
 
         let mut rows = HashMap::new();
         for keys in self.keys(parents).chunks(CHUNK) {
-            let chunk = grouped.clone().filter(through.clone().is_in(keys.iter().cloned()));
+            let chunk = grouped
+                .clone()
+                .filter(through.clone().is_in(keys.iter().cloned()))
+                .filter(self.picked_among(keys));
             for row in chunk.into_query().select().await? {
                 rows.insert(row.try_get::<K>(THROUGH)?, row);
             }
@@ -2010,7 +2065,10 @@ where
     }
 
     fn query(&self, parent: &P) -> Builder<N> {
-        let mut query = self.related(parent.__connection().relate(__query::<N>()));
+        let picked = (self.parent_key)(parent).and_then(|key| self.picked_among(std::slice::from_ref(key)));
+        let mut query = self
+            .joined(parent.__connection().relate(__query::<N>()), self.intermediate())
+            .filter(picked);
         if let Kind::Through(through) = &self.kind {
             query.creates = Creates::ReadOnly {
                 relation: self.name,
@@ -2201,11 +2259,13 @@ fn correlate<N>(mut query: Builder<N>, mut through: Expr, parent_table: &str, pa
 }
 
 /// Returns the rows of `query` whose `through` column holds one of `keys`, each with that key and
-/// its join row, with the query's own relations loaded.
+/// its join row, with the query's own relations loaded. Each chunk of keys also keeps only the
+/// rows that `pick` chooses for those keys.
 async fn related_rows<N: Model, K, J: JoinItem<N>>(
     query: Builder<N>,
     through: Expr,
     keys: Vec<K>,
+    pick: impl Fn(&[K]) -> Option<Condition>,
     location: &'static Location<'static>,
 ) -> Result<Vec<(K, N, J)>>
 where
@@ -2222,7 +2282,10 @@ where
 
     let mut related = Vec::new();
     for keys in keys.chunks(CHUNK) {
-        let chunk = rows.clone().filter(through.clone().is_in(keys.iter().cloned()));
+        let chunk = rows
+            .clone()
+            .filter(through.clone().is_in(keys.iter().cloned()))
+            .filter(pick(keys));
         let chunk = if per_parent {
             ranked::<N>(chunk, through.clone())
         } else {
