@@ -21,6 +21,11 @@ pub struct Server {
     /// value of `PORT`.
     #[env(with = port_from_env, default = 8000)]
     pub port: u16,
+    /// Whether the kernel adds `X-Request-Id` to responses, read from
+    /// `SERVER_REQUEST_ID_HEADER`. Disabling it keeps request IDs in the context, logs, and
+    /// traces, and leaves headers explicitly set by the application intact.
+    #[env("SERVER_REQUEST_ID_HEADER", default = true)]
+    pub request_id_header: bool,
     /// How long requests in progress may take to finish after the server receives a signal to
     /// stop. Keep it under your platform's own limit, such as Kubernetes' 30-second grace period.
     #[env("SERVER_SHUTDOWN_TIMEOUT", seconds, default = 20)]
@@ -73,6 +78,24 @@ mod tests {
         let env = Env::from_iter(vars.iter().copied());
 
         (Server::from_env(&env), env)
+    }
+
+    #[rstest]
+    #[case::default(&[], true)]
+    #[case::enabled(&[("SERVER_REQUEST_ID_HEADER", "true")], true)]
+    #[case::disabled(&[("SERVER_REQUEST_ID_HEADER", "false")], false)]
+    fn request_id_headers_are_optional(#[case] vars: &[(&str, &str)], #[case] expected: bool) {
+        let (server, env) = server(vars);
+
+        assert_eq!(server.request_id_header, expected);
+        assert!(env.validate().is_ok());
+    }
+
+    #[test]
+    fn invalid_request_id_header_settings_are_reported() {
+        let (_, env) = server(&[("SERVER_REQUEST_ID_HEADER", "maybe")]);
+
+        assert!(env.validate().is_err());
     }
 
     #[rstest]

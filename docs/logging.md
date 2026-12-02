@@ -199,7 +199,7 @@ When the request finishes, Laravel also writes a summary line recording its [sta
 <a name="request-ids"></a>
 ### Request IDs
 
-Every response includes its request ID in the `X-Request-Id` header, so when a user reports an error, you can search your logs for that ID. If a request already arrives with an `X-Request-Id` header (for example, from a load balancer), Laravel preserves it. To read the request ID inside a handler, take a `RequestId` argument:
+By default, every response includes its request ID in the `X-Request-Id` header, so when a user reports an error, you can search your logs for that ID. If a request already arrives with an `X-Request-Id` header (for example, from a load balancer), Laravel preserves it. To read the request ID inside a handler, take a `RequestId` argument:
 
 ```rust
 use laravel::http::RequestId;
@@ -208,6 +208,26 @@ pub async fn show(id: RequestId) -> String {
     format!("Your request was {id}")
 }
 ```
+
+To keep request IDs internal, disable the automatic response header in your environment:
+
+```dotenv
+SERVER_REQUEST_ID_HEADER=false
+```
+
+You may also configure it when building the application:
+
+```rust
+use laravel::Application;
+
+let app = Application::configure()
+    .with_config(|config, _| {
+        config.server.request_id_header = false;
+    })
+    .create();
+```
+
+Laravel still reads valid incoming IDs, generates IDs when needed, and makes them available through `RequestId`, `Request::id()`, the request context, logs, and traces. The setting applies to all responses handled by the kernel, including errors, CORS preflights, and health checks. Headers explicitly set by your handlers or middleware are preserved, so you can return `X-Request-Id` only on selected routes.
 
 <a name="command-context"></a>
 ### Commands, jobs, and scheduled tasks

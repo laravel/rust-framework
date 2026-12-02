@@ -6,15 +6,18 @@ use axum::extract::FromRequestParts;
 use http::request::Parts;
 use http::{HeaderMap, HeaderName};
 
-/// The header that carries a request ID, both on the request and on the response.
+/// The header that carries a request ID on the request and, by default, on the response.
 pub const HEADER: &str = "x-request-id";
 
 /// [`HEADER`] as a header name, which looks the header up without parsing its name.
 pub const HEADER_NAME: HeaderName = HeaderName::from_static(HEADER);
 
 /// The ID of a request. Every log line written while handling the request carries the ID, and the
-/// response returns it in the `X-Request-Id` header. A user who reports a failed request can give
-/// you the ID, and you can use it to find the request's logs.
+/// response returns it in the `X-Request-Id` header by default. A user who reports a failed request
+/// can give you the ID, and you can use it to find the request's logs. Set
+/// `config.server.request_id_header` to `false` or `SERVER_REQUEST_ID_HEADER=false` to disable
+/// adding the response header while keeping the ID in the context, logs, and traces. Headers
+/// explicitly set by the application are preserved.
 ///
 /// A request that arrives with an `X-Request-Id` header, such as one set by a load balancer, keeps
 /// that ID, so the same ID follows the request through every service. The incoming ID must be 1 to
