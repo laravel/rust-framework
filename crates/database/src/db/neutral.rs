@@ -10,6 +10,8 @@ macro_rules! dispatch {
             $kind::MySql($value) => $expression,
             #[cfg(feature = "database-sqlite")]
             $kind::Sqlite($value) => $expression,
+            #[cfg(no_database_driver)]
+            $kind::NoDriver(..) => unreachable!(),
         }
     };
     ($receiver:expr, $kind:ident, $value:ident => $expression:expr, $error:ident => $failed:expr) => {
@@ -20,6 +22,8 @@ macro_rules! dispatch {
             $kind::MySql($value) => $expression,
             #[cfg(feature = "database-sqlite")]
             $kind::Sqlite($value) => $expression,
+            #[cfg(no_database_driver)]
+            $kind::NoDriver(..) => unreachable!(),
             $kind::Failed($error) => $failed,
         }
     };
@@ -139,6 +143,10 @@ pub enum AnyConnection {
     /// A managed SQLite connection.
     #[cfg(feature = "database-sqlite")]
     Sqlite(Connection<sqlx::Sqlite>),
+    /// Stands in for the drivers when the `database` feature is on without one. It can't be built.
+    #[cfg(no_database_driver)]
+    #[doc(hidden)]
+    NoDriver(std::convert::Infallible),
 }
 
 native_from!(
@@ -290,7 +298,8 @@ impl AnyConnection {
     where
         F: AsyncFnOnce(&mut AnyTransaction<'_>) -> Result<T> + Clone,
     {
-        let (attempts, retryable) = dispatch!(self, AnyConnection, connection => connection.retry_policy(attempts));
+        let (attempts, retryable): (u32, fn(&crate::Error) -> bool) =
+            dispatch!(self, AnyConnection, connection => connection.retry_policy(attempts));
         super::transaction::run(attempts, || self.begin(), callback, retryable).await
     }
 

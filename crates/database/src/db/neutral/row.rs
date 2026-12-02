@@ -151,6 +151,10 @@ pub enum AnyRow {
     /// A native SQLite row.
     #[cfg(feature = "database-sqlite")]
     Sqlite(sqlx::sqlite::SqliteRow),
+    /// Stands in for the drivers when the `database` feature is on without one. It can't be built.
+    #[cfg(no_database_driver)]
+    #[doc(hidden)]
+    NoDriver(std::convert::Infallible),
 }
 
 native_from!(
@@ -281,6 +285,8 @@ impl AnyRow {
                 "REAL" => self.try_get::<f64>(index)?.into(),
                 _ => self.try_get::<String>(index)?.into(),
             },
+            #[cfg(no_database_driver)]
+            Self::NoDriver(..) => unreachable!(),
         })
     }
 }
@@ -347,7 +353,7 @@ pub(super) fn native(error: sqlx::Error) -> crate::Error {
 
 impl Decode for i64 {
     fn decode(row: &AnyRow, index: usize) -> Result<Self> {
-        let value = match row {
+        let value: sqlx::Result<Self> = match row {
             #[cfg(feature = "database-postgres")]
             AnyRow::Postgres(native_row) => match native_row.try_get_raw(index)?.type_info().name() {
                 "INT2" => native_row.try_get::<i16, _>(index).map(Self::from),
@@ -377,6 +383,8 @@ impl Decode for i64 {
             }
             #[cfg(feature = "database-sqlite")]
             AnyRow::Sqlite(row) => row.try_get(index),
+            #[cfg(no_database_driver)]
+            AnyRow::NoDriver(..) => unreachable!(),
         };
 
         value.map_err(native)
@@ -432,7 +440,7 @@ unsigned!(u8, u16, u32, usize);
 
 impl Decode for f64 {
     fn decode(row: &AnyRow, index: usize) -> Result<Self> {
-        let value = match row {
+        let value: sqlx::Result<Self> = match row {
             #[cfg(feature = "database-postgres")]
             AnyRow::Postgres(row) if row.try_get_raw(index)?.type_info().name() == "FLOAT4" => {
                 row.try_get::<f32, _>(index).map(Self::from)
@@ -448,7 +456,8 @@ macro_rules! native {
     ($($type:ty),+) => { $(
         impl Decode for $type {
             fn decode(row: &AnyRow, index: usize) -> Result<Self> {
-                dispatch!(row, AnyRow, row => row.try_get(index)).map_err(native)
+                let value: sqlx::Result<Self> = dispatch!(row, AnyRow, row => row.try_get(index));
+                value.map_err(native)
             }
         }
     )+ };
@@ -469,6 +478,8 @@ impl Decode for String {
             AnyRow::MySql(row) => row.try_get(index).map_err(native),
             #[cfg(feature = "database-sqlite")]
             AnyRow::Sqlite(row) => row.try_get(index).map_err(native),
+            #[cfg(no_database_driver)]
+            AnyRow::NoDriver(..) => unreachable!(),
         }
     }
 }
@@ -487,7 +498,8 @@ address!(IpAddr, Ipv4Addr, Ipv6Addr);
 
 impl<T: serde::de::DeserializeOwned> Decode for Json<T> {
     fn decode(row: &AnyRow, index: usize) -> Result<Self> {
-        dispatch!(row, AnyRow, row => row.try_get(index)).map_err(native)
+        let value: sqlx::Result<Self> = dispatch!(row, AnyRow, row => row.try_get(index));
+        value.map_err(native)
     }
 }
 
@@ -553,6 +565,8 @@ impl Decode for crate::db::Vector {
                 .collect(),
             #[cfg(feature = "database-sqlite")]
             AnyRow::Sqlite(_) => return Err(crate::error::fail("SQLite has no vector columns")),
+            #[cfg(no_database_driver)]
+            AnyRow::NoDriver(..) => unreachable!(),
         };
 
         Ok(components.into())
@@ -604,6 +618,8 @@ macro_rules! temporal {
                     AnyRow::MySql(row) => convert(($mysql)(row, index)),
                     #[cfg(feature = "database-sqlite")]
                     AnyRow::Sqlite(row) => $sqlite(row, index),
+                    #[cfg(no_database_driver)]
+                    AnyRow::NoDriver(..) => unreachable!(),
                 }
             }
         }
@@ -693,6 +709,8 @@ impl Decode for Decimal {
                 }
                 _ => Ok(native_row.try_get::<String, _>(index).map_err(native)?.parse()?),
             },
+            #[cfg(no_database_driver)]
+            AnyRow::NoDriver(..) => unreachable!(),
         }
     }
 }

@@ -161,6 +161,10 @@ pub enum AnyQuery<'c> {
     /// A managed SQLite query.
     #[cfg(feature = "database-sqlite")]
     Sqlite(Query<'c, sqlx::Sqlite>),
+    /// Stands in for the drivers when the `database` feature is on without one. It can't be built.
+    #[cfg(no_database_driver)]
+    #[doc(hidden)]
+    NoDriver(std::convert::Infallible, std::marker::PhantomData<&'c ()>),
     /// A query without a connection, such as `db::query!` on an undefined default connection.
     /// Running it returns the error.
     #[doc(hidden)]
@@ -635,6 +639,10 @@ pub enum AnyQueryResult {
     /// SQLite completion metadata.
     #[cfg(feature = "database-sqlite")]
     Sqlite(sqlx::sqlite::SqliteQueryResult),
+    /// Stands in for the drivers when the `database` feature is on without one. It can't be built.
+    #[cfg(no_database_driver)]
+    #[doc(hidden)]
+    NoDriver(std::convert::Infallible),
 }
 
 native_from!(
@@ -668,6 +676,8 @@ impl AnyQueryResult {
             Self::MySql(result) => <sqlx::MySql as super::super::Backend>::last_insert_id(result),
             #[cfg(feature = "database-sqlite")]
             Self::Sqlite(result) => <sqlx::Sqlite as super::super::Backend>::last_insert_id(result),
+            #[cfg(no_database_driver)]
+            Self::NoDriver(..) => unreachable!(),
         }
     }
 }

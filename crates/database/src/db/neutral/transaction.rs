@@ -47,6 +47,10 @@ pub enum AnyTransaction<'c> {
     /// A managed SQLite transaction.
     #[cfg(feature = "database-sqlite")]
     Sqlite(Transaction<'c, sqlx::Sqlite>),
+    /// Stands in for the drivers when the `database` feature is on without one. It can't be built.
+    #[cfg(no_database_driver)]
+    #[doc(hidden)]
+    NoDriver(std::convert::Infallible, std::marker::PhantomData<&'c ()>),
 }
 
 native_from!(

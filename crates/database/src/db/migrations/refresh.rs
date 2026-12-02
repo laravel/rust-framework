@@ -329,6 +329,8 @@ enum Database {
     MySql(sqlx::mysql::MySqlConnectOptions, String),
     #[cfg(feature = "database-sqlite")]
     Sqlite(sqlx::sqlite::SqliteConnectOptions, std::path::PathBuf),
+    #[cfg(no_database_driver)]
+    NoDriver(std::convert::Infallible),
 }
 
 impl Database {
@@ -365,13 +367,15 @@ impl Database {
 
     /// The name of the slots' lock files, unique to the driver and the database's name or path.
     fn key(&self) -> String {
-        let identity = match self {
+        let identity: String = match self {
             #[cfg(feature = "database-postgres")]
             Self::Postgres(_, name) => format!("postgres:{name}"),
             #[cfg(feature = "database-mysql")]
             Self::MySql(_, name) => format!("mysql:{name}"),
             #[cfg(feature = "database-sqlite")]
             Self::Sqlite(_, path) => format!("sqlite:{}", path.display()),
+            #[cfg(no_database_driver)]
+            Self::NoDriver(..) => unreachable!(),
         };
         format!("{:016x}", fnv1a(identity.bytes()))
     }
@@ -393,6 +397,8 @@ impl Database {
             Self::MySql(_, name) => Some(name.len()),
             #[cfg(feature = "database-sqlite")]
             Self::Sqlite(..) => None,
+            #[cfg(no_database_driver)]
+            Self::NoDriver(..) => unreachable!(),
         };
         // PostgreSQL truncates longer names, and MySQL refuses them. Leave room for an underscore and
         // up to four digits of the slot's number.
@@ -433,6 +439,8 @@ impl Database {
                         .create_if_missing(true),
                 )
             }
+            #[cfg(no_database_driver)]
+            Self::NoDriver(..) => unreachable!(),
         }
     }
 }

@@ -4,6 +4,9 @@
 //! on that package. Its library is named `laravel`, as every crate of the framework is, so type
 //! names and compiler errors read `laravel::…`.
 
+// Without a driver, the database code has no backend to run on: only its types compile.
+#![cfg_attr(no_database_driver, allow(unused, unreachable_code, unreachable_patterns))]
+
 extern crate self as laravel;
 
 pub mod crypt;

@@ -280,6 +280,8 @@ impl<'a> Schema<'a> {
                 let checks = ("PRAGMA defer_foreign_keys = ON", "PRAGMA defer_foreign_keys = OFF");
                 in_transaction(any, checks, Verify::References, callback).await
             }
+            #[cfg(no_database_driver)]
+            AnyConnection::NoDriver(..) => unreachable!(),
         }
     }
 
@@ -415,7 +417,10 @@ pub(super) async fn transaction<T>(
         #[cfg(feature = "database-sqlite")]
         AnyConnection::Sqlite(connection) => without_checks(connection, Verify::References, callback).await,
         #[cfg_attr(
-            not(any(feature = "database-mysql", feature = "database-postgres")),
+            all(
+                feature = "database-sqlite",
+                not(any(feature = "database-mysql", feature = "database-postgres"))
+            ),
             expect(unreachable_patterns, reason = "only SQLite is enabled")
         )]
         connection => connection.transaction(callback).await,
