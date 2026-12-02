@@ -14,6 +14,15 @@ use ::inertia::PropError;
 use ::inertia::axum::{InertiaLayer, MissingInertiaLayer};
 use ::inertia::ssr::HttpGateway;
 pub use ::inertia::testing::AssertablePage;
+/// Server-side rendering. A [`Gateway`](crate::inertia::ssr::Gateway) renders a first visit's page
+/// on the server. [`HttpGateway`](crate::inertia::ssr::HttpGateway) sends it to the Inertia SSR
+/// server, and [`Config::ssr`](crate::inertia::Config::ssr) sets another gateway, such as one that
+/// renders with a JavaScript engine inside the application.
+pub mod ssr {
+    pub use ::inertia::Request;
+    pub use ::inertia::ssr::{Gateway, HttpGateway, Rendered};
+}
+
 pub use ::inertia::{
     ChannelType, Config, HttpResponse, IntoProp, IntoProps, LiveChannel, LiveListener, Page as PageObject, Prop, Props,
     ProvidesScrollMetadata, ScrollMetadata, ValidationErrors, always, deep_merge, defer, lazy, live, merge, null, once,
