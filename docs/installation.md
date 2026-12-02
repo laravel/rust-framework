@@ -125,6 +125,8 @@ laravel dev
 
 Once the application starts, visit `http://127.0.0.1:8000` in your browser to see its welcome page. When you change your Rust code or `.env` file, your application rebuilds and restarts, and the page in your browser refreshes once the server is back.
 
+If another application is already using port `8000`, the server moves to the next free port, such as `8001`, and shows the address it's running at. When you set the port yourself, with `SERVER_PORT` or `--port`, or outside the `local` environment, the server keeps that port and stops with an error instead.
+
 While Vite runs, your frontend edits appear in the browser through hot reloading, and the page refreshes when you edit a template in `resources/views/`.
 
 Your application has console commands of its own, such as `route:list`, which [lists your routes](routing.md#listing-your-routes). Run them through `laravel` from your application's directory or any directory inside it. The CLI compiles your application first, and only shows the compiler's output when the build fails:

@@ -1,6 +1,6 @@
 use crate::console::ConsoleInternals as _;
 use std::ffi::OsString;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -188,14 +188,18 @@ impl Application {
     ///
     /// # Errors
     ///
-    /// Returns an error when the application fails to boot, or when the server can't bind its address.
+    /// Returns an error when the application fails to boot, or when the server can't bind its address,
+    /// including when another application already listens on its port.
     pub async fn serve(self, address: impl tokio::net::ToSocketAddrs) -> std::io::Result<()> {
-        self.serve_with_output(address, &mut Console::terminal()).await
+        self.serve_with_output(address, 1, &mut Console::terminal()).await
     }
 
+    /// Serve on the address's port or, when another application is using it, on one of the next
+    /// `tries - 1` ports.
     pub(super) async fn serve_with_output(
         self,
         address: impl tokio::net::ToSocketAddrs,
+        tries: u16,
         console: &mut Console,
     ) -> std::io::Result<()> {
         let shared = Arc::clone(&self.shared);
@@ -205,7 +209,7 @@ impl Application {
                 .await
                 .map_err(|error| std::io::Error::other(error.for_boot("the application failed to boot")))?;
 
-            let listener = tokio::net::TcpListener::bind(address).await?;
+            let listener = bind_free_port(address, tries, console).await?;
             self.serve_on(listener, console, shutdown_signal()).await
         }
         .await;
@@ -352,7 +356,79 @@ fn default_to_serve(arguments: &mut Vec<OsString>) {
     }
 }
 
+/// Bind the address's port or, while another application is using it, the next one, for up to
+/// `tries` ports in all.
+async fn bind_free_port(
+    address: impl tokio::net::ToSocketAddrs,
+    tries: u16,
+    console: &mut Console,
+) -> std::io::Result<tokio::net::TcpListener> {
+    let mut addresses: Vec<SocketAddr> = tokio::net::lookup_host(address).await?.collect();
+    let first = addresses.first().map_or(0, SocketAddr::port);
+    let mut attempt = 1;
+
+    loop {
+        let bound = match ensure_port_is_free(&addresses).await {
+            Ok(()) => tokio::net::TcpListener::bind(addresses.as_slice()).await,
+            Err(error) => Err(error),
+        };
+        let error = match bound {
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => error,
+            bound => return bound,
+        };
+
+        let port = addresses.first().map_or(0, SocketAddr::port);
+        match port.checked_add(1).filter(|_| port != 0 && attempt < tries) {
+            Some(next) => {
+                console.warn(format!("Port {port} is already in use, trying {next}."));
+                addresses.iter_mut().for_each(|address| address.set_port(next));
+                attempt += 1;
+            }
+            None if port == first => return Err(error),
+            None => {
+                return Err(std::io::Error::new(
+                    error.kind(),
+                    format!("ports {first} to {port} are already in use"),
+                ));
+            }
+        }
+    }
+}
+
+/// Fail when another application already accepts connections where the server is about to listen.
+///
+/// Binding sets `SO_REUSEADDR`, so on macOS the server can bind `127.0.0.1:8000` while another
+/// application listens on `[::]:8000`, and on any system while one listens on `[::1]:8000`. The
+/// bind succeeds, yet `localhost:8000` reaches the other application.
+async fn ensure_port_is_free(addresses: &[SocketAddr]) -> std::io::Result<()> {
+    for address in addresses.iter().filter(|address| address.port() != 0) {
+        let port = address.port();
+        // `localhost` resolves to either loopback address, so a loopback or wildcard host checks both...
+        let reachable = if address.ip().is_loopback() || address.ip().is_unspecified() {
+            vec![
+                SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+                SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+            ]
+        } else {
+            vec![*address]
+        };
+
+        for candidate in reachable {
+            let connected = tokio::time::timeout(PROBING, tokio::net::TcpStream::connect(candidate)).await;
+            if matches!(connected, Ok(Ok(_))) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AddrInUse,
+                    format!("another application is already listening on `{candidate}`"),
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
 const CLOSING: std::time::Duration = std::time::Duration::from_secs(1);
+const PROBING: std::time::Duration = std::time::Duration::from_millis(500);
 
 #[cfg(test)]
 mod tests {
@@ -507,6 +583,68 @@ mod tests {
             );
             assert!(elapsed < Duration::from_secs(2), "cuts off promptly: {elapsed:?}");
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn serving_fails_when_another_application_listens_on_the_port() {
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = other.local_addr().unwrap().port();
+        let app = Application::configure()
+            .replace_env(crate::config::Env::default())
+            .create();
+
+        // Binding `::1` doesn't conflict with `127.0.0.1`, yet `localhost` would reach the other application...
+        let mut console = Console::captured();
+        let serving = app.serve_with_output(("::1", port), 1, &mut console);
+        let error = tokio::time::timeout(Duration::from_secs(5), serving)
+            .await
+            .expect("the server doesn't start")
+            .unwrap_err();
+
+        assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
+        assert!(error.to_string().contains(&format!("`127.0.0.1:{port}`")), "{error}");
+    }
+
+    #[tokio::test]
+    async fn serving_moves_to_the_next_free_port_when_its_port_is_in_use() {
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = other.local_addr().unwrap().port();
+        if port > u16::MAX - 10 {
+            return;
+        }
+        let mut console = Console::captured();
+
+        let listener = bind_free_port(("127.0.0.1", port), 10, &mut console).await.unwrap();
+
+        let moved = listener.local_addr().unwrap().port();
+        assert!(moved > port && moved < port.saturating_add(10), "{port} -> {moved}");
+        let (_, warnings) = console.into_output();
+        assert!(
+            warnings.contains(&format!("Port {port} is already in use, trying {}.", port + 1)),
+            "{warnings}"
+        );
+    }
+
+    #[tokio::test]
+    async fn serving_reports_every_port_it_tried() {
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = other.local_addr().unwrap().port();
+        let Some(Ok(_next)) = port
+            .checked_add(1)
+            .map(|next| std::net::TcpListener::bind(("127.0.0.1", next)))
+        else {
+            return;
+        };
+
+        let error = bind_free_port(("127.0.0.1", port), 2, &mut Console::captured())
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
+        assert_eq!(
+            error.to_string(),
+            format!("ports {port} to {} are already in use", port + 1)
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -46,6 +46,10 @@ struct Serve {
     /// The port to listen on, instead of the server configuration's.
     #[arg(long, value_name = "PORT")]
     port: Option<u16>,
+    /// How many ports to try, from the configured one up, when another application is using it.
+    /// Only in the local environment, and only when neither `--port` nor `SERVER_PORT` sets the port.
+    #[arg(long, value_name = "COUNT", default_value_t = 10)]
+    tries: u16,
 }
 
 #[crate::console::command(long_running)]
@@ -56,13 +60,20 @@ impl Serve {
             return Ok(1);
         }
 
+        // A port that was asked for, or a server behind a proxy that expects its port, never moves...
+        let tries =
+            if self.port.is_none() && std::env::var_os("SERVER_PORT").is_none() && app.config().app.env.is_local() {
+                self.tries
+            } else {
+                1
+            };
         let host = self.host.unwrap_or_else(|| app.config().server.host.clone());
         let port = self.port.unwrap_or_else(|| app.config().server.port);
 
         use crate::ErrorContext as _;
 
         app.clone()
-            .serve_with_output((host.as_str(), port), console)
+            .serve_with_output((host.as_str(), port), tries, console)
             .await
             .with_context(|| format!("failed to serve on `{host}:{port}`"))?;
 
