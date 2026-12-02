@@ -11,7 +11,7 @@ use super::__queueable::{
 };
 use super::{MissingModels, Queueable};
 use crate::Result;
-use crate::model::{__Models, __query, Changes, Created, Deleted, Model, Updated};
+use crate::model::{__Models, __unscoped, Changes, Created, Deleted, Model, Updated};
 
 /// The keys of model `M` that a restore needs, and the rows it read for them. A `required` key
 /// belongs to a bare or `Option` field, so its missing row fails the restore. A key only `Vec`
@@ -36,7 +36,7 @@ impl<M: Model> Group for Rows<M> {
     fn load(&mut self) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
             let keys: HashSet<_> = self.required.iter().chain(&self.optional).cloned().collect();
-            let models = __query::<M>().use_write_connection().find_many(keys).await?;
+            let models = __unscoped::<M>().use_write_connection().find_many(keys).await?;
             self.found = models
                 .into_iter()
                 .map(|model| (M::META.key.get(&model).clone(), model))

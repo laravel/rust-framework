@@ -3,9 +3,10 @@
 
 use crate::support::on_each_database;
 use laravel::config::database::ConnectionConfig;
-use laravel::db::{self, Json, col};
+use laravel::db::{self, Condition, Json, col};
 use laravel::model::{
-    BelongsTo, BelongsToMany, HasMany, HasOne, ModelList, Relation, create, join_row, joined, model, row, update,
+    BelongsTo, BelongsToMany, GlobalScope, HasMany, HasOne, ModelList, Relation, create, join_row, joined, model, row,
+    update,
 };
 use laravel::numeric::Decimal;
 use laravel::str::Uuid;
@@ -71,6 +72,22 @@ pub struct Node {
     pub parent: BelongsTo<Option<Node>>,
     #[has_many(foreign_key = "parent_id")]
     pub children: HasMany<Node>,
+}
+
+#[model(global_scope)]
+pub struct Folder {
+    pub id: i64,
+    pub parent_id: Option<i64>,
+    pub name: String,
+    pub hidden: bool,
+    #[has_many(foreign_key = "parent_id")]
+    pub children: HasMany<Folder>,
+}
+
+impl GlobalScope for Folder {
+    fn global_scope() -> laravel::Result<Condition> {
+        Ok(Folder::hidden.eq(false))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize, laravel::Enum)]
@@ -190,6 +207,15 @@ async fn create_tables() -> laravel::Result<()> {
             table.id();
             table.big_integer("parent_id").nullable();
             table.string("name");
+        })
+        .await?;
+    connection
+        .schema()
+        .create("folders", |table| {
+            table.id();
+            table.big_integer("parent_id").nullable();
+            table.string("name");
+            table.boolean("hidden");
         })
         .await?;
     connection
@@ -1011,7 +1037,53 @@ async fn a_union_of_model_queries_orders_by_a_typed_column(app: Application) -> 
     .await
 }
 
+/// A self-relation's subquery reads the table under an alias, and a query write may move its
+/// conditions into a subquery, so each must name the scope's column for its own table.
+async fn a_global_scope_applies_in_subqueries_joins_and_query_writes(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        create_tables().await?;
+        let folder = async |parent_id, name: &str, hidden| {
+            create!(Folder {
+                parent_id,
+                name,
+                hidden
+            })
+            .await
+        };
+        let root = folder(None, "Root", false).await?;
+        folder(Some(root.id), "Shown", false).await?;
+        folder(Some(root.id), "Hidden", true).await?;
+        let trash = folder(None, "Trash", true).await?;
+        folder(Some(trash.id), "Kept", false).await?;
+
+        let parents = Folder::query()
+            .has(Folder::children)
+            .with_count(Folder::children)
+            .get()
+            .await?;
+        assert_eq!(parents.len(), 1);
+        assert_eq!((parents[0].name.as_str(), parents[0].children.count()), ("Root", 1));
+
+        // A join reads the table without the model's scope, so `Kept` finds its hidden parent.
+        let children = Folder::query()
+            .join("folders as parents", col("parents.id").eq(Folder::parent_id))
+            .order_by(Folder::id)
+            .pluck(Folder::name)
+            .await?;
+        assert_eq!(children, ["Shown", "Kept"]);
+
+        let renamed = Folder::query().has(Folder::children).update().name("Top").await?;
+        assert_eq!(renamed, 1);
+        assert_eq!(Folder::query().order_by(Folder::id).limit(2).delete().await?, 2);
+        let left = Folder::query().without_global_scope().order_by(Folder::id);
+        assert_eq!(left.pluck(Folder::name).await?, ["Hidden", "Trash", "Kept"]);
+        Ok(())
+    })
+    .await
+}
+
 on_each_database! {
+    a_global_scope_applies_in_subqueries_joins_and_query_writes => "laravel_model_global_scopes",
     models_write_and_load_relations => "laravel_models",
     sometimes_fields_fill_only_what_the_request_sends => "laravel_model_sometimes",
     query_updates_and_doesnt_have_where => "laravel_model_queries",

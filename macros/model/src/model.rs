@@ -9,7 +9,7 @@ use syn::{Attribute, Field, Fields, Ident, ItemStruct, LitStr, Meta, Path, Token
 use crate::relation::{Marker, Relation, Rename, Serde};
 use crate::syntax;
 
-/// `#[model(table = "..", connection = "..", route_key = "..", morph = "..", hooks)]`.
+/// `#[model(table = "..", connection = "..", route_key = "..", morph = "..", hooks, global_scope)]`.
 #[derive(Default)]
 pub(crate) struct Options {
     table: Option<LitStr>,
@@ -19,6 +19,8 @@ pub(crate) struct Options {
     morph: Option<LitStr>,
     /// The application implements `Hooks` for the model.
     hooks: bool,
+    /// The application implements `GlobalScope` for the model.
+    global_scope: bool,
     /// The model is searchable, and the application implements `Searchable` for it.
     searchable: Option<crate::search::Searchable>,
 }
@@ -43,10 +45,17 @@ impl Parse for Options {
                     options.hooks = true;
                     continue;
                 }
+                Meta::Path(path) if path.is_ident("global_scope") => {
+                    if options.global_scope {
+                        return Err(syn::Error::new_spanned(path, "`global_scope` is given twice"));
+                    }
+                    options.global_scope = true;
+                    continue;
+                }
                 option => {
                     return Err(syn::Error::new_spanned(
                         option,
-                        "expected an option such as `table = \"people\"`: `table`, `connection`, `route_key`, `morph`, `hooks` or `searchable`",
+                        "expected an option such as `table = \"people\"`: `table`, `connection`, `route_key`, `morph`, `hooks`, `global_scope` or `searchable`",
                     ));
                 }
             };
@@ -59,7 +68,7 @@ impl Parse for Options {
                 _ => {
                     return Err(syn::Error::new_spanned(
                         &option.path,
-                        "`#[model]` takes `table`, `connection`, `route_key`, `morph`, `hooks` and `searchable`",
+                        "`#[model]` takes `table`, `connection`, `route_key`, `morph`, `hooks`, `global_scope` and `searchable`",
                     ));
                 }
             };
@@ -215,6 +224,12 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
     };
     let parameter = LitStr::new(&snake, name.span());
     let hooks = (!options.hooks).then(|| quote!(impl ::laravel::model::Hooks for #name {}));
+    let global_scope = match options.global_scope {
+        true => quote!(::core::option::Option::Some(
+            <Self as ::laravel::model::GlobalScope>::global_scope
+        )),
+        false => quote!(::core::option::Option::None),
+    };
     let search = match &options.searchable {
         None => None,
         Some(_) if !cfg!(feature = "search") => Some(crate::search::disabled(name.span())),
@@ -591,6 +606,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                         &__laravel_before.#encrypted,
                     );)*
                 },
+                global_scope: #global_scope,
             };
 
             #lookup
@@ -1692,7 +1708,7 @@ mod tests {
             (
                 "tables = \"users\"",
                 "struct User { id: i64 }",
-                "takes `table`, `connection`, `route_key`, `morph`, `hooks` and `searchable`",
+                "takes `table`, `connection`, `route_key`, `morph`, `hooks`, `global_scope` and `searchable`",
             ),
             (
                 "table = \"a\", table = \"b\"",
@@ -1703,7 +1719,17 @@ mod tests {
             (
                 "hooks = true",
                 "struct User { id: i64 }",
-                "takes `table`, `connection`, `route_key`, `morph`, `hooks` and `searchable`",
+                "takes `table`, `connection`, `route_key`, `morph`, `hooks`, `global_scope` and `searchable`",
+            ),
+            (
+                "global_scope, global_scope",
+                "struct User { id: i64 }",
+                "`global_scope` is given twice",
+            ),
+            (
+                "global_scope = true",
+                "struct User { id: i64 }",
+                "takes `table`, `connection`, `route_key`, `morph`, `hooks`, `global_scope` and `searchable`",
             ),
             (
                 "route_key = \"slug\"",

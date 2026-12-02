@@ -18,7 +18,7 @@ use super::aggregate::{Aggregate, Function, Numeric, Ordered, RelationCount};
 use super::join_row::{JoinColumn, JoinItem, JoinRow};
 use super::loaded::Slot;
 use super::morph::{JoinMorphPath, MorphPair, MorphType, Variant, fill_morph};
-use super::query::__query;
+use super::query::{__query, __unscoped};
 use super::write::attributes;
 use super::{Column, CreateBuilder, Creates, Entries, Loader, ManyToMany, Model, Parent, QueryTable};
 use crate::Result;
@@ -1806,9 +1806,15 @@ where
     /// Returns `query` with the joins and conditions that reach the related rows from the parent.
     /// For a relation with `of_many`, the query keeps only the row it picks for each parent.
     fn related(&self, query: Builder<N>) -> Builder<N> {
+        let scope = query
+            .select
+            .filter
+            .iter()
+            .find(|condition| condition.is_global())
+            .cloned();
         let query = self.joined(query, self.intermediate());
         match self.of_many {
-            Some(of_many) => query.filter(self.picked(of_many)),
+            Some(of_many) => query.filter(self.picked(of_many, scope)),
             None => query,
         }
     }
@@ -1869,11 +1875,13 @@ where
     /// parent's related rows.
     ///
     /// The row's key must equal the key of the first related row in `of_many`'s order, which a
-    /// correlated subquery finds. Conditions that a caller adds apply after the pick.
-    fn picked(&self, of_many: OfMany) -> Condition {
+    /// correlated subquery finds. Conditions that a caller adds apply after the pick. `scope` is
+    /// the related model's global scope, which a query that removed it doesn't pass, so that
+    /// query picks among every row.
+    fn picked(&self, of_many: OfMany, scope: Option<Condition>) -> Condition {
         let alias = reserved_alias();
         let intermediate = reserved_alias();
-        let mut candidates = self.joined(__query::<N>(), &intermediate);
+        let mut candidates = self.joined(__unscoped::<N>().filter(scope), &intermediate);
         let table: Vec<String> = N::META.table.split('.').map(str::to_owned).collect();
         let requalify = Requalify {
             table: &table,

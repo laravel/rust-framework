@@ -396,7 +396,7 @@ async fn write<M: Searchable>(target: Option<&Arc<dyn ErasedEngine>>, keys: Vec<
         .iter()
         .map(|key| Ok(serde_json::from_value::<M::Key>(key.clone())?))
         .collect::<Result<Vec<_>>>()?;
-    let models = M::indexed(crate::model::__query::<M>())
+    let models = M::indexed(crate::model::__unscoped::<M>())
         .use_write_connection()
         .find_many(typed)
         .await?;
@@ -523,7 +523,7 @@ fn import<M: Searchable>(fresh: bool) -> BoxFuture<'static, Result<Imported>> {
             _ => {}
         }
         let queued = Settings::current().queue;
-        let query = M::indexed(crate::model::__query::<M>());
+        let query = M::indexed(crate::model::__unscoped::<M>());
         let mut rows = 0;
         let mut after: Option<M::Key> = None;
         loop {

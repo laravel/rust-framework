@@ -4,10 +4,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use crate::support::on_each_database;
 use laravel::config::database::ConnectionConfig;
 use laravel::config::search::{EngineConfig, Search as SearchConfig};
-use laravel::db::{self, Builder, Driver};
+use laravel::db::{self, Builder, Condition, Driver};
 use laravel::foundation::ApplicationBuilder;
 use laravel::http::{Json, Request};
-use laravel::model::{self, BelongsTo, Fill, create, model, update};
+use laravel::model::{self, BelongsTo, Fill, GlobalScope, create, model, update};
 use laravel::search::{self, Document, Engine, Hits, Index, Search, Searchable};
 use laravel::testing::prelude::*;
 use serde_json::Value;
@@ -636,6 +636,42 @@ mod synced {
         }
 
         Ok(())
+    }
+
+    #[model(searchable, global_scope)]
+    pub struct Secret {
+        pub id: i64,
+        #[search]
+        pub title: String,
+    }
+
+    impl Searchable for Secret {}
+
+    impl GlobalScope for Secret {
+        fn global_scope() -> laravel::Result<Condition> {
+            Err(laravel::abort_with(403, "No tenant"))
+        }
+    }
+
+    /// A sync may run on a queue worker, where a scope that reads the current tenant would fail.
+    #[tokio::test]
+    async fn a_sync_reads_the_row_again_without_its_global_scope() -> laravel::Result<()> {
+        let mut connection = ConnectionConfig::new("sqlite::memory:");
+        connection.max_connections = 1;
+        app(connection)
+            .scope(async || {
+                db::default_connection()?
+                    .schema()
+                    .create("secrets", |table| {
+                        table.id();
+                        table.string("title");
+                    })
+                    .await?;
+                let secret = create!(Secret { title: "Plans" }).await?;
+                assert_eq!(laravel::resolve::<Memory>().await?.keys("secrets"), [secret.id]);
+                Ok(())
+            })
+            .await
     }
 
     on_each_database! {

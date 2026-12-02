@@ -395,7 +395,10 @@ impl Compiler<'_> {
                 self.parenthesized(|compiler| compiler.expr(expr))
             }
             ConditionKind::Expr(expr) => self.expr(expr),
-            ConditionKind::Typed(condition, _) => self.condition(condition, group),
+            ConditionKind::Typed(condition, _) | ConditionKind::Global(Ok(condition)) => {
+                self.condition(condition, group)
+            }
+            ConditionKind::Global(Err(error)) => Err(error.clone()),
         }
     }
 

@@ -74,7 +74,7 @@ pub trait Searchable: Model + __Declared {
     fn needs_reindex(&self, changes: &Changes<Self>) -> bool {
         if Self::__DOCUMENT.is_some()
             || (Self::__DIMENSIONS.is_some() && self.embedding_input().is_some())
-            || !Self::indexed(crate::model::__query::<Self>()).filters().is_empty()
+            || !Self::indexed(crate::model::__unscoped::<Self>()).filters().is_empty()
         {
             return true;
         }

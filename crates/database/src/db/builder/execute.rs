@@ -48,6 +48,9 @@ impl Execution {
     /// Expand stars in place in the select list, keeping the source and order of each column.
     /// Preparing `source.*` asks the driver for its names without executing the select.
     pub(super) async fn expanded_columns(&self, select: &Select) -> Result<Vec<Selection>> {
+        // The probe leaves out the select's conditions, so it would run for a select that can't
+        // compile, such as one whose model's global scope failed.
+        compile(self.connection.driver(), Statement::Select(select)).map_err(|error| error.at(self.location))?;
         let mut probe = Select::new(select.from.clone());
         probe.joins.clone_from(&select.joins);
         let mut expanded = Vec::new();
