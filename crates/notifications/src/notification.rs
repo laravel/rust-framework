@@ -1,5 +1,7 @@
 //! `laravel::notification`, which the `laravel-rust` package documents.
 
+#[cfg(feature = "database")]
+mod database;
 mod fake;
 mod slack;
 
@@ -20,6 +22,8 @@ use crate::queue::{Attempt, Job, JobOptions, Placement, delivery};
 use crate::sms::PhoneNumber;
 use crate::time::Moment;
 
+#[cfg(feature = "database")]
+pub use self::database::{__DatabaseData, DatabaseMessage, DatabaseNotification, DatabaseNotifications, DatabaseRoute};
 #[doc(hidden)]
 pub use self::fake::Fakes;
 pub use self::fake::{NotificationFake, SentNotification, fake};
@@ -134,6 +138,18 @@ pub struct Sms;
 /// once.
 #[derive(Debug, Clone, Copy)]
 pub struct Slack;
+
+/// The database channel, which stores notifications in the `notifications` table for your
+/// application to show, such as in a list of unread notifications.
+///
+/// A notification stores a row with a `database` method in its
+/// [`#[notification]`](macro@crate::notification) impl. The method returns the data to store,
+/// any value that implements `Serialize`, and the row's type is the notification struct's name in
+/// snake case, such as `invoice_paid`. Every [model](crate::model::Model) receives the channel,
+/// under its morph name and key. [`DatabaseNotification::of`] reads a model's notifications back.
+#[cfg(feature = "database")]
+#[derive(Debug, Clone, Copy)]
+pub struct Database;
 
 /// A notification's email for one notifiable.
 pub trait ToMail<N> {

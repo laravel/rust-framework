@@ -1,8 +1,8 @@
-//! Notify users by email, text message, Slack, and package [channels](Channel).
+//! Notify users by email, text message, Slack, the database, and package [channels](Channel).
 //!
 //! When something happens that a user should hear about, such as a paid invoice, a notification
 //! tells them on each channel they use. A notification is a struct with [`#[notification]`](macro@crate::notification) on the impl
-//! holding its `mail`, `sms`, `slack`, and `#[via(Channel)]` methods. The attribute implements
+//! holding its `mail`, `sms`, `slack`, `database`, and `#[via(Channel)]` methods. The attribute implements
 //! [`Notification`], [`ToMail`], [`ToSms`], and [`ToChannel`] from them. `notification::to`
 //! names the notifiables, and `send` or `queue` delivers the notification to each of them:
 //!
@@ -56,6 +56,9 @@
 //!
 //! [notifications guide]: https://github.com/laravel/rust-framework/blob/0.x/docs/notifications.md
 
+#[cfg(feature = "database")]
+#[doc(hidden)]
+pub use laravel_notifications::notification::__DatabaseData;
 #[doc(hidden)]
 pub use laravel_notifications::notification::__Deliver;
 pub(crate) use laravel_notifications::notification::*;
@@ -65,3 +68,22 @@ pub use laravel_notifications::notification::{
     PendingQueue, PendingSend, Receives, ReceivesMail, ReceivesSlack, ReceivesSms, Selected, SentNotification, Slack,
     Sms, ToChannel, ToMail, ToSms, channel, fake, to,
 };
+#[cfg(feature = "database")]
+#[doc(inline)]
+pub use laravel_notifications::notification::{
+    Database, DatabaseMessage, DatabaseNotification, DatabaseNotifications, DatabaseRoute,
+};
+
+/// Create the `notifications` table, which the [`Database`] channel stores notifications in.
+///
+/// Put the macro alone in a migration file, and it creates the table. To change the table, such
+/// as for notifiables with UUID keys, replace the macro with the migration the
+/// [notifications guide](https://github.com/laravel/rust-framework/blob/0.x/docs/notifications.md#the-notifications-table)
+/// shows, then edit it.
+///
+/// ```
+/// // database/migrations/0001_01_01_000003_create_notifications_table.rs
+/// laravel::notification::table!();
+/// ```
+#[cfg(feature = "database")]
+pub use laravel_rust_database_macros::notification_table as table;

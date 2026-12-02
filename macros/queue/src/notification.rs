@@ -26,6 +26,7 @@ pub(crate) fn expand(mut implementation: ItemImpl) -> syn::Result<TokenStream> {
             None if name == "mail" => Some(Message::Mail),
             None if name == "sms" => Some(Message::Sms),
             None if name == "slack" => Some(Message::Via(quote!(::laravel::notification::Slack))),
+            None if name == "database" => Some(Message::Database),
             None if name == "channels" => None,
             None => {
                 remaining.push(ImplItem::Fn(method));
@@ -60,12 +61,12 @@ pub(crate) fn expand(mut implementation: ItemImpl) -> syn::Result<TokenStream> {
     messages.sort_by_key(|(message, _)| match message {
         Message::Mail => 0,
         Message::Sms => 1,
-        Message::Via(_) => 2,
+        Message::Via(_) | Message::Database => 2,
     });
     let Some(notifiable) = notifiable.filter(|_| !messages.is_empty()) else {
         return Err(syn::Error::new_spanned(
             &implementation.self_ty,
-            "a notification needs a `mail`, `sms`, or `slack` method, or a `#[via(Channel)]` method",
+            "a notification needs a `mail`, `sms`, `slack`, or `database` method, or a `#[via(Channel)]` method",
         ));
     };
 
@@ -78,6 +79,7 @@ pub(crate) fn expand(mut implementation: ItemImpl) -> syn::Result<TokenStream> {
             Message::Mail => quote!(::laravel::notification::Mail),
             Message::Sms => quote!(::laravel::notification::Sms),
             Message::Via(channel) => channel.clone(),
+            Message::Database => quote!(::laravel::notification::Database),
         })
         .collect();
     let listed = match listed.as_slice() {
@@ -93,6 +95,30 @@ pub(crate) fn expand(mut implementation: ItemImpl) -> syn::Result<TokenStream> {
                 Message::Via(channel) => {
                     method.sig.ident = syn::Ident::new("message", method.sig.ident.span());
                     quote!(ToChannel<#channel, #notifiable>)
+                }
+                Message::Database => {
+                    let kind = snake_case(&type_name(&implementation.self_ty));
+                    method.sig.ident = syn::Ident::new("data", method.sig.ident.span());
+                    let data = quote!(::laravel::notification::__DatabaseData<#notifiable>);
+                    let to = quote!(::laravel::notification::ToChannel<::laravel::notification::Database, #notifiable>);
+                    return quote! {
+                        #[allow(refining_impl_trait)]
+                        impl #impl_generics #data for #ty #where_clause {
+                            #method
+                        }
+
+                        impl #impl_generics #to for #ty #where_clause {
+                            #[allow(refining_impl_trait)]
+                            fn message(
+                                &self,
+                                __laravel_notifiable: &#notifiable,
+                            ) -> ::laravel::Result<::laravel::notification::DatabaseMessage> {
+                                // The stored type is the struct's name, which the `database` method can't see...
+                                let __laravel_data = <Self as #data>::data(self, __laravel_notifiable)?;
+                                ::laravel::notification::DatabaseMessage::__new(#kind, &__laravel_data)
+                            }
+                        }
+                    };
                 }
             };
             quote! {
@@ -127,6 +153,33 @@ enum Message {
     Sms,
     /// A package channel, from `#[via(Slack)]`.
     Via(TokenStream),
+    /// The database channel, from a `database` method that returns the notification's data.
+    Database,
+}
+
+/// The name of the notification's struct, without its module or generic arguments.
+fn type_name(ty: &Type) -> String {
+    match ty {
+        Type::Path(path) => path
+            .path
+            .segments
+            .last()
+            .map_or_else(String::new, |segment| segment.ident.to_string()),
+        ty => ty.to_token_stream().to_string(),
+    }
+}
+
+/// `InvoicePaid` as `invoice_paid`, the type a database notification is stored under.
+fn snake_case(name: &str) -> String {
+    let mut snake = String::with_capacity(name.len() + 4);
+    for (index, character) in name.chars().enumerate() {
+        if character.is_uppercase() && index > 0 {
+            snake.push('_');
+        }
+        snake.extend(character.to_lowercase());
+    }
+
+    snake
 }
 
 /// Remove the method's `#[via(Channel)]` attribute, returning the channel...
@@ -262,7 +315,7 @@ fn wrap_in_result(method: &mut ImplItemFn) {
     method.sig.output = parse_quote!(-> ::laravel::Result<#ty>);
 }
 
-/// The notifiable type that a `mail`, `sms`, `slack`, `#[via]`, or `channels` method takes as `&N`, after `&self`...
+/// The notifiable type that a channel's method or `channels` takes as `&N`, after `&self`...
 fn notifiable_of(method: &ImplItemFn) -> syn::Result<&Type> {
     let name = &method.sig.ident;
     if let Some(asyncness) = &method.sig.asyncness {

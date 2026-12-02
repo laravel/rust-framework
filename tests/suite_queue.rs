@@ -8,6 +8,8 @@ mod event_transactions;
 mod events;
 mod mail;
 mod notifications;
+#[cfg(feature = "database-sqlite")]
+mod notifications_database;
 mod processes;
 mod queue;
 #[cfg(feature = "database-sqlite")]

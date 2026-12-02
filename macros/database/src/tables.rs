@@ -113,6 +113,22 @@ pub(crate) fn feature() -> TokenStream {
     })
 }
 
+/// The table of the database notification channel.
+pub(crate) fn notification() -> TokenStream {
+    migration(quote! {
+        tx.schema()
+            .create("notifications", |table| {
+                table.uuid("id").primary();
+                table.string("type");
+                table.morphs("notifiable");
+                table.text("data");
+                table.timestamp("read_at").nullable();
+                table.timestamps();
+            })
+            .await
+    })
+}
+
 /// The tables of the `database` workflow store.
 pub(crate) fn workflow() -> TokenStream {
     migration(quote! {

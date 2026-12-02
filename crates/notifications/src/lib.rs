@@ -42,5 +42,11 @@ pub use laravel_http::url;
 pub use laravel_http::validation;
 #[doc(hidden)]
 pub use laravel_http::view;
+#[cfg(feature = "database")]
+#[doc(hidden)]
+pub use laravel_queue::db;
+#[cfg(feature = "database")]
+#[doc(hidden)]
+pub use laravel_queue::model;
 #[doc(hidden)]
 pub use laravel_queue::queue;
