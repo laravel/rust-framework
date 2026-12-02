@@ -274,6 +274,50 @@ async fn outdated_assets_reload_the_page() {
 }
 
 #[tokio::test]
+async fn outdated_assets_reload_the_page_at_the_proxied_url() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = Driver::Memory;
+        })
+        .with_middleware(|middleware, _| {
+            middleware.trust_proxies(["10.0.0.0/8"]);
+            middleware.trust_hosts(["example.com", "internal.test", "localhost"]);
+            middleware.web(|web| {
+                web.append(inertia::middleware(HandleInertiaRequests));
+            });
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route: &mut Router| {
+                route.get("/", home);
+            });
+        })
+        .create();
+    let proxy = "10.0.0.1".parse::<std::net::IpAddr>().unwrap();
+
+    app.get("/?page=2")
+        .header("host", "internal.test")
+        .header("x-forwarded-host", "example.com")
+        .header("x-forwarded-proto", "https")
+        .header("x-inertia", "true")
+        .header("x-inertia-version", "old")
+        .with_ip(proxy)
+        .await
+        .assert_status(409)
+        .assert_header("x-inertia-location", "https://example.com/?page=2");
+
+    app.get("/")
+        .header("x-forwarded-proto", "https, http")
+        .header("x-inertia", "true")
+        .header("x-inertia-version", "old")
+        .with_ip(proxy)
+        .await
+        .assert_status(409)
+        .assert_header("x-inertia-location", "https://localhost/");
+}
+
+#[tokio::test]
 async fn routes_leave_out_inertias_middleware_by_its_type_or_the_adapters() {
     let app = app();
 

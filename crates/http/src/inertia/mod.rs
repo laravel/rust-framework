@@ -698,6 +698,11 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
         let shared = middleware.share(&request).await?;
         let error_page = middleware.error_page().map(str::to_owned);
         let session = request.extension::<crate::session::Session>().cloned();
+        // The adapter builds a version reload's URL from the raw `Host` and `X-Forwarded-Proto`, ignoring proxy trust.
+        let reload_url = request
+            .headers()
+            .contains_key(::inertia::header::VERSION)
+            .then(|| request.full_url());
 
         let handled = OnceLock::new();
         let handled = &handled;
@@ -756,12 +761,16 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
         }
 
         let mut response = crate::http::Response::from_http(response.unwrap_or_else(|never| match never {}));
-        // A version reload renders no page, so keep the flash data for the full page load that follows...
         if response.status() == http::StatusCode::CONFLICT
             && response.headers().contains_key(::inertia::header::VERSION)
-            && let Some(session) = &session
         {
-            session.reflash();
+            if let Some(url) = reload_url.and_then(|url| http::HeaderValue::try_from(url).ok()) {
+                response.headers_mut().insert(::inertia::header::LOCATION, url);
+            }
+            // A version reload renders no page, so keep the flash data for the full page load that follows...
+            if let Some(session) = &session {
+                session.reflash();
+            }
         }
         if let Some(flash) = flashed.get().cloned() {
             response.extensions_mut().insert(flash);
