@@ -493,7 +493,10 @@ pub fn compile(
 fn shadowed_by_health_check(table: &RouteTable, health: &str) -> Vec<String> {
     table
         .iter()
-        .filter(|route| route.uri == health)
+        .filter(|route| {
+            route.uri == health
+                || super::pattern::paths(&route.uri).is_ok_and(|paths| paths.iter().any(|path| path == health))
+        })
         .filter_map(|route| {
             let method = route
                 .methods

@@ -151,3 +151,24 @@ fn a_route_at_the_health_checks_path_stops_the_application() {
         ])
     );
 }
+
+#[test]
+fn a_route_whose_optional_parameter_reaches_the_health_checks_path_stops_the_application() {
+    let error = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.health("/up").web(|route| {
+                route.get("/up/{check?}", || async { "status page" });
+            });
+        })
+        .try_create()
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        laravel::foundation::StartupError::Routes(vec![
+            "`GET /up` can't be reached, since the health check answers `/up`: give one of them another path"
+                .to_owned()
+        ])
+    );
+}
