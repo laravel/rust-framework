@@ -373,6 +373,24 @@ fn case_sensitive_like_on_sqlite_needs_a_text_pattern() {
     );
 }
 
+#[cfg(feature = "database-mysql")]
+#[test]
+fn case_sensitive_like_converts_the_pattern_on_mysql() {
+    // MySQL 8.0 types a bound pattern as binary text, which can't take a collation.
+    let query = |connection: AnyConnection| {
+        connection
+            .table("coupons")
+            .filter(col("code").like_case_sensitive("SUMMER%") & !col("code").like_case_sensitive(col("prefix")))
+    };
+    for connection in [mysql(), mariadb()] {
+        assert_sql(
+            &query(connection),
+            "select * from `coupons` where `code` like convert(? using utf8mb4) collate utf8mb4_bin and `code` not like convert(`prefix` using utf8mb4) collate utf8mb4_bin",
+            &[text("SUMMER%")],
+        );
+    }
+}
+
 #[cfg(feature = "database-postgres")]
 #[test]
 fn subquery_bindings_follow_their_placeholders_across_clauses() {

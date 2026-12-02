@@ -548,9 +548,14 @@ impl Compiler<'_> {
                     self.sql.push_str(" collate utf8mb4_unicode_ci");
                 }
                 let _ = write!(self.sql, "{not} like ");
-                self.expr(pattern)?;
                 if case == Case::Sensitive {
-                    self.sql.push_str(" collate utf8mb4_bin");
+                    // MySQL 8.0 types a bound pattern as binary text when it prepares the statement, and
+                    // binary text can't take a collation, so the pattern is converted first.
+                    self.sql.push_str("convert(");
+                    self.expr(pattern)?;
+                    self.sql.push_str(" using utf8mb4) collate utf8mb4_bin");
+                } else {
+                    self.expr(pattern)?;
                 }
             }
             Driver::Sqlite if case == Case::Sensitive => self.glob(expr, pattern, escape, not)?,
