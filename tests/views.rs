@@ -139,6 +139,120 @@ async fn data_can_be_any_serialize_value() {
 }
 
 #[tokio::test]
+async fn wide_and_lean_views_render_the_same() {
+    let root = root(
+        "wide-lean",
+        &[(
+            "resources/views/rows.html",
+            "{% for row in rows %}<p>{{ row.number }}|{{ row.customer }}|{{ row.email }}</p>{% endfor %}",
+        )],
+    );
+
+    let unread: [(&str, serde_json::Value); 17] = [
+        ("country", serde_json::json!("GB")),
+        ("note", serde_json::json!("Leave at the front desk")),
+        ("tags", serde_json::json!(["priority", "gift"])),
+        ("total", serde_json::json!(12.5)),
+        ("paid", serde_json::json!(true)),
+        ("shipped", serde_json::json!(null)),
+        ("address", serde_json::json!({"city": "London", "postcode": "E1 1AA"})),
+        ("phone", serde_json::json!("+44 20 7946 0958")),
+        ("vat", serde_json::json!("GB123456789")),
+        ("currency", serde_json::json!("GBP")),
+        ("weight", serde_json::json!(4)),
+        ("items", serde_json::json!(3)),
+        ("created", serde_json::json!("2026-12-02T09:00:00Z")),
+        ("updated", serde_json::json!("2026-12-02T10:30:00Z")),
+        ("reference", serde_json::json!("REF-42")),
+        ("priority", serde_json::json!("high")),
+        ("discount", serde_json::json!(0.0)),
+    ];
+    let rows: Vec<serde_json::Value> = (0..50)
+        .map(|id| {
+            let mut row = serde_json::json!({
+                "number": format!("HM-{id:05}"),
+                "customer": format!("Customer {id}"),
+                "email": format!("customer{id}@example.com"),
+            });
+            let map = row.as_object_mut().unwrap();
+            for (key, value) in &unread {
+                map.insert((*key).to_owned(), value.clone());
+            }
+            row
+        })
+        .collect();
+    let lean: Vec<serde_json::Value> = (0..50)
+        .map(|id| {
+            serde_json::json!({
+                "number": format!("HM-{id:05}"),
+                "customer": format!("Customer {id}"),
+                "email": format!("customer{id}@example.com"),
+            })
+        })
+        .collect();
+
+    let wide = render(&root, view("rows", data! { rows })).await.unwrap();
+    let lean = render(&root, view("rows", data! { rows => lean })).await.unwrap();
+
+    assert_eq!(wide, lean);
+    assert!(wide.contains("<p>HM-00000|Customer 0|customer0@example.com</p>"));
+    assert!(wide.contains("<p>HM-00049|Customer 49|customer49@example.com</p>"));
+}
+
+#[tokio::test]
+async fn templates_read_nested_maps_and_sequences_lazily() {
+    let root = root(
+        "nested-lazy",
+        &[(
+            "resources/views/nested.html",
+            "{{ user.address.city }}|{{ items[1].name }}|{{ items|length }}|{% if missing is defined %}yes{% else %}no{% endif %}|{% if user is defined %}yes{% else %}no{% endif %}",
+        )],
+    );
+
+    let html = render(
+        &root,
+        view(
+            "nested",
+            data! {
+                user => serde_json::json!({
+                    "name": "Taylor",
+                    "address": {"city": "London", "postcode": "E1 1AA"},
+                    "unused": {"deep": {"deeper": [1, 2, 3]}},
+                }),
+                items => serde_json::json!([{"name": "a"}, {"name": "b"}, {"name": "c"}]),
+            },
+        ),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(html, "London|b|3|no|yes");
+}
+
+#[tokio::test]
+async fn lazy_values_support_iteration_length_equality_and_serialization() {
+    let root = root(
+        "lazy-collections",
+        &[(
+            "resources/views/collections.html",
+            "{% for key in user %}{{ key }},{% endfor %}|{% if user == {\"name\": \"Taylor\", \"age\": 30} %}equal{% else %}different{% endif %}|{{ user|tojson }}",
+        )],
+    );
+
+    let html = render(
+        &root,
+        view(
+            "collections",
+            data! { user => serde_json::json!({"name": "Taylor", "age": 30}) },
+        ),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(html, "name,age,|equal|{\"name\":\"Taylor\",\"age\":30}");
+}
+
+#[tokio::test]
 async fn fragments_render_their_block_alone_with_the_templates_imports_and_variables() {
     let root = root(
         "fragment-state",

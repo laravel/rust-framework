@@ -151,7 +151,7 @@ impl ViewConfigInternals for ViewConfig {
         Views {
             engines: self.engines,
             finder: Arc::new(finder),
-            shared: self.shared,
+            shared: Arc::new(self.shared),
             #[cfg(feature = "minijinja")]
             minijinja: self.minijinja.into(),
         }
@@ -175,7 +175,7 @@ impl fmt::Debug for ViewConfig {
 pub struct Views {
     engines: Vec<(String, Arc<dyn Engine>)>,
     pub(super) finder: Arc<ViewFinder>,
-    pub(super) shared: Map<String, Value>,
+    pub(super) shared: Arc<Map<String, Value>>,
     #[cfg(feature = "minijinja")]
     pub(super) minijinja: Box<[super::jinja::Configure]>,
 }

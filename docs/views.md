@@ -130,6 +130,8 @@ pub async fn index() -> laravel::Result<View> {
 }
 ```
 
+Every field you pass is serialized to JSON when the view is built and converted into template values when it renders, whether the template reads it or not. A list page should pass the fields it prints, rather than whole models: passing a wide struct costs the page for every field, even the ones the template never shows.
+
 <a name="sharing-data-with-all-views"></a>
 ### Sharing data with all views
 
