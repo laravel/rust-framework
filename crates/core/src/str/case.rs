@@ -1,3 +1,7 @@
+use std::sync::LazyLock;
+
+use regex::Regex;
+
 pub(super) fn delimited(value: &str, delimiter: char) -> String {
     if !value.is_empty() && value.chars().all(|c| c.is_ascii_lowercase()) {
         return value.to_owned();
@@ -61,17 +65,26 @@ pub(super) fn slug(value: &str, separator: &str) -> String {
     slug
 }
 
+/// A word: letters, digits, and apostrophes, so `o'neil` stays one word, with the combining marks that
+/// follow them. A mark isn't alphanumeric, but it belongs to the letter before it.
+static WORD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[\p{Alphabetic}\p{N}'’][\p{Alphabetic}\p{N}\p{M}'’]*").expect("the word pattern is valid")
+});
+
 pub(super) fn title(value: &str) -> String {
     let mut title = String::with_capacity(value.len());
-    let mut word_starts = true;
-    for c in value.chars() {
-        if word_starts {
-            title.extend(c.to_uppercase());
-        } else {
-            title.extend(c.to_lowercase());
+    let mut copied = 0;
+    for word in WORD.find_iter(value) {
+        title.push_str(&value[copied..word.start()]);
+        let mut chars = word.as_str().chars();
+        if let Some(first) = chars.next() {
+            title.extend(first.to_uppercase());
+            // Lowercase the rest as a whole, so a word's last `Σ` becomes `ς`.
+            title.push_str(&chars.as_str().to_lowercase());
         }
-        word_starts = !c.is_alphanumeric() && !matches!(c, '\'' | '’');
+        copied = word.end();
     }
+    title.push_str(&value[copied..]);
 
     title
 }
@@ -125,6 +138,8 @@ mod tests {
     #[case("it's a 1st-class o'neil", "It's A 1st-Class O'neil")]
     #[case("don’t stop", "Don’t Stop")]
     #[case("öffentliche überraschungen", "Öffentliche Überraschungen")]
+    #[case("e\u{301}clair au cafe\u{301}", "E\u{301}clair Au Cafe\u{301}")]
+    #[case("ΟΔΥΣΣΕΥΣ ΚΑΙ ΣΙΣΥΦΟΣ", "Οδυσσευς Και Σισυφος")]
     #[case("", "")]
     fn titles_capitalize_each_word(#[case] value: &str, #[case] expected: &str) {
         assert_eq!(title(value), expected);
@@ -139,6 +154,7 @@ mod tests {
     #[case("laravel-rust_framework", "Laravel Rust Framework")]
     #[case("  spaced   out  ", "Spaced Out")]
     #[case("don’t_stop", "Don’t Stop")]
+    #[case("cafe\u{301}_cre\u{300}me", "Cafe\u{301} Cre\u{300}me")]
     #[case("", "")]
     fn headlines_split_words_and_capitalize_them(#[case] value: &str, #[case] expected: &str) {
         assert_eq!(headline(value), expected);
