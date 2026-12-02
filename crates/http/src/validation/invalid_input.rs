@@ -168,16 +168,28 @@ impl InvalidInput {
 
 /// Writes the first message and the number of remaining messages, such as
 /// "The name field is required. (and 1 more error)", or "The given data was invalid." when there
-/// are no messages.
+/// are no messages. The application's [`ValidationMessages`](super::ValidationMessages) may word
+/// both.
 impl fmt::Display for InvalidInput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut messages = self.errors.values().flatten();
+        let resolver = super::messages::resolver();
         let Some(first) = messages.next() else {
-            return f.write_str("The given data was invalid.");
+            return match resolver.and_then(|messages| messages.invalid_data()) {
+                Some(message) => f.write_str(&message),
+                None => f.write_str("The given data was invalid."),
+            };
         };
 
         f.write_str(first)?;
-        match messages.count() {
+        let more = messages.count();
+        if more > 0
+            && let Some(template) = resolver.and_then(|messages| messages.more_errors(more))
+        {
+            let count = [("count", more.to_string())];
+            return write!(f, " {}", super::messages::replace_placeholders(&template, &count));
+        }
+        match more {
             0 => Ok(()),
             1 => f.write_str(" (and 1 more error)"),
             more => write!(f, " (and {more} more errors)"),

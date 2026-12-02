@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use crate::context::{Context, Internals as _};
 use crate::http::input::InputValue;
 use crate::str::Str;
 
@@ -84,19 +87,159 @@ impl Message {
     /// own template, except for type-prerequisite failures (`from_type`), which use the field's
     /// `invalid` message or the default type message instead of a rule-specific message.
     pub(super) fn render(&self, path: &str, presentation: &Presentation, overridden: Option<&str>) -> String {
+        let resolved;
         let template = match &self.template {
             Template::Text(text) => overridden.unwrap_or(text),
-            Template::Rule(rule) if self.from_type => presentation.invalid.as_deref().unwrap_or_else(|| default(rule)),
-            Template::Rule(rule) => overridden
-                .or_else(|| {
-                    (*rule == "invalid")
-                        .then_some(presentation.invalid.as_deref())
-                        .flatten()
-                })
-                .unwrap_or_else(|| default(rule)),
+            Template::Rule(rule) => {
+                let chosen = if self.from_type {
+                    presentation.invalid.as_deref()
+                } else {
+                    overridden.or_else(|| {
+                        (*rule == "invalid")
+                            .then_some(presentation.invalid.as_deref())
+                            .flatten()
+                    })
+                };
+                match chosen {
+                    Some(template) => template,
+                    None => {
+                        resolved = self.resolve(rule, path);
+                        resolved.as_deref().unwrap_or_else(|| default(rule))
+                    }
+                }
+            }
         };
         render(template, path, presentation, &self.replacements)
     }
+
+    /// The application's template for a built-in rule, from its [`ValidationMessages`].
+    fn resolve(&self, rule: &str, path: &str) -> Option<String> {
+        resolver()?.rule(&RuleMessage {
+            rule,
+            field: path,
+            replacements: &self.replacements,
+        })
+    }
+}
+
+/// Words Laravel's built-in validation messages and field names, such as in the user's language.
+///
+/// Every method returns `None` to keep Laravel's own English text, so an implementation only
+/// overrides what it translates. Register it as an instance of `dyn ValidationMessages` with
+/// `instance_as`, since messages are written without waiting for a factory:
+///
+/// ```
+/// use std::sync::Arc;
+/// use laravel::Application;
+/// use laravel::validation::{RuleMessage, ValidationMessages};
+///
+/// struct Spanish;
+///
+/// impl ValidationMessages for Spanish {
+///     fn rule(&self, message: &RuleMessage<'_>) -> Option<String> {
+///         match message.rule() {
+///             "required" => Some("El campo :attribute es obligatorio.".to_owned()),
+///             "max_length" => Some("El campo :attribute no debe tener más de :max caracteres.".to_owned()),
+///             _ => None,
+///         }
+///     }
+///
+///     fn attribute(&self, field: &str) -> Option<String> {
+///         (field == "email").then(|| "correo electrónico".to_owned())
+///     }
+/// }
+///
+/// let app = Application::configure()
+///     .with_services(|app| {
+///         app.instance_as(Arc::new(Spanish) as Arc<dyn ValidationMessages>);
+///     });
+/// ```
+///
+/// The methods run while the message is written, in the request's [context](crate::context), so an
+/// implementation can choose the language from the request. A message attached to a rule with
+/// [`Rule::message`](super::Rule::message), a field's `label`, and a field's `invalid` message take
+/// precedence over these methods.
+pub trait ValidationMessages: Send + Sync {
+    /// Returns the template for a built-in rule's message, such as
+    /// `"The :attribute field is required."` for `required`. Laravel fills in the template's
+    /// placeholders afterwards. [`RuleMessage::rule`] names the rule as the validation guide lists
+    /// it, such as `max_length` or `one_of`.
+    fn rule(&self, message: &RuleMessage<'_>) -> Option<String> {
+        let _ = message;
+        None
+    }
+
+    /// Returns the name that messages show for the field at the dotted path `field`, such as
+    /// `"email address"` for `email`. A path inside a list keeps its index, such as `tags.0`.
+    fn attribute(&self, field: &str) -> Option<String> {
+        let _ = field;
+        None
+    }
+
+    /// Returns the template that follows the first message in a JSON response's `message` when
+    /// more fields failed, such as `"(and :count more errors)"`. Laravel fills in `:count`.
+    fn more_errors(&self, count: usize) -> Option<String> {
+        let _ = count;
+        None
+    }
+
+    /// Returns the message of invalid input without any field messages, which is
+    /// `"The given data was invalid."` by default.
+    fn invalid_data(&self) -> Option<String> {
+        None
+    }
+}
+
+/// A built-in rule's failure, which [`ValidationMessages::rule`] words.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct RuleMessage<'a> {
+    rule: &'a str,
+    field: &'a str,
+    replacements: &'a [(&'static str, String)],
+}
+
+impl<'a> RuleMessage<'a> {
+    /// The rule's name, such as `required`, `max_length`, or `one_of`. A value that doesn't fit the
+    /// field's type and has no matching rule is `invalid`.
+    #[must_use]
+    pub const fn rule(&self) -> &'a str {
+        self.rule
+    }
+
+    /// The failed field's dotted path, such as `address.city` or `tags.0`.
+    #[must_use]
+    pub const fn field(&self) -> &'a str {
+        self.field
+    }
+
+    /// The value Laravel fills in for one of the message's placeholders, named without its colon,
+    /// such as `max` for `max_length(255)`.
+    #[must_use]
+    pub fn parameter(&self, name: &str) -> Option<&'a str> {
+        self.replacements
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+/// The application's [`ValidationMessages`], when the current context has one.
+pub(crate) fn resolver() -> Option<Arc<dyn ValidationMessages>> {
+    Context::current()?.services().built::<dyn ValidationMessages>()
+}
+
+/// The name messages show for the field at `path`: its `label`, the application's name for it, or
+/// its path in words.
+pub(super) fn attribute_name(path: &str, label: Option<&str>) -> String {
+    label.map_or_else(
+        || {
+            resolver()
+                .and_then(|messages| messages.attribute(path))
+                .unwrap_or_else(|| display_name(path))
+        },
+        str::to_owned,
+    )
 }
 
 impl From<&str> for Message {
@@ -124,7 +267,7 @@ impl MessageInternals for Message {
 }
 
 fn render(template: &str, path: &str, presentation: &Presentation, replacements: &[(&str, String)]) -> String {
-    let attribute = presentation.label.clone().unwrap_or_else(|| display_name(path));
+    let attribute = attribute_name(path, presentation.label.as_deref());
     let index = path.split('.').find_map(|part| part.parse::<usize>().ok());
     let mut parameters = Vec::new();
     parameters.push(("attribute", attribute.clone()));
@@ -198,7 +341,7 @@ pub(super) fn float_text(value: f64) -> String {
     }
 }
 
-fn replace_placeholders(template: &str, parameters: &[(&str, String)]) -> String {
+pub(super) fn replace_placeholders(template: &str, parameters: &[(&str, String)]) -> String {
     let mut output = String::with_capacity(template.len());
     let mut rest = template;
     while let Some(start) = rest.find(':') {
