@@ -2,7 +2,7 @@
 // Run in a scratch directory with these Composer packages: illuminate/console v12.69.3,
 // illuminate/events ^12, nesbot/carbon 3.14.2, dragonmantank/cron-expression v3.6.0.
 // Download Laravel Classic 13.x's ScheduleListCommand.php beside this script from
-// https://raw.githubusercontent.com/laravel/framework/13.x/src/Illuminate/Console/Scheduling/ScheduleListCommand.php
+// https://raw.githubusercontent.com/laravel/framework/4543bc5fe0f80d78444cca5a6bc2ed568fb2ab40/src/Illuminate/Console/Scheduling/ScheduleListCommand.php
 // The 13.x renderer runs against the 12.x dependencies on PHP 8.2 and adds on_one_server.
 // Generate with: php schedule-list.php > schedule-list.json
 require __DIR__.'/vendor/autoload.php';
@@ -53,7 +53,7 @@ $cases = [
     ['2026-10-05T08:00:47Z', '* * * * *', 20],
     ['2026-10-05T08:00:47Z', '* * * * *', 30],
     ['2026-10-05T08:00:59.900000Z', '* * * * *', 1],
-    ['2026-10-05T08:00:59Z', '0 8 * * MON', 10],
+    ['2026-10-05T08:00:59Z', '0,1 8 * * MON', 10],
     ['2026-10-05T08:01:01Z', '0 8 * * MON', 10],
     ['2026-10-04T08:00:17Z', '* * * * MON', 5],
 ];

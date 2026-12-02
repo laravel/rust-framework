@@ -1308,6 +1308,27 @@ async fn listing_respects_composed_frequencies_leap_days_and_empty_schedules() {
 }
 
 #[tokio::test]
+async fn listing_skips_ineligible_minutes_after_a_sub_minute_repeat() {
+    let app = configure()
+        .with_schedule(|schedule, _| {
+            schedule.call(|| async {}).every_ten_seconds().weekdays();
+            schedule.call(|| async {}).every_ten_seconds().hourly_at(59);
+        })
+        .create();
+    at(&app, "2026-10-09T23:59:55Z");
+
+    let listing = app.command("schedule:list --json").await;
+    listing.assert_successful();
+    let rows: serde_json::Value = serde_json::from_str(listing.output()).unwrap();
+    assert_eq!(rows[0]["next_due_date"], "2026-10-12 00:00:00 +00:00");
+    assert_eq!(rows[1]["next_due_date"], "2026-10-10 00:59:00 +00:00");
+    app.command("schedule:list")
+        .await
+        .assert_successful()
+        .assert_output_contains("2026-10-12 00:00:00");
+}
+
+#[tokio::test]
 async fn json_listing_matches_classic_fixtures_without_evaluating_tasks_or_filters() {
     let fixtures: Vec<serde_json::Value> = serde_json::from_str(include_str!("fixtures/schedule-list.json")).unwrap();
     for fixture in fixtures {

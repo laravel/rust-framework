@@ -463,11 +463,11 @@
     },
     {
         "now": "2026-10-05T08:00:59Z",
-        "expression": "0 8 * * MON",
+        "expression": "0,1 8 * * MON",
         "repeat_seconds": 10,
         "rows": [
             {
-                "expression": "0 8 * * MON",
+                "expression": "0,1 8 * * MON",
                 "command": "probe",
                 "description": "probe",
                 "next_due_date": "2026-10-05 08:01:00 +00:00",

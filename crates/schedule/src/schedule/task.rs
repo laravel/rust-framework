@@ -503,14 +503,13 @@ impl Task {
 
     pub(super) fn next_run(&self, timestamp: Timestamp) -> Option<ZonedDateTime> {
         let expression = self.expression();
-        if let Some(seconds) = self.repeat_seconds
-            && expression.matches(timestamp)
-        {
-            let seconds = i64::from(seconds);
-            let next = (timestamp.as_second().div_euclid(seconds) + 1) * seconds;
-            return Timestamp::from_second(next)
-                .ok()
-                .map(|time| time.to_zoned_datetime(TimeZone::UTC));
+        if let Some(seconds) = self.repeat_seconds {
+            let interval = i128::from(seconds) * 1_000_000_000;
+            let next = (timestamp.as_nanosecond().div_euclid(interval) + 1) * interval;
+            let tick = Timestamp::from_nanosecond(next).ok()?;
+            if expression.matches(tick) {
+                return Some(tick.to_zoned_datetime(TimeZone::UTC));
+            }
         }
         expression.next(timestamp)
     }
