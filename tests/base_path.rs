@@ -89,6 +89,56 @@ async fn static_files_are_in_its_public_directory() {
         .assert_see("User-agent: *");
 }
 
+#[tokio::test]
+async fn hidden_public_files_are_not_found() {
+    let root = root("hidden");
+    root.write("public/.env", "APP_KEY=secret");
+    root.write("public/.git/config", "[core] secret");
+    root.write("public/.git/index.html", "secret");
+    root.write("public/build/.vite/manifest.json", "secret");
+    root.write(
+        "public/.well-known/security.txt",
+        "Contact: mailto:security@example.com",
+    );
+    let app = app(&root);
+
+    for path in [
+        "/.env",
+        "/%2Eenv",
+        "/.git/config",
+        "/.git/",
+        "/build/.vite/manifest.json",
+        "/build%2F.vite/manifest.json",
+        "/build%5C.vite/manifest.json",
+    ] {
+        app.get(path).await.assert_not_found().assert_dont_see("secret");
+    }
+    app.get("/.well-known/security.txt")
+        .await
+        .assert_ok()
+        .assert_see("Contact:");
+}
+
+#[tokio::test]
+async fn hidden_public_files_reach_the_fallback_route() {
+    let root = root("hidden-fallback");
+    root.write("public/.env", "APP_KEY=secret");
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.fallback(|| async { "fallback" });
+            });
+        })
+        .create();
+
+    app.get("/.env")
+        .await
+        .assert_ok()
+        .assert_see("fallback")
+        .assert_dont_see("secret");
+}
+
 #[cfg(feature = "minijinja")]
 #[tokio::test]
 async fn the_root_view_is_in_its_resources_directory() {

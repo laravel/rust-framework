@@ -35,7 +35,7 @@ As you work, a few paths appear that Git ignores: Cargo's build output in `targe
 | `database/seeders/` | Your [seeders](seeding.md), which fill a database with rows. |
 | `src/` | Your application's [Rust code](#the-src-directory). |
 | `resources/` | Your [frontend's source](#the-resources-directory), such as page components and styles. |
-| `public/` | Files your application serves as they are, such as `favicon.ico` and the assets in `public/build/`. |
+| `public/` | Files your application serves as they are, such as `favicon.ico` and the assets in `public/build/`. Hidden files and directories, such as `.env` and `.git/`, aren't served, but `.well-known/` is. |
 | `storage/` | [Files your application writes](#the-storage-directory) as it runs, such as uploads and logs. |
 | `bootstrap/ssr/` | The [server-side rendering](inertia.md#server-side-rendering) bundle that `npm run build:ssr` builds. |
 | `tests/` | Your [tests](#the-tests-directory). |
