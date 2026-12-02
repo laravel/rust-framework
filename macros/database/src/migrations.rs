@@ -36,11 +36,9 @@ pub(crate) fn expand(literal: LitStr) -> syn::Result<TokenStream> {
         };
 
         modules.push(quote! {
-            mod #module {
-                #[path = #path]
-                mod source;
-                #wrapper
-            }
+            #[path = #path]
+            mod #module;
+            #wrapper
         });
         migrations.push(quote! { ::laravel::db::__Migration::__new(#name, #step) });
     }
@@ -157,11 +155,12 @@ fn step(name: &str, function: &ItemFn, module: &Ident) -> syn::Result<(TokenStre
     Ok(if transaction {
         transaction_step(module, ident)
     } else {
+        let wrapper = format_ident!("{module}_step");
         (
-            quote! { ::laravel::db::__Step::Connection(#module::#ident) },
+            quote! { ::laravel::db::__Step::Connection(#wrapper) },
             quote! {
-                pub fn #ident(db: &::laravel::db::AnyConnection) -> ::laravel::db::__StepFuture<'_> {
-                    ::std::boxed::Box::pin(source::#ident(db))
+                fn #wrapper(db: &::laravel::db::AnyConnection) -> ::laravel::db::__StepFuture<'_> {
+                    ::std::boxed::Box::pin(#module::#ident(db))
                 }
             },
         )
@@ -170,11 +169,12 @@ fn step(name: &str, function: &ItemFn, module: &Ident) -> syn::Result<(TokenStre
 
 /// The step and wrapper for a `migrate` that takes `&mut AnyTransaction<'_>`.
 fn transaction_step(module: &Ident, ident: &Ident) -> (TokenStream, TokenStream) {
+    let wrapper = format_ident!("{module}_step");
     (
-        quote! { ::laravel::db::__Step::Transaction(#module::#ident) },
+        quote! { ::laravel::db::__Step::Transaction(#wrapper) },
         quote! {
-            pub fn #ident<'a>(tx: &'a mut ::laravel::db::AnyTransaction<'_>) -> ::laravel::db::__StepFuture<'a> {
-                ::std::boxed::Box::pin(source::#ident(tx))
+            fn #wrapper<'a>(tx: &'a mut ::laravel::db::AnyTransaction<'_>) -> ::laravel::db::__StepFuture<'a> {
+                ::std::boxed::Box::pin(#module::#ident(tx))
             }
         },
     )
