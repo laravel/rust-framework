@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use indexmap::IndexMap;
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
+use tokio::time::Instant;
 
 use super::cache::Publication;
 use super::connection::Outbox;
@@ -150,6 +151,24 @@ impl Channel {
 
     pub(super) fn is_empty(&self) -> bool {
         self.subscribers.is_empty()
+    }
+
+    pub(super) fn clear_client_event(&mut self) {
+        if let Some(cache) = &mut self.cache {
+            cache.client_event = None;
+        }
+    }
+
+    pub(super) fn expire_publication(&mut self, now: Instant) {
+        if let Some(cache) = &mut self.cache
+            && cache.publication.as_ref().is_some_and(|event| event.expired(now))
+        {
+            cache.publication = None;
+        }
+    }
+
+    pub(super) fn take_publication(&mut self) -> Option<Publication> {
+        self.cache.as_mut()?.publication.take()
     }
 
     /// Adds `socket`'s subscription, replacing one it already has. Returns whether the
@@ -367,13 +386,14 @@ impl Info {
     }
 }
 
-/// The details of a channel that has no subscribers, and so doesn't exist.
-pub(super) fn vacant_info(info: &Info) -> Map<String, Value> {
+/// The details of a channel without subscribers.
+pub(super) fn vacant_info(info: &Info, frame: Option<&Frame>) -> Map<String, Value> {
     let mut details = Map::new();
     if info.wants("occupied") {
         details.insert("occupied".into(), false.into());
     }
 
+    info.add_cache(&mut details, frame);
     details
 }
 

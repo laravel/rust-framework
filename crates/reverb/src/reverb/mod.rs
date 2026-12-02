@@ -90,7 +90,17 @@ async fn serve(
     let closing = Arc::clone(&shared);
     let router = router(Arc::clone(&shared), settings);
     let stopped = async move {
-        stop.await;
+        tokio::pin!(stop);
+        loop {
+            tokio::select! {
+                () = &mut stop => break,
+                () = tokio::time::sleep(cache::CACHE_TTL) => {
+                    for app in &closing.apps {
+                        app.prune_cache();
+                    }
+                }
+            }
+        }
         closing.shutdown.send_replace(true);
     };
 

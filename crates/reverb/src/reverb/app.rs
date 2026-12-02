@@ -7,12 +7,14 @@
 //! a channel receive its messages in the order the server handled them.
 
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Map, Value};
+use tokio::time::Instant;
 
-use super::cache::Publication;
+use super::cache::{Publication, VacantCache};
 use super::channel::{Channel, Info, Kind, SocketId, Subscriber, vacant_info};
 use super::connection::Outbox;
 use super::frame::{self, Frame, PusherError};
@@ -25,11 +27,18 @@ use crate::crypt::hmac;
 /// The longest channel name a connection may subscribe to.
 const MAX_CHANNEL_NAME: usize = 164;
 
+/// Keep at most this many vacant cache channels per application.
+const VACANT_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(1024).unwrap();
+
+fn valid_channel_name(name: &str) -> bool {
+    name.chars().take(MAX_CHANNEL_NAME + 1).count() <= MAX_CHANNEL_NAME
+}
+
 /// A channel that connections share, behind its own lock.
 type SharedChannel = Arc<Mutex<Channel>>;
 
-fn lock(channel: &Mutex<Channel>) -> MutexGuard<'_, Channel> {
-    channel.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// An application's connections and channels.
@@ -38,6 +47,8 @@ pub(super) struct App {
     /// The channels with subscribers, by name. A channel's lock is only ever taken after its
     /// shard's, or with no shard locked.
     channels: Shards<String, SharedChannel>,
+    /// Only frames are kept here. Transfers to and from a channel happen under its shard lock.
+    vacant: Mutex<VacantCache>,
     /// How many connections are open.
     connections: AtomicUsize,
     /// How many connections are subscribed to at least one channel.
@@ -50,6 +61,7 @@ impl App {
         Self {
             settings,
             channels: Shards::new(),
+            vacant: Mutex::new(VacantCache::new(VACANT_CACHE_CAPACITY)),
             connections: AtomicUsize::new(0),
             subscribed: AtomicUsize::new(0),
             log,
@@ -97,7 +109,13 @@ impl App {
         let channel = match shard.get(name) {
             Some(channel) => Arc::clone(channel),
             None => {
-                let channel = Arc::new(Mutex::new(Channel::new(name)));
+                let mut channel = Channel::new(name);
+                if Channel::is_cache(name)
+                    && let Some(publication) = lock(&self.vacant).take(name).filter(|event| event.frame().is_some())
+                {
+                    channel.remember_publication(publication);
+                }
+                let channel = Arc::new(Mutex::new(channel));
                 shard.insert(name.to_owned(), Arc::clone(&channel));
                 channel
             }
@@ -119,8 +137,23 @@ impl App {
         (!channel.is_empty()).then(|| f(&mut channel))
     }
 
+    /// A vacancy can race the first subscription or the last unsubscribe. Recheck it under
+    /// the shard lock before consulting or changing the vacant cache.
+    fn with_or_vacant<R>(&self, name: &str, present: impl Fn(&mut Channel) -> R, vacant: impl FnOnce() -> R) -> R {
+        if let Some(result) = self.with(name, &present) {
+            return result;
+        }
+        let shard = self.channels.lock(name);
+        let Some(channel) = shard.get(name).cloned() else {
+            return vacant();
+        };
+        let mut locked = lock(&channel);
+        drop(shard);
+        present(&mut locked)
+    }
+
     /// Removes `socket` from `channel`, telling the channel's other members when a presence
-    /// member's last connection leaves, and forgets the channel once it's empty.
+    /// member's last connection leaves, and moves an empty channel's publication to the vacant cache.
     fn leave(&self, socket: &SocketId, name: &str, channel: &SharedChannel) {
         let mut locked = lock(channel);
         if let Some(Some(user_id)) = locked.unsubscribe(socket) {
@@ -129,13 +162,34 @@ impl App {
         if !locked.is_empty() {
             return;
         }
+        locked.clear_client_event();
         drop(locked);
 
         // Lock the shard first, as everything else does, then check the channel is still empty
         // and wasn't already forgotten and replaced...
         let mut shard = self.channels.lock(name);
-        if shard.get(name).is_some_and(|current| Arc::ptr_eq(current, channel)) && lock(channel).is_empty() {
-            shard.remove(name);
+        if shard.get(name).is_some_and(|current| Arc::ptr_eq(current, channel)) {
+            let mut locked = lock(channel);
+            if locked.is_empty() {
+                if let Some(publication) = locked.take_publication() {
+                    lock(&self.vacant).insert(name, publication);
+                }
+                shard.remove(name);
+            }
+        }
+    }
+
+    pub(super) fn prune_cache(&self) {
+        let now = Instant::now();
+        lock(&self.vacant).prune(now);
+        let mut occupied = Vec::new();
+        self.channels.for_each(|name, channel| {
+            if Channel::is_cache(name) {
+                occupied.push(Arc::clone(channel));
+            }
+        });
+        for channel in occupied {
+            lock(&channel).expire_publication(now);
         }
     }
 
@@ -166,12 +220,21 @@ impl App {
         let remembered = !event.starts_with("pusher_internal:");
         for name in channels {
             let frame = frame::event(event, data, name);
-            let Some(recipients) = self.with(name, |channel| {
-                if remembered && Channel::is_cache(name) {
-                    channel.remember_publication(Publication::new(&frame));
-                }
-                channel.broadcast(&frame, except)
-            }) else {
+            let recipients = if remembered && Channel::is_cache(name) && valid_channel_name(name) {
+                self.with_or_vacant(
+                    name,
+                    |channel| {
+                        channel.remember_publication(Publication::new(&frame));
+                        channel.broadcast(&frame, except)
+                    },
+                    || {
+                        lock(&self.vacant).insert(name, Publication::new(&frame));
+                        0
+                    },
+                )
+            } else if let Some(recipients) = self.with(name, |channel| channel.broadcast(&frame, except)) {
+                recipients
+            } else {
                 continue;
             };
 
@@ -188,9 +251,18 @@ impl App {
         channels
             .iter()
             .map(|name| {
-                let details = self
-                    .with(name, |channel| channel.info(info))
-                    .unwrap_or_else(|| vacant_info(info));
+                let details = self.with_or_vacant(
+                    name,
+                    |channel| channel.info(info),
+                    || {
+                        let frame = if Channel::is_cache(name) {
+                            lock(&self.vacant).frame(name).cloned()
+                        } else {
+                            None
+                        };
+                        vacant_info(info, frame.as_ref())
+                    },
+                );
 
                 (name.clone(), Value::Object(details))
             })
@@ -275,7 +347,7 @@ impl Session {
             channel_data,
             data,
         } = subscription;
-        if name.chars().count() > MAX_CHANNEL_NAME {
+        if !valid_channel_name(&name) {
             self.send(frame::subscription_error(
                 &name,
                 "InvalidChannelName",
