@@ -326,6 +326,37 @@ enum Access<T> {
     WriteIf(fn(&T) -> bool),
 }
 
+/// What [`Backend::run_operation`] runs: the part of each [`Query`] method that uses the connection.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub enum Operation {
+    Select,
+    SelectOne,
+    ColumnNames,
+    ResultSets,
+    Statement,
+    Unprepared,
+    Returning { insert: bool, limit: usize },
+    Update,
+}
+
+/// The result of an [`Operation`], in the variant the operation returns.
+#[doc(hidden)]
+pub enum Outcome<DB: Backend> {
+    Rows(Vec<DB::Row>),
+    Row(Option<DB::Row>),
+    Columns(Vec<String>),
+    Sets(Vec<ResultSet<DB>>),
+    Result(DB::QueryResult),
+    Count(u64),
+}
+
+impl<DB: Backend> fmt::Debug for Outcome<DB> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Outcome").finish_non_exhaustive()
+    }
+}
+
 /// One result set from [`Query::select_result_sets`], including sets with no rows.
 #[non_exhaustive]
 pub struct ResultSet<DB: Backend> {
@@ -362,21 +393,69 @@ where
     /// Returns an error when a connection can't be acquired, a value can't be bound, or the query
     /// fails.
     pub async fn select(self) -> Result<Vec<DB::Row>> {
-        self.run(Access::Read, |connection, query| Box::pin(query.fetch_all(connection)))
-            .await
+        match DB::run_operation(self, Operation::Select).await? {
+            Outcome::Rows(rows) => Ok(rows),
+            _ => unreachable!(),
+        }
     }
 
     pub(crate) async fn column_names(self) -> Result<Vec<String>> {
-        self.run(Access::Read, |connection, query| {
-            Box::pin(async move {
-                let statement = connection.prepare(query.sql()).await?;
-                Ok(sqlx::Statement::columns(&statement)
-                    .iter()
-                    .map(|column| column.name().to_owned())
-                    .collect())
-            })
+        match DB::run_operation(self, Operation::ColumnNames).await? {
+            Outcome::Columns(columns) => Ok(columns),
+            _ => unreachable!(),
+        }
+    }
+
+    /// Run `operation` on the query's connection. [`Backend::run_operation`] calls it, so it's
+    /// compiled in this crate once per backend.
+    pub(super) async fn run_operation(self, operation: Operation) -> Result<Outcome<DB>> {
+        Ok(match operation {
+            Operation::Select => Outcome::Rows(
+                self.run(Access::Read, |connection, query| Box::pin(query.fetch_all(connection)))
+                    .await?,
+            ),
+            Operation::ColumnNames => Outcome::Columns(
+                self.run(Access::Read, |connection, query| {
+                    Box::pin(async move {
+                        let statement = connection.prepare(query.sql()).await?;
+                        Ok(sqlx::Statement::columns(&statement)
+                            .iter()
+                            .map(|column| column.name().to_owned())
+                            .collect())
+                    })
+                })
+                .await?,
+            ),
+            Operation::SelectOne => Outcome::Row(
+                self.run(Access::Read, |connection, query| {
+                    Box::pin(query.fetch_optional(connection))
+                })
+                .await?,
+            ),
+            Operation::ResultSets => Outcome::Sets(
+                self.run(Access::Read, |connection, query| {
+                    Box::pin(collect_sets(connection.fetch_many(query)))
+                })
+                .await?,
+            ),
+            Operation::Statement => Outcome::Result(
+                self.run(Access::Write, |connection, query| Box::pin(query.execute(connection)))
+                    .await?,
+            ),
+            Operation::Unprepared => Outcome::Result(
+                self.run(Access::WriteIf(|_| true), |connection, query| {
+                    Box::pin(sqlx::raw_sql(query.sql()).execute(connection))
+                })
+                .await?,
+            ),
+            Operation::Returning { insert, limit } => Outcome::Rows(self.returning(insert, limit).await?),
+            Operation::Update => Outcome::Count(
+                self.run(Access::WriteIf(|count| *count > 0), |connection, query| {
+                    Box::pin(async move { query.execute(connection).await.map(|result| DB::rows_affected(&result)) })
+                })
+                .await?,
+            ),
         })
-        .await
     }
 
     /// Run the query as a read and return its first row, or `None` when it returns no rows.
@@ -386,10 +465,10 @@ where
     /// Returns an error when a connection can't be acquired, a value can't be bound, or the query
     /// fails.
     pub async fn select_one(self) -> Result<Option<DB::Row>> {
-        self.run(Access::Read, |connection, query| {
-            Box::pin(query.fetch_optional(connection))
-        })
-        .await
+        match DB::run_operation(self, Operation::SelectOne).await? {
+            Outcome::Row(row) => Ok(row),
+            _ => unreachable!(),
+        }
     }
 
     /// Run the query as a read and return its first row's only column, or `None` when it returns no
@@ -435,10 +514,10 @@ where
     /// Returns an error when a connection can't be acquired, a value can't be bound, or the query
     /// fails.
     pub async fn select_result_sets(self) -> Result<Vec<ResultSet<DB>>> {
-        self.run(Access::Read, |connection, query| {
-            Box::pin(collect_sets(connection.fetch_many(query)))
-        })
-        .await
+        match DB::run_operation(self, Operation::ResultSets).await? {
+            Outcome::Sets(sets) => Ok(sets),
+            _ => unreachable!(),
+        }
     }
 
     /// Run a statement on the writer, such as DDL, and return its native result.
@@ -451,8 +530,10 @@ where
     /// Returns an error when a connection can't be acquired, a value can't be bound, or the statement
     /// fails.
     pub async fn statement(self) -> Result<DB::QueryResult> {
-        self.run(Access::Write, |connection, query| Box::pin(query.execute(connection)))
-            .await
+        match DB::run_operation(self, Operation::Statement).await? {
+            Outcome::Result(result) => Ok(result),
+            _ => unreachable!(),
+        }
     }
 
     /// Run SQL on the writer without preparing it, such as several statements separated by
@@ -469,10 +550,10 @@ where
                 "unprepared database statements don't accept bindings",
             ));
         }
-        self.run(Access::WriteIf(|_| true), |connection, query| {
-            Box::pin(sqlx::raw_sql(query.sql()).execute(connection))
-        })
-        .await
+        match DB::run_operation(self, Operation::Unprepared).await? {
+            Outcome::Result(result) => Ok(result),
+            _ => unreachable!(),
+        }
     }
 
     /// Run an insert on the writer and return its native result. Like [`Self::statement`], it counts
@@ -507,7 +588,7 @@ where
     /// Returns an error when a connection can't be acquired, a value can't be bound, or the insert
     /// fails, such as on a database without `RETURNING`.
     pub async fn insert_returning(self) -> Result<Option<DB::Row>> {
-        Ok(self.returning(true, 1).await?.into_iter().next())
+        Ok(self.returning_rows(true, 1).await?.into_iter().next())
     }
 
     /// Run an insert on the writer and return every row its `RETURNING` clause returns. See
@@ -518,7 +599,7 @@ where
     /// Returns an error when a connection can't be acquired, a value can't be bound, or the insert
     /// fails.
     pub async fn insert_returning_all(self) -> Result<Vec<DB::Row>> {
-        self.returning(true, usize::MAX).await
+        self.returning_rows(true, usize::MAX).await
     }
 
     /// Run an update on the writer and return the first row its `RETURNING` clause returns, or
@@ -532,7 +613,7 @@ where
     /// Returns an error when a connection can't be acquired, a value can't be bound, or the update
     /// fails, such as on a database without `RETURNING`.
     pub async fn update_returning(self) -> Result<Option<DB::Row>> {
-        Ok(self.returning(false, 1).await?.into_iter().next())
+        Ok(self.returning_rows(false, 1).await?.into_iter().next())
     }
 
     /// Run an update on the writer and return every row its `RETURNING` clause returns. See
@@ -543,7 +624,7 @@ where
     /// Returns an error when a connection can't be acquired, a value can't be bound, or the update
     /// fails.
     pub async fn update_returning_all(self) -> Result<Vec<DB::Row>> {
-        self.returning(false, usize::MAX).await
+        self.returning_rows(false, usize::MAX).await
     }
 
     /// Run a delete on the writer and return the first row its `RETURNING` clause returns, or `None`.
@@ -567,6 +648,13 @@ where
     /// fails.
     pub async fn delete_returning_all(self) -> Result<Vec<DB::Row>> {
         self.update_returning_all().await
+    }
+
+    async fn returning_rows(self, insert: bool, limit: usize) -> Result<Vec<DB::Row>> {
+        match DB::run_operation(self, Operation::Returning { insert, limit }).await? {
+            Outcome::Rows(rows) => Ok(rows),
+            _ => unreachable!(),
+        }
     }
 
     async fn returning(self, insert: bool, limit: usize) -> Result<Vec<DB::Row>> {
@@ -662,10 +750,10 @@ where
     /// Returns an error when a connection can't be acquired, a value can't be bound, or the update
     /// fails.
     pub async fn update(self) -> Result<u64> {
-        self.run(Access::WriteIf(|count| *count > 0), |connection, query| {
-            Box::pin(async move { query.execute(connection).await.map(|result| DB::rows_affected(&result)) })
-        })
-        .await
+        match DB::run_operation(self, Operation::Update).await? {
+            Outcome::Count(count) => Ok(count),
+            _ => unreachable!(),
+        }
     }
 
     /// Run a delete on the writer and return the number of rows it removed. It counts as a write for
@@ -690,10 +778,9 @@ where
         + Sync,
     ) -> Result<T> {
         let span = self.span();
-        // A type-erased future keeps SQLx's deep connection types out of every caller's future type...
-        // Otherwise rustc's layout and `Send` checks walk them and can overflow their depth limit...
-        let query: BoxFuture<'_, Result<T>> = Box::pin(self.run_query(access, execute).instrument(span.clone()));
-        let outcome = query.await;
+        // `Backend::run_operation` boxes this future, which keeps SQLx's deep connection types out of every
+        // caller's future type. Otherwise rustc's layout and `Send` checks walk them and can overflow their depth limit.
+        let outcome = self.run_query(access, execute).instrument(span.clone()).await;
         if let Err(error) = &outcome {
             crate::foundation::telemetry::fail(&span, error);
         }

@@ -192,11 +192,12 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
         };
         let frame = Frame::new(connection.entry.id, Box::new(handle), parent.as_ref());
 
-        let begun = erased(async {
-            // Locking the outer level fails while another branch of a `join!` holds a savepoint open.
-            outer.lock().await?.lifecycle(Lifecycle::Begin, &connection.entry).await
-        })
-        .await?;
+        // Locking the outer level fails while another branch of a `join!` holds a savepoint open.
+        let begun = outer
+            .lock()
+            .await?
+            .lifecycle(Lifecycle::Begin, &connection.entry)
+            .await?;
         connection.entry.record_query(&begun);
         if let Some(parent) = parent {
             parent.nest(Arc::clone(&frame));
@@ -258,6 +259,14 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
     /// savepoint, or a [`before_starting_transaction`](super::DatabaseManager::before_starting_transaction)
     /// guard rejects it.
     pub async fn begin(&mut self) -> Result<Transaction<'_, DB>> {
+        DB::begin_savepoint(self).await
+    }
+
+    /// Begin a savepoint. [`Backend`]'s sealed `begin_savepoint` calls it, so this crate compiles it, and the
+    /// connection code it reaches, once per backend instead of in every crate that begins a transaction. Its box
+    /// also keeps `SQLx`'s deep connection types out of every caller's future type, which rustc's layout and
+    /// `Send` checks walk.
+    pub(super) async fn begin_level(&mut self) -> Result<Transaction<'_, DB>> {
         self.connection.entry.before_transaction(self.level())?;
         Transaction::new(
             self.connection.clone(),
@@ -378,6 +387,11 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
     /// [`AfterCommitError`](super::AfterCommitError) means the commit succeeded and after-commit work
     /// failed, so don't run the transaction again.
     pub async fn commit(self) -> Result<()> {
+        DB::commit_level(self).await
+    }
+
+    /// Commit, compiled in this crate once per backend like [`Self::begin_level`].
+    pub(super) async fn commit_level(self) -> Result<()> {
         if self.level.pinned.depth > 1 {
             return self.finish_commit().await.map(drop);
         }
@@ -418,16 +432,13 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
     }
 
     async fn finish_commit(mut self) -> Result<Vec<callbacks::Callback>> {
-        let committed = erased(async {
-            match self.level.pinned.lock().await {
-                Ok(mut locked) => locked
-                    .lifecycle(Lifecycle::Commit, &self.connection.entry)
-                    .await
-                    .map(Ok),
-                Err(unusable) => Ok(Err(unusable)),
-            }
-        })
-        .await;
+        let committed = match self.level.pinned.lock().await {
+            Ok(mut locked) => locked
+                .lifecycle(Lifecycle::Commit, &self.connection.entry)
+                .await
+                .map(Ok),
+            Err(unusable) => Ok(Err(unusable)),
+        };
         match committed {
             Ok(Ok(committed)) => self.connection.entry.record_query(&committed),
             Ok(Err(unusable)) => {
@@ -462,17 +473,19 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
     /// Returns an error when the database can't roll back, or when a savepoint begun inside this one is
     /// still open, which leaves the transaction unusable.
     pub async fn rollback(self) -> Result<()> {
-        self.roll_back(None).await
+        DB::roll_back_level(self, None).await
     }
 
     pub(super) async fn rollback_after_error(self, error: &Error) -> Result<()> {
-        self.roll_back(Some(error)).await
+        DB::roll_back_level(self, Some(error)).await
     }
 
     /// Roll back, first recording `error`, which ended the transaction's closure, in case it leaves the
     /// transaction uncertain.
-    async fn roll_back(mut self, error: Option<&Error>) -> Result<()> {
-        let rolled_back = erased(async {
+    ///
+    /// Compiled in this crate once per backend like [`Self::begin_level`].
+    pub(super) async fn roll_back(mut self, error: Option<&Error>) -> Result<()> {
+        let rolled_back = async {
             let Some(mut locked) = self.level.pinned.lock_for_rollback().await else {
                 return Ok(None);
             };
@@ -491,7 +504,7 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
                 .lifecycle(Lifecycle::Rollback, &self.connection.entry)
                 .await
                 .map(Some)
-        })
+        }
         .await;
         self.level.open = false;
         self.level.frame.abort();
