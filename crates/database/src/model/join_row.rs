@@ -227,7 +227,7 @@ impl<N: 'static> JoinItem<N> for () {
     }
 }
 
-impl<N: Send + Sync + 'static, J: JoinRow> JoinItem<N> for J {
+impl<N: 'static, J: JoinRow> JoinItem<N> for J {
     type Item = Joined<N, J>;
     type Values = JoinValues<J>;
 

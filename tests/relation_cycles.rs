@@ -1,12 +1,22 @@
-//! Models tied into a cycle by `belongs_to` / `has_many`, with `belongs_to_many` between them,
-//! must compile well within rustc's default recursion limit. When normalizing a relation's item
-//! type proves `Send` or `Sync` of the related model, each `belongs_to_many` in the cycle nests
-//! another walk of it, and compile time grows exponentially (#545). This crate halves the limit,
-//! so that regression fails here first.
+//! Models tied into a cycle by `belongs_to` / `has_many`, with `belongs_to_many` between them (with
+//! and without a join row), must compile well within rustc's default recursion limit. When
+//! normalizing a relation's item type proves `Send` or `Sync` of the related model, each
+//! `belongs_to_many` in the cycle nests another walk of it, and compile time grows exponentially
+//! (#545). This crate halves the limit, so that regression fails here first.
 
 #![recursion_limit = "64"]
 
-use laravel::model::{BelongsTo, BelongsToMany, HasMany, model};
+use laravel::model::{BelongsTo, BelongsToMany, HasMany, join_row, model};
+
+#[join_row]
+pub struct Link1 {
+    pub level: String,
+}
+
+#[join_row]
+pub struct Link3 {
+    pub level: String,
+}
 
 #[model]
 pub struct M0 {
@@ -29,8 +39,8 @@ pub struct M1 {
     pub m2s: HasMany<M2>,
     #[has_many(foreign_key = "m1_id")]
     pub m3s: HasMany<M3>,
-    #[belongs_to_many(table = "links1")]
-    pub linked1: BelongsToMany<M5>,
+    #[belongs_to_many]
+    pub linked1: BelongsToMany<M5, Link1>,
 }
 
 #[model]
@@ -63,8 +73,8 @@ pub struct M3 {
     pub m4s: HasMany<M4>,
     #[has_many(foreign_key = "m3_id")]
     pub m5s: HasMany<M5>,
-    #[belongs_to_many(table = "links3")]
-    pub linked3: BelongsToMany<M7>,
+    #[belongs_to_many]
+    pub linked3: BelongsToMany<M7, Link3>,
 }
 
 #[model]
