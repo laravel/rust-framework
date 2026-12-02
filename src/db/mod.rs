@@ -126,3 +126,52 @@ pub use laravel_rust_database_macros::schema;
 pub(crate) use self::commands::register as register_commands;
 pub(crate) use self::provider::DatabaseServiceProvider;
 pub(crate) use self::seed::register as register_seed_command;
+
+/// Run any pending migrations on the default database connection, returning how many ran.
+///
+/// If the application defines schema dumps with [`schema!`] and no migration has run on the
+/// connection yet, this loads the connection's schema dump before running any pending migrations.
+///
+/// To migrate another connection, wrap the call in [`using_connection`].
+///
+/// ```ignore
+/// laravel::Application::configure()
+///     .with_migrations(laravel::db::migrations!("database/migrations"))
+///     .booted(|_| async {
+///         laravel::db::migrate().await?;
+///
+///         Ok(())
+///     });
+/// ```
+///
+/// # Errors
+///
+/// Returns an error if the default connection can't be resolved, loading the schema dump fails,
+/// or a migration returns an error.
+///
+/// # Panics
+///
+/// Panics outside an application context.
+pub async fn migrate() -> crate::Result<usize> {
+    use crate::context::{Context, Internals as _};
+
+    let context = Context::expect("laravel::db::migrate()");
+    let services = context.services();
+    let manager = services.resolve::<DatabaseManager>().await?;
+    let migrations = services.resolve::<Migrations>().await?;
+    let dumps = services.resolve::<SchemaDumps>().await?;
+
+    let connection = manager.default_connection()?;
+    let migrator = migrations::Migrator {
+        connection,
+        migrations: &migrations,
+    };
+
+    if let Some(dump) = dumps.for_connection(migrator.connection.name(), &crate::config().app.base_path)?
+        && !migrator.has_run().await?
+    {
+        migrator.load_schema(&dump).await?;
+    }
+
+    migrator.migrate(|_| {}).await
+}
