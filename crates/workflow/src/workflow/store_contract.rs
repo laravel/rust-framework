@@ -27,6 +27,13 @@ fn new_run(id: RunId, now: Timestamp) -> NewRun {
     }
 }
 
+fn received_value(waited: Waited) -> String {
+    match waited {
+        Waited::Value(value) | Waited::Received { value, .. } => value,
+        other => panic!("expected a value, got {other:?}"),
+    }
+}
+
 /// What every store must do: hand a run's lease to one claimer at a time, let one unfinished run
 /// own a token, give a resume to the token's owner and nothing to a token without one, and number
 /// a run's values in order.
@@ -77,10 +84,7 @@ pub async fn contract(store: &dyn ErasedStore) {
     assert_eq!(store.wait(id, &lease, "late", 1).await.unwrap(), Waited::Waiting);
     assert_eq!(store.waiting("late").await.unwrap(), Some(id));
     assert_eq!(store.resume("late", "2".into()).await.unwrap(), Delivery::Due(id));
-    assert_eq!(
-        store.wait(id, &lease, "late", 1).await.unwrap(),
-        Waited::Value("2".into())
-    );
+    assert_eq!(received_value(store.wait(id, &lease, "late", 1).await.unwrap()), "2");
     assert_eq!(
         store.waiting("late").await.unwrap(),
         None,
@@ -89,10 +93,7 @@ pub async fn contract(store: &dyn ErasedStore) {
 
     // The run still owns the token, so a value that arrives while it doesn't wait queues on it...
     assert_eq!(store.resume("late", "3".into()).await.unwrap(), Delivery::Queued(id));
-    assert_eq!(
-        store.wait(id, &lease, "late", 2).await.unwrap(),
-        Waited::Value("3".into())
-    );
+    assert_eq!(received_value(store.wait(id, &lease, "late", 2).await.unwrap()), "3");
     assert_eq!(store.wait(id, &lease, "late", 3).await.unwrap(), Waited::Waiting);
     assert_eq!(store.resume("late", "4".into()).await.unwrap(), Delivery::Due(id));
     assert_eq!(store.wait(id, &lease, "timeout", 1).await.unwrap(), Waited::Waiting);
@@ -118,10 +119,7 @@ pub async fn contract(store: &dyn ErasedStore) {
     let Claim::Claimed { lease, .. } = store.claim(id, Duration::ZERO).await.unwrap() else {
         panic!("the second claim takes the lease");
     };
-    assert_eq!(
-        store.wait(id, &lease, "late", 3).await.unwrap(),
-        Waited::Value("4".into())
-    );
+    assert_eq!(received_value(store.wait(id, &lease, "late", 3).await.unwrap()), "4");
     assert!(
         store
             .release(id, &lease, Outcome::Waiting { wake_at: None }, now)
@@ -166,8 +164,8 @@ pub async fn contract(store: &dyn ErasedStore) {
         panic!("a retried run can be claimed again");
     };
     assert_eq!(
-        store.wait(id, &lease, "late", 1).await.unwrap(),
-        Waited::Value("2".into()),
+        received_value(store.wait(id, &lease, "late", 1).await.unwrap()),
+        "2",
         "a retried run claims its token again and reads its values again"
     );
     assert!(store.cancel(id, Some("closed".into()), now).await.unwrap());
@@ -227,8 +225,8 @@ pub async fn contract(store: &dyn ErasedStore) {
         panic!("the owner takes its lease");
     };
     assert_eq!(
-        store.wait(owner, &owner_lease, token, 1).await.unwrap(),
-        Waited::Value("\"early\"".into())
+        received_value(store.wait(owner, &owner_lease, token, 1).await.unwrap()),
+        "\"early\""
     );
     let completed = Outcome::Completed { output: "null".into() };
     assert!(store.release(owner, &owner_lease, completed, now).await.unwrap());

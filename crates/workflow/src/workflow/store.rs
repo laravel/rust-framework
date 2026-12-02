@@ -126,8 +126,15 @@ pub enum Created {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Waited {
-    /// The value has arrived, as JSON.
+    /// The value has arrived, as JSON, without an available arrival time.
     Value(String),
+    /// The value has arrived, with the time the store received it.
+    Received {
+        /// The value as JSON.
+        value: String,
+        /// When the store received the value.
+        received_at: Timestamp,
+    },
     /// The run owns the token and waits for the value.
     Waiting,
     /// Another unfinished run owns the token. The ID is that run's.
@@ -641,7 +648,8 @@ pub trait Store: Send + Sync + 'static {
     fn record(&self, id: RunId, lease: &Lease, entry: Entry) -> impl Future<Output = Result<bool>> + Send;
 
     /// Claim the token for the run, note that the run waits for its value numbered `number`, and
-    /// return that value if it has arrived.
+    /// return that value if it has arrived. Use [`Waited::Received`] when the arrival time is
+    /// available so a timed wait can compare it with its deadline.
     ///
     /// Returns [`Waited::Lost`], and changes nothing, if the run isn't [`Status::Running`] or
     /// `lease` is no longer the run's current lease. When another unfinished run owns the token,

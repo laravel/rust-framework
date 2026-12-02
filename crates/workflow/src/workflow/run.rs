@@ -996,7 +996,17 @@ async fn wait<T>(wait: &Wait<'_, T>, timeout: Option<Duration>) -> Result<Option
     let token = token.as_str();
     let value = match run.store.wait(run.id, &run.lease, token, *number).await {
         Ok(Waited::Value(value)) => Some(value),
-        Ok(Waited::Waiting) => None,
+        Ok(Waited::Received { value, received_at }) => {
+            wake_at.is_none_or(|deadline| received_at < deadline).then_some(value)
+        }
+        Ok(Waited::Waiting) => {
+            if wake_at.is_none_or(|wake_at| wake_at > now()) {
+                drop(active);
+                return run.suspend(wake_at, false).await;
+            }
+            run.leased(run.store.stop_waiting(run.id, &run.lease, token).await)?;
+            None
+        }
         Ok(Waited::Lost) => return Err(run.end(Ending::Lost)),
         Ok(Waited::Taken(owner)) => {
             let error = crate::error::fail(format!(
@@ -1008,13 +1018,6 @@ async fn wait<T>(wait: &Wait<'_, T>, timeout: Option<Duration>) -> Result<Option
         }
         Err(error) => return Err(run.end(Ending::Store(error))),
     };
-    if value.is_none() {
-        if wake_at.is_none_or(|wake_at| wake_at > now()) {
-            drop(active);
-            return run.suspend(wake_at, false).await;
-        }
-        run.leased(run.store.stop_waiting(run.id, &run.lease, token).await)?;
-    }
 
     let mut entry = entry(kind, name, EntryStatus::Completed, started_at);
     entry.output = value.clone();

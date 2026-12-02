@@ -21,7 +21,7 @@ struct State {
     /// The run that owns each token, with the number of the value it waits for now.
     owners: HashMap<String, (RunId, Option<u32>)>,
     /// The values each run keeps for each of its tokens, in the order they arrived.
-    values: HashMap<(RunId, String), Vec<String>>,
+    values: HashMap<(RunId, String), Vec<(String, Timestamp)>>,
     /// The unique keys unfinished runs hold.
     unique: HashMap<String, RunId>,
 }
@@ -189,7 +189,10 @@ impl Store for MemoryStore {
             .owners
             .insert(token.to_owned(), (id, value.is_none().then_some(number)));
 
-        Ok(value.map_or(Waited::Waiting, Waited::Value))
+        Ok(match value {
+            Some((value, received_at)) => Waited::Received { value, received_at },
+            None => Waited::Waiting,
+        })
     }
 
     async fn stop_waiting(&self, id: RunId, lease: &Lease, token: &str) -> Result<bool> {
@@ -210,7 +213,7 @@ impl Store for MemoryStore {
             return Ok(Delivery::NotFound);
         };
         let values = state.values.entry((owner, token.to_owned())).or_default();
-        values.push(value);
+        values.push((value, crate::clock::system_timestamp()));
         let arrived = values.len();
 
         Ok(if waiting.is_some_and(|number| number as usize <= arrived) {

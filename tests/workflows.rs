@@ -523,6 +523,34 @@ async fn a_webhook_url_resumes_the_wait_with_the_request_body() {
     assert_eq!(output(&app, run.id()).await, Some(serde_json::json!({ "total": 4200 })));
 }
 
+async fn waits_respect_the_signal_deadline(app: &Application) {
+    let delayed = app.workflow(Onboard { user_id: 70 }).await;
+    let late = app.workflow(Onboard { user_id: 71 }).await;
+    app.travel(3.days());
+    delayed.advance().await.assert_waiting_for("users.70.subscribed");
+    late.advance().await.assert_waiting_for("users.71.subscribed");
+
+    app.travel(10.days());
+    app.scope(async || {
+        let _queue = laravel::queue::fake();
+        workflow::resume("users.70.subscribed", Subscribed { plan: "pro".into() }).await
+    })
+    .await
+    .unwrap();
+
+    app.travel(2.days());
+    delayed.advance().await.assert_completed_with("pro");
+    late.resume("users.71.subscribed", Subscribed { plan: "pro".into() })
+        .await
+        .assert_completed_with("free")
+        .assert_step_ran("end trial");
+}
+
+#[tokio::test]
+async fn timed_waits_use_signal_arrival_rather_than_worker_time() {
+    waits_respect_the_signal_deadline(&app()).await;
+}
+
 #[derive(Queueable)]
 struct AskManager {
     overlap: bool,
@@ -1535,6 +1563,14 @@ mod database {
         let url = format!("sqlite://{}?mode=rwc", directory.join("workflows.sqlite").display());
 
         the_database_store_keeps_runs(application(url).await).await;
+    }
+
+    #[tokio::test]
+    async fn database_timed_waits_use_signal_arrival_rather_than_worker_time() {
+        let directory = crate::support::TempDir::new("workflows-deadline");
+        let url = format!("sqlite://{}?mode=rwc", directory.join("workflows.sqlite").display());
+
+        super::waits_respect_the_signal_deadline(&application(url).await).await;
     }
 
     #[derive(Default)]

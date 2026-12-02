@@ -457,20 +457,21 @@ impl Store for DatabaseStore {
             return Ok(Waited::Taken(owner));
         }
 
-        let value: Option<String> = self
+        let value: Option<(String, Timestamp)> = self
             .kept(&key, token)?
             .filter(col("number").eq(i64::from(number)))
             .use_write_connection()
-            .value("value")
+            .select(["value", "created_at"])
+            .first()
             .await?;
-        let Some(value) = value else {
+        let Some((value, received_at)) = value else {
             return Ok(Waited::Waiting);
         };
         if !self.stop_waiting(id, lease, token).await? {
             return Ok(Waited::Lost);
         }
 
-        Ok(Waited::Value(value))
+        Ok(Waited::Received { value, received_at })
     }
 
     async fn stop_waiting(&self, id: RunId, lease: &Lease, token: &str) -> Result<bool> {
@@ -486,6 +487,7 @@ impl Store for DatabaseStore {
     }
 
     async fn resume(&self, token: &str, value: String) -> Result<Delivery> {
+        let received_at = crate::clock::system_timestamp();
         let Some(owner) = self.owner(token).await? else {
             return Ok(Delivery::NotFound);
         };
@@ -497,7 +499,7 @@ impl Store for DatabaseStore {
                 token: token,
                 number: last.unwrap_or(0) + 1,
                 value: value.as_str(),
-                created_at: system_now(),
+                created_at: received_at,
             };
             if self.resumes()?.insert_or_ignore(row).await? == 1 {
                 numbered = true;
