@@ -699,9 +699,10 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
         let error_page = middleware.error_page().map(str::to_owned);
         let session = request.extension::<crate::session::Session>().cloned();
         // The adapter builds a version reload's URL from the raw `Host` and `X-Forwarded-Proto`, ignoring proxy trust.
+        // A client whose page has no version sends no `X-Inertia-Version` but still gets the reload...
         let reload_url = request
             .headers()
-            .contains_key(::inertia::header::VERSION)
+            .contains_key(::inertia::header::INERTIA)
             .then(|| request.full_url());
 
         let handled = OnceLock::new();

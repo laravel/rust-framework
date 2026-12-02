@@ -315,6 +315,16 @@ async fn outdated_assets_reload_the_page_at_the_proxied_url() {
         .await
         .assert_status(409)
         .assert_header("x-inertia-location", "https://localhost/");
+
+    app.get("/")
+        .header("host", "internal.test")
+        .header("x-forwarded-host", "example.com")
+        .header("x-forwarded-proto", "https")
+        .header("x-inertia", "true")
+        .with_ip(proxy)
+        .await
+        .assert_status(409)
+        .assert_header("x-inertia-location", "https://example.com/");
 }
 
 #[tokio::test]
