@@ -1125,24 +1125,18 @@ enum Priority {
 }
 
 #[test]
-fn enum_lists_its_variants_by_serde_name() {
+fn enum_lists_its_variants_in_declaration_order() {
     #[derive(Debug, PartialEq, Deserialize, Serialize, laravel::Enum)]
-    #[serde(rename_all = "kebab-case")]
     enum Stage {
         OnHold,
-        #[serde(rename = "done")]
         Finished,
         Open,
     }
 
-    fn names<E: laravel::Enum>() -> Vec<String> {
-        E::VARIANTS.iter().map(laravel::Enum::name).collect()
+    fn variants<E: laravel::Enum>() -> &'static [E] {
+        E::VARIANTS
     }
-    assert_eq!(names::<Stage>(), ["on-hold", "done", "open"]);
-    assert_eq!(
-        <Stage as laravel::Enum>::VARIANTS,
-        [Stage::OnHold, Stage::Finished, Stage::Open]
-    );
+    assert_eq!(variants::<Stage>(), [Stage::OnHold, Stage::Finished, Stage::Open]);
 }
 
 #[laravel::query]

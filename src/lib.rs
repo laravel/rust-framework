@@ -274,17 +274,15 @@ pub use laravel_rust_queue_macros::notification;
 /// `database` feature, the enum also binds in queries and decodes from a text column.
 ///
 /// The derive also implements the [`Enum`](trait@Enum) trait, whose `VARIANTS` lists every variant
-/// in declaration order, like PHP's `cases()`, and whose `name()` returns a variant's Serde name:
+/// in declaration order, like PHP's `cases()`:
 ///
 /// ```
 /// use laravel::prelude::*;
 ///
 /// #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize, laravel::Enum)]
-/// #[serde(rename_all = "snake_case")]
 /// enum Status { Pending, OnHold }
 ///
 /// assert_eq!(Status::VARIANTS, [Status::Pending, Status::OnHold]);
-/// assert_eq!(Status::OnHold.name(), "on_hold");
 /// ```
 ///
 /// ```no_run
