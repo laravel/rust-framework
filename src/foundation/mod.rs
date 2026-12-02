@@ -1184,6 +1184,8 @@ fn assemble(
     let assets = Arc::new(Assets::new(std::mem::take(&mut routing.assets), config.app.debug));
     crate::storage::web::validate(&config.filesystems).map_err(StartupError::Routes)?;
     routing.routes(crate::workflow::routes);
+    #[cfg(feature = "mcp")]
+    crate::mcp::__registry(&mut routing);
     parts.extend(std::mem::take(&mut routing.__parts));
     let files = routing.collect();
     let serving = table::Serving {
@@ -1261,6 +1263,8 @@ fn assemble(
         .expect("the application registers its schedule")
         .check(&shared)
         .map_err(StartupError::Schedule)?;
+    #[cfg(feature = "mcp")]
+    crate::mcp::__check(&shared).map_err(StartupError::Mcp)?;
     let router = middleware.global.apply_to_router(router);
     let kernel = Kernel {
         app: Arc::clone(&shared),
@@ -1310,6 +1314,11 @@ pub enum StartupError {
     /// injects a service that isn't registered.
     #[error("the application's ticks are invalid: {0}")]
     Ticks(String),
+    /// An MCP server has two tools with one name, a primitive belongs to no server, or a skill
+    /// doesn't load.
+    #[cfg(feature = "mcp")]
+    #[error("the application's MCP servers are invalid:\n{0}")]
+    Mcp(String),
     /// The selected session driver isn't registered.
     #[error("the application's session driver is invalid: {0}")]
     Session(String),
