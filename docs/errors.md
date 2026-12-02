@@ -445,6 +445,27 @@ errors.render(|error: &PaymentError, request, status| {
 });
 ```
 
+To render every error into a shared shape regardless of its type—such as a custom global JSON error envelope—register a catch-all renderer with `render_all`. Its closure receives `laravel::Error`, the request, and the status code, and returns `Option<Response>`. Returning `None` falls back to earlier renderers and Laravel's default rendering:
+
+```rust
+use serde_json::json;
+
+errors.render_all(|error, request, status| {
+    if !request.expects_json() {
+        return None;
+    }
+
+    let body = json!({
+        "status": status.as_u16(),
+        "detail": error.to_string(),
+    });
+
+    Some((status, Json(body)).into_response())
+});
+```
+
+Later renderers run first, so a typed `render` registration added after `render_all` still takes precedence for that error type.
+
 <a name="adjusting-every-error-response"></a>
 ### Adjusting every error response
 
@@ -475,7 +496,7 @@ Packages configure their own errors through `app.errors()` in their service prov
 <a name="inspecting-errors"></a>
 ### Inspecting errors
 
-Inside reporters, responders, and tests, you may inspect a `laravel::Error` with these methods:
+Inside catch-all renderers, reporters, responders, and tests, you may inspect a `laravel::Error` with these methods:
 
 | Method | Returns |
 | --- | --- |

@@ -226,6 +226,47 @@ impl Errors {
         self
     }
 
+    /// Render any error with the given function, whatever its type. The function receives the
+    /// [`Error`], the [`Request`], and the error's [`StatusCode`]. It returns a response, or
+    /// `None` to fall back to earlier renderers and then to the default rendering.
+    ///
+    /// As with [`render`](Self::render), the error handler sends the response as it is, so give
+    /// the response the status, and render JSON when the request [expects it](Request::expects_json).
+    /// Later renderers run first, so a typed renderer registered after `render_all` takes
+    /// precedence, and returning `None` falls back to earlier renderers (including the framework's
+    /// built-in renderers) and default rendering.
+    ///
+    /// ```
+    /// # use laravel::errors::Errors;
+    /// # use laravel::http::{IntoResponse, Json};
+    /// fn configure(errors: &mut Errors) {
+    ///     errors.render_all(|error, request, status| {
+    ///         if !request.expects_json() {
+    ///             return None;
+    ///         }
+    ///
+    ///         let body = Json(serde_json::json!({
+    ///             "status": status.as_u16(),
+    ///             "detail": error.to_string(),
+    ///         }));
+    ///
+    ///         Some((status, body).into_response())
+    ///     });
+    /// }
+    /// ```
+    pub fn render_all<R>(
+        &mut self,
+        render: impl Fn(&Error, &Request, StatusCode) -> Option<R> + Send + Sync + 'static,
+    ) -> &mut Self
+    where
+        R: crate::http::IntoResponse,
+    {
+        self.renderers.push(Arc::new(move |error, request, status| {
+            render(error, request, status).map(|response| response.into_response().into_http())
+        }));
+        self
+    }
+
     /// Report errors of a type with the given function, such as to an error tracker, in addition to
     /// logging them. The function receives only failures, which are errors with a `5xx` status.
     /// Errors with a client status, such as a `404`, are expected outcomes, so Laravel doesn't
