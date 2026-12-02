@@ -1,6 +1,5 @@
 use std::fmt;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::FromRequestParts;
 use http::request::Parts;
@@ -18,8 +17,8 @@ pub const HEADER_NAME: HeaderName = HeaderName::from_static(HEADER);
 ///
 /// A request that arrives with an `X-Request-Id` header, such as one set by a load balancer, keeps
 /// that ID, so the same ID follows the request through every service. The incoming ID must be 1 to
-/// 128 ASCII letters, digits, `-`, `_`, `.`, or `:`. Otherwise, the request gets a new ID of 32 hex
-/// digits. You may take a `RequestId` as a handler argument, or read the ID with
+/// 128 ASCII letters, digits, `-`, `_`, `.`, or `:`. Otherwise, the request gets a new version 7
+/// UUID. You may take a `RequestId` as a handler argument, or read the ID with
 /// [`Request::id`](crate::http::Request::id).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RequestId(Arc<str>);
@@ -35,19 +34,7 @@ impl RequestId {
     }
 
     fn generate() -> Self {
-        let mut bytes = [0_u8; 16];
-
-        if getrandom::fill(&mut bytes).is_err() {
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos();
-            bytes = nanos.to_be_bytes();
-        }
-
-        let mut hex = [0_u8; 32];
-        hex::encode_to_slice(bytes, &mut hex).expect("32 hex digits encode 16 bytes");
-        Self(std::str::from_utf8(&hex).expect("hex digits are ASCII").into())
+        Self(crate::str::uuid7().to_string().into())
     }
 
     /// The ID as a string.
@@ -98,12 +85,30 @@ mod tests {
     }
 
     #[test]
+    fn new_ids_are_version_7_uuids() {
+        let id = RequestId::of(&HeaderMap::new());
+        let parsed = uuid::Uuid::parse_str(id.as_str()).expect("a UUID");
+
+        assert_eq!(parsed.get_version_num(), 7);
+        assert!(is_reasonable(id.as_str()));
+    }
+
+    #[test]
     fn new_ids_are_unique() {
         assert_ne!(RequestId::of(&HeaderMap::new()), RequestId::of(&HeaderMap::new()));
     }
 
     #[test]
+    fn upstream_ids_are_kept() {
+        assert_eq!(RequestId::of(&headers("lb-42")).as_str(), "lb-42");
+    }
+
+    #[test]
     fn ids_that_could_forge_log_lines_are_replaced() {
-        assert_ne!(RequestId::of(&headers("1 INFO forged")).as_str(), "1 INFO forged");
+        let id = RequestId::of(&headers("1 INFO forged"));
+        let parsed = uuid::Uuid::parse_str(id.as_str()).expect("a UUID");
+
+        assert_ne!(id.as_str(), "1 INFO forged");
+        assert_eq!(parsed.get_version_num(), 7);
     }
 }

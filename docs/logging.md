@@ -75,7 +75,7 @@ Each JSON log entry is written on a single line. It starts with the entry's `tim
     "message": "Order shipped",
     "target": "app::orders",
     "request": {
-        "id": "4bf92f…",
+        "id": "0198c3…",
         "method": "POST",
         "path": "/orders/42/ship",
         "route": "/orders/{order}/ship"
@@ -176,7 +176,7 @@ pub async fn publish(
 In `text` format, the fields appear after the message. In `json` format, each field becomes a key of the entry's `fields` object so your log aggregator can search for every event related to post `42`:
 
 ```text
-INFO request{id=4bf92f… method=POST path=/posts/42/publish route=/posts/{post}/publish}: app::http::handlers::posts: Post published post.id=42 user.id=7
+INFO request{id=0198c3… method=POST path=/posts/42/publish route=/posts/{post}/publish}: app::http::handlers::posts: Post published post.id=42 user.id=7
 ```
 
 Structured fields accept numbers, strings, and booleans directly. To log another type using its `Display` or `Debug` implementation, prefix the field with `%` (for `Display`) or `?` (for `Debug`). Without a prefix, types such as `Timestamp` won't compile:
@@ -191,7 +191,7 @@ tracing::warn!(%user.email, ?user.email_verified_at, "The welcome email bounced"
 Because your application handles many requests concurrently, log lines from different requests are interleaved. To help you trace a single request, Laravel runs every request inside a `request` span containing the request's `id`, `method`, `path`, and `route`. Every log line written during that request inherits those fields, whether it comes from your application or a package:
 
 ```text
-INFO request{id=4bf92f3577b34da6a3ce929d0e0e4736 method=GET path=/users/1 route=/users/{user}}: app::users: Looking up the user
+INFO request{id=0198c3a0-7d6e-7c41-9a55-2f1f6f2f7a10 method=GET path=/users/1 route=/users/{user}}: app::users: Looking up the user
 ```
 
 When the request finishes, Laravel also writes a summary line recording its [status and duration](#framework-log-lines). For a [streamed response](responses.md#streamed-responses), download, or [event stream](responses.md#event-streams), Laravel writes that line after the last chunk is sent so the duration covers the entire response. If the client disconnects before the response finishes, Laravel logs the status as `499`.
@@ -226,7 +226,7 @@ INFO command{command=reports:generate}: app::reports: Generating the monthly rep
 Sometimes every log entry written during a request should include shared information, such as the current tenant in a multi-tenant application. Any context value you add with [`laravel::context::add`](context.md#adding-to-the-context) is automatically attached to every subsequent log entry in that request, including reported errors. In `text` format, context fields appear after the message's fields; in `json` format, they appear under the entry's `context` object:
 
 ```text
-INFO request{id=4bf92f… method=POST path=/posts/42/publish route=/posts/{post}/publish}: app::http::handlers::posts: Post published post.id=42 user.id=7 tenant="acme"
+INFO request{id=0198c3… method=POST path=/posts/42/publish route=/posts/{post}/publish}: app::http::handlers::posts: Post published post.id=42 user.id=7 tenant="acme"
 ```
 
 To store a context value without writing it to your logs, use [`add_hidden`](context.md#hidden-values) instead.
@@ -244,7 +244,7 @@ ERROR request{id=… method=GET path=/reports}: laravel::errors: panic at src/ht
 In `json` format, the error's type, location, and causes are under the entry's `error` object instead of its `fields`:
 
 ```json
-{"time": "2026-11-25T15:02:58.476885Z", "level": "error", "message": "the report couldn't be read", "target": "laravel::errors", "error": {"type": "core::io::error::Error", "location": "src/http/handlers/reports.rs:42:31", "causes": ["No such file or directory (os error 2)"]}, "request": {"id": "4bf92f…", "method": "GET", "path": "/reports", "route": "/reports"}}
+{"time": "2026-11-25T15:02:58.476885Z", "level": "error", "message": "the report couldn't be read", "target": "laravel::errors", "error": {"type": "core::io::error::Error", "location": "src/http/handlers/reports.rs:42:31", "causes": ["No such file or directory (os error 2)"]}, "request": {"id": "0198c3…", "method": "GET", "path": "/reports", "route": "/reports"}}
 ```
 
 The error handler only logs `5xx` failures. Client errors such as `404` or failed validation are expected outcomes and don't produce `error` log entries. To exclude a specific server error from your logs as well, [ignore its type](errors.md#ignoring-errors-by-type).
