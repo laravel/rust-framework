@@ -74,11 +74,6 @@ pub async fn advance(id: RunId, replacements: HashMap<String, String>) -> Result
         Claim::Ended => return Ok(Advanced::Ended),
     };
 
-    // Every advance runs with the context values the run was started with...
-    let advancing = context.fresh();
-    let (logged, hidden) = decode_context(&record.context);
-    advancing.restore_values(logged, hidden);
-
     let span = tracing::info_span!(
         target: crate::foundation::telemetry::WORKFLOW_TARGET,
         "workflow",
@@ -87,7 +82,7 @@ pub async fn advance(id: RunId, replacements: HashMap<String, String>) -> Result
         otel.name = %format_args!("workflow {}", record.workflow),
         otel.status_code = tracing::field::Empty,
     );
-    let advanced = advancing
+    let advanced = run_context(&context, &record)
         .scope(advance_claimed(store, record, entries, lease, replacements))
         .instrument(span.clone())
         .await;
@@ -238,16 +233,20 @@ async fn fail(
 /// Cancel a run and dispatch [`RunCancelled`], returning whether the run was cancelled.
 pub(super) async fn cancel(context: &Context, id: RunId, reason: Option<String>) -> Result<bool> {
     let store = Manager::of(context.services()).store()?;
+    // Cancelling can purge the run's stored context.
+    let Some(record) = store.find(id).await? else {
+        return Ok(false);
+    };
     if !store.cancel(id, reason.clone(), now()).await? {
         return Ok(false);
     }
-    let workflow = store.find(id).await?.map(|run| run.workflow).unwrap_or_default();
-    emit(RunCancelled {
-        run_id: id,
-        workflow,
-        reason,
-    })
-    .await;
+    run_context(context, &record)
+        .scope(emit(RunCancelled {
+            run_id: id,
+            workflow: record.workflow,
+            reason,
+        }))
+        .await;
 
     Ok(true)
 }
@@ -382,14 +381,17 @@ pub fn encode_context(context: &Context) -> Result<String> {
     }))?)
 }
 
-fn decode_context(context: &str) -> (Map<String, Value>, Map<String, Value>) {
-    let mut values: Map<String, Value> = serde_json::from_str(context).unwrap_or_default();
+/// A fresh context with the logged and hidden values captured when the run started.
+fn run_context(context: &Context, record: &RunRecord) -> Context {
+    let mut values: Map<String, Value> = serde_json::from_str(&record.context).unwrap_or_default();
     let mut take = |key: &str| match values.remove(key) {
         Some(Value::Object(map)) => map,
         _ => Map::new(),
     };
 
-    (take("logged"), take("hidden"))
+    let restored = context.fresh();
+    restored.restore_values(take("logged"), take("hidden"));
+    restored
 }
 
 /// The queued job that advances a run once.

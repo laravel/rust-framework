@@ -959,6 +959,50 @@ async fn a_cancelled_run_doesnt_advance_again() {
     assert!(!app.scope(async || workflow::cancel(run.id()).await).await.unwrap());
 }
 
+#[tokio::test]
+async fn a_cancellation_listener_sees_the_runs_starting_context() -> laravel::Result<()> {
+    use laravel::context;
+
+    let (sender, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_events(move |events, _| {
+            events.listen(move |_: event::Event<RunCancelled>| {
+                let sender = sender.clone();
+                async move {
+                    sender
+                        .send((context::get::<String>("tenant"), context::get_hidden::<String>("token")))
+                        .unwrap();
+                    context::add("tenant", "listener");
+                }
+            });
+        })
+        .create();
+    let id = app
+        .scope(async || {
+            context::add("tenant", "acme");
+            context::add_hidden("token", "start-token");
+            AwaitCallback { token: "reply".into() }
+                .start()
+                .purge_when_finished()
+                .await
+        })
+        .await?;
+
+    app.scope(async || {
+        context::add("tenant", "globex");
+        context::add_hidden("token", "cancel-token");
+        assert!(workflow::cancel(id).await?);
+        assert_eq!(
+            received.try_recv()?,
+            (Some("acme".to_owned()), Some("start-token".to_owned()))
+        );
+        assert_eq!(context::get::<String>("tenant").as_deref(), Some("globex"));
+        Ok(())
+    })
+    .await
+}
+
 #[derive(Queueable)]
 struct PanicsAfterStep;
 

@@ -30,7 +30,7 @@ pub struct RunCompleted {
 
 /// Dispatched when [`workflow::cancel`](super::cancel) or `workflow:cancel` cancels a run.
 ///
-/// Listeners run in the context of the code that cancelled the run.
+/// Listeners receive the context values captured when the run started.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct RunCancelled {
