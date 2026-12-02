@@ -92,6 +92,25 @@ impl<U: Authenticatable> ErasedGuard for Definition<U> {
 #[derive(Clone)]
 pub struct RequestUser<U>(pub(crate) U);
 
+/// Marks that an optional [`RequestGuard`](super::RequestGuard) ran for `U` without session
+/// fallback and found no user, so [`Auth<U>`] resolves as a guest instead of reading the session
+/// or failing for lack of one.
+pub(crate) struct GuestUser<U>(std::marker::PhantomData<fn() -> U>);
+
+impl<U> Clone for GuestUser<U> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<U> Copy for GuestUser<U> {}
+
+impl<U> Default for GuestUser<U> {
+    fn default() -> Self {
+        Self(std::marker::PhantomData)
+    }
+}
+
 impl<U> std::fmt::Debug for RequestUser<U> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.debug_struct("RequestUser").finish_non_exhaustive()
@@ -109,6 +128,7 @@ pub(crate) struct ErasedRequestUser {
 
 impl<U: Authenticatable> RequestUser<U> {
     pub fn insert(extensions: &mut http::Extensions, user: U) {
+        extensions.remove::<GuestUser<U>>();
         if let Ok(id) = serde_json::to_value(user.auth_id()) {
             extensions.insert(ErasedRequestUser {
                 user_type: std::any::type_name::<U>(),
@@ -334,9 +354,13 @@ impl<U: Authenticatable> Auth<U> {
         let services = super::services(extensions)?.clone();
         let registry = services.resolve::<Registry>().await?;
         let preset = extensions.get::<RequestUser<U>>().map(|user| user.0.clone());
+        let guest = preset.is_none() && extensions.get::<GuestUser<U>>().is_some();
 
-        // A request guard's user goes without the session guard on routes without both...
+        // A request guard's user goes without the session guard on routes without both, and an
+        // optional request guard without `.or_session()` stays a guest instead of reading the
+        // session...
         let session = match (registry.find::<U>(), extensions.get::<Session>()) {
+            _ if guest => None,
             (Some(definition), Some(session)) => Some(Stateful {
                 encrypter: crate::crypt::of_request(extensions)?.clone(),
                 provider: (definition.provider)(services).await?,
@@ -358,10 +382,16 @@ impl<U: Authenticatable> Auth<U> {
             }
         };
 
+        let user = match preset {
+            Some(user) => Loaded::User(Arc::new(user)),
+            None if guest => Loaded::Guest,
+            None => Loaded::NotYet,
+        };
+
         Ok(Self(Arc::new(State {
             session,
             current: Mutex::new(Current {
-                user: preset.map_or(Loaded::NotYet, |user| Loaded::User(Arc::new(user))),
+                user,
                 remember_token: None,
             }),
         })))
@@ -741,8 +771,8 @@ impl<U: Authenticatable> Auth<U> {
     fn stateful(&self, method: &str) -> Result<&Stateful<U>> {
         self.0.session.as_ref().ok_or_else(|| {
             crate::error::fail(format!(
-                "`Auth::{method}` needs a session guard for `{}` and a session, but this request's user came from \
-                 a request guard",
+                "`Auth::{method}` needs a session guard for `{}` and a session, but this request uses a request guard \
+                 instead of the session guard",
                 std::any::type_name::<U>()
             ))
         })
