@@ -306,6 +306,38 @@ async fn root_route_urls_match_url_to() {
     .await;
 }
 
+async fn route_uris() -> Json<Vec<String>> {
+    Json(
+        laravel::routing::routes()
+            .iter()
+            .map(|route| route.uri.clone())
+            .collect(),
+    )
+}
+
+#[tokio::test]
+async fn handlers_read_the_route_table() {
+    let app = configure(|route| {
+        route.get("/", home);
+        route.get("/routes", route_uris);
+    })
+    .create();
+
+    let uris: Vec<_> = app.routes().iter().map(|route| route.uri.as_str()).collect();
+
+    app.get("/routes")
+        .await
+        .assert_ok()
+        .assert_json(json!(["/", "/routes"]))
+        .assert_exact_json(uris);
+}
+
+#[test]
+#[should_panic(expected = "`laravel::routing::routes()` can only be used inside the application")]
+fn the_route_table_isnt_there_outside_the_application() {
+    let _ = laravel::routing::routes();
+}
+
 #[tokio::test]
 async fn borrowed_named_parameters_generate_urls_without_consuming_the_collection() {
     let app = configure(|route| {
