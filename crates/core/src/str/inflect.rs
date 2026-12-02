@@ -19,7 +19,7 @@ fn last_word(value: &str) -> usize {
     let start = value
         .char_indices()
         .rev()
-        .find(|(_, c)| !c.is_alphabetic())
+        .find(|(_, c)| !c.is_alphanumeric())
         .map_or(0, |(index, c)| index + c.len_utf8());
     let word = &value[start..];
     if !word.chars().any(char::is_lowercase) {
@@ -65,6 +65,10 @@ mod tests {
     #[case("CHILD", "CHILDREN")]
     #[case("VIDEO", "VIDEOS")]
     #[case("iPhone", "iPhones")]
+    #[case("User1", "User1s")]
+    #[case("mp3", "mp3s")]
+    #[case("Alien.", "Alien.")]
+    #[case("50%", "50%")]
     #[case("", "")]
     fn plurals_follow_english_rules(#[case] value: &str, #[case] expected: &str) {
         assert_eq!(plural(value), expected);
@@ -92,6 +96,7 @@ mod tests {
     #[case("BlogPosts", "BlogPost")]
     #[case("Children", "Child")]
     #[case("USERS", "USER")]
+    #[case("mp3s", "mp3")]
     fn singulars_follow_english_rules(#[case] value: &str, #[case] expected: &str) {
         assert_eq!(singular(value), expected);
     }
