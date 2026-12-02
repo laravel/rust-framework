@@ -135,13 +135,12 @@ pub(crate) use self::seed::register as register_seed_command;
 /// To migrate another connection, wrap the call in [`using_connection`].
 ///
 /// ```ignore
-/// laravel::Application::configure()
+/// let app = laravel::Application::configure()
 ///     .with_migrations(laravel::db::migrations!("database/migrations"))
-///     .booted(|_| async {
-///         laravel::db::migrate().await?;
+///     .create();
 ///
-///         Ok(())
-///     });
+/// app.scope(laravel::db::migrate).await?;
+/// app.serve("0.0.0.0:8000").await?;
 /// ```
 ///
 /// # Errors

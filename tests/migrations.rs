@@ -699,14 +699,6 @@ async fn migrate_fails_fast_when_the_database_server_is_not_running() -> laravel
 
 #[tokio::test]
 async fn programmatic_migrate_runs_pending_migrations_and_respects_using_connection() -> laravel::Result<()> {
-    let ran_on_boot = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let ran_second_time = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(99));
-    let ran_on_reporting = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-
-    let boot_count = std::sync::Arc::clone(&ran_on_boot);
-    let second_count = std::sync::Arc::clone(&ran_second_time);
-    let reporting_count = std::sync::Arc::clone(&ran_on_reporting);
-
     let app = Application::configure()
         .replace_env(Env::from_iter([("APP_ENV", "local")]))
         .with_config(|config, _| {
@@ -715,23 +707,17 @@ async fn programmatic_migrate_runs_pending_migrations_and_respects_using_connect
             config.database.connections.insert("reporting".into(), memory());
         })
         .with_migrations(users())
-        .booted(|_| async move {
-            boot_count.store(db::migrate().await?, std::sync::atomic::Ordering::SeqCst);
-            second_count.store(db::migrate().await?, std::sync::atomic::Ordering::SeqCst);
-            reporting_count.store(
-                db::using_connection("reporting", db::migrate()).await?,
-                std::sync::atomic::Ordering::SeqCst,
-            );
-
-            Ok(())
-        })
         .create();
 
-    app.boot().await?;
+    let ran_on_first_call = app.scope(db::migrate).await?;
+    let ran_on_second_call = app.scope(db::migrate).await?;
+    let ran_on_reporting = app
+        .scope(async || db::using_connection("reporting", db::migrate()).await)
+        .await?;
 
-    assert_eq!(ran_on_boot.load(std::sync::atomic::Ordering::SeqCst), 2);
-    assert_eq!(ran_second_time.load(std::sync::atomic::Ordering::SeqCst), 0);
-    assert_eq!(ran_on_reporting.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(ran_on_first_call, 2);
+    assert_eq!(ran_on_second_call, 0);
+    assert_eq!(ran_on_reporting, 2);
     assert_eq!(
         recorded(&app, "primary").await?,
         vec![(USERS.to_owned(), 1), (INDEX.to_owned(), 1)]
