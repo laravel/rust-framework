@@ -26,19 +26,40 @@ use crate::embed::{Embedded, EmbeddedInternals};
 /// A placeholder written with a capital, such as `:Name`, capitalizes the value's first letter,
 /// and one in capitals, such as `:NAME`, capitalizes all of it.
 ///
+/// Pass a stable key before the text to keep the key out of the wording. The text is the default,
+/// used when no language has a translation of the key:
+///
+/// ```no_run
+/// use laravel::lang;
+///
+/// let greeting = lang::get!("auth.welcome", "Welcome back, :name!", name = "Taylor");
+/// ```
+///
 /// # Panics
 ///
 /// Panics outside the application.
 #[macro_export]
 #[doc(hidden)]
 macro_rules! __lang_get {
+    ($key:expr, $default:literal $(,)?) => {
+        $crate::lang::__translate(::std::panic::Location::caller(), $key, ::std::option::Option::Some($default), &[])
+    };
+    ($key:expr, $default:literal, $($name:ident = $value:expr),+ $(,)?) => {
+        $crate::lang::__translate(
+            ::std::panic::Location::caller(),
+            $key,
+            ::std::option::Option::Some($default),
+            &[$((::std::stringify!($name), ::std::string::ToString::to_string(&$value))),+],
+        )
+    };
     ($text:expr $(,)?) => {
-        $crate::lang::__translate(::std::panic::Location::caller(), $text, &[])
+        $crate::lang::__translate(::std::panic::Location::caller(), $text, ::std::option::Option::None, &[])
     };
     ($text:expr, $($name:ident = $value:expr),+ $(,)?) => {
         $crate::lang::__translate(
             ::std::panic::Location::caller(),
             $text,
+            ::std::option::Option::None,
             &[$((::std::stringify!($name), ::std::string::ToString::to_string(&$value))),+],
         )
     };
@@ -50,12 +71,14 @@ pub use crate::__lang_get as get;
 #[doc(hidden)]
 pub fn __translate(
     caller: &'static std::panic::Location<'static>,
-    text: impl AsRef<str>,
+    key: impl AsRef<str>,
+    default: Option<&str>,
     replacements: &[(&str, String)],
 ) -> String {
     let context = Context::expect_for("lang::get!", caller);
+    let key = key.as_ref();
 
-    replace(&find(&context, text.as_ref()), replacements)
+    replace(&find_or(&context, key, default.unwrap_or(key)), replacements)
 }
 
 /// Returns the current language, such as `en`: the one [`set_locale`] chose, or `APP_LOCALE`.
@@ -147,24 +170,30 @@ pub fn negotiate(context: &Context, preferred: &[String]) -> String {
 #[doc(hidden)]
 #[must_use]
 pub fn translate(text: &str) -> Cow<'_, str> {
-    Context::current().map_or(Cow::Borrowed(text), |context| match find(&context, text) {
-        Cow::Owned(translated) => Cow::Owned(translated),
-        Cow::Borrowed(_) => Cow::Borrowed(text),
-    })
+    translate_or(text, text)
 }
 
-fn find<'a>(context: &Context, text: &'a str) -> Cow<'a, str> {
+/// Translates `key` without filling in placeholders, returning `default` when no language has a
+/// translation of it, or when called outside the application.
+#[doc(hidden)]
+#[must_use]
+pub fn translate_or<'a>(key: &str, default: &'a str) -> Cow<'a, str> {
+    Context::current().map_or(Cow::Borrowed(default), |context| find_or(&context, key, default))
+}
+
+/// The translation of `key`, or `default` when no language has one.
+fn find_or<'a>(context: &Context, key: &str, default: &'a str) -> Cow<'a, str> {
     let translations = context.part::<Translations>();
     if translations.is_empty() {
-        return Cow::Borrowed(text);
+        return Cow::Borrowed(default);
     }
     let config = &context.config().app;
     let chosen = chosen(context);
     let locale = chosen.as_deref().unwrap_or(&config.locale);
 
     candidates(locale, &config.fallback_locale)
-        .find_map(|locale| translations.find(locale, text))
-        .map_or(Cow::Borrowed(text), |translated| Cow::Owned(translated.to_owned()))
+        .find_map(|locale| translations.find(locale, key))
+        .map_or(Cow::Borrowed(default), |translated| Cow::Owned(translated.to_owned()))
 }
 
 /// The languages to look in, in order: the locale, its language without the region (`pt` for

@@ -5,6 +5,7 @@
 - [Writing translations](#writing-translations)
 - [Translating text](#translating-text)
     - [Replacing placeholders](#replacing-placeholders)
+    - [Using keys with default text](#using-keys-with-default-text)
     - [Translating in templates](#translating-in-templates)
 - [Choosing the language of a request](#choosing-the-language-of-a-request)
 - [Validation messages](#validation-messages)
@@ -96,6 +97,17 @@ A placeholder written with a capital, such as `:Name`, capitalizes the value's f
 }
 ```
 
+<a name="using-keys-with-default-text"></a>
+### Using keys with default text
+
+If you'd rather not use the English text as the key, pass a stable key first and the English text after it. Laravel looks for the key in the current language, then in the languages it falls back to, and uses the text when none of them translates it:
+
+```rust
+let greeting = lang::get!("auth.welcome", "Welcome back, :name!", name = user.name);
+```
+
+A stable key keeps its translations when you reword the text, and your source language needs no file, since the text is already in the code. Placeholders are filled in whichever one is used.
+
 <a name="translating-in-templates"></a>
 ### Translating in templates
 
@@ -103,6 +115,12 @@ In a [template](templates.md), translate text with `__`, passing placeholder val
 
 ```html
 <h1>{{ __("Welcome back, :name!", name=user.name) }}</h1>
+```
+
+A key with default text works the same way:
+
+```html
+<h1>{{ __("auth.welcome", "Welcome back, :name!", name=user.name) }}</h1>
 ```
 
 Like other values in a template, the translated text is escaped, so a user's name can't add HTML to the page.
