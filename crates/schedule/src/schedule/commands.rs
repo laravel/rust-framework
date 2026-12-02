@@ -19,7 +19,7 @@ use crate::cache::Lock;
 use crate::config::cache::StoreConfig;
 use crate::console::markup::clean;
 use crate::console::theme::elapsed;
-use crate::console::{Commands, Console, Invoke, clap, trap_stop};
+use crate::console::{Choice, Commands, Console, Invoke, clap, trap_stop};
 use crate::container::Inject;
 use crate::context::{Context, Internals};
 use crate::errors::panic;
@@ -30,6 +30,7 @@ pub fn register(commands: &mut Commands) {
     commands
         .add::<Run>()
         .add::<List>()
+        .add::<Test>()
         .add::<Work>()
         .add::<ClearCache>()
         .add::<Interrupt>();
@@ -430,6 +431,107 @@ async fn release(overlap: Option<Lock>) -> Result<()> {
     panic::catch(lock.release()).await.map(drop).inspect_err(|error| {
         Context::expect("scheduled overlap lock release").report(error.clone());
     })
+}
+
+/// Run a scheduled task now.
+#[derive(clap::Parser)]
+#[command(name = "schedule:test")]
+struct Test {
+    /// The task to run, as `schedule:list` shows it, instead of choosing one.
+    #[arg(long, value_name = "TASK")]
+    name: Option<String>,
+}
+
+#[crate::console::command]
+impl Test {
+    async fn handle(self, schedule: Inject<Schedule>, console: &mut Console) -> Result<u8> {
+        if schedule.tasks.is_empty() {
+            console.info("No scheduled tasks found.");
+            return Ok(0);
+        }
+        let index = match &self.name {
+            Some(name) => {
+                let mut named = schedule
+                    .tasks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, task)| task.description == *name);
+                match (named.next(), named.next()) {
+                    (Some((index, _)), None) => index,
+                    (None, _) => {
+                        console.error(format!("no scheduled task is named `{name}`"));
+                        return Ok(1);
+                    }
+                    (Some(_), Some(_)) => {
+                        console.error(format!(
+                            "more than one scheduled task is named `{name}`; give each a unique `name`"
+                        ));
+                        return Ok(1);
+                    }
+                }
+            }
+            None if console.no_interaction => {
+                return Err(crate::error::fail("pass `--name` to choose a task without a prompt"));
+            }
+            None => {
+                let tasks = schedule
+                    .tasks
+                    .iter()
+                    .enumerate()
+                    .map(|(index, task)| Choice::new(index, task.description.clone()).hint(task.fields.join(" ")));
+                console.choice("Which task would you like to run?", tasks).await?
+            }
+        };
+
+        let task = &schedule.tasks[index];
+        console.step(format!("Running `{}`...", task.description));
+        let ran = Context::expect("the `schedule:test` command")
+            .of_application()
+            .scope(run_now(
+                task,
+                schedule.cache_store.as_deref(),
+                &Invoke::current(),
+                console.is_captured(),
+            ))
+            .await?;
+        let Some(progress) = ran else {
+            console.warn(format!(
+                "Skipped `{}` because another run of it holds its overlap lock.",
+                task.description
+            ));
+            return Ok(1);
+        };
+        let failed = matches!(progress, Progress::Failed { .. });
+        write_progress(progress, console)?;
+        Ok(u8::from(failed))
+    }
+}
+
+/// Run `task` now, as `schedule:test` does: whatever its schedule and filters say, and without the
+/// scheduler's events, but not while another run holds its overlap lock. Returns `None` when one does.
+async fn run_now(task: &Task, store: Option<&str>, invoke: &Invoke, captured: bool) -> Result<Option<Progress>> {
+    let overlap = task.overlap_lock(store)?;
+    if let Some(lock) = &overlap
+        && !lock.acquire().instrument(untraced()).await?
+    {
+        return Ok(None);
+    }
+    let mut result = task.execute(invoke, captured).await;
+    if let Err(error) = release(overlap).instrument(untraced()).await {
+        result.error.get_or_insert(error);
+    }
+
+    Ok(Some(match result.error {
+        Some(error) => Progress::Failed {
+            name: result.task.name,
+            duration: Some(result.duration.into()),
+            error: Some(error.to_string()),
+        },
+        None => Progress::Finished {
+            name: result.task.name,
+            duration: result.duration.into(),
+        },
+    }))
 }
 
 /// List scheduled tasks.
