@@ -190,7 +190,7 @@ impl Store for MemoryStore {
             .insert(token.to_owned(), (id, value.is_none().then_some(number)));
 
         Ok(match value {
-            Some((value, received_at)) => Waited::Received { value, received_at },
+            Some((value, received_at)) => Waited::Value { value, received_at },
             None => Waited::Waiting,
         })
     }

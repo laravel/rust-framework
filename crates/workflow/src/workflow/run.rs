@@ -995,8 +995,7 @@ async fn wait<T>(wait: &Wait<'_, T>, timeout: Option<Duration>) -> Result<Option
     };
     let token = token.as_str();
     let value = match run.store.wait(run.id, &run.lease, token, *number).await {
-        Ok(Waited::Value(value)) => Some(value),
-        Ok(Waited::Received { value, received_at }) => {
+        Ok(Waited::Value { value, received_at }) => {
             wake_at.is_none_or(|deadline| received_at < deadline).then_some(value)
         }
         Ok(Waited::Waiting) => {

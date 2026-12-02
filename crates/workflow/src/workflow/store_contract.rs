@@ -29,7 +29,7 @@ fn new_run(id: RunId, now: Timestamp) -> NewRun {
 
 fn received_value(waited: Waited) -> String {
     match waited {
-        Waited::Value(value) | Waited::Received { value, .. } => value,
+        Waited::Value { value, .. } => value,
         other => panic!("expected a value, got {other:?}"),
     }
 }

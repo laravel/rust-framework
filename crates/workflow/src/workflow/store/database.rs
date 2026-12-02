@@ -471,7 +471,7 @@ impl Store for DatabaseStore {
             return Ok(Waited::Lost);
         }
 
-        Ok(Waited::Received { value, received_at })
+        Ok(Waited::Value { value, received_at })
     }
 
     async fn stop_waiting(&self, id: RunId, lease: &Lease, token: &str) -> Result<bool> {

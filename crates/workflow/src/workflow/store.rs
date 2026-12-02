@@ -126,13 +126,11 @@ pub enum Created {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Waited {
-    /// The value has arrived, as JSON, without an available arrival time.
-    Value(String),
-    /// The value has arrived, with the time the store received it.
-    Received {
+    /// The value has arrived.
+    Value {
         /// The value as JSON.
         value: String,
-        /// When the store received the value.
+        /// When [`Store::resume`] received the value, which a timed wait compares with its deadline.
         received_at: Timestamp,
     },
     /// The run owns the token and waits for the value.
@@ -648,8 +646,7 @@ pub trait Store: Send + Sync + 'static {
     fn record(&self, id: RunId, lease: &Lease, entry: Entry) -> impl Future<Output = Result<bool>> + Send;
 
     /// Claim the token for the run, note that the run waits for its value numbered `number`, and
-    /// return that value if it has arrived. Use [`Waited::Received`] when the arrival time is
-    /// available so a timed wait can compare it with its deadline.
+    /// return that value, with the time it arrived, if it has.
     ///
     /// Returns [`Waited::Lost`], and changes nothing, if the run isn't [`Status::Running`] or
     /// `lease` is no longer the run's current lease. When another unfinished run owns the token,
@@ -667,7 +664,7 @@ pub trait Store: Send + Sync + 'static {
     fn stop_waiting(&self, id: RunId, lease: &Lease, token: &str) -> impl Future<Output = Result<bool>> + Send;
 
     /// Add `value` to the end of the list that the token's owner keeps for the token, numbered
-    /// one past the last.
+    /// one past the last, with the time it arrived.
     ///
     /// Returns [`Delivery::Due`] when the owner waits for a number up to the value's,
     /// [`Delivery::Queued`] when it doesn't, and [`Delivery::NotFound`], without keeping the value,
