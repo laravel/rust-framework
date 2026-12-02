@@ -307,6 +307,30 @@ async fn root_route_urls_match_url_to() {
 }
 
 #[tokio::test]
+async fn none_query_parameters_are_left_out_of_route_urls() {
+    let app = configure(|route| {
+        route.get("/", home);
+    })
+    .create();
+    app.scope(async || {
+        let page: Option<u32> = None;
+        assert_eq!(
+            laravel::url::route(home, [("page", page)]).unwrap(),
+            laravel::url::to("/")
+        );
+        assert_eq!(
+            laravel::url::route(home, [("page", Some(2)), ("tab", None)]).unwrap(),
+            laravel::url::to("/?page=2")
+        );
+        assert_eq!(
+            laravel::url::route(home, [("tab", "")]).unwrap(),
+            laravel::url::to("/?tab=")
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn borrowed_named_parameters_generate_urls_without_consuming_the_collection() {
     let app = configure(|route| {
         route.get("/users/{user}", home);

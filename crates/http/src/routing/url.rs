@@ -129,6 +129,12 @@ pub trait RouteParam {
     fn __to_route_field(&self, _field: Option<&str>) -> std::result::Result<String, String> {
         Ok(self.to_route_param())
     }
+
+    /// The value for the query string, or `None` to leave the parameter out of it.
+    #[doc(hidden)]
+    fn __to_query_value(&self) -> Option<String> {
+        Some(self.to_route_param())
+    }
 }
 
 macro_rules! display_route_param {
@@ -154,9 +160,14 @@ impl<T: RouteParam + ?Sized> RouteParam for &T {
     fn __to_route_field(&self, field: Option<&str>) -> std::result::Result<String, String> {
         (**self).__to_route_field(field)
     }
+
+    fn __to_query_value(&self) -> Option<String> {
+        (**self).__to_query_value()
+    }
 }
 
-/// `None` leaves out an optional parameter, as an empty value does.
+/// `None` leaves out an optional parameter, as an empty value does, and leaves a query parameter
+/// out of the query string.
 impl<T: RouteParam> RouteParam for Option<T> {
     fn to_route_param(&self) -> String {
         self.as_ref().map(T::to_route_param).unwrap_or_default()
@@ -165,6 +176,10 @@ impl<T: RouteParam> RouteParam for Option<T> {
     fn __to_route_field(&self, field: Option<&str>) -> std::result::Result<String, String> {
         self.as_ref()
             .map_or_else(|| Ok(String::new()), |value| value.__to_route_field(field))
+    }
+
+    fn __to_query_value(&self) -> Option<String> {
+        self.as_ref().and_then(T::__to_query_value)
     }
 }
 
