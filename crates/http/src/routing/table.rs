@@ -166,6 +166,8 @@ pub struct RouteInfo {
 pub struct RouteTable {
     routes: Vec<RouteInfo>,
     handlers: HashMap<HandlerId, Vec<usize>>,
+    /// For each name that a template's `route("..")` accepts, the handlers it can mean.
+    names: HashMap<&'static str, Vec<HandlerId>>,
 }
 
 impl RouteTable {
@@ -218,6 +220,11 @@ impl RouteTable {
         };
 
         if let Some(handler) = route.target.handler() {
+            if !self.handlers.contains_key(&handler) {
+                for name in names(handler.name) {
+                    self.names.entry(name).or_default().push(handler);
+                }
+            }
             self.handlers.entry(handler).or_default().push(self.routes.len());
         }
         self.routes.push(info);
@@ -225,6 +232,11 @@ impl RouteTable {
 
     #[cfg(feature = "minijinja")]
     pub(crate) fn destination_named(&self, name: &str, params: Params<'_>, origin: &str) -> Result<Destination> {
+        if let Some([handler]) = self.names.get(name).map(Vec::as_slice) {
+            return self.destination(*handler, params, origin);
+        }
+
+        // No handler or several: look again, in order, to explain which.
         let ends_with = |handler: &str, name: &str| {
             handler == name || handler.strip_suffix(name).is_some_and(|parent| parent.ends_with("::"))
         };
@@ -267,8 +279,9 @@ impl RouteTable {
     pub fn destination(&self, handler: HandlerId, mut params: Params<'_>, origin: &str) -> Result<Destination> {
         let handler_name = handler.name;
         let (uri, domain) = self.only_route(handler)?;
-        let route = format!("{}{uri}", domain.unwrap_or_default());
+        let route = || format!("{}{uri}", domain.unwrap_or_default());
         let unfilled = |unfilled: Unfilled| {
+            let route = route();
             let message = match unfilled {
                 Unfilled::Missing(param) => format!("missing parameter `{param}` for `{handler_name}` ({route})"),
                 Unfilled::AfterOmitted { param, omitted } => format!(
@@ -291,6 +304,7 @@ impl RouteTable {
         let path = fill(uri, &mut params).map_err(unfilled)?;
 
         if let Some(unused) = params.positional.first() {
+            let route = route();
             return Err(crate::error::fail(format!(
                 "unused parameter `{}` for `{handler_name}` ({route})",
                 unused.to_route_param()
@@ -303,10 +317,15 @@ impl RouteTable {
     /// The URI and domain of the routes the handler handles. A URL can name them only when every
     /// route has the same ones.
     fn only_route(&self, handler: HandlerId) -> Result<(&str, Option<&str>)> {
-        let mut routes: Vec<_> = self
-            .indexes(handler)
-            .map(|index| (self.routes[index].uri.as_str(), self.routes[index].domain.as_deref()))
-            .collect();
+        let route = |index: usize| (self.routes[index].uri.as_str(), self.routes[index].domain.as_deref());
+        let mut indexes = self.indexes(handler);
+        if let Some(first) = indexes.next().map(route)
+            && indexes.all(|index| route(index) == first)
+        {
+            return Ok(first);
+        }
+
+        let mut routes: Vec<_> = self.indexes(handler).map(route).collect();
         routes.sort_unstable();
         routes.dedup();
 
@@ -331,6 +350,13 @@ impl RouteTable {
             }
         }
     }
+}
+
+/// The names a template can give a handler in `route("..")`: the handler's whole path, and each end
+/// of it that starts right after a `::`, such as `users::show` and `show` for `app::users::show`.
+fn names(handler: &'static str) -> impl Iterator<Item = &'static str> {
+    let starts = (2..=handler.len()).filter(move |&start| handler.as_bytes()[..start].ends_with(b"::"));
+    std::iter::once(handler).chain(starts.map(move |start| &handler[start..]))
 }
 
 #[derive(Debug)]
@@ -938,5 +964,32 @@ mod tests {
     #[case::dots_within_a_segment("/files/{name}", params(&["...a.b"], &[]), "/files/...a.b")]
     fn fills_route_parameters(#[case] uri: &str, #[case] mut params: Params<'_>, #[case] expected: &str) {
         assert_eq!(fill(uri, &mut params).unwrap(), expected);
+    }
+
+    #[rstest]
+    #[case::nested("app::http::handlers::users::show")]
+    #[case::without_a_module("show")]
+    #[case::generic("app::handlers::show<app::models::User>")]
+    #[case::closure("app::routes::{{closure}}")]
+    #[case::three_colons("app:::show")]
+    #[case::ending_in_a_separator("app::")]
+    #[case::non_ascii("app::café::show")]
+    fn a_handler_is_named_by_each_end_of_its_path_after_a_separator(#[case] handler: &'static str) {
+        // The rule `destination_named` still uses to explain a name that matches no handler, or several.
+        let ends_with =
+            |name: &str| handler == name || handler.strip_suffix(name).is_some_and(|parent| parent.ends_with("::"));
+        let names: Vec<_> = names(handler).collect();
+        let mut distinct = names.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), names.len(), "{names:?}");
+
+        let boundaries: Vec<_> = (0..=handler.len()).filter(|&at| handler.is_char_boundary(at)).collect();
+        for &start in &boundaries {
+            for &end in boundaries.iter().filter(|&&end| end >= start) {
+                let name = &handler[start..end];
+                assert_eq!(names.contains(&name), ends_with(name), "`{name}` of `{handler}`");
+            }
+        }
     }
 }
