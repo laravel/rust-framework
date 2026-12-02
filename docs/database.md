@@ -1115,3 +1115,56 @@ Queries you run on a native connection skip Laravel's query listeners and sticky
 ## Testing
 
 Tests that touch the database need tables to query and a clean slate each time. New applications call [`refresh_database`](testing.md#refreshing-the-database) in `src/testing.rs` so each test starts from your migrations and rolls back when it ends. For a complete overview of database assertions, seeding, and refreshing the database in tests, see [testing the database](testing.md#testing-the-database).
+
+
+With the `database-sqlx` feature, use `connection.sqlx()` when a library needs a retained,
+cloneable SQLx executor or `Acquire` implementation. Each operation checks out from the current
+writer pools, so the handle continues working after Laravel replaces a lost pool:
+
+```rust
+let handle = connection.sqlx();
+let (users, posts) = tokio::try_join!(
+    db::sqlx::query_scalar::<_, i64>("SELECT count(*) FROM users").fetch_one(&handle),
+    db::sqlx::query_scalar::<_, i64>("SELECT count(*) FROM posts").fetch_one(&handle),
+)?;
+let mut transaction = handle.begin().await?;
+db::sqlx::query("UPDATE users SET active = true").execute(&mut *transaction).await?;
+transaction.commit().await?;
+```
+
+This replaces retaining a raw `PgPool` (including one from the hidden `native_pool` helper).
+A raw pool belongs to one generation and remains closed when Laravel retires it. The SQLx handle
+follows generations of its original connection; replacing configuration or purging a name in the
+manager does not retarget an existing handle. It also works with functions accepting
+`A: sqlx::Acquire<'a, Database = Postgres>` or `E: sqlx::Executor<'a, Database = Postgres>`.
+The feature enables SQLx macros support for a consistent `Executor` interface; select database
+drivers separately.
+
+Parallel operations acquire independently. With a small pool, avoid holding a checked-out connection
+while waiting for another checkout; pass the handle directly to independent queries. Streams retain
+their checkout until completion or drop. `handle.acquire()` returns a native connection, and
+`handle.begin()` returns a native SQLx transaction. These skip Laravel routing, listeners, sticky
+tracking, and transaction callbacks. In an enclosing Laravel transaction use `tx.native()`;
+`connection.clone().outside_transaction().sqlx()` explicitly requests a separate connection.
+
+A lost connection observed while executing through the handle retires only the failing generation.
+The operation returns its original SQLx error without replaying SQL; a later operation uses fresh
+pools. Errors from a raw connection or native transaction after it is handed out cannot be observed
+by the handle. SQLSTATE and other SQLx error variants remain available to callers.
+
+Configure checkout verification on `ConnectionConfig`, independently of the `database-sqlx` feature:
+
+```rust
+use laravel::config::database::{CheckoutPing, ConnectionConfig};
+let config = ConnectionConfig::new("postgres://app@localhost/app")
+    .checkout_ping(CheckoutPing::Always);
+```
+
+The default `CheckoutPing::IdleAfter` verifies connections idle longer than 60 seconds.
+`Always` adds a round trip on every reused checkout and can detect recently terminated backends
+before the first query; `Never` avoids that verification. Both SQLx reuse and connections parked
+by Laravel follow this policy, without a second checkout ping. New physical connections already
+complete their handshake and initialization. Verification shares the acquisition timeout; failed,
+timed-out, or canceled verification discards the connection. Test pools preserve their pinned
+connection and savepoint behavior. SQLx can still ping on check-in to flush or validate a returned
+native connection, independently of the checkout policy.

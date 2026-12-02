@@ -63,3 +63,6 @@ mod search_semantic;
 mod seeders;
 #[cfg(feature = "database-sqlite")]
 mod testing_database;
+
+#[cfg(all(feature = "database-sqlx", feature = "database-sqlite"))]
+mod database_sqlx;

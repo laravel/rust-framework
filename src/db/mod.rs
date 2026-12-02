@@ -126,3 +126,7 @@ pub use laravel_rust_database_macros::schema;
 pub(crate) use self::commands::register as register_commands;
 pub(crate) use self::provider::DatabaseServiceProvider;
 pub(crate) use self::seed::register as register_seed_command;
+
+#[cfg(feature = "database-sqlx")]
+#[doc(inline)]
+pub use laravel_database::db::SqlxHandle;

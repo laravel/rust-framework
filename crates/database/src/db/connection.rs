@@ -135,6 +135,13 @@ impl<DB: Backend> Connection<DB> {
         &self.entry.config
     }
 
+    /// Return a cloneable SQLx executor that follows this connection's writer pool replacements.
+    #[cfg(feature = "database-sqlx")]
+    #[must_use]
+    pub fn sqlx(&self) -> super::SqlxHandle<DB> {
+        super::SqlxHandle::new(self.clone())
+    }
+
     /// The writer's `SQLx` pool, for tests that watch pools open and close.
     #[doc(hidden)]
     pub async fn native_pool(&self) -> Result<sqlx::Pool<DB>> {
@@ -210,14 +217,53 @@ impl<DB: Backend> Connection<DB> {
         }
     }
 
-    async fn acquire_in(&self, pools: &Pools, side: Side<'_>) -> Result<Lease<DB>> {
+    async fn acquire_in(&self, pools: &Arc<Pools>, side: Side<'_>) -> Result<Lease<DB>> {
         let config = &self.entry.config;
         let (group, endpoint, state) = match (side, &pools.reader, &pools.outside_transaction) {
             (Side::Reader(state), Some(reader), _) => (reader, config.read.as_ref(), state),
             (_, _, Some(outside)) if self.outside_transaction => (outside, config.write.as_ref(), None),
             _ => (&pools.writer, config.write.as_ref(), None),
         };
-        group.acquire::<DB>(&self.entry, endpoint, state).await
+        let mut lease = group.acquire::<DB>(&self.entry, endpoint, state).await?;
+        lease.generation = Some(Arc::clone(pools));
+        Ok(lease)
+    }
+
+    #[cfg(feature = "database-sqlx")]
+    pub(super) async fn native_lease(&self) -> sqlx::Result<Lease<DB>> {
+        if self
+            .joined(None)
+            .map_err(|error| sqlx::Error::Configuration(error.into()))?
+            .is_some()
+        {
+            return Err(sqlx::Error::Configuration(
+                crate::error::fail(
+                    "use Transaction::native inside a Laravel transaction, or outside_transaction() beside it",
+                )
+                .into(),
+            ));
+        }
+        for attempt in 0..2 {
+            let pools = self.entry.pools();
+            let group = if self.outside_transaction {
+                pools.outside_transaction.as_ref().unwrap_or(&pools.writer)
+            } else {
+                &pools.writer
+            };
+            match group
+                .acquire_raw::<DB>(&self.entry, self.entry.config.write.as_ref(), None)
+                .await
+                .map_err(super::pools::AcquireError::native)
+            {
+                Ok(mut lease) => {
+                    lease.generation = Some(pools);
+                    return Ok(lease);
+                }
+                Err(sqlx::Error::PoolClosed) if attempt == 0 && !Arc::ptr_eq(&pools, &self.entry.pools()) => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        unreachable!("the second acquisition attempt always returns")
     }
 
     /// The open transaction level that this handle's queries join in the current task, if any.
@@ -299,9 +345,15 @@ impl<DB: Backend> Connection<DB> {
         }
         self.entry.before_transaction(0)?;
         for attempt in 0..2 {
-            let result = Transaction::new(self.clone(), super::transaction::share(self.lease().await?), None).await;
+            let lease = self.lease().await?;
+            let generation = lease.generation.clone();
+            let result = Transaction::new(self.clone(), super::transaction::share(lease), None).await;
             match result {
-                Err(error) if attempt == 0 && super::is_lost_connection(&error) => self.disconnect(),
+                Err(error) if attempt == 0 && super::is_lost_connection(&error) => {
+                    if let Some(generation) = generation {
+                        self.entry.disconnect_if_current(&generation);
+                    }
+                }
                 result => return result,
             }
         }

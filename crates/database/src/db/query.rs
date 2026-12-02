@@ -823,12 +823,18 @@ where
             .run(&info, sqlx::query_with(sql.clone(), arguments), &execute)
             .await;
         info.elapsed = started.elapsed().into();
+        let generation = match &session {
+            Session::Pooled(lease) => lease.generation.clone(),
+            Session::Transaction(_) => None,
+        };
         drop(session);
 
         let result = match (result, pooled) {
             // Fresh connections let the next query reach the new primary after a failover, even without a replay...
             (Err(error), Some(connection)) if super::is_lost_connection(&error) => {
-                connection.disconnect();
+                if let Some(generation) = &generation {
+                    connection.entry.disconnect_if_current(generation);
+                }
                 let Some(retry_arguments) = retry_arguments else {
                     return Err(error);
                 };
