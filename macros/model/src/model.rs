@@ -1782,7 +1782,7 @@ mod tests {
             (
                 "tables = \"users\"",
                 "struct User { id: i64 }",
-                "takes `table`, `connection`, `route_key`, `morph`, `hooks` and `searchable`",
+                "takes `table`, `connection`, `route_key`, `morph`, `hooks`, `soft_deletes` and `searchable`",
             ),
             (
                 "table = \"a\", table = \"b\"",
@@ -1791,9 +1791,24 @@ mod tests {
             ),
             ("hooks, hooks", "struct User { id: i64 }", "`hooks` is given twice"),
             (
+                "soft_deletes, soft_deletes",
+                "struct User { id: i64, deleted_at: Option<Timestamp> }",
+                "`soft_deletes` is given twice",
+            ),
+            (
+                "soft_deletes",
+                "struct User { id: i64 }",
+                "`#[model(soft_deletes)]` requires a `deleted_at: Option<Timestamp>` field",
+            ),
+            (
+                "soft_deletes",
+                "struct User { id: i64, restore: bool, deleted_at: Option<Timestamp> }",
+                "`restore` is the name of a method that `#[model(soft_deletes)]` generates",
+            ),
+            (
                 "hooks = true",
                 "struct User { id: i64 }",
-                "takes `table`, `connection`, `route_key`, `morph`, `hooks` and `searchable`",
+                "takes `table`, `connection`, `route_key`, `morph`, `hooks`, `soft_deletes` and `searchable`",
             ),
             (
                 "route_key = \"slug\"",
