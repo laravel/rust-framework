@@ -28,6 +28,11 @@ name = "database"
 path = "tests/suite_database.rs"
 
 [[test]]
+name = "postgres_timestamp_benchmark"
+path = "tests/benchmarks/postgres_timestamps.rs"
+required-features = ["database-postgres"]
+
+[[test]]
 name = "http"
 path = "tests/suite_http.rs"
 

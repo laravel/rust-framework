@@ -593,6 +593,19 @@ let paid_at: Option<Timestamp> = order.try_get("paid_at")?;
 
 Laravel stores times in UTC, so a `Timestamp` field reads the schema builder's `timestamps()` columns on every database, even though some of those columns have no timezone.
 
+On PostgreSQL, Laravel binds a `Timestamp` as `timestamptz`. The schema builder's `timestamp()`, `timestamps()`, and `soft_deletes()` methods create `timestamp with time zone` columns with the connection's time precision. Use `date_time()` with `civil::DateTime` for wall-clock values without a time zone. Matching the column and parameter types allows indexed timestamp comparisons under row-level security and through `security_barrier` views.
+
+Older Laravel migrations created PostgreSQL timestamp columns without a time zone. They remain readable, but comparisons with bound `Timestamp` values can fail to use an index under those security boundaries. Updating Laravel does not convert existing columns. To migrate a column whose stored values represent UTC, use an explicit UTC conversion, preserving its fractional precision:
+
+```sql
+ALTER TABLE posts
+ALTER COLUMN published_at
+TYPE timestamp(6) with time zone
+USING published_at AT TIME ZONE 'UTC';
+```
+
+The explicit `AT TIME ZONE 'UTC'` preserves the instant even when the migration session uses another time zone. Apply this to instant columns such as `created_at`, `updated_at`, and `deleted_at` where needed, using each column's existing precision. Keep wall-clock columns created with `date_time()` without a time zone. If existing values represent another time zone, use that zone when converting them. PostgreSQL takes a table lock for this change and may rewrite the table and rebuild its indexes, so plan the migration for the size and availability requirements of your database. Restart long-lived application connections after changing column types so cached prepared statements use the new result types.
+
 <a name="decimals"></a>
 ### Decimals
 
