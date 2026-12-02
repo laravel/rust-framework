@@ -81,6 +81,8 @@ filesystems.add_disk(
 
 With this configuration, a file stored at `banners/hero.png` on the `images` disk is served publicly at `https://example.com/images/banners/hero.png`, while files on the `documents` disk are only accessible under `/documents` via signed [temporary URLs](#temporary-urls).
 
+Public mounts don't serve hidden files and directories, such as `.env` and `.git/`, except `.well-known/`. Use temporary URLs for those.
+
 If one of your application routes matches the same path as a disk mount, your route takes precedence.
 
 <a name="laravel-cloud-object-storage"></a>

@@ -155,7 +155,8 @@ impl LocalDisk {
         self.mount = Some(mount.into());
         self
     }
-    /// Lets anyone download the disk's files from its mount, without a signed URL.
+    /// Lets anyone download the disk's files from its mount, without a signed URL. Hidden files,
+    /// such as `.env`, still need one.
     pub fn public(mut self) -> Self {
         self.public = true;
         self

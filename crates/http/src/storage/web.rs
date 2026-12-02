@@ -398,7 +398,8 @@ async fn serve_file(request: axum::extract::Request, disk: &str, public: bool, t
         .filter(|(key, _)| key == "operation")
         .map(|(_, value)| value.as_str())
         .collect();
-    if !public || upload || !operations.is_empty() {
+    let signed = !public || upload || !operations.is_empty();
+    if signed {
         let expected = if upload { "upload" } else { "download" };
         if operations != [expected] || query.iter().filter(|(key, _)| key == "expires").count() != 1 {
             return Err(crate::abort(404));
@@ -421,6 +422,13 @@ async fn serve_file(request: axum::extract::Request, disk: &str, public: bool, t
         .decode_utf8()
         .map_err(|_| crate::abort(404))?;
     let key = normalize(&key, false).map_err(|_| crate::abort(404))?;
+    if !signed
+        && key
+            .split('/')
+            .any(|part| part.starts_with('.') && part != ".well-known")
+    {
+        return Err(crate::abort(404));
+    }
     let disk = super::disk(disk)?;
     if upload {
         // The body streams to disk, so it is held to the upload limit whatever its content type...

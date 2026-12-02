@@ -454,6 +454,43 @@ async fn uploaded_files_are_persisted_after_request_cleanup() {
 }
 
 #[tokio::test]
+async fn public_mounts_hide_hidden_files_unless_signed() {
+    let root = tempfile::tempdir().unwrap();
+    let app = app(root.path());
+    let signed = app
+        .scope(async || {
+            let public = storage::disk("public").unwrap();
+            public.put(".env", "secret").await.unwrap();
+            public.put("reports/.git/config", "secret").await.unwrap();
+            public.put(".well-known/.secret", "secret").await.unwrap();
+            public
+                .put(".well-known/security.txt", "Contact: mailto:security@example.com")
+                .await
+                .unwrap();
+            public.temporary_url(".env", Duration::from_secs(60)).await.unwrap()
+        })
+        .await;
+
+    for path in [
+        "/media/.env",
+        "/media/%2Eenv",
+        "/media/reports/.git/config",
+        "/media/reports%2F.git/config",
+        "/media/.well-known/.secret",
+    ] {
+        app.get(path).await.assert_not_found().assert_dont_see("secret");
+    }
+    app.request(laravel::http::Method::HEAD, "/media/.env")
+        .await
+        .assert_not_found();
+    app.get("/media/.well-known/security.txt")
+        .await
+        .assert_ok()
+        .assert_see("Contact:");
+    app.get(&signed).await.assert_ok().assert_see("secret");
+}
+
+#[tokio::test]
 async fn encoded_traversal_cannot_escape_a_public_mount() {
     let root = tempfile::tempdir().unwrap();
     let app = app(root.path());
