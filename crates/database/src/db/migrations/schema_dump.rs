@@ -281,13 +281,8 @@ pub async fn load(connection: &Connection, dump: &SchemaFile) -> Result<()> {
         }
         #[cfg(feature = "database-sqlite")]
         Driver::Sqlite => {
-            let client = Client::sqlite(connection)?;
-            if client.in_memory {
-                let sql = String::from_utf8_lossy(dump.contents()).into_owned();
-                connection.query(AssertSqlSafe(sql)).unprepared().await?;
-            } else {
-                client.run("sqlite3", &[], Some(dump.contents())).await?;
-            }
+            let sql = String::from_utf8_lossy(dump.contents()).into_owned();
+            connection.query(AssertSqlSafe(sql)).unprepared().await?;
         }
         #[cfg_attr(
             all(
@@ -327,8 +322,6 @@ struct Client {
     database: String,
     #[cfg(feature = "database-mysql")]
     mariadb: bool,
-    #[cfg(feature = "database-sqlite")]
-    in_memory: bool,
 }
 
 impl Client {
@@ -342,8 +335,6 @@ impl Client {
             database: String::new(),
             #[cfg(feature = "database-mysql")]
             mariadb: false,
-            #[cfg(feature = "database-sqlite")]
-            in_memory: false,
         }
     }
 
@@ -431,9 +422,7 @@ impl Client {
             #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
             _ => return Err(crate::error::fail("database connection doesn't use SQLite")),
         };
-        let mut client = Self::new(vec![options.filename.as_os_str().into()], Vec::new());
-        client.in_memory = options.in_memory || options.filename == Path::new(":memory:");
-        Ok(client)
+        Ok(Self::new(vec![options.filename.as_os_str().into()], Vec::new()))
     }
 
     /// `mysqldump` with the flags every dump uses, retried without `--column-statistics=0` or
