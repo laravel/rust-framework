@@ -56,7 +56,8 @@ enum Action {
 ///
 /// Each call adds a new task, so you may schedule the same command twice with different options.
 /// A new task runs every minute, concurrently with other tasks, until you set its frequency or
-/// mark it [`blocking`](Task::blocking). The scheduler reads all times in UTC.
+/// mark it [`blocking`](Task::blocking). The scheduler reads times in UTC unless a task sets
+/// [`Task::timezone`].
 #[derive(Default)]
 pub struct Schedule {
     pub(super) tasks: Vec<Task>,

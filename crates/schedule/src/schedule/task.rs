@@ -34,6 +34,7 @@ pub struct Task {
     pub(super) description: String,
     pub(super) name: Option<String>,
     pub(super) fields: [String; 5],
+    timezone: TimeZone,
     pub(super) invalid: Option<String>,
     pub(super) repeat_seconds: Option<u8>,
     pub(super) blocking: bool,
@@ -83,6 +84,7 @@ impl fmt::Debug for Task {
             .field("description", &self.description)
             .field("name", &self.name)
             .field("fields", &self.fields)
+            .field("timezone", &self.timezone_name())
             .field("arguments", &self.arguments)
             .field("queue", &self.queue)
             .field("connection", &self.connection)
@@ -102,6 +104,7 @@ impl Task {
             name: None,
             action,
             fields: std::array::from_fn(|_| "*".to_owned()),
+            timezone: TimeZone::UTC,
             invalid: None,
             repeat_seconds: None,
             blocking: false,
@@ -266,7 +269,30 @@ impl Task {
         self
     }
 
-    /// Run only between two UTC `HH:MM` times, inclusive.
+    /// Evaluate the task's schedule and time windows in the given IANA timezone instead of UTC.
+    ///
+    /// An unknown timezone stops the application from starting.
+    ///
+    /// ```
+    /// laravel::Application::configure().with_schedule(|schedule, _| {
+    ///     schedule
+    ///         .command("reports:send")
+    ///         .daily_at("08:00")
+    ///         .timezone("America/Chicago");
+    /// });
+    /// ```
+    pub fn timezone(&mut self, timezone: impl AsRef<str>) -> &mut Self {
+        let name = timezone.as_ref();
+        match TimeZone::get(name).ok().filter(|zone| zone.iana_name().is_some()) {
+            Some(zone) => self.timezone = zone,
+            None => {
+                self.invalid.get_or_insert_with(|| format!("unknown timezone `{name}`"));
+            }
+        }
+        self
+    }
+
+    /// Run only between two `HH:MM` times in the task's timezone (UTC by default), inclusive.
     ///
     /// A window may cross midnight, such as `between("22:00", "02:00")`. The scheduler compares
     /// the window with the minute `schedule:run` started in, so `between("08:00", "17:00")`
@@ -282,7 +308,7 @@ impl Task {
         self.window(start.as_ref(), end.as_ref(), true)
     }
 
-    /// Skip runs between two UTC `HH:MM` times, inclusive.
+    /// Skip runs between two `HH:MM` times in the task's timezone (UTC by default), inclusive.
     ///
     /// The scheduler reads the times the same way as [`between`](Self::between).
     pub fn unless_between(&mut self, start: impl AsRef<str>, end: impl AsRef<str>) -> &mut Self {
@@ -461,7 +487,11 @@ impl Task {
                 return Err("scheduler commands can't schedule themselves".to_owned());
             }
         }
-        Expression::parse(&self.fields).map(drop)
+        Expression::parse(&self.fields, &self.timezone).map(drop)
+    }
+
+    pub(super) fn timezone_name(&self) -> &str {
+        self.timezone.iana_name().unwrap_or("UTC")
     }
 
     pub(super) fn info(&self) -> TaskInfo {
@@ -510,13 +540,13 @@ impl Task {
             let next = (timestamp.as_second().div_euclid(seconds) + 1) * seconds;
             return Timestamp::from_second(next)
                 .ok()
-                .map(|time| time.to_zoned_datetime(TimeZone::UTC));
+                .map(|time| time.to_zoned_datetime(self.timezone.clone()));
         }
-        expression.next(timestamp)
+        expression.next(timestamp, &self.timezone)
     }
 
     fn expression(&self) -> Expression {
-        Expression::parse(&self.fields).expect("task expression was validated")
+        Expression::parse(&self.fields, &self.timezone).expect("task expression and timezone were validated")
     }
 
     pub(super) async fn runner_should_run(&self, minute: Timestamp, store: Option<&str>) -> Result<bool> {
@@ -542,6 +572,10 @@ impl Task {
             hash.update(value);
         };
         field(self.fields.join(" ").as_bytes());
+        let timezone = self.timezone_name();
+        if timezone != "UTC" {
+            field(timezone.as_bytes());
+        }
         field(&[self.repeat_seconds.unwrap_or(0)]);
         field(self.name.as_deref().unwrap_or_default().as_bytes());
         match &self.action {
@@ -572,7 +606,7 @@ impl Task {
     }
 
     pub(super) async fn filters_pass(&self, minute: Timestamp) -> Result<bool> {
-        if !self.windows.iter().all(|window| window.admits(minute)) {
+        if !self.windows.iter().all(|window| window.admits(minute, &self.timezone)) {
             return Ok(false);
         }
         for filter in &self.filters {
@@ -736,8 +770,8 @@ struct Window {
 }
 
 impl Window {
-    fn admits(&self, minute: Timestamp) -> bool {
-        let time = minute.to_zoned_datetime(TimeZone::UTC).time();
+    fn admits(&self, minute: Timestamp, timezone: &TimeZone) -> bool {
+        let time = minute.to_zoned_datetime(timezone.clone()).time();
         let time = civil::time(time.hour(), time.minute(), 0, 0);
         let within = if self.start <= self.end {
             self.start <= time && time <= self.end

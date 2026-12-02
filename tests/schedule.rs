@@ -2032,3 +2032,124 @@ async fn misplaced_job_options_stop_startup() {
         .to_string();
     assert!(bad_queue.contains("only supported for scheduled jobs"), "{bad_queue}");
 }
+
+#[tokio::test]
+async fn tasks_can_run_and_list_in_their_configured_timezone() {
+    let app = configure()
+        .with_schedule(|schedule, _| {
+            schedule
+                .call(|records: Inject<Records>| async move { records.push("jakarta") })
+                .name("jakarta")
+                .daily_at("08:00")
+                .timezone("Asia/Jakarta");
+            schedule
+                .call(|records: Inject<Records>| async move { records.push("chicago") })
+                .name("chicago")
+                .timezone("America/Chicago")
+                .daily_at("08:00");
+        })
+        .create();
+
+    for time in [
+        "2026-10-05T01:00:00Z", // 08:00 Asia/Jakarta
+        "2026-10-05T08:00:00Z", // 15:00 Asia/Jakarta, 03:00 CDT (must not run)
+        "2026-10-05T13:00:00Z", // 08:00 CDT (America/Chicago)
+        "2026-11-02T13:00:00Z", // 07:00 CST after fall-back (must not run)
+        "2026-11-02T14:00:00Z", // 08:00 CST (America/Chicago)
+    ] {
+        at(&app, time);
+        app.command("schedule:run").await.assert_successful();
+    }
+    assert_eq!(records(&app).await, ["jakarta", "chicago", "chicago"]);
+
+    at(&app, "2026-10-05T00:30:00Z");
+    let json = app.command("schedule:list --json").await;
+    json.assert_successful();
+    let rows: serde_json::Value = serde_json::from_str(json.output()).unwrap();
+    assert_eq!(rows[0]["timezone"], "Asia/Jakarta");
+    assert_eq!(rows[0]["next_due_date"], "2026-10-05 08:00:00 +07:00");
+    assert_eq!(rows[0]["next_due_date_human"], "30 minutes from now");
+    assert_eq!(rows[1]["timezone"], "America/Chicago");
+    assert_eq!(rows[1]["next_due_date"], "2026-10-05 08:00:00 -05:00");
+
+    app.command("schedule:list")
+        .await
+        .assert_successful()
+        .assert_output_contains("2026-10-05 01:00:00");
+
+    let sub_minute = configure()
+        .with_schedule(|schedule, _| {
+            schedule
+                .call(|| async {})
+                .name("heartbeat")
+                .every_ten_seconds()
+                .timezone("Asia/Jakarta");
+        })
+        .create();
+    at(&sub_minute, "2026-10-05T00:30:03Z");
+    let json = sub_minute.command("schedule:list --json").await;
+    json.assert_successful();
+    let rows: serde_json::Value = serde_json::from_str(json.output()).unwrap();
+    assert_eq!(rows[0]["timezone"], "Asia/Jakarta");
+    assert_eq!(rows[0]["next_due_date"], "2026-10-05 07:30:10 +07:00");
+}
+
+#[tokio::test]
+async fn time_windows_use_the_tasks_configured_timezone() {
+    let app = configure()
+        .with_schedule(|schedule, _| {
+            schedule
+                .call(|records: Inject<Records>| async move { records.push("office") })
+                .name("office")
+                .hourly()
+                .timezone("Asia/Jakarta")
+                .between("09:00", "17:00");
+            schedule
+                .call(|records: Inject<Records>| async move { records.push("daytime") })
+                .name("daytime")
+                .hourly()
+                .timezone("Asia/Jakarta")
+                .unless_between("23:00", "04:00");
+        })
+        .create();
+
+    for time in [
+        "2026-10-05T01:00:00Z", // 08:00 WIB -> daytime only
+        "2026-10-05T02:00:00Z", // 09:00 WIB -> office + daytime
+        "2026-10-05T10:00:00Z", // 17:00 WIB -> office + daytime
+        "2026-10-05T11:00:00Z", // 18:00 WIB -> daytime only
+        "2026-10-05T16:00:00Z", // 23:00 WIB -> neither
+    ] {
+        at(&app, time);
+        app.command("schedule:run").await.assert_successful();
+    }
+
+    assert_eq!(
+        records(&app).await,
+        ["daytime", "office", "daytime", "office", "daytime", "daytime"]
+    );
+}
+
+#[test]
+fn unknown_timezone_stops_startup() {
+    let error = configure()
+        .with_schedule(|schedule, _| {
+            schedule.call(|| async {}).daily().timezone("Mars/Olympus");
+        })
+        .try_create()
+        .unwrap_err();
+    assert!(matches!(error, StartupError::Schedule(_)));
+    assert!(error.to_string().contains("unknown timezone `Mars/Olympus`"), "{error}");
+
+    let earlier_error = configure()
+        .with_schedule(|schedule, _| {
+            schedule.call(|| async {}).daily_at("25:00").timezone("Mars/Olympus");
+        })
+        .try_create()
+        .unwrap_err()
+        .to_string();
+    assert!(
+        !earlier_error.contains("unknown timezone"),
+        "later timezone check must not hide earlier schedule error: {earlier_error}"
+    );
+}

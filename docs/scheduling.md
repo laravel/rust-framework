@@ -187,7 +187,7 @@ laravel schedule:list
 <a name="frequencies-and-constraints"></a>
 ## Frequencies and constraints
 
-By default, scheduled tasks run every minute, and all frequencies are evaluated in UTC. You can customize the schedule using any of these frequency methods:
+By default, scheduled tasks run every minute, and frequencies are evaluated in UTC unless you configure a [timezone](#timezones). You can customize the schedule using any of these frequency methods:
 
 | Method | Schedule |
 | --- | --- |
@@ -246,16 +246,16 @@ schedule
 <a name="timezones"></a>
 ### Timezones
 
-The scheduler evaluates all times in UTC. If a task must follow a local timezone across daylight saving transitions, such as sending a report at 8:00 AM Chicago time all year, schedule both candidate UTC hours and check the local hour in a `when` predicate:
+By default, the scheduler evaluates cron expressions and `between` / `unless_between` windows in UTC. To run a task on a local wall-clock schedule, including across daylight saving transitions, chain `timezone` with an IANA timezone name:
 
 ```rust
 schedule
     .command("reports:send")
-    .twice_daily(13, 14)
-    .when(async || -> laravel::Result<bool> {
-        Ok(laravel::now().in_tz("America/Chicago")?.hour() == 8)
-    });
+    .daily_at("08:00")
+    .timezone("America/Chicago");
 ```
+
+`timezone` applies to the task's frequency, `between` and `unless_between` windows, and the `next_due_date` reported by `schedule:list --json`. An unknown timezone stops the application from starting.
 
 <a name="preventing-overlap"></a>
 ## Preventing overlap
