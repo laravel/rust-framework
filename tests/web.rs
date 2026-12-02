@@ -533,6 +533,19 @@ async fn input_a_handler_transforms_is_flashed_when_validation_fails() {
 }
 
 #[tokio::test]
+async fn input_sent_with_an_upload_is_flashed_when_validation_fails() {
+    app(Driver::Memory)
+        .post("/remember")
+        .header("referer", "/form")
+        .attach("photo", Attachment::from_data(vec![1; 1000], "photo.png"))
+        .form([("email", "taylor@laravel.com")])
+        .await
+        .assert_redirect_to("/form")
+        .assert_session_has("_old_input.email", "taylor@laravel.com")
+        .assert_session_missing("_old_input.photo");
+}
+
+#[tokio::test]
 async fn redirects_flash_nothing_without_a_session() {
     let app = Application::configure()
         .replace_env(Env::default())

@@ -233,19 +233,19 @@ impl Request {
         let Some(request) = context.request() else {
             return;
         };
-        request.set_form_input(self.form_input());
+        let input = Arc::clone(&self.input);
+        let passwords = self.passwords.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        request.set_form_input(move || form_input(&input, &passwords));
     }
 
     /// The input without uploaded files or the [`Password`](crate::hash::Password) fields that
     /// validation found, at any depth, and their confirmations. This is the input that may be
     /// flashed as old input.
     pub(crate) fn form_input(&self) -> Arc<Map<String, Value>> {
-        let passwords = self.passwords.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let mut input = input::to_json_map(&self.input);
-        for path in &passwords {
-            input::forget_segments(&mut input, path);
-        }
-        Arc::new(input)
+        form_input(
+            &self.input,
+            &self.passwords.lock().unwrap_or_else(PoisonError::into_inner),
+        )
     }
 
     /// Unwrap into a request from the `http` crate. Input already read from the body stays with
@@ -346,6 +346,7 @@ impl Request {
                     input::insert_file(input, &segments, file, &mut self.conflicts);
                 }
             }
+            self.publish_form_input();
             self.loaded = Some(Loaded::Multipart { length });
             return Ok(());
         }
@@ -362,6 +363,7 @@ impl Request {
         let body = body_input(kind, &bytes, max_fields)?;
 
         self.merge_body_input(body);
+        self.publish_form_input();
         self.loaded = Some(Loaded::Bytes(bytes));
         Ok(())
     }
@@ -372,7 +374,6 @@ impl Request {
         }
 
         Arc::make_mut(&mut self.input).extend(input::from_json_map(body));
-        self.publish_form_input();
     }
 
     /// Transform the input now, and any body input read later, without reading the body first.
@@ -800,6 +801,14 @@ impl<S: Send + Sync> FromRequest<S> for Request {
         request.load_input().await?;
         Ok(request)
     }
+}
+
+fn form_input(object: &InputObject, passwords: &[Vec<String>]) -> Arc<Map<String, Value>> {
+    let mut input = input::to_json_map(object);
+    for path in passwords {
+        input::forget_segments(&mut input, path);
+    }
+    Arc::new(input)
 }
 
 fn body_input(kind: BodyKind, bytes: &[u8], max_fields: usize) -> Result<Map<String, Value>> {

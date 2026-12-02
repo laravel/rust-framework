@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Map, Value};
 
+type FormInput = Arc<dyn Fn() -> Arc<Map<String, Value>> + Send + Sync>;
+
 #[doc(hidden)]
 pub use self::body::InContext;
 use self::locals::Locals;
@@ -89,7 +91,7 @@ pub struct RequestState {
     cloud_request_id: Option<String>,
     /// Whether the request has the `X-Inertia` header.
     inertia_visit: bool,
-    input: Mutex<Option<Arc<serde_json::Map<String, serde_json::Value>>>>,
+    input: Mutex<Option<FormInput>>,
     reports: Option<RecordReports>,
     locals: Locals,
 }
@@ -163,11 +165,17 @@ impl RequestState {
 
     /// The input the request's form was validated from, which a failed validation flashes.
     pub fn form_input(&self) -> Option<Arc<serde_json::Map<String, serde_json::Value>>> {
-        self.input.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        let input = self.input.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        input.map(|input| input())
     }
 
-    pub fn set_form_input(&self, input: Arc<serde_json::Map<String, serde_json::Value>>) {
-        *self.input.lock().unwrap_or_else(PoisonError::into_inner) = Some(input);
+    /// Set how to build the input a failed validation flashes. It's built only when something
+    /// reads it, which most requests never do.
+    pub fn set_form_input(
+        &self,
+        input: impl Fn() -> Arc<serde_json::Map<String, serde_json::Value>> + Send + Sync + 'static,
+    ) {
+        *self.input.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(input));
     }
 
     /// The request's own `T`, created the first time it's asked for. The session keeps the
