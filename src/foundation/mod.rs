@@ -1103,6 +1103,10 @@ fn register(
     let ticks = std::mem::take(&mut registrar.ticks);
     registrar.instance(ticks);
     #[cfg(feature = "database")]
+    let database_drivers =
+        crate::db::DriversInternals::register(std::mem::take(&mut registrar.database), &registrar.services)
+            .map_err(|error| StartupError::Database(error.to_string()))?;
+    #[cfg(feature = "database")]
     register_database(&mut registrar, config)?;
     let events = std::mem::take(&mut registrar.events);
     registrar.instance(events);
@@ -1112,6 +1116,8 @@ fn register(
         auth_pages,
         auth_problems,
         cache: cache_drivers,
+        #[cfg(feature = "database")]
+        database: database_drivers,
         mail: mail_drivers,
         queue: queue_drivers,
         workflow: workflow_drivers,
@@ -1157,6 +1163,8 @@ fn assemble(
         auth_pages,
         mut auth_problems,
         cache,
+        #[cfg(feature = "database")]
+        database,
         mail,
         queue,
         workflow,
@@ -1231,6 +1239,16 @@ fn assemble(
             },
         }
     });
+    #[cfg(feature = "database")]
+    if let Some(factories) = database {
+        let manager = <crate::db::DatabaseManager as crate::db::DatabaseManagerInternals>::with_drivers(
+            &shared.config.database,
+            &shared.config.app.base_path,
+            factories,
+            shared.services.container(),
+        );
+        shared.services.insert(Arc::new(manager));
+    }
     if let Some(factories) = cache {
         let manager = CacheManager::new(
             &shared.config.cache,
@@ -1289,6 +1307,8 @@ struct Registered {
     auth_pages: crate::auth::Pages,
     auth_problems: Vec<String>,
     cache: Option<crate::cache::Factories>,
+    #[cfg(feature = "database")]
+    database: Option<crate::db::Factories>,
     mail: crate::mail::Factories,
     queue: crate::queue::Factories,
     workflow: crate::workflow::Factories,
@@ -1318,6 +1338,9 @@ pub enum StartupError {
     /// A cache store uses a driver that isn't registered.
     #[error("the application's cache stores are invalid: {0}")]
     Cache(String),
+    /// A database connection uses a driver that isn't registered.
+    #[error("the application's database connections are invalid: {0}")]
+    Database(String),
     /// The configured search engine names a driver that isn't registered.
     #[error("the application's search engine is invalid: {0}")]
     Search(String),
