@@ -83,10 +83,11 @@ fn parsing_checks_grouping_and_keeps_exact_decimal_values() {
     assert_eq!(de.parse_number("1.234,50").unwrap().to_string(), "1234.50");
     assert_eq!(de.parse_number("-1234,50").unwrap().to_string(), "-1234.50");
     for invalid in [
-        "1,234.50", "12.34,50", "1.234,5x", "1e3", "", "€1,00", "12%", "NaN", "1,,2", "1.",
+        "1,234.50", "1,234.5", "1 234,5", "12.34,50", "1.234,5x", "1e3", "", "€1,00", "12%", "NaN", "1,,2", "1.",
     ] {
         assert!(de.parse_number(invalid).is_err(), "{invalid}");
     }
+    assert!(de.parse_number(&format!("{}1", "\u{200e}".repeat(3000))).is_err());
     let fr = Formatter::new("fr").unwrap();
     for separator in [" ", "\u{a0}", "\u{202f}"] {
         assert_eq!(
@@ -139,5 +140,112 @@ fn parser_recognizes_icu_digits_and_format_parse_round_trips() {
                 "{locale}: {formatted}"
             );
         }
+    }
+}
+
+#[test]
+fn keyboard_minus_signs_and_direction_marks_are_accepted() {
+    for locale in ["sv", "fi", "nb", "lt", "sl", "et", "hr", "eu", "ar-SA-u-nu-latn"] {
+        let f = Formatter::new(locale).unwrap();
+        for sign in ["-", "−", "\u{200e}-", "\u{200f}−", "\u{61c}-"] {
+            assert_eq!(
+                f.parse_number(&format!("{sign}1234")).unwrap(),
+                decimal("-1234"),
+                "{locale}"
+            );
+        }
+        for invalid in ["--1", "−-1", "1-2", "-", "−", "\u{200b}-1", "\u{2066}-1"] {
+            assert!(f.parse_number(invalid).is_err(), "{locale}: {invalid}");
+        }
+        let output = f.number(&decimal("-1234.5"), 1).unwrap();
+        assert_eq!(f.parse_number(&output).unwrap(), decimal("-1234.5"));
+    }
+}
+
+#[test]
+fn arabic_locales_accept_ascii_and_selected_digits_only() {
+    let f = Formatter::new("ar_SA").unwrap();
+    for input in ["1234", "١٢٣٤", "1٢3٤"] {
+        assert_eq!(f.parse_number(input).unwrap(), decimal("1234"));
+    }
+    assert_eq!(f.parse_number("1٬٢٣4٫٥0").unwrap(), decimal("1234.50"));
+    for input in ["1234.5", "۱۲۳۴", "1,234", "١٢٬٣٤"] {
+        assert!(f.parse_number(input).is_err(), "{input}");
+    }
+}
+
+#[test]
+fn grouping_policies_preserve_locale_patterns_and_parsing() {
+    use laravel::format::GroupingStrategy;
+    let strategies = [
+        GroupingStrategy::Auto,
+        GroupingStrategy::Always,
+        GroupingStrategy::Never,
+        GroupingStrategy::Min2,
+    ];
+    assert_eq!(GroupingStrategy::default(), GroupingStrategy::Auto);
+    for locale in ["it", "hu", "bg", "lv", "es", "pl"] {
+        let original = Formatter::new(locale).unwrap();
+        for strategy in strategies {
+            let f = Formatter::new(locale).unwrap().with_grouping(strategy).unwrap();
+            for value in ["1234.50", "12345", "-1234.50", "0"] {
+                let value = decimal(value);
+                let output = f.number(&value, 2).unwrap();
+                assert_eq!(f.parse_number(&output).unwrap(), value, "{locale}: {strategy:?}");
+                assert_eq!(f.parse_number("1234").unwrap(), original.parse_number("1234").unwrap());
+                if strategy == GroupingStrategy::Auto {
+                    assert_eq!(output, original.number(&value, 2).unwrap());
+                    assert_eq!(
+                        f.currency(&value, "EUR").unwrap(),
+                        original.currency(&value, "EUR").unwrap()
+                    );
+                    assert_eq!(f.percent(&value, 2).unwrap(), original.percent(&value, 2).unwrap());
+                }
+            }
+        }
+    }
+    for (strategy, expected) in [
+        (GroupingStrategy::Auto, "1234,50"),
+        (GroupingStrategy::Always, "1.234,50"),
+        (GroupingStrategy::Never, "1234,50"),
+        (GroupingStrategy::Min2, "1234,50"),
+    ] {
+        let f = Formatter::new("it").unwrap().with_grouping(strategy).unwrap();
+        assert_eq!(f.number(&decimal("1234.5"), 2).unwrap(), expected);
+        let grouped = strategy == GroupingStrategy::Always;
+        assert_eq!(
+            f.currency(&decimal("1234.5"), "EUR").unwrap(),
+            format!("{expected}\u{a0}€")
+        );
+        assert_eq!(f.percent(&decimal("1234.5"), 2).unwrap(), format!("{expected}%"));
+        assert_eq!(
+            f.number(&decimal("12345"), 0).unwrap(),
+            if strategy == GroupingStrategy::Never {
+                "12345"
+            } else {
+                "12.345"
+            }
+        );
+        assert_eq!(f.parse_number("1.234,50").unwrap(), decimal("1234.50"));
+        assert!(f.parse_number("12.34,50").is_err());
+        assert_eq!(grouped, f.number(&decimal("1234"), 0).unwrap().contains('.'));
+    }
+    for (locale, expected) in [
+        ("en-IN", "12,34,567.50"),
+        ("fr", "1\u{202f}234\u{202f}567,50"),
+        ("ar_SA", "١٬٢٣٤٬٥٦٧٫٥٠"),
+    ] {
+        let f = Formatter::new(locale)
+            .unwrap()
+            .with_grouping(GroupingStrategy::Always)
+            .unwrap();
+        assert_eq!(f.number(&decimal("1234567.5"), 2).unwrap(), expected);
+    }
+    let f = Formatter::new("en")
+        .unwrap()
+        .with_grouping(GroupingStrategy::Never)
+        .unwrap();
+    for (code, expected) in [("JPY", "¥1234"), ("EUR", "€1234.50"), ("KWD", "KWD\u{a0}1234.500")] {
+        assert_eq!(f.currency(&decimal("1234.5"), code).unwrap(), expected);
     }
 }

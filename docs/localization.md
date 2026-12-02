@@ -257,3 +257,41 @@ ordinary space, non-breaking space, and narrow non-breaking space are accepted. 
 currency/percent signs, exponent notation in strings, mixed separators, and trailing text. Existing
 `numeric::Decimal` input remains canonical and locale-independent. Precision is limited to 1024
 fractional digits for formatting; parsed numbers retain the existing Decimal input limits.
+
+Use `numeric::Decimal` for canonical strings from `<input type="number">`, JavaScript clients,
+or integrations that always use a decimal point. Use `LocalizedDecimal` for text entered according
+to the selected locale. In German, localized `"1.500"` means `1500`, while canonical `"1.500"`
+means the decimal `1.500`; localized `"1.5"` is invalid. JSON strings follow the destination
+field's parsing rules; JSON numbers remain canonical regardless of locale.
+
+The localized parser accepts ASCII digits alongside the locale's selected digits, including mixed
+input. It treats `-` and `−` as equivalent and ignores only the directional marks U+200E, U+200F,
+and U+061C. Decimal and grouping separators still follow the locale: accepting ASCII digits in
+`ar_SA` does not make `"1234.5"` valid localized input.
+
+### Grouping and nullable columns
+
+`number`, `currency`, and `percent` accept `grouping="auto"` (the default), `"always"`, `"never"`,
+or `"min2"`. Auto follows the locale's minimum grouping preference; always groups as soon as the
+primary group permits it; never omits grouping; min2 requires at least two digits before the first
+group, preserving any larger locale minimum. This controls presentation only, not parsing.
+
+```jinja
+{{ amount|number(2, grouping="always") }}
+{{ amount|currency("EUR", grouping="never") }}
+{{ rate|percent(1, grouping="min2") }}
+{{ count|number(decimals=0) }}
+```
+
+For tables needing consistent grouping, `grouping="always"` produces `1.234,50` for `1234.50`
+in Italian, where auto produces `1234,50`. Rust callers can use
+`Formatter::new("it")?.with_grouping(laravel::format::GroupingStrategy::Always)?`.
+
+All three numeric filters render null and undefined values as empty, like `date`. Invalid arguments
+still cause an error, even for null input. Their non-null inputs remain canonical numeric values
+or strings; these filters do not parse localized strings.
+
+ICU4X data can differ from the ICU4C data used by PHP in currency symbols, directional marks
+(such as Arabic percentages), and short/medium date patterns (such as Czech and Latvian).
+Byte-for-byte parity with PHP across locales is not guaranteed. `number` and `percent` intentionally
+default to two decimal places; use `decimals=0` when porting views that expect whole numbers.

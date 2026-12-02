@@ -15,20 +15,37 @@ impl Formatter {
             return Err(FormatError::Number);
         }
         let symbols = self.symbols.get();
-        let text = text.trim();
+        let normalized_signs = normalize_signs(text);
+        let text = normalized_signs.trim();
         let mut negative = false;
         let mut unsigned = text;
         for (prefix, suffix, minus) in [
-            (symbols.minus_sign_prefix(), symbols.minus_sign_suffix(), true),
-            (symbols.plus_sign_prefix(), symbols.plus_sign_suffix(), false),
+            (
+                &normalize_signs(symbols.minus_sign_prefix()),
+                &normalize_signs(symbols.minus_sign_suffix()),
+                true,
+            ),
+            (
+                &normalize_signs(symbols.plus_sign_prefix()),
+                &normalize_signs(symbols.plus_sign_suffix()),
+                false,
+            ),
         ] {
             if (!prefix.is_empty() || !suffix.is_empty())
-                && let Some(inner) = text.strip_prefix(prefix).and_then(|v| v.strip_suffix(suffix))
+                && let Some(inner) = text
+                    .strip_prefix(prefix.as_str())
+                    .and_then(|v| v.strip_suffix(suffix.as_str()))
             {
                 unsigned = inner;
                 negative = minus;
                 break;
             }
+        }
+        if unsigned == text
+            && let Some(inner) = text.strip_prefix('-')
+        {
+            unsigned = inner;
+            negative = true;
         }
         let grouping = symbols.grouping_separator();
         let normalized;
@@ -50,6 +67,9 @@ impl Formatter {
             }
             part.chars()
                 .map(|c| {
+                    if c.is_ascii_digit() {
+                        return Ok(c);
+                    }
                     self.digits
                         .get()
                         .iter()
@@ -86,4 +106,11 @@ impl Formatter {
         }
         canonical.parse().map_err(|_| FormatError::Number)
     }
+}
+
+fn normalize_signs(text: &str) -> String {
+    text.chars()
+        .filter(|c| !matches!(c, '\u{200e}' | '\u{200f}' | '\u{61c}'))
+        .map(|c| if c == '−' { '-' } else { c })
+        .collect()
 }

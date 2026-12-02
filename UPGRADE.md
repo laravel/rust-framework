@@ -10,3 +10,14 @@ To upgrade, change the `laravel-rust` version in your application's `Cargo.toml`
   strftime pattern (`date("%B %-d, %Y")`) to retain the previous English output. UTC and `tz=`
   conversion remain unchanged. Localized numbers, currencies, percentages, and input parsing are
   documented in `docs/localization.md`.
+
+- Numeric template filters (`number`, `currency`, `percent`) render null or undefined values
+  as empty. Invalid options still fail. `number` and `percent` default to two decimal places;
+  use `decimals=0` to match whole-number defaults when porting Laravel/PHP views.
+- Numeric filters accept `grouping="auto|always|never|min2"`. Auto preserves locale preferences;
+  use `grouping="always"` for consistent table grouping, including four-digit Italian amounts.
+  Grouping options affect output only. ICU4X currency symbols, directional marks, and date
+  patterns may differ from PHP's ICU4C data.
+- Use `numeric::Decimal` for canonical strings from number inputs or JavaScript, and
+  `LocalizedDecimal` for localized text. Under German, localized `"1.500"` means `1500`
+  and `"1.5"` is invalid. JSON numbers remain canonical independently of locale.

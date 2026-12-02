@@ -1,6 +1,10 @@
 //! Locale-aware presentation of exact decimals and dates.
 
+mod grouping;
 mod parsing;
+
+use grouping::GroupingProvider;
+pub use grouping::GroupingStrategy;
 
 use std::cell::RefCell;
 
@@ -71,6 +75,7 @@ impl From<icu_provider::DataError> for FormatError {
 #[derive(Debug)]
 pub struct Formatter {
     locale: Locale,
+    grouping: GroupingStrategy,
     decimal: DecimalFormatter,
     symbols: DataPayload<DecimalSymbolsV1>,
     digits: DataPayload<DecimalDigitsV1>,
@@ -106,10 +111,30 @@ impl Formatter {
         let digits = provider.digits.into_inner().ok_or(FormatError::Number)?;
         Ok(Self {
             locale,
+            grouping: GroupingStrategy::Auto,
             decimal,
             symbols,
             digits,
         })
+    }
+
+    /// Sets the grouping policy for numbers, currencies, and percentages.
+    /// Parsing continues to use the locale's original symbols and grouping sizes.
+    ///
+    /// ```
+    /// use laravel::format::{Formatter, GroupingStrategy};
+    /// let formatter = Formatter::new("it")?.with_grouping(GroupingStrategy::Always)?;
+    /// assert_eq!(formatter.number(&"1234.50".parse()?, 2)?, "1.234,50");
+    /// # Ok::<_, laravel::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Returns an error if locale data cannot be loaded.
+    pub fn with_grouping(mut self, strategy: GroupingStrategy) -> Result<Self, FormatError> {
+        self.decimal =
+            DecimalFormatter::try_new_unstable(&GroupingProvider(strategy), (&self.locale).into(), Default::default())?;
+        self.grouping = strategy;
+        Ok(self)
     }
 
     /// Formats a number with exactly `decimals` fractional digits, rounding half-even.
@@ -139,7 +164,12 @@ impl Formatter {
             icu_experimental::provider::Baked.load(Default::default())?.payload;
         let digits = fractions.get().resolve(currency).digits;
         let value = fixed(value, u16::from(digits))?;
-        let formatter = CurrencyFormatter::try_new_symbol((&self.locale).into(), currency, Default::default())?;
+        let formatter = CurrencyFormatter::try_new_symbol_unstable(
+            &GroupingProvider(self.grouping),
+            (&self.locale).into(),
+            currency,
+            Default::default(),
+        )?;
         Ok(formatter.format_fixed_decimal(&value).to_string())
     }
 
@@ -149,7 +179,11 @@ impl Formatter {
     /// Returns an error for precision above 1024, unavailable data, or unsupported values.
     pub fn percent(&self, value: &Decimal, decimals: u16) -> Result<String, FormatError> {
         let value = fixed(value, decimals)?;
-        let formatter = PercentFormatter::try_new((&self.locale).into(), Default::default())?;
+        let formatter = PercentFormatter::try_new_unstable(
+            &GroupingProvider(self.grouping),
+            (&self.locale).into(),
+            Default::default(),
+        )?;
         Ok(formatter.format(&value).to_string())
     }
 

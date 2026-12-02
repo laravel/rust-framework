@@ -151,3 +151,39 @@ async fn buffered_serde_input_respects_the_decimal_object_guard() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn arabic_localized_input_accepts_latin_keyboard_digits_and_preserves_errors() {
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_LOCALE", "ar_SA")]))
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/amounts", |Valid(input): Valid<Amounts>| async move { Json(input) });
+            });
+        })
+        .create();
+    for amount in ["1234٫00", "١٢٣٤٫٠٠", "1٢3٤٫0٠", "1٬٢٣4٫٥0"] {
+        let response = app
+            .post("/api/amounts")
+            .json(json!({"amount": amount, "optional": "0٫١0", "lines": ["1٢"]}))
+            .await;
+        response.assert_ok();
+        assert_eq!(response.json()["optional"], "0.10");
+        assert_eq!(response.json()["lines"][0], "12");
+        let response = app.post("/api/amounts").form([("amount", amount)]).await;
+        response.assert_ok();
+    }
+    let response = app
+        .post("/api/amounts")
+        .json(serde_json::from_str::<serde_json::Value>(r#"{"amount":1234.50,"lines":[9007199254740993]}"#).unwrap())
+        .await;
+    response.assert_ok();
+    assert_eq!(response.json()["amount"], "1234.50");
+    assert_eq!(response.json()["lines"][0], "9007199254740993");
+    let response = app
+        .post("/api/amounts")
+        .json(json!({"amount": "1234٫00", "lines": ["1", "12.5"]}))
+        .await;
+    response.assert_status(422);
+    assert!(response.json()["errors"]["lines.1"].is_array());
+}
