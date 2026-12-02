@@ -76,11 +76,11 @@ pub(super) fn title(value: &str) -> String {
     let mut copied = 0;
     for word in WORD.find_iter(value) {
         title.push_str(&value[copied..word.start()]);
-        let mut chars = word.as_str().chars();
-        if let Some(first) = chars.next() {
+        if let Some(first) = word.as_str().chars().next() {
             title.extend(first.to_uppercase());
-            // Lowercase the rest as a whole, so a word's last `Σ` becomes `ς`.
-            title.push_str(&chars.as_str().to_lowercase());
+            // Lowercase the whole word, so a last `Σ` sees the letter before it and becomes `ς`, even in `ΩΣ`.
+            let lower = word.as_str().to_lowercase();
+            title.push_str(&lower[first.to_lowercase().map(char::len_utf8).sum::<usize>()..]);
         }
         copied = word.end();
     }
@@ -140,6 +140,7 @@ mod tests {
     #[case("öffentliche überraschungen", "Öffentliche Überraschungen")]
     #[case("e\u{301}clair au cafe\u{301}", "E\u{301}clair Au Cafe\u{301}")]
     #[case("ΟΔΥΣΣΕΥΣ ΚΑΙ ΣΙΣΥΦΟΣ", "Οδυσσευς Και Σισυφος")]
+    #[case("ΩΣ ΤΟ ΤΕΛΟΣ", "Ως Το Τελος")]
     #[case("", "")]
     fn titles_capitalize_each_word(#[case] value: &str, #[case] expected: &str) {
         assert_eq!(title(value), expected);
