@@ -181,7 +181,13 @@ async fn state(app: &Application, queue: &str) -> State {
         .await
         .unwrap();
 
-    let scored_by_name = |jobs: Vec<(String, i64)>| jobs.into_iter().map(|(id, at)| (name_of(id), at)).collect();
+    // Redis orders jobs due at the same time by their UUID v7 ids, which are random within a
+    // millisecond, so ties sort by name.
+    let scored_by_name = |jobs: Vec<(String, i64)>| {
+        let mut jobs: Vec<(String, i64)> = jobs.into_iter().map(|(id, at)| (name_of(id), at)).collect();
+        jobs.sort_by(|(name, at), (other_name, other_at)| at.cmp(other_at).then_with(|| name.cmp(other_name)));
+        jobs
+    };
     State {
         available: available.into_iter().map(name_of).collect(),
         delayed: scored_by_name(delayed),
