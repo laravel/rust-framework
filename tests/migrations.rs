@@ -607,6 +607,53 @@ async fn postgres_migrate_offers_to_create_a_missing_database_and_fresh_drops_it
     Ok(())
 }
 
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn postgres_fresh_keeps_the_views_an_extension_owns() -> laravel::Result<()> {
+    let url = std::env::var("LARAVEL_TEST_POSTGRES_URL")?;
+    let (database, name) = missing_database(&url, "laravel_extension_views");
+    let app = on_server("postgres", &database);
+    let observer = app
+        .resolve::<DatabaseManager>()
+        .await
+        .connect(ConnectionConfig::new(url))?;
+    observer
+        .query(laravel::db::sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS {name} WITH (FORCE)"
+        )))
+        .statement()
+        .await?;
+    app.command("migrate --force").await.assert_successful();
+    let connection = app.resolve::<DatabaseManager>().await.connection("postgres")?;
+    // pg_buffercache ships with PostgreSQL and, like PostGIS, owns views.
+    connection
+        .query("CREATE EXTENSION pg_buffercache; CREATE VIEW user_ids AS SELECT id FROM users;")
+        .unprepared()
+        .await?;
+
+    let fresh = app.command("migrate:fresh").await;
+    let views = connection
+        .query(
+            "SELECT string_agg(viewname, ',' ORDER BY viewname) FROM pg_views \
+             WHERE schemaname = 'public' AND viewname IN ('pg_buffercache', 'user_ids')",
+        )
+        .scalar::<Option<String>>()
+        .await?
+        .flatten();
+
+    connection.close().await;
+    observer
+        .query(laravel::db::sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE {name} WITH (FORCE)"
+        )))
+        .statement()
+        .await?;
+    fresh.assert_successful();
+    assert_eq!(views, Some("pg_buffercache".to_owned()));
+    Ok(())
+}
+
 #[cfg(feature = "database-mysql")]
 #[tokio::test]
 #[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable database"]

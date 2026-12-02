@@ -125,15 +125,19 @@ const POSTGRES_OTHER_OBJECTS: &str = "\
     ) objects ORDER BY rank, statement";
 
 /// The connection's views and tables, as quoted identifiers. On PostgreSQL, those in every schema
-/// on the search path, except PostGIS's `spatial_ref_sys` table. On SQLite, a virtual table but not
-/// its shadow tables, which SQLite drops with it.
+/// on the search path that no extension owns, such as PostGIS's `geometry_columns` view and
+/// `spatial_ref_sys` table. On SQLite, a virtual table but not its shadow tables, which SQLite drops
+/// with it.
 async fn objects(connection: &AnyConnection) -> Result<(Vec<String>, Vec<String>)> {
     let sql = match connection.driver() {
         Driver::Postgres => {
-            "SELECT quote_ident(schemaname) || '.' || quote_ident(viewname) AS name, 1 AS is_view FROM pg_views \
-             WHERE schemaname = ANY (current_schemas(false)) \
-             UNION ALL SELECT quote_ident(schemaname) || '.' || quote_ident(tablename), 0 FROM pg_tables \
-             WHERE schemaname = ANY (current_schemas(false)) AND tablename <> 'spatial_ref_sys' ORDER BY name"
+            "SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname) AS name, \
+                CASE c.relkind WHEN 'v' THEN 1 ELSE 0 END AS is_view \
+             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE c.relkind IN ('v', 'r', 'p') AND n.nspname = ANY (current_schemas(false)) \
+             AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass \
+                AND d.objid = c.oid AND d.deptype = 'e') \
+             ORDER BY name"
         }
         Driver::MySql | Driver::MariaDb => {
             "SELECT CONCAT('`', REPLACE(table_name, '`', '``'), '`') AS name, table_type = 'VIEW' AS is_view \
