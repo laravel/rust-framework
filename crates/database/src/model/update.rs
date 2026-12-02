@@ -35,11 +35,24 @@ pub trait Updates<M: Model>: Sized {
         T: Sub<Output = T> + IntoExpr + Clone + Send + Sync + 'static;
 }
 
-/// The changes to make to a model, and how to write them.
+/// An update of one model, for code that only knows the model as `M: Model`.
 ///
-/// `#[model]` wraps this builder in the model's update builder, such as `PostUpdate`, which adds
-/// a setter for each column.
-#[doc(hidden)]
+/// `#[model]` wraps this builder in each model's own update builder, such as the `PostUpdate` that
+/// `post.update()` returns, which adds a setter for each column. Code that only knows `M: Model`
+/// can't name that builder, so it starts the update with [`new`](Self::new) and sets columns by
+/// value:
+///
+/// ```no_run
+/// use laravel::model::{Column, Model, UpdateBuilder};
+///
+/// async fn move_to<M: Model>(model: &mut M, column: Column<M, i64>, position: i64) -> laravel::Result<()> {
+///     UpdateBuilder::new(model).set(column, position).await
+/// }
+/// ```
+///
+/// Awaiting the builder writes the columns that changed, as the model's own update does: the
+/// `updating` hook runs and the `Updated` event is dispatched. If the hook or the write fails, the
+/// model keeps its previous values.
 #[must_use = "an update does nothing until it's awaited"]
 pub struct UpdateBuilder<'a, M: Model> {
     model: &'a mut M,
@@ -68,6 +81,7 @@ pub struct Arithmetic {
 }
 
 impl<'a, M: Model> UpdateBuilder<'a, M> {
+    /// Start updating `model`, as `post.update()` does.
     #[track_caller]
     pub fn new(model: &'a mut M) -> Self {
         Self::at(model, Assignments::default(), Location::caller())
@@ -101,6 +115,7 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
 
     /// Sets `foreign`, the column of a `#[belongs_to]` relation, to the key of `parent`, and puts
     /// `parent` into the relation's `field`.
+    #[doc(hidden)]
     pub fn belongs_to<N, K, F, S>(
         mut self,
         foreign: Column<M, F>,
@@ -123,6 +138,7 @@ impl<'a, M: Model> UpdateBuilder<'a, M> {
 
     /// Sets the type and key columns of the `#[morph_to]` relation `K` to those of `value`, and
     /// puts `value` into the relation's field.
+    #[doc(hidden)]
     pub fn morph_to<K: MorphField<Parent = M>>(mut self, value: impl IntoMorph<K::Enum>) -> Self {
         let value = value.__morph();
         let (morph, key) = super::morph::columns::<K>(&value);

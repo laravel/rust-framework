@@ -16,6 +16,8 @@
 - [Assets](#assets)
     - [Building assets with Vite](#building-assets-with-vite)
 - [Migrations](#migrations)
+- [The application's models](#models)
+- [Authentication](#authentication)
 - [Commands and scheduled tasks](#commands)
 - [Errors](#errors)
 - [Logging](#logging)
@@ -428,6 +430,57 @@ fn main() {
     println!("cargo::rerun-if-changed=database/migrations");
 }
 ```
+
+<a name="models"></a>
+## The application's models
+
+A package often works with a model it doesn't define, such as the application's `User`. Take the model as a type parameter bounded by `laravel::model::Model`. The functions that `#[model]` generates, such as `User::query()`, belong to each model, so a package reaches them through the trait instead:
+
+```rust
+use laravel::model::{Column, IntoRow, Model, UpdateBuilder};
+
+pub async fn find_user<U: Model>(id: U::Key) -> laravel::Result<Option<U>> {
+    U::query().find(id).await
+}
+
+pub async fn import<M: Model>(rows: Vec<impl IntoRow<M>>) -> laravel::Result<u64> {
+    M::insert(rows).await
+}
+
+pub async fn rename<M: Model>(model: &mut M, column: Column<M, String>, name: &str) -> laravel::Result<()> {
+    UpdateBuilder::new(model).set(column, name.to_owned()).await
+}
+```
+
+`M::query()`, `M::insert(rows)`, and `M::upsert(rows, unique_by, updates)` work as the model's own functions do. `M::create_from(row)` creates one model from a `row!` or a [fill struct](models.md#fill-structs), running the model's hooks and dispatching its `Created` event as `create!` does. `UpdateBuilder::new(&mut model)` starts an update like `model.update()`, with `set`, `fill`, `increment`, and `decrement` taking columns as values.
+
+The application passes columns as typed values, such as `User::email`, and `M::META` holds the model's table, key, and columns. A column's `get` and `get_mut` read and change a model's field in memory:
+
+```rust
+use laravel::model::Model;
+
+pub fn key_of<M: Model>(model: &M) -> String {
+    M::META.key.get(model).to_string()
+}
+```
+
+A model that derives `Default` can be built in memory with `..Default::default()`, such as a stand-in record for tests. Its writes go to the model's connection, as a model read from the default connection does.
+
+<a name="authentication"></a>
+## Authentication
+
+A package that adds authentication pages, such as a login screen, names them with `AuthConfig::page` when it can't mark them `#[laravel::auth::page(..)]`, for example because its configuration decides which pages to register. Give applications a function to call inside `with_auth`:
+
+```rust
+use laravel::auth::{AuthConfig, PageKind};
+
+pub fn pages(auth: &mut AuthConfig) {
+    auth.page(PageKind::Login, crate::http::login_page);
+    auth.page(PageKind::ResetPassword, crate::http::reset_password_page);
+}
+```
+
+A guard that takes the application's user provider as a type parameter gets it with `auth::user_provider::<P>(&container)`, the same way the session guard does. A middleware that rejects guests itself returns `auth::unauthenticated()`, which redirects a browser to the login page and gives a JSON request a `401`, as the `Authenticate` middleware does. When your package changes a user's password, call `Passwords::delete_token(&user)` so a reset link sent earlier stops working.
 
 <a name="commands"></a>
 ## Commands and scheduled tasks

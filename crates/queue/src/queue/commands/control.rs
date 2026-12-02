@@ -32,13 +32,34 @@ struct Restart;
 #[crate::console::command]
 impl Restart {
     async fn handle(self, console: &mut Console) -> Result<()> {
-        shared_store(console)?
-            .put(RESTART, crate::str::uuid7().to_string(), KEPT_FOR)
-            .await?;
+        shared_store(console)?;
+        restart().await?;
 
         console.success("Restart signal sent.");
         Ok(())
     }
+}
+
+/// Signals every queue worker to restart, as the `queue:restart` command does.
+///
+/// Each worker finishes the job it's running, then exits, so a process manager such as
+/// Supervisor starts it again with the new code. Workers read the signal from the default cache
+/// store, so every server must share it.
+///
+/// ```no_run
+/// # async fn example() -> laravel::Result<()> {
+/// laravel::queue::restart().await?;
+/// # Ok(()) }
+/// ```
+///
+/// # Errors
+///
+/// Fails when the default cache store is the `discard` store, which keeps nothing, or when the
+/// cache fails.
+pub async fn restart() -> Result<()> {
+    signal_store()?
+        .put(RESTART, crate::str::uuid7().to_string(), KEPT_FOR)
+        .await
 }
 
 /// Pause a queue.
@@ -138,20 +159,27 @@ impl fmt::Display for Paused {
 }
 
 fn shared_store(console: &mut Console) -> Result<Repository> {
+    let store = signal_store()?;
     let cache = &crate::config().cache;
-    match cache.stores.get(&cache.default) {
-        Some(StoreConfig::Discard) => {
-            return Err(crate::error::fail(format!(
-                "the default cache store `{}` keeps nothing, so no worker would see this; set `CACHE_STORE` \
-                     to a shared store, such as `database` or `redis`",
-                cache.default
-            )));
-        }
-        Some(StoreConfig::Memory) => console.warn(format!(
+    if let Some(StoreConfig::Memory) = cache.stores.get(&cache.default) {
+        console.warn(format!(
             "Cache store `{}` only reaches this process. Set `CACHE_STORE` to a shared store, such as `database`.",
             cache.default
-        )),
-        _ => {}
+        ));
+    }
+
+    Ok(store)
+}
+
+/// The default cache store, which workers read their signals from, unless it keeps nothing.
+fn signal_store() -> Result<Repository> {
+    let cache = &crate::config().cache;
+    if let Some(StoreConfig::Discard) = cache.stores.get(&cache.default) {
+        return Err(crate::error::fail(format!(
+            "the default cache store `{}` keeps nothing, so no worker would see this; set `CACHE_STORE` \
+                 to a shared store, such as `database` or `redis`",
+            cache.default
+        )));
     }
 
     crate::cache::manager().default_store()

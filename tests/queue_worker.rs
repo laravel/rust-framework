@@ -1255,6 +1255,27 @@ mod sqlite {
     }
 
     #[tokio::test]
+    async fn code_restarts_the_workers_as_the_command_does() {
+        let (_directory, url) = sqlite("queue-restart-function");
+        let app = application(url).await;
+        dispatch(&app, Hold).await;
+
+        let worker = serve(&app, "");
+        let restart = async {
+            wait_for_reservation(&app, |_| true).await;
+            app.scope(async || laravel::queue::restart().await).await.unwrap();
+            dispatch(&app, Note("after the restart".into())).await;
+            app.resolve::<Gate>().await.0.send_replace(true);
+        };
+
+        let (worker, ()) = tokio::join!(worker, restart);
+        worker
+            .assert_successful()
+            .assert_error_output_contains("Restart signal received.");
+        assert!(!worker.error_output().contains("Note"), "{}", worker.error_output());
+    }
+
+    #[tokio::test]
     async fn workers_keep_working_while_the_cache_is_unavailable() {
         let (_directory, url) = sqlite("queue-signals-unavailable");
         let app = application_with(url, |config| config.cache.default = "database".into()).await;
@@ -1276,6 +1297,13 @@ mod sqlite {
                 .assert_exit_code(1)
                 .assert_error_output_contains("the default cache store `discard` keeps nothing");
         }
+        let restarted = app.scope(async || laravel::queue::restart().await).await;
+        assert!(
+            restarted.is_err_and(|error| error
+                .to_string()
+                .contains("the default cache store `discard` keeps nothing")),
+            "restarting needs a store that keeps the signal"
+        );
     }
 }
 

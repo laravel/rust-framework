@@ -126,6 +126,17 @@ The attribute doesn't change the handler, so you route it and link to it as usua
 | `#[laravel::auth::page(verification_notice)]` | The page that asks the user to verify their email | [`RequireVerifiedEmail`](verification.md#requiring-a-verified-email), for users who haven't |
 | `#[laravel::auth::page(verify_email)]` | The handler that verifies the email | The link in [verification emails](verification.md#sending-verification-links) |
 
+When a handler can't carry the attribute, such as a generic handler or a page that a package registers only when its configuration enables it, name the page in `with_auth` instead. `PageKind` has a variant for each attribute:
+
+```rust
+use laravel::auth::PageKind;
+
+laravel::Application::configure().with_auth(|auth, _| {
+    auth.session::<model::Users<User>>()
+        .page(PageKind::Login, show_login);
+});
+```
+
 <a name="logging-users-in"></a>
 ## Logging users in
 
@@ -365,6 +376,22 @@ pub fn routes(route: &mut Router) {
 ### Redirecting guests
 
 `Authenticate` sends a guest to the [login page](#marking-pages). If the guest was visiting a page with `GET`, the session stores that URL so `Redirect::intended` can redirect them back after logging in. A request expecting JSON, or an application without a login page, receives a `401` instead.
+
+To reject a guest the same way from your own middleware or handler, return the error that `laravel::auth::unauthenticated()` gives:
+
+```rust
+use laravel::auth;
+use laravel::http::{Next, Request, Response, middleware};
+
+#[middleware]
+pub async fn require_login(request: Request, next: Next) -> laravel::Result<Response> {
+    if !request.authenticated().await? {
+        return Err(auth::unauthenticated());
+    }
+
+    Ok(next.run(request).await)
+}
+```
 
 <a name="pages-for-guests-only"></a>
 ### Pages for guests only

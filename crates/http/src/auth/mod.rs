@@ -22,10 +22,11 @@ use self::guard::ErasedRequestUser;
 pub use self::guard::{Auth, Authenticated, PendingAttempt, PendingLogin};
 #[doc(hidden)]
 pub use self::guard::{AuthCache, RequestUser};
-#[doc(hidden)]
-pub use self::middleware::unauthenticated;
-pub use self::middleware::{Authenticate, AuthenticateVia, RedirectIfAuthenticated, RequireVerifiedEmail};
+pub use self::middleware::{
+    Authenticate, AuthenticateVia, RedirectIfAuthenticated, RequireVerifiedEmail, unauthenticated,
+};
 pub(crate) use self::middleware::{GuestRejected, redirect_guest};
+pub use self::pages::PageKind;
 #[doc(hidden)]
 pub use self::pages::Pages;
 #[doc(hidden)]
@@ -560,9 +561,34 @@ impl AuthConfig {
         self
     }
 
-    #[doc(hidden)]
-    pub fn __page<H: RouteHandler<T>, T>(&mut self, kind: __PageKind, handler: H, location: &'static str) {
+    /// Makes `handler` the page of kind `kind`, as marking it
+    /// [`#[laravel::auth::page(..)]`](macro@page) does.
+    ///
+    /// Use it when the mark can't be on the handler, such as for a package that registers its pages
+    /// only when its configuration enables them, or for a generic handler:
+    ///
+    /// ```no_run
+    /// # mod app { pub async fn login() -> &'static str { "Log in" } }
+    /// use laravel::auth::PageKind;
+    ///
+    /// laravel::Application::configure().with_auth(|auth, _| {
+    ///     auth.page(PageKind::Login, app::login);
+    /// });
+    /// ```
+    ///
+    /// As with the attribute, a route must use the handler, and naming a different handler for a
+    /// kind that already has one stops the application from starting.
+    #[track_caller]
+    pub fn page<H: RouteHandler<T>, T>(&mut self, kind: PageKind, handler: H) -> &mut Self {
+        let location = pages::Marked::Call(std::panic::Location::caller());
         self.marks.mark(kind, HandlerId::of(handler), location);
+        self
+    }
+
+    #[doc(hidden)]
+    pub fn __page<H: RouteHandler<T>, T>(&mut self, kind: PageKind, handler: H, location: &'static str) {
+        self.marks
+            .mark(kind, HandlerId::of(handler), pages::Marked::Attribute(location));
     }
 
     /// Builds the registry, along with any problems with the verification pages. Fails with the
@@ -762,6 +788,34 @@ pub fn services(extensions: &http::Extensions) -> Result<&Services> {
     extensions
         .get::<Services>()
         .ok_or_else(|| crate::error::fail("authentication needs the application's services"))
+}
+
+/// Returns the user provider `P`, the way the session guard gets its provider: from the
+/// container, or built by the provider itself, as [`model::Users`](crate::model::Users) is.
+///
+/// Use it in a package's guard that takes the application's provider as a type parameter, such as
+/// a token guard registered with `guard::<model::Users<User>>()`:
+///
+/// ```no_run
+/// use std::sync::Arc;
+///
+/// use laravel::auth::{self, UserProvider};
+/// use laravel::container::Container;
+///
+/// struct TokenGuard<P: UserProvider> {
+///     users: Arc<P>,
+/// }
+///
+/// async fn token_guard<P: UserProvider>(container: Container) -> laravel::Result<TokenGuard<P>> {
+///     Ok(TokenGuard { users: auth::user_provider::<P>(&container).await? })
+/// }
+/// ```
+///
+/// # Errors
+///
+/// Fails when the container can't resolve the provider.
+pub async fn user_provider<P: UserProvider>(container: &Container) -> Result<Arc<P>> {
+    P::__resolve(container.clone()).await
 }
 
 /// A user's ID as a string, as cache keys and links hold it.

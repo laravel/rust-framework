@@ -48,8 +48,8 @@ pub use laravel_database::model::{
     __upsert, __value, AnyRelation, Assignments, Children, ColumnsOf, CreateBuilder, Decrement, Definition, Embed,
     FillRef, FillTarget, Hop, Increment, Inverse, IsMorphQuery, JoinColumn, JoinItem, JoinMorph, JoinMorphField,
     JoinMorphPath, JoinRows, JoinTable, MassUpdateBuilder, MorphField, MorphPair, MorphParent, MorphShared, MorphSlot,
-    MorphToRelation, Null, OfMany, Parent, ParentQuery, QueryTable, RelationKeys, Scope, SerdeRename, Shared, Slot,
-    UpdateBuilder, Updates, Variant, joined,
+    MorphToRelation, Null, OfMany, Parent, ParentQuery, RelationKeys, Scope, SerdeRename, Shared, Slot, Updates,
+    Variant, joined,
 };
 #[doc(inline)]
 pub use laravel_database::model::{
@@ -60,8 +60,8 @@ pub use laravel_database::model::{
     IntoMorph, IntoMorphParent, IntoParent, IntoRow, JoinMorphColumns, JoinRow, JoinValues, Joined, JoinedQuery,
     KeySource, Many, ManyToMany, Meta, Model, ModelKey, ModelList, ModelNotFound, Morph, MorphEager, MorphKey,
     MorphMany, MorphOf, MorphOne, MorphQuery, MorphRelation, MorphTo, MorphToMany, MorphType, MorphedByMany, Numeric,
-    Ordered, Relation, RelationCount, RelationQuery, Replica, Stamp, SyncChanges, Unique, UpdateValue, Updated,
-    without_events,
+    Ordered, QueryTable, Relation, RelationCount, RelationQuery, Replica, Stamp, SyncChanges, Unique, UpdateBuilder,
+    UpdateValue, Updated, without_events,
 };
 
 /// Derives [`Fill`], which fills a model's columns from a struct's fields of the same names.

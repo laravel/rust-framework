@@ -1282,6 +1282,12 @@ laravel queue:restart
 
 Restart signals are coordinated through your default [cache](cache.md) store, so use a shared store such as `database` or `redis`.
 
+To send the same signal from code, such as a command that manages your own worker processes, call `laravel::queue::restart`:
+
+```rust
+laravel::queue::restart().await?;
+```
+
 <a name="pausing-queues"></a>
 ### Pausing queues
 
