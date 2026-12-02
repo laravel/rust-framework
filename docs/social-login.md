@@ -16,6 +16,9 @@
     - [Restricting logins to your organization](#restricting-logins-to-your-organization)
 - [Adding providers](#adding-providers)
     - [Reading profiles from the provider's API](#reading-profiles-from-the-providers-api)
+    - [Providers that post the callback](#providers-that-post-the-callback)
+    - [Signed client secrets](#signed-client-secrets)
+    - [Sending credentials in a header](#sending-credentials-in-a-header)
 - [Testing](#testing)
 
 <a name="introduction"></a>
@@ -506,6 +509,75 @@ impl Driver for Discord {
 Laravel attaches the provider name and access token to your `Profile` to build the `social::User` returned by `social::user`. If `user` returns an error or an empty `id`, Laravel fails the login with a `502` response and reports the error. Only set `verified: true` when the provider explicitly reports that it verified the email address, since [account linking](#linking-existing-accounts) relies on it.
 
 If a provider returns an OpenID Connect ID token alongside the access token, as Google does, you may decode its claims with `tokens.id_token()` instead of calling an API. Laravel verifies that the ID token was issued to your client ID, and your `user` method should verify its `iss` (issuer) claim.
+
+Some providers send extra parameters to the callback along with the code. `tokens.callback` returns one by name, such as the `user` field that Apple sends with the user's name the first time they log in. Nothing signs these parameters, so treat them like any other input from the browser.
+
+<a name="providers-that-post-the-callback"></a>
+### Providers that post the callback
+
+Most providers send the user back to your callback with a redirect, so the code and state arrive in the query string. Others, such as Apple, post them to the callback as a form instead (`response_mode=form_post`). For such a provider, return `true` from your driver's `form_post` method, and Laravel adds `response_mode=form_post` to the authorization URL:
+
+```rust
+impl Driver for Apple {
+    fn form_post(&self) -> bool {
+        true
+    }
+
+    // ...
+}
+```
+
+The provider posts the form from its own site, so the browser leaves out your session cookie, which is `SameSite=Lax`, and the session can't verify the login's state. Instead of loosening the session cookie, register `social::forward_form_post` as the callback's `POST` route, outside the `web` group. It sends the posted fields on to your `GET` callback route, encrypted in the query string. The browser does send the session cookie with that redirect, so `social::user` verifies the state against the session that started the login, exactly as it does for every other provider:
+
+```rust
+// src/app.rs
+use laravel::auth::social;
+
+.with_routing(|routing, _| {
+    routing.web(routes::web::routes);
+    routing.routes(|route| {
+        route.post("/auth/{provider}/callback", social::forward_form_post);
+    });
+})
+```
+
+The `POST` route needs no CSRF protection, since it only redirects. It must not run in the `web` group: the session it would start is empty and would replace the user's session cookie before the redirect arrives.
+
+<a name="signed-client-secrets"></a>
+### Signed client secrets
+
+By default, Laravel sends the configured `{PROVIDER}_CLIENT_SECRET` to the token endpoint. Some providers expect a secret that you make for each request instead. Apple's client secret, for example, is a short-lived JWT that you sign with the private key from your Apple developer account. Implement your driver's `client_secret` method to make it. It receives the configured credentials, so the private key may live in `APPLE_CLIENT_SECRET`:
+
+```rust
+use laravel::config::social::Credentials;
+
+impl Driver for Apple {
+    fn client_secret(&self, credentials: &Credentials) -> Result<String, social::Error> {
+        // Sign a JWT for `credentials.client_id` with the key in `credentials.client_secret`...
+    }
+
+    // ...
+}
+```
+
+An error from `client_secret` fails the login, and Laravel reports it.
+
+<a name="sending-credentials-in-a-header"></a>
+### Sending credentials in a header
+
+Laravel sends the client ID and secret to the token endpoint as form fields, OAuth's `client_secret_post` method. Some providers, such as X, require them in an HTTP Basic `Authorization` header instead. For those, return `ClientAuthentication::Basic` from your driver's `client_authentication` method. The form then holds only the client ID:
+
+```rust
+use laravel::auth::social::ClientAuthentication;
+
+impl Driver for X {
+    fn client_authentication(&self) -> ClientAuthentication {
+        ClientAuthentication::Basic
+    }
+
+    // ...
+}
+```
 
 <a name="testing"></a>
 ## Testing
