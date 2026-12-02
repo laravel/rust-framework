@@ -216,10 +216,16 @@ To seed the database immediately after rebuilding it, pass `--seed` to run your 
 laravel migrate:fresh --seed
 ```
 
+To drop everything without running any migrations, such as before loading a database dump by hand, use `db:wipe`. It drops the same objects as `migrate:fresh` and leaves the database empty:
+
+```shell
+laravel db:wipe
+```
+
 <a name="choosing-a-connection"></a>
 ### Choosing a connection
 
-Migrations run against your default connection unless you pass `--database` to `migrate`, `migrate:fresh`, or `migrate:status`. That connection also becomes the default while the command runs, so raw `db::query!` calls inside migrations automatically target it as well:
+Migrations run against your default connection unless you pass `--database` to `migrate`, `migrate:fresh`, `migrate:status`, or `db:wipe`. That connection also becomes the default while the command runs, so raw `db::query!` calls inside migrations automatically target it as well:
 
 ```shell
 laravel migrate --database reporting
@@ -228,7 +234,7 @@ laravel migrate --database reporting
 <a name="running-migrations-in-production"></a>
 ### Running migrations in production
 
-Because migrations can alter or drop production data, `migrate` and `migrate:fresh` ask for confirmation whenever `APP_ENV` is `production` or unset. Pass `--force` to run without prompting, such as in a deployment script (on a server, invoke your compiled binary directly rather than `laravel`):
+Because migrations can alter or drop production data, `migrate`, `migrate:fresh`, and `db:wipe` ask for confirmation whenever `APP_ENV` is `production` or unset. Pass `--force` to run without prompting, such as in a deployment script (on a server, invoke your compiled binary directly rather than `laravel`):
 
 ```shell
 ./app migrate --force

@@ -525,3 +525,5 @@ if tx.schema().has_column("users", "email").await? {
 | `columns(table)`, `indexes(table)`, `foreign_keys(table)` | The table's columns, indexes, and foreign keys |
 
 Column type names and default expressions are returned in each database engine's native format, so they vary across PostgreSQL, MySQL, MariaDB, and SQLite.
+
+For a serializable database overview or a complete table report, call `inspect_database` or `inspect_table` on an `AnyConnection`. These are the same reports rendered by the [`db:show` and `db:table`](database.md#inspecting-databases) commands.

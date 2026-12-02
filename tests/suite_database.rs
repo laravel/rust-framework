@@ -4,6 +4,13 @@ mod support;
 
 #[cfg(feature = "database-sqlite")]
 mod database;
+
+#[cfg(any(
+    feature = "database-sqlite",
+    feature = "database-postgres",
+    feature = "database-mysql"
+))]
+mod database_inspection;
 #[cfg(feature = "database-sqlite")]
 mod database_joining;
 #[cfg(feature = "database-sqlite")]

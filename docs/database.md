@@ -29,6 +29,8 @@
 - [Read and write connections](#read-and-write-connections)
     - [Preventing stale reads across requests](#preventing-stale-database-reads)
 - [Listening for queries](#query-diagnostics)
+- [Inspecting databases](#inspecting-databases)
+- [Monitoring database connections](#monitoring-database-connections)
 - [Native SQLx access](#native-sqlx-access)
 - [Testing](#testing)
 
@@ -1077,6 +1079,59 @@ use laravel::time::ToSpan;
 ```
 
 The listener receives a `QueryInfo` for every successful query across all connections, including the begins, commits, rollbacks, and savepoints of [transactions](#transactions), exposing `connection`, `sql`, `elapsed`, `location`, and `bindings`. Each entry in `query.bindings` provides the parameter's Rust `type_name` while leaving `value` as `None` by default so passwords and tokens stay out of your logs.
+
+<a name="inspecting-databases"></a>
+## Inspecting databases
+
+Use `db:show` to inspect the default database connection without opening an external administration tool:
+
+```shell
+laravel db:show
+laravel db:show --database=reporting
+```
+
+The overview includes the database driver and version, database size, server connection count where supported, and its tables. Exact row counts, views, and PostgreSQL user-defined types are opt-in:
+
+```shell
+laravel db:show --counts --views --types
+```
+
+Exact counts can be slow on large tables and views. Unsupported metadata is shown explicitly rather than as zero. SQLite has no database-server connection count, and per-table sizes are reported as unsupported because the optional `dbstat` metadata is not reliably available.
+
+Inspect one table with `db:table`. It reports native column types, nullability, defaults, primary and unique indexes, and foreign keys with their update and delete actions:
+
+```shell
+laravel db:table users
+laravel db:table analytics.events --database=reporting
+```
+
+In an interactive terminal, omitting the table opens a searchable menu. Unattended commands must provide the table name. An unqualified name that exists in more than one visible schema is rejected with the qualified alternatives.
+
+Both commands provide JSON containing the same underlying inspection report used by their terminal output:
+
+```shell
+laravel db:show --json
+laravel db:table users --json
+```
+
+JSON is written as one document to stdout, without terminal styling. Reports never include connection URLs, usernames, passwords, hosts, initialization SQL, or application row data. Framework and package code can consume the typed reports directly with `AnyConnection::inspect_database` and `AnyConnection::inspect_table`.
+
+Inspection uses the selected connection's write endpoint so schema and counts are not taken from a lagging replica. The database account must be allowed to read its system catalogs and requested table or view counts; permission failures are returned as errors rather than reported as unsupported metadata.
+
+<a name="monitoring-database-connections"></a>
+## Monitoring database connections
+
+`db:monitor` reports the database server's current connection count for one or more configured connections:
+
+```shell
+laravel db:monitor --databases=primary,reporting --max=100
+```
+
+When a count reaches or exceeds `--max`, the command dispatches a typed `db::DatabaseBusy` event containing the connection name and observed count. The command can be scheduled like any other application command.
+
+The count belongs to the server or proxy reached by the selected write connection. It is not the size of this process's SQLx pool and does not aggregate separate hosts behind a proxy or multi-host endpoint. The command includes its own database session in the observed count. SQLite reports connection monitoring as unsupported and dispatches no event.
+
+PostgreSQL reads `pg_stat_activity`, while MySQL and MariaDB read the server's global `Threads_connected` status. The configured database account must have access to that server metadata. A connection proxy may report the proxy's view of connections rather than every backend session.
 
 <a name="native-sqlx-access"></a>
 ## Native SQLx access

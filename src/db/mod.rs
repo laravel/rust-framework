@@ -47,13 +47,15 @@ pub use laravel_database::db::{
 #[doc(inline)]
 pub use laravel_database::db::{
     AfterCommitError, AnyConnection, AnyQuery, AnyQueryResult, AnyResultSet, AnyRow, AnyTransaction, Backend, Binding,
-    Builder, ColumnIndex, Condition, Connection, DatabaseManager, Decode, Direction, Driver, Embed, EncodedJson, Expr,
-    FromRow, InOrderOfColumn, IntoColumn, IntoCondition, IntoExpr, IntoList, IntoRows, IntoSelections, IntoUpdates,
-    Json, JsonElement, Literal, Migrations, MultipleRecordsFound, Nullable, Order, OrderColumn, Query, QueryError,
-    QueryInfo, Raw, RecordNotFound, ResultSet, SchemaDumps, Search, Selection, Source, Sql, Transaction, Value, Values,
-    Vector, after_commit, all, any, begin, col, connection, connection_for, default_connection, default_connection_for,
-    excluded, exists, expr, is_check_violation, is_foreign_key_violation, is_lost_connection, is_unique_violation,
-    listen, manager, query, random, raw, schema, search, seeder, sqlx, sub, table, transaction,
+    Builder, ColumnIndex, Condition, Connection, DatabaseBusy, DatabaseInspection, DatabaseInspectionOptions,
+    DatabaseManager, Decode, Direction, Driver, Embed, EncodedJson, Expr, FromRow, InOrderOfColumn, InspectedColumn,
+    InspectedForeignKey, InspectedIndex, InspectedTable, InspectedType, InspectedView, InspectionSupport, IntoColumn,
+    IntoCondition, IntoExpr, IntoList, IntoRows, IntoSelections, IntoUpdates, Json, JsonElement, Literal, Migrations,
+    MultipleRecordsFound, Nullable, Order, OrderColumn, PlatformInspection, Query, QueryError, QueryInfo, Raw,
+    RecordNotFound, ResultSet, SchemaDumps, Search, Selection, Source, Sql, TableInspection, TableSummary, Transaction,
+    Value, Values, Vector, after_commit, all, any, begin, col, connection, connection_for, default_connection,
+    default_connection_for, excluded, exists, expr, is_check_violation, is_foreign_key_violation, is_lost_connection,
+    is_unique_violation, listen, manager, query, random, raw, schema, search, seeder, sqlx, sub, table, transaction,
     transaction_with_attempts, union, union_all, using_connection, vector,
 };
 /// A struct whose fields are columns of a model's table, re-exported here beside its derive.

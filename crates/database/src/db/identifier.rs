@@ -23,6 +23,10 @@ pub(crate) struct TableName {
 }
 
 impl TableName {
+    pub(crate) fn new(schema: Option<String>, name: String) -> Self {
+        Self { schema, name }
+    }
+
     pub(crate) fn parse(table: &str) -> Self {
         match table.rsplit_once('.') {
             Some((schema, name)) => Self {

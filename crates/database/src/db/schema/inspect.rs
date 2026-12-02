@@ -20,6 +20,14 @@ pub struct Table {
     /// The PostgreSQL schema, or the MySQL or MariaDB database, that holds the table. On SQLite,
     /// it is `main`.
     pub schema: String,
+    /// The table and its indexes' size in bytes, when the database reports it.
+    pub size: Option<u64>,
+    /// The table's comment, on PostgreSQL, MySQL, and MariaDB.
+    pub comment: Option<String>,
+    /// The storage engine, on MySQL and MariaDB.
+    pub engine: Option<String>,
+    /// The table's collation, on MySQL and MariaDB.
+    pub collation: Option<String>,
 }
 
 /// A column that [`Schema::columns`] returns.
@@ -298,8 +306,13 @@ impl<'a> Schema<'a> {
     /// Returns an error when the query fails. A table that doesn't exist has no foreign keys.
     #[track_caller]
     pub fn foreign_keys(self, table: impl Into<String>) -> BoxFuture<'a, Result<Vec<ForeignKey>>> {
-        let location = Location::caller();
         let table = TableName::parse(&table.into());
+        self.foreign_keys_for(table)
+    }
+
+    #[track_caller]
+    pub(crate) fn foreign_keys_for(self, table: TableName) -> BoxFuture<'a, Result<Vec<ForeignKey>>> {
+        let location = Location::caller();
         let mut on = self.on;
         Box::pin(async move {
             let driver = on.driver();
@@ -434,18 +447,22 @@ impl<'a> Schema<'a> {
         Box::pin(async move {
             let sql = match on.driver() {
                 Driver::Postgres => {
-                    "select c.relname as name, n.nspname as schema from pg_class c \
+                    "select c.relname as name, n.nspname as schema, pg_total_relation_size(c.oid) as size, \
+                     obj_description(c.oid, 'pg_class') as comment, null::text as engine, null::text as collation from pg_class c \
                      join pg_namespace n on n.oid = c.relnamespace \
                      where c.relkind in ('r', 'p') and n.nspname = any(current_schemas(false)) \
                      order by n.nspname, c.relname"
                 }
                 Driver::MySql | Driver::MariaDb => {
-                    "select table_name as `name`, table_schema as `schema` from information_schema.tables \
+                    "select table_name as `name`, table_schema as `schema`, \
+                     cast(data_length + index_length as signed) as `size`, \
+                     nullif(table_comment, '') as `comment`, engine as `engine`, table_collation as `collation` \
+                     from information_schema.tables \
                      where table_schema = database() and table_type in ('BASE TABLE', 'SYSTEM VERSIONED') \
                      order by table_name"
                 }
                 Driver::Sqlite => {
-                    "select name, schema from pragma_table_list \
+                    "select name, schema, null as size, null as comment, null as engine, null as collation from pragma_table_list \
                      where schema = 'main' and type in ('table', 'virtual') \
                      and name not like 'sqlite\\_%' escape '\\' order by name"
                 }
@@ -456,6 +473,12 @@ impl<'a> Schema<'a> {
                     Ok(Table {
                         name: row.try_get("name")?,
                         schema: row.try_get("schema")?,
+                        size: row
+                            .try_get::<Option<i64>>("size")?
+                            .and_then(|size| u64::try_from(size).ok()),
+                        comment: row.try_get("comment")?,
+                        engine: row.try_get("engine")?,
+                        collation: row.try_get("collation")?,
                     })
                 })
                 .collect::<Result<_>>()
@@ -480,8 +503,13 @@ impl<'a> Schema<'a> {
     /// Returns an error when the query fails. A table that doesn't exist has no columns.
     #[track_caller]
     pub fn columns(self, table: impl Into<String>) -> BoxFuture<'a, Result<Vec<Column>>> {
-        let location = Location::caller();
         let table = TableName::parse(&table.into());
+        self.columns_for(table)
+    }
+
+    #[track_caller]
+    pub(crate) fn columns_for(self, table: TableName) -> BoxFuture<'a, Result<Vec<Column>>> {
+        let location = Location::caller();
         let mut on = self.on;
         Box::pin(async move {
             let driver = on.driver();
@@ -536,8 +564,13 @@ impl<'a> Schema<'a> {
     /// Returns an error when the query fails. A table that doesn't exist has no indexes.
     #[track_caller]
     pub fn indexes(self, table: impl Into<String>) -> BoxFuture<'a, Result<Vec<Index>>> {
-        let location = Location::caller();
         let table = TableName::parse(&table.into());
+        self.indexes_for(table)
+    }
+
+    #[track_caller]
+    pub(crate) fn indexes_for(self, table: TableName) -> BoxFuture<'a, Result<Vec<Index>>> {
+        let location = Location::caller();
         let mut on = self.on;
         Box::pin(async move {
             let driver = on.driver();

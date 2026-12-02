@@ -9,6 +9,7 @@ pub(crate) use laravel_core::db::defaults;
 mod diagnostics;
 #[doc(hidden)]
 pub mod identifier;
+mod inspection;
 mod literal;
 #[doc(hidden)]
 pub mod migrations;
@@ -57,6 +58,10 @@ pub use self::connection::Connection;
 pub use self::diagnostics::{
     Binding, QueryError, QueryInfo, is_check_violation, is_foreign_key_violation, is_lost_connection,
     is_unique_violation,
+};
+pub use self::inspection::{
+    DatabaseBusy, DatabaseInspection, DatabaseInspectionOptions, InspectedColumn, InspectedForeignKey, InspectedIndex,
+    InspectedTable, InspectedType, InspectedView, InspectionSupport, PlatformInspection, TableInspection, TableSummary,
 };
 pub use self::literal::Literal;
 pub use self::migrations::Migrations;

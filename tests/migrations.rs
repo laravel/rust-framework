@@ -433,6 +433,51 @@ async fn production_asks_for_confirmation_unless_forced() -> laravel::Result<()>
     Ok(())
 }
 
+#[tokio::test]
+async fn wipe_drops_every_table_and_view_without_migrating() -> laravel::Result<()> {
+    let app = application("testing", [users()]);
+    app.command("migrate --database reporting").await.assert_successful();
+    app.command("migrate").await.assert_successful();
+    let connection = app.resolve::<DatabaseManager>().await.connection("primary")?;
+    connection
+        .query("CREATE VIEW user_emails AS SELECT email FROM users")
+        .statement()
+        .await?;
+
+    let wipe = app.command("db:wipe").await;
+    wipe.assert_successful();
+    wipe.assert_error_output_contains("Database on connection `primary` wiped.");
+    assert_eq!(schema(&app, "primary").await?, Vec::<String>::new());
+    assert_eq!(
+        schema(&app, "reporting").await?,
+        ["migrations", "users", "users_email_index"],
+        "wipe should leave other connections alone"
+    );
+
+    app.command("db:wipe --database reporting").await.assert_successful();
+    assert_eq!(schema(&app, "reporting").await?, Vec::<String>::new());
+    Ok(())
+}
+
+#[tokio::test]
+async fn wipe_asks_for_confirmation_in_production_unless_forced() -> laravel::Result<()> {
+    let app = application("production", [users()]);
+    app.command("migrate --force").await.assert_successful();
+
+    app.command("db:wipe")
+        .expects_confirmation("Are you sure you want to run this command?", false)
+        .await
+        .assert_exit_code(1);
+    assert_eq!(
+        schema(&app, "primary").await?,
+        ["migrations", "users", "users_email_index"]
+    );
+
+    app.command("db:wipe --force").await.assert_successful();
+    assert_eq!(schema(&app, "primary").await?, Vec::<String>::new());
+    Ok(())
+}
+
 #[test]
 fn two_migrations_with_the_same_name_stop_the_application() {
     let error = Application::configure()
