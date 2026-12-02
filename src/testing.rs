@@ -39,6 +39,8 @@ mod console;
 mod database;
 use laravel_core::testing::fake_stack;
 mod json;
+#[cfg(feature = "mcp")]
+mod mcp;
 pub mod prelude;
 mod queue;
 mod request;
@@ -50,6 +52,8 @@ pub use self::console::{MakesConsoleRequests, TestCommand, TestCommandResult};
 pub use self::database::{DatabaseAssertion, InteractsWithDatabase};
 pub(crate) use self::fake_stack::{FakeGuard, FakeStack};
 pub use self::json::AssertableJson;
+#[cfg(feature = "mcp")]
+pub use self::mcp::{InteractsWithMcp, TestMcp, TestMcpResponse};
 pub use self::queue::{RunsJobs, TestCallback, TestJob, TestJobResult};
 pub use self::request::{MakesHttpRequests, TestRequest};
 pub use self::response::TestResponse;

@@ -201,6 +201,12 @@ impl std::fmt::Debug for Params<'_> {
 }
 
 impl<'a> Params<'a> {
+    /// The value for placeholder `name` before encoding: named first, or else next positional.
+    #[doc(hidden)]
+    pub fn __take(&mut self, name: &str) -> Option<String> {
+        self.take(name).map(|param| param.to_route_param())
+    }
+
     pub(super) fn take(&mut self, name: &str) -> Option<Param<'a>> {
         match self.named.iter().position(|(key, _)| key == name) {
             Some(index) => Some(self.named.remove(index).1),

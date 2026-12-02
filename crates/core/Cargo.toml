@@ -22,6 +22,7 @@ database-mysql = ["database", "sqlx/mysql"]
 database-postgres = ["database", "sqlx/postgres"]
 database-sqlite = ["database", "sqlx/sqlite"]
 inertia = []
+mcp = []
 opentelemetry = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:tracing-opentelemetry"]
 
 [dependencies]
