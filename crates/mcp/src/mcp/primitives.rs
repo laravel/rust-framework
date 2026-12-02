@@ -26,8 +26,9 @@ pub(crate) type When = Arc<dyn Fn(Parts) -> BoxFuture<'static, Result<bool>> + S
 pub(crate) type ToolHandler = Arc<dyn Fn(Parts, Value) -> BoxFuture<'static, Result<CallToolResult>> + Send + Sync>;
 pub(crate) type PromptHandler =
     Arc<dyn Fn(Parts, Value) -> BoxFuture<'static, Result<Vec<PromptMessage>>> + Send + Sync>;
-pub(crate) type ResourceHandler =
-    Arc<dyn Fn(Parts, __Read, Vec<(String, String)>) -> BoxFuture<'static, Result<Vec<ResourceContents>>> + Send + Sync>;
+pub(crate) type ResourceHandler = Arc<
+    dyn Fn(Parts, __Read, Vec<(String, String)>) -> BoxFuture<'static, Result<Vec<ResourceContents>>> + Send + Sync,
+>;
 pub(crate) type Completer = Arc<dyn Fn(Parts, String) -> BoxFuture<'static, Result<Completion>> + Send + Sync>;
 
 /// A compiled `#[mcp::tool]` or `#[mcp::prompt]` that knows its name at compile time.
@@ -268,10 +269,9 @@ impl Tool {
             } else {
                 self.visibility.iter().map(Visibility::as_str).collect()
             };
-            tool.meta.get_or_insert_default().insert(
-                "ui".into(),
-                json!({ "resourceUri": uri, "visibility": visibility }),
-            );
+            tool.meta
+                .get_or_insert_default()
+                .insert("ui".into(), json!({ "resourceUri": uri, "visibility": visibility }));
         }
         tool
     }
@@ -514,8 +514,7 @@ impl Resource {
 
     #[must_use]
     pub fn audience(mut self, audience: impl IntoIterator<Item = Role>) -> Self {
-        self.spec.annotations.get_or_insert_with(Annotations::default).audience =
-            Some(audience.into_iter().collect());
+        self.spec.annotations.get_or_insert_with(Annotations::default).audience = Some(audience.into_iter().collect());
         self
     }
 

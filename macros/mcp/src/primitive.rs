@@ -1,16 +1,12 @@
 //! `#[mcp::tool]`, `#[mcp::prompt]`, `#[mcp::resource]`, and `#[mcp::app]`: turn an async
 //! function into a compile-time typed MCP primitive handle.
 
-use laravel_rust_macro_support::{
-    is_named, option_inner, require_async, take_visibility_and_docs, type_argument,
-};
+use laravel_rust_macro_support::{is_named, option_inner, require_async, take_visibility_and_docs, type_argument};
 use proc_macro2::TokenStream as Tokens;
 use quote::{format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
-use syn::{
-    Attribute, Expr, ExprLit, FnArg, ItemFn, Lit, LitStr, Meta, Pat, PatType, ReturnType, Token, Type,
-};
+use syn::{Attribute, Expr, ExprLit, FnArg, ItemFn, Lit, LitStr, Meta, Pat, PatType, ReturnType, Token, Type};
 
 use crate::{documentation, take_cfgs};
 
@@ -299,10 +295,7 @@ pub(crate) fn expand(kind: Kind, options: Options, mut function: ItemFn) -> syn:
         ReturnType::Default => quote!(()),
     };
 
-    let (wire_uri, template_vars) = uri
-        .as_ref()
-        .map(|u| parse_template(&u.value()))
-        .unwrap_or_default();
+    let (wire_uri, template_vars) = uri.as_ref().map(|u| parse_template(&u.value())).unwrap_or_default();
 
     let default_name = kebab(&ident.to_string());
     let mut name_expr: Tokens = quote!(#default_name);
@@ -659,13 +652,38 @@ mod tests {
             (Kind::Tool, "", "fn work() {}", "safe async function"),
             (Kind::Tool, "\"x://y\"", "async fn work() {}", "takes no URI"),
             (Kind::Resource, "", "async fn read() {}", "needs a URI"),
-            (Kind::App, "\"weather://x\"", "async fn page() {}", "starts with `ui://`"),
+            (
+                Kind::App,
+                "\"weather://x\"",
+                "async fn page() {}",
+                "starts with `ui://`",
+            ),
             (Kind::Tool, "cache = 5", "async fn work() {}", "isn't an option"),
-            (Kind::Tool, "", "async fn work(a: String, Valid(b): Valid<Import>) {}", "not both"),
+            (
+                Kind::Tool,
+                "",
+                "async fn work(a: String, Valid(b): Valid<Import>) {}",
+                "not both",
+            ),
             (Kind::Tool, "", "async fn work(a: &str) {}", "must be owned types"),
-            (Kind::Resource, "\"w://cities/{city}\"", "async fn city() {}", "no parameter named `city`"),
-            (Kind::Resource, "\"w://cities\"", "async fn city(city: String) {}", "isn't a variable"),
-            (Kind::Tool, "", "async fn work(#[complete(f)] a: String) {}", "only prompts and resources"),
+            (
+                Kind::Resource,
+                "\"w://cities/{city}\"",
+                "async fn city() {}",
+                "no parameter named `city`",
+            ),
+            (
+                Kind::Resource,
+                "\"w://cities\"",
+                "async fn city(city: String) {}",
+                "isn't a variable",
+            ),
+            (
+                Kind::Tool,
+                "",
+                "async fn work(#[complete(f)] a: String) {}",
+                "only prompts and resources",
+            ),
         ] {
             let options: Options = syn::parse_str(options).unwrap();
             let error = expand(kind, options, syn::parse_str(input).unwrap()).unwrap_err();

@@ -4,8 +4,7 @@ use axum::extract::FromRequestParts;
 use http::HeaderMap;
 use http::request::Parts;
 use rmcp::model::{
-    ClientCapabilities, CompletionInfo, CustomNotification, ProgressNotificationParam, ProgressToken,
-    RequestMetaObject,
+    ClientCapabilities, CompletionInfo, CustomNotification, ProgressNotificationParam, ProgressToken, RequestMetaObject,
 };
 use rmcp::{Peer, RoleServer};
 use serde::Serialize;

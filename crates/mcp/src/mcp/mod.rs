@@ -21,7 +21,9 @@ pub use self::extract::{__Bind, __BindModel, __BindValue, __extract, __input, __
 pub use self::extract::{Completes, Extracts, IntoOutcome};
 #[doc(hidden)]
 pub use self::primitives::{__empty_schema, __input_schema, expand_template as __expand_uri};
-pub use self::primitives::{AppDefinition, Named, Prompt, PromptDefinition, Resource, ResourceDefinition, Tool, ToolDefinition};
+pub use self::primitives::{
+    AppDefinition, Named, Prompt, PromptDefinition, Resource, ResourceDefinition, Tool, ToolDefinition,
+};
 pub use self::request::{Completion, Progress, Request};
 #[doc(hidden)]
 pub use self::response::__Read;

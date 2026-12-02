@@ -316,8 +316,8 @@ pub trait IntoContents {
 }
 
 fn text_contents(read: &__Read, text: impl Into<String>, default_mime: &str) -> Vec<ResourceContents> {
-    let mut rc = ResourceContents::text(text, &read.uri)
-        .with_mime_type(read.mime_type.as_deref().unwrap_or(default_mime));
+    let mut rc =
+        ResourceContents::text(text, &read.uri).with_mime_type(read.mime_type.as_deref().unwrap_or(default_mime));
     if let Some(meta) = &read.meta {
         rc = rc.with_meta(meta.clone());
     }
@@ -365,9 +365,7 @@ impl IntoContents for Response {
 
 impl IntoContents for Vec<Response> {
     fn __into_contents(self, read: &__Read) -> Result<Vec<ResourceContents>> {
-        self.into_iter()
-            .map(|r| r.into_resource_contents(read))
-            .collect()
+        self.into_iter().map(|r| r.into_resource_contents(read)).collect()
     }
 }
 
@@ -411,8 +409,7 @@ impl Messages {
 
     #[must_use]
     pub fn assistant(mut self, content: impl Into<Response>) -> Self {
-        self.0
-            .push(PromptMessage::new(Role::Assistant, content.into().block));
+        self.0.push(PromptMessage::new(Role::Assistant, content.into().block));
         self
     }
 }

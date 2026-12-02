@@ -9,10 +9,7 @@ use crate::{documentation, take_cfgs};
 
 pub(crate) fn expand(mut function: ItemFn) -> syn::Result<TokenStream> {
     let signature = &function.sig;
-    if signature.asyncness.is_some()
-        || !is_plain(signature)
-        || !matches!(signature.output, ReturnType::Default)
-    {
+    if signature.asyncness.is_some() || !is_plain(signature) || !matches!(signature.output, ReturnType::Default) {
         return Err(syn::Error::new_spanned(
             signature,
             "a server function is a plain function such as `fn server(server: &mut Server)`",

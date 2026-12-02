@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::json::{Match, difference, pretty};
 use crate::Application;
 use crate::mcp::{
-    AppDefinition, McpServer, Named, PromptDefinition, ResourceDefinition, ToolDefinition, __expand_uri, __test_call,
+    __expand_uri, __test_call, AppDefinition, McpServer, Named, PromptDefinition, ResourceDefinition, ToolDefinition,
 };
 use crate::url::RouteParams;
 
@@ -182,12 +182,7 @@ impl<S: McpServer> TestMcp<S> {
         async move { self.send(&method, params, location).await }
     }
 
-    async fn list_all(
-        &self,
-        method: &str,
-        key: &str,
-        location: &'static Location<'static>,
-    ) -> TestMcpResponse {
+    async fn list_all(&self, method: &str, key: &str, location: &'static Location<'static>) -> TestMcpResponse {
         let mut cursor: Option<String> = None;
         let mut items = Vec::new();
         loop {

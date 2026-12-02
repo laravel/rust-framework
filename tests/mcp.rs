@@ -688,7 +688,10 @@ async fn prompts_resources_templates_and_completions_work(app: Application) {
         .await
         .assert_ok()
         .assert_see("jfk: Kennedy");
-    server.read("weather://stations/unknown").await.assert_error_code(-32602);
+    server
+        .read("weather://stations/unknown")
+        .await
+        .assert_error_code(-32602);
     server.read("weather://guidelines").await.assert_see("# Be accurate");
     server.read("weather://nothing").await.assert_error_code(-32602);
 
@@ -941,5 +944,8 @@ async fn allowed_origins_normalizes_portless_origins() {
 #[tokio::test]
 async fn unrelated_applications_boot_cleanly_with_standalone_mcp_primitives() {
     let other = Application::configure().for_testing(base_path()).create();
-    other.boot().await.expect("standalone MCP primitives must not block unrelated apps");
+    other
+        .boot()
+        .await
+        .expect("standalone MCP primitives must not block unrelated apps");
 }

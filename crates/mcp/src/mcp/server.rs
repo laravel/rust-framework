@@ -332,12 +332,20 @@ impl Server {
                 problems.push(format!("the server `{}` has a prompt with an empty name", self.id));
             }
             if prompt.handler.is_none() {
-                problems.push(format!("the prompt `{}` on `{}` has no handler", prompt.name(), self.id));
+                problems.push(format!(
+                    "the prompt `{}` on `{}` has no handler",
+                    prompt.name(),
+                    self.id
+                ));
             }
         }
         for resource in &self.resources {
             if resource.handler.is_none() {
-                problems.push(format!("the resource `{}` on `{}` has no handler", resource.uri(), self.id));
+                problems.push(format!(
+                    "the resource `{}` on `{}` has no handler",
+                    resource.uri(),
+                    self.id
+                ));
             }
             if resource.app.is_some() && !resource.uri().starts_with("ui://") {
                 problems.push(format!("the app `{}` must have a `ui://` URI", resource.uri()));
@@ -672,7 +680,13 @@ impl rmcp::ServerHandler for Handler {
             if let Some(pair) = names.windows(2).find(|p| p[0] == p[1]) {
                 return Err(built.internal(crate::error::fail(format!("two tools are named `{}`", pair[0]))));
             }
-            paginated_list!(built, tools.iter().map(Tool::to_rmcp).collect(), request, "tools/list", ListToolsResult)
+            paginated_list!(
+                built,
+                tools.iter().map(Tool::to_rmcp).collect(),
+                request,
+                "tools/list",
+                ListToolsResult
+            )
         })
         .await
     }
@@ -802,9 +816,8 @@ impl rmcp::ServerHandler for Handler {
     ) -> std::result::Result<ReadResourceResponse, ErrorData> {
         self.run(context, |built, mut parts| async move {
             let uri = request.uri;
-            let missing = || {
-                ErrorData::resource_not_found(format!("Resource [{uri}] not found."), Some(json!({ "uri": uri })))
-            };
+            let missing =
+                || ErrorData::resource_not_found(format!("Resource [{uri}] not found."), Some(json!({ "uri": uri })));
             // Collect once so dynamic resource providers never execute twice.
             let resources = collect_visible(&built.server.resources, &built.server.resource_providers, &parts)
                 .await
@@ -882,17 +895,15 @@ impl rmcp::ServerHandler for Handler {
                     }
                 }
                 Reference::Resource(resource_ref) => {
-                    let resource = find_visible(
-                        &built.server.resources,
-                        &built.server.resource_providers,
-                        &parts,
-                        |r| r.uri() == resource_ref.uri,
-                    )
-                    .await
-                    .map_err(|e| built.internal(e))?
-                    .ok_or_else(|| {
-                        ErrorData::invalid_params(format!("Resource [{}] not found.", resource_ref.uri), None)
-                    })?;
+                    let resource =
+                        find_visible(&built.server.resources, &built.server.resource_providers, &parts, |r| {
+                            r.uri() == resource_ref.uri
+                        })
+                        .await
+                        .map_err(|e| built.internal(e))?
+                        .ok_or_else(|| {
+                            ErrorData::invalid_params(format!("Resource [{}] not found.", resource_ref.uri), None)
+                        })?;
                     match resource.completions.get(arg) {
                         Some(complete) => complete(parts, value).await.map_err(|e| built.protocol_error(e))?,
                         None => Completion::empty(),
@@ -1229,9 +1240,10 @@ impl Middleware for WwwAuthenticate {
     async fn handle(&self, request: HttpRequest, next: Next) -> Result<HttpResponse> {
         let mut response = next.run(request).await.into_http();
         if response.status() == StatusCode::UNAUTHORIZED && !response.headers().contains_key(header::WWW_AUTHENTICATE) {
-            response
-                .headers_mut()
-                .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer realm=\"mcp\""));
+            response.headers_mut().insert(
+                header::WWW_AUTHENTICATE,
+                HeaderValue::from_static("Bearer realm=\"mcp\""),
+            );
         }
         Ok(HttpResponse::new(response))
     }
@@ -1268,7 +1280,12 @@ pub async fn __test_call<S: McpServer>(
 ) -> (std::result::Result<Value, (i32, String)>, Vec<Value>) {
     let built = Registry::current("__test_call")
         .get(ServerSpec::of::<S>(), &crate::config())
-        .unwrap_or_else(|problems| panic!("the MCP server `{}` is invalid:\n{problems}", std::any::type_name::<S>()));
+        .unwrap_or_else(|problems| {
+            panic!(
+                "the MCP server `{}` is invalid:\n{problems}",
+                std::any::type_name::<S>()
+            )
+        });
 
     let mut params = match params {
         Value::Object(map) => map,

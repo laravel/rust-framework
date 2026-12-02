@@ -5,9 +5,7 @@ use std::sync::Arc;
 
 use http::request::Parts;
 use rmcp::handler::server::skill_catalog::SkillCatalog;
-use rmcp::model::{
-    GetSkillResult, ReadResourceDirectoryResult, ReadResourceResult, Resource as RmcpResource, Skill,
-};
+use rmcp::model::{GetSkillResult, ReadResourceDirectoryResult, ReadResourceResult, Resource as RmcpResource, Skill};
 
 use super::extract::{Extracts, allowed};
 use super::primitives::When;
@@ -56,9 +54,7 @@ struct Loaded {
 
 impl Loaded {
     fn serves(&self, uri: &str) -> bool {
-        self.prefix
-            .as_deref()
-            .is_none_or(|prefix| uri.starts_with(prefix))
+        self.prefix.as_deref().is_none_or(|prefix| uri.starts_with(prefix))
     }
 
     async fn refresh(&self) {
@@ -67,7 +63,9 @@ impl Loaded {
         }
         let catalog = Arc::clone(&self.catalog);
         if let Ok(Err(error)) = tokio::task::spawn_blocking(move || catalog.reload()).await {
-            tracing::debug!(%error, "failed to reload MCP skill catalog");
+            crate::foundation::telemetry::logging(&error, || {
+                tracing::debug!(%error, "failed to reload MCP skill catalog");
+            });
         }
     }
 }
@@ -106,14 +104,20 @@ impl Skills {
             let catalog = match SkillCatalog::from_dir(&root) {
                 Ok(catalog) => Arc::new(catalog),
                 Err(error) => {
-                    problems.push(format!("the skills in `{}` can't be read: {error}", directory.display()));
+                    problems.push(format!(
+                        "the skills in `{}` can't be read: {error}",
+                        directory.display()
+                    ));
                     continue;
                 }
             };
             if let Some(prefix) = &prefix {
                 let expected = format!("{prefix}SKILL.md");
                 if !catalog.skills().iter().any(|skill| skill.uri == expected) {
-                    problems.push(format!("the skill `{expected}` in `{}` didn't load", directory.display()));
+                    problems.push(format!(
+                        "the skill `{expected}` in `{}` didn't load",
+                        directory.display()
+                    ));
                 }
             } else if directory.join("SKILL.md").is_file() {
                 problems.push(format!(

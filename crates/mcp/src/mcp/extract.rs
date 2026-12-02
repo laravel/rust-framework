@@ -141,21 +141,11 @@ impl<T> Default for __Bind<T> {
 
 #[doc(hidden)]
 pub trait __BindModel<T> {
-    fn __bind(
-        &self,
-        name: &'static str,
-        value: String,
-        field: Option<&'static str>,
-    ) -> BoxFuture<'static, Result<T>>;
+    fn __bind(&self, name: &'static str, value: String, field: Option<&'static str>) -> BoxFuture<'static, Result<T>>;
 }
 
 impl<T: RouteModel> __BindModel<T> for &&__Bind<T> {
-    fn __bind(
-        &self,
-        name: &'static str,
-        value: String,
-        field: Option<&'static str>,
-    ) -> BoxFuture<'static, Result<T>> {
+    fn __bind(&self, name: &'static str, value: String, field: Option<&'static str>) -> BoxFuture<'static, Result<T>> {
         Box::pin(async move {
             let param = __Parameter {
                 name: name.to_owned(),
@@ -171,21 +161,11 @@ impl<T: RouteModel> __BindModel<T> for &&__Bind<T> {
 
 #[doc(hidden)]
 pub trait __BindValue<T> {
-    fn __bind(
-        &self,
-        name: &'static str,
-        value: String,
-        field: Option<&'static str>,
-    ) -> BoxFuture<'static, Result<T>>;
+    fn __bind(&self, name: &'static str, value: String, field: Option<&'static str>) -> BoxFuture<'static, Result<T>>;
 }
 
 impl<T: DeserializeOwned + Send + 'static> __BindValue<T> for &__Bind<T> {
-    fn __bind(
-        &self,
-        name: &'static str,
-        value: String,
-        _field: Option<&'static str>,
-    ) -> BoxFuture<'static, Result<T>> {
+    fn __bind(&self, name: &'static str, value: String, _field: Option<&'static str>) -> BoxFuture<'static, Result<T>> {
         Box::pin(async move {
             parse_params(&[(name.to_owned(), value.clone())], |error| {
                 format!("the `{name}` variable `{value}` is invalid: {error}")
