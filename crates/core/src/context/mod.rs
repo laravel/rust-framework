@@ -347,6 +347,10 @@ pub trait Internals: Sized {
     /// Panics when the application wasn't built with a `T`, which is a bug in the framework.
     fn part<T: Send + Sync + 'static>(&self) -> &T;
 
+    /// The application-wide half of the context, which outlives the request or command, for a
+    /// handle that reads [`part`](Self::part)s without keeping the request's state alive.
+    fn application(&self) -> Arc<App>;
+
     /// Reports `error` to the application's reporter, and records it for the request's test response.
     fn report(&self, error: crate::Error);
 
@@ -466,6 +470,10 @@ impl Internals for Context {
 
     fn part<T: Send + Sync + 'static>(&self) -> &T {
         self.state.app.part()
+    }
+
+    fn application(&self) -> Arc<App> {
+        Arc::clone(&self.state.app)
     }
 
     fn report(&self, error: crate::Error) {

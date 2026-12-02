@@ -20,6 +20,7 @@
 - [Errors](#errors)
 - [Logging](#logging)
 - [Checks at boot](#checks-at-boot)
+- [Reading routes and rules](#reading-routes-and-rules)
 - [Testing packages](#testing-packages)
 
 <a name="introduction"></a>
@@ -562,6 +563,48 @@ async fn boot(&self, app: &Container) -> laravel::Result<()> {
 ```
 
 The startup error names your provider so developers can immediately identify the failing package. Reserve `boot` for startup checks like this; keep registrations in `register` and service initialization in service factories.
+
+<a name="reading-routes-and-rules"></a>
+## Reading routes and rules
+
+A package that describes an application, such as an API documentation generator, can read its routes and the rules of its input types. `Application::routes` lists every route with the middleware group it runs in, and `handled_by` finds the routes of one handler. A handler or command reads the same table with `laravel::routing::routes()`, so a package can serve what it builds from the routes:
+
+```rust
+use laravel::http::Json;
+use laravel::routing::{Group, routes};
+
+pub async fn api_uris() -> Json<Vec<String>> {
+    Json(
+        routes()
+            .iter()
+            .filter(|route| route.group == Some(Group::Api))
+            .map(|route| route.uri.clone())
+            .collect(),
+    )
+}
+```
+
+An input type's `declared_rules` lists its fields in declaration order. Each rule has the `name` of the constructor that builds it and its arguments as JSON `parameters`, and a field that holds another input, or a list of them, has a `schema`:
+
+```rust
+use laravel::validation::{Schema, Validate};
+
+for field in NewUser::declared_rules().fields() {
+    for rule in field.rules() {
+        match (rule.name(), rule.parameters().as_slice()) {
+            ("max_length", [max]) => println!("{} has at most {max} characters", field.name()),
+            ("required", []) => println!("{} is required", field.name()),
+            _ => {}
+        }
+    }
+
+    if let Some(Schema::Object(nested)) = field.schema() {
+        // Walk `nested.fields()` the same way...
+    }
+}
+```
+
+A field's `label` is the name its messages show, and makes a good description. A custom rule is named `custom` unless its type implements `ValidationRule::name`, and `unique` and `exists` keep their names.
 
 <a name="testing-packages"></a>
 ## Testing packages

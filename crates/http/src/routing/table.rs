@@ -22,16 +22,18 @@ use super::model::__Parameter;
 use super::pattern::{Placeholder, Segment, encode_text};
 use super::router::{ANY, Route, ScopedBindings, Target, method_filter};
 use super::url::{Params, encode_path, encode_segment};
-use crate::context::Context;
+use crate::context::{Context, Internals};
 use crate::error::{Error, Result, abort};
 use crate::head::Head;
 use crate::http::middleware::limits::{self, Limits, RouteLimits};
 use crate::http::{Around, AroundLayer, MiddlewareConfig, MiddlewareGroup, call_next};
 
-/// The middleware group a route file's routes belong to.
+/// The middleware group a route file's routes belong to, from [`RouteInfo::group`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
+    /// Routes registered with [`Routing::web`](super::Routing::web).
     Web,
+    /// Routes registered with [`Routing::api`](super::Routing::api).
     Api,
 }
 
@@ -158,14 +160,64 @@ pub struct RouteInfo {
     pub handler: String,
     /// The type names of the route's middleware, outermost first.
     pub middleware: Vec<String>,
+    /// The middleware group the route runs in: [`Group::Web`] for a route registered with
+    /// [`Routing::web`](super::Routing::web), [`Group::Api`] with
+    /// [`Routing::api`](super::Routing::api), and `None` with
+    /// [`Routing::routes`](super::Routing::routes).
+    #[serde(skip)]
+    pub group: Option<Group>,
 }
 
 /// The application's routes, including fallbacks, from
-/// [`Application::routes`](crate::foundation::Application::routes).
+/// [`Application::routes`](crate::foundation::Application::routes), or from [`routes`] while
+/// the application handles a request or runs a command.
 #[derive(Debug, Default)]
 pub struct RouteTable {
     routes: Vec<RouteInfo>,
     handlers: HashMap<HandlerId, Vec<usize>>,
+}
+
+/// The current application's [`RouteTable`], from [`routes`]. It holds only the application, so
+/// keeping it doesn't keep a request's state alive.
+pub struct Routes(Arc<crate::context::App>);
+
+impl std::ops::Deref for Routes {
+    type Target = RouteTable;
+
+    fn deref(&self) -> &RouteTable {
+        self.0.part()
+    }
+}
+
+impl std::fmt::Debug for Routes {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        RouteTable::fmt(self, formatter)
+    }
+}
+
+/// The current application's routes, for a handler or command that describes them, such as one
+/// that lists the API's endpoints.
+///
+/// ```
+/// use laravel::routing::routes;
+///
+/// async fn endpoints() -> String {
+///     routes()
+///         .iter()
+///         .filter(|route| route.uri.starts_with("/api/"))
+///         .map(|route| route.uri.clone())
+///         .collect::<Vec<_>>()
+///         .join("\n")
+/// }
+/// ```
+///
+/// # Panics
+///
+/// Panics outside an application [`Context`], such as in a task spawned with `tokio::spawn`.
+#[track_caller]
+#[must_use]
+pub fn routes() -> Routes {
+    Routes(Context::expect("laravel::routing::routes()").application())
 }
 
 impl RouteTable {
@@ -215,6 +267,7 @@ impl RouteTable {
                 .chain(route.middleware.names())
                 .map(str::to_owned)
                 .collect(),
+            group: route.group,
         };
 
         if let Some(handler) = route.target.handler() {

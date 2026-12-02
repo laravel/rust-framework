@@ -279,6 +279,43 @@ impl Rule {
         self
     }
 
+    /// The name of the constructor that builds the rule, such as `max_length` for
+    /// `Rule::max_length(100)` or `required_if` for `Rule::required_if("delivery", "ship")`.
+    ///
+    /// A rule that a field's type implies, such as `uuid` for a `Uuid` field, has the name of the
+    /// rule it implies, and a `String` field's type check is `string`. A
+    /// [`Password`](crate::hash::Password) field and [`Rule::password`] are both `password`.
+    /// A [`Rule::custom`] rule has the [`name`](ValidationRule::name) its type gives it, `custom` by
+    /// default, and `unique` and `exists` are `unique` and `exists`.
+    ///
+    /// ```
+    /// use laravel::validation::Rule;
+    ///
+    /// assert_eq!(Rule::max_length(100).name(), "max_length");
+    /// ```
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        self.kind.name()
+    }
+
+    /// The rule's arguments as JSON, one value per argument of its constructor: `[100]` for
+    /// `Rule::max_length(100)`, `["delivery", "ship"]` for `Rule::required_if("delivery", "ship")`,
+    /// and `[["ship", "pickup"]]` for `Rule::one_of(["ship", "pickup"])`. A pattern is its source
+    /// text, and a numeric bound that isn't a JSON number, such as `f64::NAN`, is a string.
+    ///
+    /// Custom, database, and password strength rules return no arguments.
+    ///
+    /// ```
+    /// use laravel::validation::Rule;
+    /// use serde_json::json;
+    ///
+    /// assert_eq!(Rule::between(1, 10).parameters(), [json!(1), json!(10)]);
+    /// ```
+    #[must_use]
+    pub fn parameters(&self) -> Vec<Value> {
+        self.kind.parameters()
+    }
+
     /// Stops validating this field and its children after the field's first failed rule. The rule
     /// takes effect wherever it appears in the field's rule list.
     #[must_use]
@@ -1446,6 +1483,10 @@ impl ValidationRule for Rule {
     fn implicit(&self) -> bool {
         self.kind.implicit()
     }
+
+    fn name(&self) -> &'static str {
+        self.kind.name()
+    }
 }
 
 /// A rule that queries the database, such as `unique` and `exists`. Those rules are defined in a
@@ -1457,6 +1498,12 @@ pub trait DatabaseRule: fmt::Debug + Send + Sync + 'static {
     ///
     /// Returns an error when the query fails.
     fn check<'a>(&'a self, field: &'a Field<'a>) -> BoxFuture<'a, crate::Result<Option<Message>>>;
+
+    /// The rule's name, which [`Rule::name`] returns, such as `unique` or `exists`. The default
+    /// implementation returns `database`.
+    fn name(&self) -> &'static str {
+        "database"
+    }
 }
 
 /// Converts password requirements into a rule for one field, in place of the application's
@@ -1493,6 +1540,247 @@ impl From<regex::Regex> for Rule {
 }
 
 impl Kind {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::FromType(rule) => rule.name(),
+            Self::Bail => "bail",
+            Self::Custom(rule) => rule.0.name(),
+            Self::Database(rule) => rule.name(),
+            Self::Required => "required",
+            Self::Filled => "filled",
+            Self::Present => "present",
+            Self::Missing => "missing",
+            Self::Prohibited => "prohibited",
+            Self::Accepted => "accepted",
+            Self::Declined => "declined",
+            Self::Prohibits(_) => "prohibits",
+            Self::RequiredIf(..) => "required_if",
+            Self::AcceptedIf(..) => "accepted_if",
+            Self::DeclinedIf(..) => "declined_if",
+            Self::PresentIf(..) => "present_if",
+            Self::MissingIf(..) => "missing_if",
+            Self::ProhibitedIf(..) => "prohibited_if",
+            Self::RequiredUnless(..) => "required_unless",
+            Self::PresentUnless(..) => "present_unless",
+            Self::MissingUnless(..) => "missing_unless",
+            Self::ProhibitedUnless(..) => "prohibited_unless",
+            Self::RequiredIfAccepted(_) => "required_if_accepted",
+            Self::RequiredIfDeclined(_) => "required_if_declined",
+            Self::ProhibitedIfAccepted(_) => "prohibited_if_accepted",
+            Self::ProhibitedIfDeclined(_) => "prohibited_if_declined",
+            Self::RequiredWith(_) => "required_with",
+            Self::RequiredWithAll(_) => "required_with_all",
+            Self::RequiredWithout(_) => "required_without",
+            Self::RequiredWithoutAll(_) => "required_without_all",
+            Self::PresentWith(_) => "present_with",
+            Self::PresentWithAll(_) => "present_with_all",
+            Self::MissingWith(_) => "missing_with",
+            Self::MissingWithAll(_) => "missing_with_all",
+            Self::String | Self::StringType => "string",
+            Self::Password | Self::StrongPassword(_) => "password",
+            Self::CurrentPassword => "current_password",
+            Self::MinLength(_) => "min_length",
+            Self::MaxLength(_) => "max_length",
+            Self::Ascii => "ascii",
+            Self::Alpha => "alpha",
+            Self::AlphaNum => "alpha_num",
+            Self::AlphaDash => "alpha_dash",
+            Self::Lowercase => "lowercase",
+            Self::Uppercase => "uppercase",
+            Self::Email => "email",
+            Self::UrlSchemes(_) => "url",
+            Self::HexColor => "hex_color",
+            Self::Ip => "ip",
+            Self::Ipv4 => "ipv4",
+            Self::Ipv6 => "ipv6",
+            Self::MacAddress => "mac_address",
+            Self::Json => "json",
+            Self::Uuid(_) => "uuid",
+            Self::Ulid => "ulid",
+            Self::Regex(_) => "regex",
+            Self::NotRegex(_) => "not_regex",
+            Self::Base64 => "base64",
+            Self::Digits(_) => "digits",
+            Self::DigitsBetween(..) => "digits_between",
+            Self::MinDigits(_) => "min_digits",
+            Self::MaxDigits(_) => "max_digits",
+            Self::OneOf(_) => "one_of",
+            Self::NotOneOf(_) => "not_one_of",
+            Self::StartsWith(_) => "starts_with",
+            Self::DoesntStartWith(_) => "doesnt_start_with",
+            Self::EndsWith(_) => "ends_with",
+            Self::DoesntEndWith(_) => "doesnt_end_with",
+            Self::Same(_) => "same",
+            Self::Different(_) => "different",
+            Self::Confirmed => "confirmed",
+            Self::MinValue(_) => "min_value",
+            Self::MaxValue(_) => "max_value",
+            Self::Between { .. } => "between",
+            Self::Gt(_) => "gt",
+            Self::Gte(_) => "gte",
+            Self::Lt(_) => "lt",
+            Self::Lte(_) => "lte",
+            Self::Decimal(_) => "decimal",
+            Self::DecimalBetween(..) => "decimal_between",
+            Self::MultipleOf(_) => "multiple_of",
+            Self::Date => "date",
+            Self::DateTime => "datetime",
+            Self::Timezone => "timezone",
+            Self::DateFormat(_) => "date_format",
+            Self::DateEquals(_) => "date_equals",
+            Self::After(_) => "after",
+            Self::AfterOrEqual(_) => "after_or_equal",
+            Self::AfterToday => "after_today",
+            Self::TodayOrAfter => "today_or_after",
+            Self::BeforeToday => "before_today",
+            Self::TodayOrBefore => "today_or_before",
+            Self::Before(_) => "before",
+            Self::BeforeOrEqual(_) => "before_or_equal",
+            Self::MinItems(_) => "min_items",
+            Self::MaxItems(_) => "max_items",
+            Self::List => "list",
+            Self::AllowedKeys(_) => "allowed_keys",
+            Self::RequiredKeys(_) => "required_keys",
+            Self::Contains(_) => "contains",
+            Self::DoesntContain(_) => "doesnt_contain",
+            Self::Distinct => "distinct",
+            Self::File => "file",
+            Self::Image => "image",
+            Self::Mimes(_) => "mimes",
+            Self::Extensions(_) => "extensions",
+            Self::MinKilobytes(_) => "min_kilobytes",
+            Self::MaxKilobytes(_) => "max_kilobytes",
+        }
+    }
+
+    fn parameters(&self) -> Vec<Value> {
+        let text = |text: &String| Value::String(text.clone());
+        let texts = |texts: &[String]| Value::Array(texts.iter().map(text).collect());
+        let number = |number: &Number| {
+            let text = number.to_string();
+            text.parse().map_or(Value::String(text), Value::Number)
+        };
+
+        match self {
+            Self::FromType(rule) => rule.parameters(),
+            Self::Bail
+            | Self::Custom(_)
+            | Self::Database(_)
+            | Self::Required
+            | Self::Filled
+            | Self::Present
+            | Self::Missing
+            | Self::Prohibited
+            | Self::Accepted
+            | Self::Declined
+            | Self::String
+            | Self::StringType
+            | Self::Password
+            | Self::StrongPassword(_)
+            | Self::CurrentPassword
+            | Self::Ascii
+            | Self::Alpha
+            | Self::AlphaNum
+            | Self::AlphaDash
+            | Self::Lowercase
+            | Self::Uppercase
+            | Self::Email
+            | Self::HexColor
+            | Self::Ip
+            | Self::Ipv4
+            | Self::Ipv6
+            | Self::MacAddress
+            | Self::Json
+            | Self::Ulid
+            | Self::Base64
+            | Self::Confirmed
+            | Self::Date
+            | Self::DateTime
+            | Self::Timezone
+            | Self::AfterToday
+            | Self::TodayOrAfter
+            | Self::BeforeToday
+            | Self::TodayOrBefore
+            | Self::List
+            | Self::Distinct
+            | Self::File
+            | Self::Image => Vec::new(),
+
+            Self::RequiredIf(field, value)
+            | Self::AcceptedIf(field, value)
+            | Self::DeclinedIf(field, value)
+            | Self::PresentIf(field, value)
+            | Self::MissingIf(field, value)
+            | Self::ProhibitedIf(field, value)
+            | Self::RequiredUnless(field, value)
+            | Self::PresentUnless(field, value)
+            | Self::MissingUnless(field, value)
+            | Self::ProhibitedUnless(field, value) => vec![text(field), value.clone()],
+
+            Self::RequiredIfAccepted(field)
+            | Self::RequiredIfDeclined(field)
+            | Self::ProhibitedIfAccepted(field)
+            | Self::ProhibitedIfDeclined(field)
+            | Self::Same(field)
+            | Self::Different(field)
+            | Self::Gt(field)
+            | Self::Gte(field)
+            | Self::Lt(field)
+            | Self::Lte(field)
+            | Self::DateEquals(field)
+            | Self::After(field)
+            | Self::AfterOrEqual(field)
+            | Self::Before(field)
+            | Self::BeforeOrEqual(field) => vec![text(field)],
+
+            Self::Prohibits(values)
+            | Self::RequiredWith(values)
+            | Self::RequiredWithAll(values)
+            | Self::RequiredWithout(values)
+            | Self::RequiredWithoutAll(values)
+            | Self::PresentWith(values)
+            | Self::PresentWithAll(values)
+            | Self::MissingWith(values)
+            | Self::MissingWithAll(values)
+            | Self::UrlSchemes(values)
+            | Self::OneOf(values)
+            | Self::NotOneOf(values)
+            | Self::StartsWith(values)
+            | Self::DoesntStartWith(values)
+            | Self::EndsWith(values)
+            | Self::DoesntEndWith(values)
+            | Self::DateFormat(values)
+            | Self::AllowedKeys(values)
+            | Self::RequiredKeys(values)
+            | Self::Mimes(values)
+            | Self::Extensions(values) => vec![texts(values)],
+
+            Self::MinLength(count)
+            | Self::MaxLength(count)
+            | Self::Digits(count)
+            | Self::MinDigits(count)
+            | Self::MaxDigits(count)
+            | Self::Decimal(count)
+            | Self::MinItems(count)
+            | Self::MaxItems(count)
+            | Self::MinKilobytes(count)
+            | Self::MaxKilobytes(count) => vec![Value::from(*count)],
+
+            Self::DigitsBetween(min, max) | Self::DecimalBetween(min, max) => {
+                vec![Value::from(*min), Value::from(*max)]
+            }
+
+            Self::MinValue(bound) | Self::MaxValue(bound) | Self::MultipleOf(bound) => vec![number(bound)],
+            Self::Between { min, max } => vec![number(min), number(max)],
+
+            Self::Uuid(version) => vec![Value::from(*version)],
+            Self::Regex(pattern) | Self::NotRegex(pattern) => vec![Value::from(pattern.as_str())],
+            Self::Contains(values) | Self::DoesntContain(values) => {
+                vec![Value::Array(values.iter().filter_map(InputValue::to_json).collect())]
+            }
+        }
+    }
+
     fn is_format_or_type_rule(&self) -> bool {
         match self {
             Self::FromType(inner) => inner.is_format_or_type_rule(),
@@ -1803,6 +2091,7 @@ struct CustomRule(Arc<dyn ErasedRule>);
 trait ErasedRule: Send + Sync {
     fn validate<'a>(&'a self, field: &'a Field<'_>) -> BoxFuture<'a, Result<(), RuleError>>;
     fn implicit(&self) -> bool;
+    fn name(&self) -> &'static str;
 }
 
 impl<T: ValidationRule + 'static> ErasedRule for T {
@@ -1812,6 +2101,10 @@ impl<T: ValidationRule + 'static> ErasedRule for T {
 
     fn implicit(&self) -> bool {
         ValidationRule::implicit(self)
+    }
+
+    fn name(&self) -> &'static str {
+        ValidationRule::name(self)
     }
 }
 

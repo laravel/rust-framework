@@ -645,11 +645,19 @@ impl DatabaseRule for Unique {
     fn check<'a>(&'a self, field: &'a Field<'a>) -> BoxFuture<'a, crate::Result<Option<Message>>> {
         Box::pin(self.check(field))
     }
+
+    fn name(&self) -> &'static str {
+        "unique"
+    }
 }
 
 impl DatabaseRule for Exists {
     fn check<'a>(&'a self, field: &'a Field<'a>) -> BoxFuture<'a, crate::Result<Option<Message>>> {
         Box::pin(self.check(field))
+    }
+
+    fn name(&self) -> &'static str {
+        "exists"
     }
 }
 

@@ -14,6 +14,7 @@ mod validation_database;
 mod validation_dates;
 mod validation_datetime;
 mod validation_decimals;
+mod validation_introspection;
 mod validation_membership;
 mod validation_messages;
 mod validation_numeric;

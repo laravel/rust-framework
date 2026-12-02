@@ -1395,3 +1395,74 @@ mod scoped_custom_key_ancestors {
         Ok(())
     }
 }
+
+async fn list_posts() -> &'static str {
+    "posts"
+}
+
+async fn about() -> &'static str {
+    "about"
+}
+
+#[tokio::test]
+async fn a_handler_reads_the_routes_while_handling_a_request() {
+    use laravel::routing::{Group, routes};
+
+    async fn endpoints() -> String {
+        routes()
+            .iter()
+            .filter(|route| route.group == Some(Group::Api))
+            .map(|route| route.uri.clone())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_ENV", "testing")]))
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/about", about);
+                route.get("/api/legacy", about);
+            });
+            routing.api(|route| {
+                route.get("/posts", list_posts);
+                route.get("/endpoints", endpoints);
+            });
+            routing.routes(|route| {
+                route.get("/api/raw", about);
+            });
+        })
+        .create();
+
+    let response = app.get("/api/endpoints").await;
+
+    response.assert_ok();
+    assert_eq!(response.text(), "/api/posts /api/endpoints");
+}
+
+/// Count the application's routes.
+#[laravel::console::command("routes:count")]
+async fn count_routes(console: &mut laravel::console::Console) {
+    console.line(laravel::routing::routes().len().to_string());
+}
+
+#[tokio::test]
+async fn a_command_reads_the_routes() {
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_ENV", "testing")]))
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/about", about);
+                route.get("/posts", list_posts);
+            });
+        })
+        .with_commands(|commands, _| {
+            commands.add::<count_routes>();
+        })
+        .create();
+
+    app.command("routes:count")
+        .await
+        .assert_successful()
+        .assert_output_contains(&app.routes().len().to_string());
+}
