@@ -301,6 +301,10 @@ async fn updated<M: Searchable>(event: Event<Updated<M>>) -> Result<()> {
     if !event.model.needs_reindex(&event.changes) {
         return Ok(());
     }
+    // The row no longer has its old key, so syncing that key removes its document.
+    if event.changes.has(M::META.key) {
+        changed_key::<M>(event.changes.old(M::META.key)).await?;
+    }
     changed::<M>(&event.model).await
 }
 
@@ -313,10 +317,15 @@ async fn deleted<M: Searchable>(event: Event<Deleted<M>>) -> Result<()> {
 ///
 /// The write is already saved, so a sync that fails doesn't fail it: the error is reported, and `search:import` or `search::sync` sends the index the rows it missed.
 async fn changed<M: Searchable>(model: &M) -> Result<()> {
+    changed_key::<M>(M::META.key.get(model)).await
+}
+
+/// Sync the row under `key`, which [`changed`] does for a written model's current key.
+async fn changed_key<M: Searchable>(key: &M::Key) -> Result<()> {
     if muted() {
         return Ok(());
     }
-    let key = key_json::<M>(M::META.key.get(model))?;
+    let key = key_json::<M>(key)?;
     crate::db::after_commit(move || async move {
         if let Err(error) = sync_written::<M>(key.clone()).await {
             let model = M::META.name;

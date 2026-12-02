@@ -607,6 +607,13 @@ mod synced {
             .await?;
             assert!(indexed(&committed));
 
+            // A new key replaces the document of the old one.
+            let old = committed.clone();
+            let mut moved = committed;
+            update!(moved { id: 100 }).await?;
+            assert!(!indexed(&old));
+            assert!(indexed(&moved));
+
             Ok(())
         })
         .await
