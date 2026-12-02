@@ -62,7 +62,7 @@ pub struct SimplePaginator<T> {
 
 /// Databases take offsets and limits as signed 64-bit integers.
 #[cfg(feature = "database")]
-const MAX_ROWS: u64 = i64::MAX as u64;
+pub(crate) const MAX_ROWS: u64 = i64::MAX as u64;
 
 /// Return the page that the current request asks for in its `page` query parameter, for building a
 /// [`Paginator`] yourself.

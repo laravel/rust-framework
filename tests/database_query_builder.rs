@@ -467,6 +467,11 @@ fn offsets_without_limits_and_pages_compile_for_sqlite() {
         r#"select * from `users` limit 15 offset 30"#,
         &[],
     );
+    assert_sql(
+        &sqlite().table("users").for_page(u64::MAX, 15),
+        r#"select * from `users` limit 15 offset 9223372036854775807"#,
+        &[],
+    );
 }
 
 #[cfg(all(feature = "database-postgres", feature = "database-mysql"))]
@@ -1761,6 +1766,10 @@ async fn chunks_and_cursors() -> laravel::Result<()> {
     assert_eq!(names.len(), 5);
 
     let ids: Vec<i64> = users().pluck("id").await?;
+    let unlimited: Vec<i64> = users().limit(u64::MAX).pluck("id").await?;
+    assert_eq!(unlimited, ids);
+    let past_the_end: Vec<i64> = users().for_page(u64::MAX, 20).pluck("id").await?;
+    assert!(past_the_end.is_empty());
     let pages: Vec<Vec<User>> = users().offset(1).limit(3).chunk_by_id(2, "id").try_collect().await?;
     assert_eq!(
         pages.iter().flatten().map(|user| user.id).collect::<Vec<_>>(),

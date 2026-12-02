@@ -13,6 +13,7 @@ use super::{Direction, JoinKind, Lock, Select, Strength, Wait};
 use crate::Result;
 use crate::db::identifier::push_quoted;
 use crate::db::{Driver, Value};
+use crate::pagination::MAX_ROWS;
 
 /// The SQL text of a query and its bindings in placeholder order, which
 /// [`Builder::to_sql`](crate::db::Builder::to_sql) returns.
@@ -297,6 +298,9 @@ impl Compiler<'_> {
     }
 
     fn limit_offset(&mut self, limit: Option<u64>, offset: Option<u64>) {
+        // PostgreSQL and SQLite reject a limit or offset past `i64::MAX`.
+        let limit = limit.map(|limit| limit.min(MAX_ROWS));
+        let offset = offset.map(|offset| offset.min(MAX_ROWS));
         match (limit, offset) {
             (Some(limit), _) => {
                 let _ = write!(self.sql, " limit {limit}");
