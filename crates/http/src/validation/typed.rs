@@ -307,6 +307,7 @@ fn read_with(
     let mut failed: IndexMap<Vec<String>, Failed> = IndexMap::new();
     let mut password_paths: Vec<Vec<String>> = Vec::new();
     let values_read = Cell::new(0);
+    let lists = RefCell::new(HashMap::new());
 
     loop {
         let state = State {
@@ -317,6 +318,7 @@ fn read_with(
             password_paths: RefCell::new(Vec::new()),
             failed: &failed,
             values_read: &values_read,
+            lists: &lists,
         };
         let input = Input {
             slot,
@@ -419,9 +421,30 @@ struct State<'f> {
     password_paths: RefCell<Vec<Vec<String>>>,
     failed: &'f IndexMap<Vec<String>, Failed>,
     values_read: &'f Cell<usize>,
+    /// Each object's entry positions in index order, or `None` when it isn't a list, sorted once
+    /// for all readings.
+    lists: &'f RefCell<HashMap<*const InputObject, Option<Rc<[usize]>>>>,
 }
 
 impl State<'_> {
+    fn list_order(&self, map: &InputObject) -> Option<Rc<[usize]>> {
+        self.lists
+            .borrow_mut()
+            .entry(std::ptr::from_ref(map))
+            .or_insert_with(|| {
+                map.keys().all(|key| super::is_list_index(key)).then(|| {
+                    let mut order: Vec<(usize, usize)> = map
+                        .keys()
+                        .enumerate()
+                        .map(|(position, key)| (key.parse().unwrap_or(usize::MAX), position))
+                        .collect();
+                    order.sort_unstable();
+                    order.into_iter().map(|(_, position)| position).collect()
+                })
+            })
+            .clone()
+    }
+
     fn record(&self, path: &[String], message: &Message, kind: DecodeFailure) {
         let field = key(path);
         self.failed_paths.borrow_mut().entry(field.clone()).or_insert(kind);
@@ -537,6 +560,19 @@ impl<'a> Input<'a, '_> {
             mismatched_ancestor: self.mismatched_ancestor,
             state: self.state,
         }
+    }
+
+    /// How many entries an object that holds a list has, and the entries in index order, since
+    /// form fields may number entries in any order.
+    fn list_entries(&self) -> Option<(usize, impl Iterator<Item = (String, &'a InputValue)> + use<'a>)> {
+        let (Slot::Value(InputValue::Object(map)) | Slot::Object(map)) = self.slot else {
+            return None;
+        };
+        let order = self.state.list_order(map)?;
+        let entries = (0..order.len())
+            .filter_map(move |at| map.get_index(order[at]))
+            .map(|(key, item)| (key.clone(), item));
+        Some((map.len(), entries))
     }
 
     fn mismatch(&self, message: Message) {
@@ -854,18 +890,12 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
     }
 
     fn deserialize_seq<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Failure> {
+        if let Some((_, entries)) = self.list_entries() {
+            return self.at(visitor.visit_seq(Items::new(&self, entries)));
+        }
         match self.slot {
             Slot::Value(InputValue::Array(items)) => {
                 let items = items.iter().enumerate().map(|(index, item)| (index.to_string(), item));
-                self.at(visitor.visit_seq(Items::new(&self, items)))
-            }
-            Slot::Value(InputValue::Object(map)) | Slot::Object(map)
-                if map.keys().all(|key| super::is_list_index(key)) =>
-            {
-                // Form fields may number entries in any order, so a list follows their indices...
-                let mut items: Vec<_> = map.iter().collect();
-                items.sort_by_key(|(key, _)| key.parse::<usize>().unwrap_or(usize::MAX));
-                let items = items.into_iter().map(|(key, item)| (key.clone(), item));
                 self.at(visitor.visit_seq(Items::new(&self, items)))
             }
             Slot::Placeholder(_) => self.at(visitor.visit_seq(Items::new(&self, std::iter::empty()))),
@@ -878,6 +908,12 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
     }
 
     fn deserialize_tuple<V: Visitor<'a>>(self, len: usize, visitor: V) -> Result<V::Value, Failure> {
+        if let Some((count, entries)) = self.list_entries() {
+            if count > len {
+                self.mismatch(Message::rule("invalid"));
+            }
+            return self.at(visitor.visit_seq(Items::new(&self, entries)));
+        }
         match self.slot {
             Slot::Placeholder(_) => self.at(visitor.visit_seq(Placeholders::new(&self, len))),
             Slot::Value(InputValue::Array(items)) => {
@@ -885,17 +921,6 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
                     self.mismatch(Message::rule("invalid"));
                 }
                 let items = items.iter().enumerate().map(|(index, item)| (index.to_string(), item));
-                self.at(visitor.visit_seq(Items::new(&self, items)))
-            }
-            Slot::Value(InputValue::Object(map)) | Slot::Object(map)
-                if map.keys().all(|key| super::is_list_index(key)) =>
-            {
-                if map.len() > len {
-                    self.mismatch(Message::rule("invalid"));
-                }
-                let mut items: Vec<_> = map.iter().collect();
-                items.sort_by_key(|(key, _)| key.parse::<usize>().unwrap_or(usize::MAX));
-                let items = items.into_iter().map(|(key, item)| (key.clone(), item));
                 self.at(visitor.visit_seq(Items::new(&self, items)))
             }
             Slot::Value(_) | Slot::Object(_) => {
@@ -1591,6 +1616,27 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("each reading reads only the input it reaches");
         assert_eq!(errors, MAX_READINGS);
+    }
+
+    #[test]
+    fn a_list_sent_as_an_object_is_put_in_order_once() {
+        let count = 100_000;
+        let items: InputObject = (0..count)
+            .map(|at| ((at * 7919 % count).to_string(), InputValue::from(json!({}))))
+            .collect();
+        let mut input = InputObject::new();
+        input.insert("items".to_owned(), InputValue::Object(items));
+
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let invalid = deserialize_input::<BigOrder>(&input).unwrap_err();
+            let _ = done.send(invalid.errors().len());
+        });
+
+        let errors = finished
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("each reading reads only the items it reaches");
+        assert_eq!(errors, MAX_READINGS + 1);
     }
 
     #[test]
