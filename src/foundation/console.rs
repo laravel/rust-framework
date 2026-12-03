@@ -222,6 +222,7 @@ impl Application {
         let address = listener.local_addr()?;
         let grace = self.config().server.shutdown_timeout;
         let max_connections = self.config().server.max_connections;
+        let send_timeout = *self.config().server.send_timeout;
         let shared = Arc::clone(&self.shared);
         crate::task::ticks::start(
             &Context::new(Arc::clone(&self.shared), None),
@@ -232,7 +233,7 @@ impl Application {
 
         let (stopping, stopped) = tokio::sync::oneshot::channel();
         // axum gives any `TapIo` listener `ConnectInfo<SocketAddr>`, which our own listener can't implement...
-        let listener = LimitedListener::new(listener, max_connections).tap_io(|_| ());
+        let listener = LimitedListener::new(listener, max_connections, send_timeout).tap_io(|_| ());
         let server = axum::serve(
             listener,
             self.router.into_make_service_with_connect_info::<SocketAddr>(),
@@ -981,6 +982,60 @@ mod tests {
             }
 
             drop(second);
+            stop.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), server)
+                .await
+                .expect("shutdown is bounded")
+                .unwrap()
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_client_that_stops_reading_a_response_loses_its_connection() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        for (timeout, closes) in [(1, true), (0, false)] {
+            let app = Application::configure()
+                .replace_env(crate::config::Env::default())
+                .with_config(move |config, _| {
+                    config.server.max_connections = 1;
+                    config.server.send_timeout = Duration::from_secs(timeout).into();
+                })
+                .with_routing(|routing, _| {
+                    routing.routes(|route| {
+                        route.get("/", || async { "x".repeat(16 << 20) });
+                    });
+                })
+                .create();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+            let server = tokio::spawn(async move {
+                app.serve_on(listener, &mut Console::captured(), async {
+                    let _ = stopped.await;
+                })
+                .await
+            });
+
+            let socket = tokio::net::TcpSocket::new_v4().unwrap();
+            socket.set_recv_buffer_size(4096).unwrap();
+            let mut stalled = socket.connect(address).await.unwrap();
+            stalled
+                .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .await
+                .unwrap();
+
+            let mut next = tokio::net::TcpStream::connect(address).await.unwrap();
+            next.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .await
+                .unwrap();
+            let mut status = [0; 12];
+            let wait = Duration::from_secs(if closes { 10 } else { 3 });
+            let answered = tokio::time::timeout(wait, next.read_exact(&mut status)).await.is_ok();
+            assert_eq!(answered, closes, "send_timeout = {timeout}s");
+
+            drop((stalled, next));
             stop.send(()).unwrap();
             tokio::time::timeout(Duration::from_secs(5), server)
                 .await

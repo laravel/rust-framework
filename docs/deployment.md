@@ -122,6 +122,12 @@ SERVER_MAX_CONNECTIONS=2048
 
 Lower the limit on memory-constrained servers, such as a 512 MB container, or raise it if your application holds thousands of long-lived connections open at once. You may also set `SERVER_MAX_CONNECTIONS=0` to disable the limit.
 
+A client that stops reading a response would otherwise hold its connection, and the part of the response waiting to be sent, forever. Laravel closes a connection whose client takes none of a response for 60 seconds, as nginx's `send_timeout` does. A slow download keeps going as long as it moves, and an event stream with nothing to send is not affected. You may change the limit with the `SERVER_SEND_TIMEOUT` environment variable, in seconds, or set it to `0` to disable it:
+
+```ini
+SERVER_SEND_TIMEOUT=60
+```
+
 <a name="running-migrations"></a>
 ## Running migrations
 

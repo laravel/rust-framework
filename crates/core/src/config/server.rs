@@ -31,6 +31,11 @@ pub struct Server {
     /// they use.
     #[env("SERVER_MAX_CONNECTIONS", default = 8192)]
     pub max_connections: usize,
+    /// How long the server waits for a client to take more of a response before it closes the
+    /// connection, or `0` to wait forever, read from `SERVER_SEND_TIMEOUT`. The wait restarts
+    /// whenever the client takes more, so a slow download keeps going while it moves.
+    #[env("SERVER_SEND_TIMEOUT", seconds, default = 60)]
+    pub send_timeout: ExactDuration,
     /// How many files one request may upload. The body limit caps the total size of the files
     /// but not their number, and the server writes each upload to a temporary file. A request
     /// with more files fails with a `413` response.
