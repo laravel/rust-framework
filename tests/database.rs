@@ -1513,6 +1513,41 @@ async fn mysql_nested_deadlock_discards_the_lease_and_retries_the_root_transacti
     Ok(())
 }
 
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable MySQL or MariaDB database"]
+async fn mysql_canceled_checks_free_savepoint_keeps_foreign_key_checks_on_the_pool() -> laravel::Result<()> {
+    let manager = application().resolve::<DatabaseManager>().await;
+    let mut config = ConnectionConfig::new(std::env::var("LARAVEL_TEST_MYSQL_URL")?);
+    config.max_connections = 1;
+    let connection = manager.connect(config)?;
+    let started = Arc::new(tokio::sync::Notify::new());
+    let work = connection.transaction({
+        let (connection, started) = (connection.clone(), Arc::clone(&started));
+        async move |_| {
+            connection
+                .schema()
+                .without_foreign_key_constraints(async |_| {
+                    started.notify_one();
+                    std::future::pending::<laravel::Result<()>>().await
+                })
+                .await
+        }
+    });
+    tokio::select! {
+        () = started.notified() => {}
+        _ = work => unreachable!("the callback never finishes"),
+    }
+    let checks: i64 = connection
+        .query("SELECT CAST(@@foreign_key_checks AS SIGNED)")
+        .scalar()
+        .await?
+        .unwrap();
+    assert_eq!(checks, 1);
+    connection.close().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn after_commit_failure_keeps_committed_data_and_never_retries_the_body() -> laravel::Result<()> {
     let app = application();

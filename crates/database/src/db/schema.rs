@@ -36,6 +36,8 @@ use self::compile::Step;
 use crate::Result;
 use crate::db::identifier::TableName;
 use crate::db::sqlx::AssertSqlSafe;
+#[cfg(feature = "database-mysql")]
+use crate::db::transaction::ForeignKeysOff;
 use crate::db::transaction::ManagedTransaction;
 use crate::db::{AnyConnection, AnyQuery, AnyTransaction, Driver};
 
@@ -260,16 +262,22 @@ impl<'a> Schema<'a> {
             #[cfg(feature = "database-postgres")]
             AnyConnection::Postgres(_) => {
                 let checks = ("SET CONSTRAINTS ALL DEFERRED", "SET CONSTRAINTS ALL IMMEDIATE");
-                in_transaction(any, checks, Verify::Nothing, callback).await
+                in_transaction(any, checks, Verify::Nothing, || {}, callback).await
             }
             #[cfg(feature = "database-mysql")]
             AnyConnection::MySql(connection) if connection.joined(None)?.is_none() => {
                 without_checks(connection, Verify::Nothing, callback).await
             }
             #[cfg(feature = "database-mysql")]
-            AnyConnection::MySql(_) => {
+            AnyConnection::MySql(connection) => {
                 let checks = ("SET FOREIGN_KEY_CHECKS = 0", "SET FOREIGN_KEY_CHECKS = 1");
-                in_transaction(any, checks, Verify::Nothing, callback).await
+                let off = connection.joined(None)?.map(ForeignKeysOff::joined);
+                let restored = move || {
+                    if let Some(off) = off {
+                        off.turned_on();
+                    }
+                };
+                in_transaction(any, checks, Verify::Nothing, restored, callback).await
             }
             #[cfg(feature = "database-sqlite")]
             AnyConnection::Sqlite(connection) if connection.joined(None)?.is_none() => {
@@ -278,7 +286,7 @@ impl<'a> Schema<'a> {
             #[cfg(feature = "database-sqlite")]
             AnyConnection::Sqlite(_) => {
                 let checks = ("PRAGMA defer_foreign_keys = ON", "PRAGMA defer_foreign_keys = OFF");
-                in_transaction(any, checks, Verify::References, callback).await
+                in_transaction(any, checks, Verify::References, || {}, callback).await
             }
         }
     }
@@ -455,14 +463,19 @@ where
 
 /// Run `callback` in a savepoint of the transaction open on `connection`, with the checks off
 /// between the `(off, on)` statements, which change only the transaction's connection. Turning
-/// PostgreSQL's checks back on checks the references the callback deferred.
+/// PostgreSQL's checks back on checks the references the callback deferred. `restored` runs
+/// once the checks are known to be on again.
 async fn in_transaction<T>(
     connection: &AnyConnection,
     (off, on): (&'static str, &'static str),
     verify: Verify,
+    restored: impl FnOnce(),
     callback: impl AsyncFnOnce(&mut AnyTransaction<'_>) -> Result<T>,
 ) -> Result<T> {
-    connection.query(off).statement().await?;
+    if let Err(error) = connection.query(off).statement().await {
+        restored();
+        return Err(error);
+    }
     let result = connection
         .transaction(async |tx| {
             let value = callback(tx).await?;
@@ -472,9 +485,12 @@ async fn in_transaction<T>(
             Ok(value)
         })
         .await;
-    let restored = connection.query(on).statement().await;
+    let turned_on = connection.query(on).statement().await;
+    if turned_on.is_ok() {
+        restored();
+    }
     let value = result?;
-    restored?;
+    turned_on?;
     Ok(value)
 }
 

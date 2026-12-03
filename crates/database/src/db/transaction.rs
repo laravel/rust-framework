@@ -1112,6 +1112,22 @@ impl<DB: ForeignKeyChecks> ForeignKeysOff<DB> {
     }
 }
 
+#[cfg(feature = "database-mysql")]
+impl<DB: Backend> ForeignKeysOff<DB> {
+    /// Checks about to be turned off inside the transaction that `joined` belongs to, where they
+    /// stay off on the connection until a statement turns them back on.
+    pub(super) fn joined(joined: Joined<DB>) -> Self {
+        Self {
+            pinned: Some(joined.pinned),
+        }
+    }
+
+    /// The checks are on again, so the connection may go back to the pool.
+    pub(super) fn turned_on(mut self) {
+        self.pinned = None;
+    }
+}
+
 #[cfg(any(feature = "database-mysql", feature = "database-sqlite"))]
 impl<DB: Backend> Drop for ForeignKeysOff<DB> {
     fn drop(&mut self) {
