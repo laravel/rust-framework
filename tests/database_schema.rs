@@ -390,7 +390,7 @@ fn dropping_and_renaming_compiles_for_postgres() {
             r#"alter table "users" rename column "bio" to "about""#,
             r#"alter table "users" drop column "legacy_flags", drop column "legacy_notes""#,
             r#"drop index "users_team_id_index""#,
-            r#"alter table "users" drop constraint "users_slug_unique""#,
+            r#"do $$ begin if exists (select 1 from pg_constraint where conrelid = E'"users"'::regclass and conname = E'users_slug_unique') then alter table "users" drop constraint "users_slug_unique"; else drop index "users_slug_unique"; end if; end $$"#,
             r#"drop index "users_name_about_fulltext""#,
             r#"alter index "users_email_index" rename to "users_mail_index""#,
             r#"alter table "users" drop constraint "users_team_id_foreign""#,
@@ -559,6 +559,59 @@ fn index_algorithms_actions_and_constrained_drops_compile_per_driver() {
             table.unique("email").algorithm("hash");
         })),
         "`algorithm` applies only to `index`, not to `users_email_unique`"
+    );
+}
+
+#[test]
+fn partial_indexes_compile_for_postgres_and_sqlite() {
+    let change = |table: &mut Blueprint| {
+        table.unique("slug").filter(col("deleted_at").is_null());
+        table.unique(["team_id", "email"]).filter(col("deleted_at").is_null());
+        table.index("status").filter(col("status").eq("pending"));
+    };
+    assert_eq!(
+        sql(&postgres().schema().alter("posts", change)),
+        [
+            r#"create unique index "posts_slug_unique" on "posts" ("slug") where "deleted_at" is null"#,
+            r#"create unique index "posts_team_id_email_unique" on "posts" ("team_id", "email") where "deleted_at" is null"#,
+            r#"create index "posts_status_index" on "posts" ("status") where "status" = E'pending'"#,
+        ]
+    );
+    assert_eq!(
+        sql(&sqlite().schema().alter("posts", change)),
+        [
+            "create unique index `posts_slug_unique` on `posts` (`slug`) where `deleted_at` is null",
+            "create unique index `posts_team_id_email_unique` on `posts` (`team_id`, `email`) where `deleted_at` is null",
+            "create index `posts_status_index` on `posts` (`status`) where `status` = 'pending'",
+        ]
+    );
+    assert_eq!(
+        sql(&postgres().schema().alter("posts", |table| {
+            table.unique("slug").filter(col("deleted_at").is_null()).online();
+        })),
+        [r#"create unique index concurrently "posts_slug_unique" on "posts" ("slug") where "deleted_at" is null"#]
+    );
+}
+
+#[test]
+fn partial_indexes_and_partial_primary_keys_fail_where_they_cant_run() {
+    let change = |table: &mut Blueprint| {
+        table.unique("slug").filter(col("deleted_at").is_null());
+    };
+    assert_eq!(
+        error(&mysql().schema().alter("posts", change)),
+        "partial indexes run on PostgreSQL and SQLite, not MySQL or MariaDB, as `posts_slug_unique`"
+    );
+    assert_eq!(
+        error(&mariadb().schema().alter("posts", change)),
+        "partial indexes run on PostgreSQL and SQLite, not MySQL or MariaDB, as `posts_slug_unique`"
+    );
+    assert_eq!(
+        error(&sqlite().schema().create("posts", |table| {
+            table.string("slug");
+            table.primary("slug").filter(col("slug").ne(""));
+        })),
+        "a primary key covers every row, so it can't have a `filter`"
     );
 }
 
@@ -1172,6 +1225,58 @@ async fn transaction_contract(db: AnyConnection) -> laravel::Result<()> {
     assert!(!db.schema().has_table("sb_tags").await?);
 
     Ok(())
+}
+
+/// A partial unique index refuses a second live row with a slug, and lets trashed rows share it.
+async fn partial_unique_contract(db: AnyConnection) -> laravel::Result<()> {
+    db.schema().drop_if_exists("sb_partial_posts").await?;
+    db.schema()
+        .create("sb_partial_posts", |table| {
+            table.id();
+            table.string("slug");
+            table.soft_deletes();
+            table.unique("slug").filter(col("deleted_at").is_null());
+        })
+        .await?;
+    assert!(
+        db.schema()
+            .has_unique("sb_partial_posts", "sb_partial_posts_slug_unique")
+            .await?
+    );
+
+    let posts = || db.table("sb_partial_posts");
+    let trashed: laravel::time::Timestamp = "2026-01-05T09:00:00Z".parse().unwrap();
+    posts().insert(values! { slug: "hello", deleted_at: trashed }).await?;
+    posts().insert(values! { slug: "hello", deleted_at: trashed }).await?;
+    posts().insert(values! { slug: "hello" }).await?;
+    let second = posts().insert(values! { slug: "hello" }).await.unwrap_err();
+    assert!(db::is_unique_violation(&second), "{second}");
+
+    db.schema()
+        .alter("sb_partial_posts", |table| {
+            table.drop_unique("sb_partial_posts_slug_unique")
+        })
+        .await?;
+    assert!(
+        !db.schema()
+            .has_index("sb_partial_posts", "sb_partial_posts_slug_unique")
+            .await?
+    );
+    posts().insert(values! { slug: "hello" }).await?;
+
+    db.schema().drop("sb_partial_posts").await
+}
+
+#[tokio::test]
+async fn partial_unique_indexes_run_on_sqlite() -> laravel::Result<()> {
+    partial_unique_contract(sqlite()).await
+}
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires OMEGA_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn partial_unique_indexes_run_on_postgres() -> laravel::Result<()> {
+    partial_unique_contract(connect(&std::env::var("OMEGA_TEST_POSTGRES_URL")?)).await
 }
 
 #[tokio::test]

@@ -81,6 +81,7 @@ impl Ddl {
     }
 
     fn create(&mut self, blueprint: &Blueprint) -> Result<()> {
+        refuse_partial_primary(blueprint)?;
         if let Some(command) = blueprint.commands.iter().find(|command| !creates(command)) {
             return Err(crate::error::fail(format!(
                 "`{}` can't run in `create`; use `alter`",
@@ -153,6 +154,7 @@ impl Ddl {
     }
 
     fn alter(&mut self, blueprint: &Blueprint) -> Result<()> {
+        refuse_partial_primary(blueprint)?;
         let options = &blueprint.options;
         if options.temporary || options.engine.is_some() || options.charset.is_some() || options.collation.is_some() {
             return Err(crate::error::fail(
@@ -267,9 +269,16 @@ impl Ddl {
             },
             Command::DropIndex { kind, name } => {
                 let sql = match (self.driver, kind) {
-                    (Driver::Postgres, IndexKind::Unique) => {
-                        format!("alter table {table} drop constraint {}", self.quote(name))
-                    }
+                    // A partial unique index is an index, not a constraint.
+                    (Driver::Postgres, IndexKind::Unique) => format!(
+                        "do $$ begin if exists (select 1 from pg_constraint where conrelid = {}::regclass \
+                         and conname = {}) then alter table {table} drop constraint {}; \
+                         else drop index {}; end if; end $$",
+                        self.text(&table)?,
+                        self.text(name)?,
+                        self.quote(name),
+                        self.index_in_schema(&blueprint.table, name)
+                    ),
                     (Driver::MySql | Driver::MariaDb, _) => {
                         format!("alter table {table} drop index {}", self.quote(name))
                     }
@@ -501,8 +510,21 @@ impl Ddl {
                 )));
             }
         };
+        let condition = match &index.condition {
+            None => String::new(),
+            Some(_) if self.is_mysql() => {
+                return Err(crate::error::fail(format!(
+                    "partial indexes run on PostgreSQL and SQLite, not MySQL or MariaDB, as `{name}`"
+                )));
+            }
+            Some(condition) => format!(" where {}", self.fragment(Fragment::Condition(condition), true)?),
+        };
         let mut sql = match (self.driver, index.kind) {
             (_, IndexKind::Primary) => unreachable!("primary keys aren't indexes here"),
+            // A unique constraint can't be partial, so a partial one is a unique index.
+            (Driver::Postgres, IndexKind::Unique) if index.condition.is_some() => {
+                format!("create unique index {concurrently}{quoted} on {table} ({columns})")
+            }
             (Driver::Postgres, IndexKind::Unique) if index.online => {
                 self.sql(format!(
                     "create unique index concurrently {quoted} on {table} ({columns})"
@@ -572,6 +594,7 @@ impl Ddl {
                 return Err(crate::error::fail("spatial indexes don't run on SQLite"));
             }
         };
+        sql.push_str(&condition);
         self.push_algorithm(&mut sql, false, index.lock);
         self.sql(sql);
 
@@ -1082,6 +1105,20 @@ const fn is_auto_increment(column: &ColumnDefinition) -> bool {
             ..
         }
     )
+}
+
+/// A primary key covers every row, so a `filter` on one is a mistake.
+fn refuse_partial_primary(blueprint: &Blueprint) -> Result<()> {
+    let partial = blueprint.commands.iter().any(|command| {
+        matches!(command, Command::Index(index) if index.kind == IndexKind::Primary && index.condition.is_some())
+    });
+    if partial {
+        return Err(crate::error::fail(
+            "a primary key covers every row, so it can't have a `filter`",
+        ));
+    }
+
+    Ok(())
 }
 
 /// The primary key's columns, in order.

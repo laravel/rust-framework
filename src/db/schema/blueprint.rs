@@ -1176,6 +1176,7 @@ pub struct IndexDefinition {
     pub(crate) algorithm: Option<String>,
     pub(crate) online: bool,
     pub(crate) lock: Option<Lock>,
+    pub(crate) condition: Option<Condition>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1212,12 +1213,31 @@ impl IndexDefinition {
             algorithm: None,
             online: false,
             lock: None,
+            condition: None,
         }
     }
 
     /// Name the index, instead of `{table}_{columns}_{kind}`.
     pub fn name(&mut self, name: impl Into<String>) -> &mut Self {
         self.name = Some(name.into());
+        self
+    }
+
+    /// Index only the rows that match `condition`, a partial index. A unique index then refuses a
+    /// second matching row with the same value, and ignores the rest, such as soft-deleted ones.
+    /// PostgreSQL and SQLite support partial indexes. MySQL and MariaDB don't.
+    ///
+    /// ```no_run
+    /// # async fn example(tx: &mut laravel::db::AnyTransaction<'_>) -> laravel::Result<()> {
+    /// use laravel::db::col;
+    ///
+    /// tx.schema().alter("posts", |table| {
+    ///     table.unique("slug").filter(col("deleted_at").is_null());
+    /// }).await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn filter(&mut self, condition: impl Into<Condition>) -> &mut Self {
+        self.condition = Some(condition.into());
         self
     }
 

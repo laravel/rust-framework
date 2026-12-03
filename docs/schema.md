@@ -345,6 +345,15 @@ table.index("attributes").algorithm("gin");
 
 A full-text index on PostgreSQL uses the `english` text search configuration. To use another, set it with `.language("simple")`, and pass the same one to the search, so searches use the index.
 
+`.filter(..)` indexes only the rows that match a condition, a partial index. A unique one then ignores the other rows, so a soft-deleted post doesn't keep its slug from a new post. PostgreSQL and SQLite support partial indexes; MySQL and MariaDB don't:
+
+```rust
+use laravel::db::col;
+
+table.unique("slug").filter(col("deleted_at").is_null());
+table.index("status").filter(col("status").eq("pending"));
+```
+
 <a name="renaming-and-dropping-indexes"></a>
 ### Renaming and dropping indexes
 
