@@ -20,8 +20,35 @@ fn inflect(word: &str, count: isize) -> String {
     if word.is_empty() || is_uncountable(word, count) {
         return word.to_owned();
     }
+    if let Some(form) = irregular(word, count) {
+        return form;
+    }
 
     pluralizer::pluralize(word, count, false)
+}
+
+/// Singulars and plurals that `pluralizer` gets wrong, as Laravel forms them: it takes `lens` for a
+/// plural, so its plural stays `lens` and the singular of `lenses` is `lense`.
+const IRREGULAR: &[(&str, &str)] = &[("lens", "lenses")];
+
+/// The form of an irregular `word` for `count`, in `word`'s case.
+fn irregular(word: &str, count: isize) -> Option<String> {
+    let lower = word.to_lowercase();
+    let (singular, plural) = IRREGULAR
+        .iter()
+        .find(|(singular, plural)| lower == *singular || lower == *plural)?;
+    let form = if count == 1 { singular } else { plural };
+
+    Some(if !word.chars().any(char::is_lowercase) {
+        form.to_uppercase()
+    } else if word.starts_with(char::is_uppercase) {
+        let mut chars = form.chars();
+        chars
+            .next()
+            .map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+    } else {
+        (*form).to_owned()
+    })
 }
 
 /// Whether `word` keeps its form, as Laravel's `Pluralizer` and Doctrine's English inflector leave it.
@@ -218,6 +245,17 @@ mod tests {
         assert_eq!(plural("person"), "people");
         assert_eq!(singular("categories"), "category");
         assert_eq!(plural(""), "");
+    }
+
+    #[test]
+    fn irregular_words_take_laravels_forms_in_their_case() {
+        assert_eq!(plural("lens"), "lenses");
+        assert_eq!(plural("lenses"), "lenses");
+        assert_eq!(singular("lenses"), "lens");
+        assert_eq!(singular("lens"), "lens");
+        assert_eq!(plural("Lens"), "Lenses");
+        assert_eq!(plural("LENS"), "LENSES");
+        assert_eq!(singular("Lenses"), "Lens");
     }
 
     #[test]

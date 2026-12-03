@@ -1613,6 +1613,7 @@ mod tests {
             ("Feedback", "feedback"),
             ("UserFeedback", "user_feedback"),
             ("Species", "species"),
+            ("ContactLens", "contact_lenses"),
         ] {
             assert_eq!(plural(&snake_case(name)), table, "{name}");
         }

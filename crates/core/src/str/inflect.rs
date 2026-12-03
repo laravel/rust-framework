@@ -65,6 +65,8 @@ mod tests {
     #[case("CHILD", "CHILDREN")]
     #[case("VIDEO", "VIDEOS")]
     #[case("iPhone", "iPhones")]
+    #[case("lens", "lenses")]
+    #[case("ContactLens", "ContactLenses")]
     #[case("", "")]
     fn plurals_follow_english_rules(#[case] value: &str, #[case] expected: &str) {
         assert_eq!(plural(value), expected);
@@ -92,6 +94,8 @@ mod tests {
     #[case("BlogPosts", "BlogPost")]
     #[case("Children", "Child")]
     #[case("USERS", "USER")]
+    #[case("lenses", "lens")]
+    #[case("contact_lenses", "contact_lens")]
     fn singulars_follow_english_rules(#[case] value: &str, #[case] expected: &str) {
         assert_eq!(singular(value), expected);
     }
