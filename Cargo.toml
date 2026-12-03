@@ -13,8 +13,7 @@ keywords = ["laravel", "web", "framework", "http", "axum"]
 categories = ["web-programming", "web-programming::http-server", "database"]
 # Keep `docs/` so applications can read the guides for their installed version offline...
 # Exclude `.cargo` so docs.rs uses its own rustdoc instead of `scripts/rustdoc`...
-# The repository-only benchmark includes a private filter module from `/crates`.
-exclude = ["/macros", "/crates", "/scripts", "/.cargo", "/.github", "/examples/pr525_benchmark.rs"]
+exclude = ["/macros", "/crates", "/scripts", "/.cargo", "/.github"]
 autotests = false
 
 [lib]
@@ -81,10 +80,6 @@ path = "tests/testing_attribute.rs"
 [[test]]
 name = "feature_names"
 path = "tests/feature_names.rs"
-
-[[example]]
-name = "pr525_benchmark"
-required-features = ["minijinja"]
 
 [features]
 default = ["inertia", "minijinja"]
