@@ -113,7 +113,8 @@ impl From<String> for Message {
 }
 
 fn render(template: &str, path: &str, presentation: &Presentation, replacements: &[(&str, String)]) -> String {
-    let attribute = presentation.label.clone().unwrap_or_else(|| display_name(path));
+    let attribute =
+        crate::lang::translate(&presentation.label.clone().unwrap_or_else(|| display_name(path))).into_owned();
     let index = path.split('.').find_map(|part| part.parse::<usize>().ok());
     let mut parameters = Vec::new();
     parameters.push(("attribute", attribute.clone()));
@@ -130,7 +131,7 @@ fn render(template: &str, path: &str, presentation: &Presentation, replacements:
             .cloned(),
     );
 
-    replace_placeholders(template, &parameters)
+    replace_placeholders(&crate::lang::translate(template), &parameters)
 }
 
 pub(super) fn display_name(path: &str) -> String {

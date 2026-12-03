@@ -1167,6 +1167,7 @@ fn assemble(
         middleware,
         mut routing,
         views,
+        translations,
         logging: log_layers,
         errors,
         head,
@@ -1175,6 +1176,9 @@ fn assemble(
         ..
     } = registrar;
     let views = views.build(&config);
+    let translations =
+        crate::lang::Translations::load(&config.app.base_path.join("lang"), &translations, config.app.debug)
+            .map_err(StartupError::Translations)?;
 
     let encrypter = Encrypter::from_config(&config.app);
     let handler = Arc::new(ErrorHandler::new(errors, &config));
@@ -1212,6 +1216,7 @@ fn assemble(
         parts.insert(table);
         parts.insert(Boot::new(Weak::clone(shared), providers, booted));
         parts.insert(views);
+        parts.insert(translations);
         parts.insert_shared(assets);
         parts.insert(head);
         parts.insert(crate::task::ticks::Ticking::default());
@@ -1302,6 +1307,9 @@ struct Registered {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum StartupError {
+    /// A translation file in `lang` can't be read or isn't a JSON object of strings.
+    #[error("the application's translations are invalid: {0}")]
+    Translations(String),
     /// Console command definitions conflict or contain invalid argument declarations.
     #[error("the application's console commands are invalid: {0}")]
     Commands(String),

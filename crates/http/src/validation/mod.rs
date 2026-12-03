@@ -34,9 +34,11 @@ pub use laravel_core::validation::Sometimes;
 pub use passwords::PasswordRule;
 mod dates;
 mod files;
+mod localized;
 #[doc(hidden)]
 pub mod messages;
 mod numeric;
+pub use localized::LocalizedDecimal;
 pub use numeric::Number;
 mod presence;
 mod query;
@@ -141,7 +143,7 @@ pub mod __private {
             Decoded::UInt(n) => Some(InputValue::String(n.to_string())),
             Decoded::F32(n) => Some(InputValue::String(n.to_string())),
             Decoded::F64(n) => Some(InputValue::String(n.to_string())),
-            Decoded::Decimal(d) => Some(InputValue::String(d.to_string())),
+            Decoded::Decimal(d) | Decoded::LocalizedDecimal(d) => Some(InputValue::String(d.to_string())),
             Decoded::String(s) => Some(InputValue::String(s.clone())),
             Decoded::Uuid(u) => Some(InputValue::String(u.to_string())),
             Decoded::Ulid(u) => Some(InputValue::String(u.to_string())),
@@ -696,19 +698,27 @@ impl<'a> Field<'a> {
     /// spelling, such as `members.0.firstName`.
     #[must_use]
     pub fn label(&self) -> String {
-        self.presentation
-            .label
-            .clone()
-            .unwrap_or_else(|| messages::display_name(self.name))
+        crate::lang::translate(
+            &self
+                .presentation
+                .label
+                .clone()
+                .unwrap_or_else(|| messages::display_name(self.name)),
+        )
+        .into_owned()
     }
 
     /// Returns another field's label. `name` resolves relative to the object that declares this
     /// rule, and a serde alias returns the label of the field it belongs to. Like
     /// [`label`](Self::label), a field without a label returns its full path in words.
     pub fn other_label(&self, name: &str) -> String {
-        self.rules
-            .label_for(name)
-            .unwrap_or_else(|| messages::display_name(&self.qualify(name)))
+        crate::lang::translate(
+            &self
+                .rules
+                .label_for(name)
+                .unwrap_or_else(|| messages::display_name(&self.qualify(name))),
+        )
+        .into_owned()
     }
 
     /// Returns an error that rejects this field with a message template.

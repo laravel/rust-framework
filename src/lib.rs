@@ -97,12 +97,14 @@ pub mod embed;
 pub mod errors;
 pub mod event;
 pub mod feature;
+pub mod format;
 pub mod foundation;
 pub mod hash;
 pub mod head;
 pub mod http;
 #[cfg(feature = "inertia")]
 pub mod inertia;
+pub mod lang;
 pub mod lottery;
 pub mod mail;
 #[cfg(feature = "database")]

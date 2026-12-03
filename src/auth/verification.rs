@@ -220,7 +220,7 @@ impl Mailable for VerificationEmail {
         let minutes = LIFETIME.as_secs() / 60;
 
         Ok(Message::new()
-            .subject("Verify your email address")
+            .subject(crate::lang::get!("Verify your email address"))
             .view(view("laravel::auth.verify-email", data! { url => self.url, minutes })))
     }
 }

@@ -33,7 +33,9 @@ mod feature;
 #[cfg(feature = "database-sqlite")]
 mod feature_database;
 mod feature_templates;
+mod formatting;
 mod hashing;
+mod localization;
 mod logging;
 mod lottery;
 mod module_layers;

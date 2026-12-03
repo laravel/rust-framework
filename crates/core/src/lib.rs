@@ -25,6 +25,7 @@ pub mod error;
 pub mod errors;
 #[doc(hidden)]
 pub mod event;
+pub mod format;
 #[doc(hidden)]
 pub mod foundation;
 pub mod hash;
@@ -32,6 +33,7 @@ pub mod hash;
 pub mod html;
 #[doc(hidden)]
 pub mod http;
+pub mod lang;
 pub mod lottery;
 #[doc(hidden)]
 pub mod mail;

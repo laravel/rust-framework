@@ -2126,3 +2126,214 @@ async fn csp_nonce_applies_to_hot_vite_tags_react_refresh_and_reload_script() {
         "dev reload script should include the escaped CSP nonce: {tags}"
     );
 }
+
+#[tokio::test]
+async fn localized_filters_share_rust_formatting_and_preserve_date_timezones() {
+    let root = root(
+        "localized-formatting",
+        &[
+            ("resources/views/number.html", "{{ amount|number(2) }}"),
+            ("resources/views/override.html", "{{ amount|number(2, locale='en') }}"),
+            ("resources/views/currency.html", "{{ amount|currency('EUR') }}"),
+            ("resources/views/percent.html", "{{ amount|percent(1) }}"),
+            ("resources/views/date.html", "{{ when|date }}"),
+            ("resources/views/short.html", "{{ when|date(style='short') }}"),
+            (
+                "resources/views/tokyo.html",
+                "{{ when|date(locale='en', tz='Asia/Tokyo') }}",
+            ),
+            ("resources/views/strftime.html", "{{ when|date('%B %-d, %Y') }}"),
+            ("resources/views/bad.html", "{{ when|date('%Y', style='short') }}"),
+        ],
+    );
+    let app = Application::configure()
+        .replace_env(Env::from_iter([
+            ("APP_BASE_PATH", root.to_str().unwrap()),
+            ("APP_LOCALE", "de"),
+        ]))
+        .create();
+    app.scope(async || {
+        let formatter = laravel::format::Formatter::current().unwrap();
+        let amount: laravel::numeric::Decimal = "1234.5".parse().unwrap();
+        for (name, expected) in [
+            ("number", formatter.number(&amount, 2).unwrap()),
+            ("currency", formatter.currency(&amount, "EUR").unwrap()),
+            ("percent", formatter.percent(&amount, 1).unwrap()),
+            ("override", "1,234.50".to_owned()),
+        ] {
+            let actual = view(name, data! { amount }).render().unwrap().into_string();
+            assert_eq!(actual, expected);
+        }
+        assert_eq!(laravel::lang::locale(), "de");
+    })
+    .await;
+    let when = serde_json::json!("2026-10-05T23:30:00Z");
+    assert_eq!(
+        render_date(&app, "date", when.clone()).await.unwrap(),
+        "5. Oktober 2026"
+    );
+    assert_eq!(render_date(&app, "short", when.clone()).await.unwrap(), "05.10.26");
+    assert_eq!(
+        render_date(&app, "tokyo", when.clone()).await.unwrap(),
+        "October 6, 2026"
+    );
+    assert_eq!(
+        render_date(&app, "strftime", when.clone()).await.unwrap(),
+        "October 5, 2026"
+    );
+    assert!(render_date(&app, "bad", when).await.is_err());
+}
+
+#[tokio::test]
+async fn number_filters_reject_invalid_values_and_arguments() {
+    let root = root(
+        "invalid-number-formatting",
+        &[
+            ("resources/views/value.html", "{{ amount|number }}"),
+            (
+                "resources/views/named.html",
+                "{{ amount|number(decimals=3, locale='de') }}",
+            ),
+            ("resources/views/precision.html", "{{ amount|number(1025) }}"),
+            ("resources/views/negative.html", "{{ amount|number(-1) }}"),
+            ("resources/views/unknown.html", "{{ amount|number(typo=2) }}"),
+            ("resources/views/duplicate.html", "{{ amount|number(2, decimals=3) }}"),
+            (
+                "resources/views/locale.html",
+                "{{ amount|number(locale='invalid locale') }}",
+            ),
+            ("resources/views/currency.html", "{{ amount|currency('EURO') }}"),
+        ],
+    );
+    let app = app(&root, true);
+    app.scope(async || {
+        for amount in [
+            serde_json::json!(true),
+            serde_json::json!({}),
+            serde_json::json!("NaN"),
+            serde_json::json!("1.234,50"),
+        ] {
+            assert!(view("value", data! { amount }).render().is_err());
+        }
+        for name in ["precision", "negative", "unknown", "duplicate", "locale", "currency"] {
+            assert!(view(name, data! { amount => "1.25" }).render().is_err(), "{name}");
+        }
+        assert_eq!(
+            view("named", data! { amount => "1.25" })
+                .render()
+                .unwrap()
+                .into_string(),
+            "1,250"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn numeric_nulls_render_empty_but_do_not_hide_invalid_options() {
+    let mut files = Vec::new();
+    for value in ["none", "missing", "optional"] {
+        for (name, filter) in [
+            ("number", "number"),
+            ("currency", "currency('EUR')"),
+            ("percent", "percent"),
+        ] {
+            files.push((
+                format!("resources/views/{value}-{name}.html"),
+                format!("[{{{{ {value}|{filter} }}}}]"),
+            ));
+        }
+    }
+    let invalid = [
+        "number(1025)",
+        "percent(1025)",
+        "currency('EURO')",
+        "number(locale='invalid locale')",
+        "number(typo=2)",
+        "number(2, decimals=3)",
+        "percent(2, decimals=3)",
+        "number(grouping=none)",
+        "percent(grouping=true)",
+        "currency('EUR', typo=2)",
+        "percent(locale='invalid locale')",
+    ];
+    for (i, filter) in invalid.iter().enumerate() {
+        files.push((
+            format!("resources/views/bad-{i}.html"),
+            format!("{{{{ none|{filter} }}}}"),
+        ));
+    }
+    let refs: Vec<_> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let root = root("numeric-nulls", &refs);
+    app(&root, true)
+        .scope(async || {
+            for value in ["none", "missing", "optional"] {
+                for name in ["number", "currency", "percent"] {
+                    assert_eq!(
+                        view(format!("{value}-{name}"), data! { optional => Option::<String>::None })
+                            .render()
+                            .unwrap()
+                            .into_string(),
+                        "[]"
+                    );
+                }
+            }
+            for (i, filter) in invalid.iter().enumerate() {
+                assert!(view(format!("bad-{i}"), ()).render().is_err(), "{filter}");
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn grouping_options_apply_to_all_numeric_filters() {
+    let root = root(
+        "numeric-grouping",
+        &[
+            (
+                "resources/views/always.html",
+                "{{ '1234.5'|number(2, locale='it', grouping='always') }}|{{ '1234.5'|currency('EUR', locale='it', grouping='always') }}|{{ '1234.5'|percent(1, locale='it', grouping='always') }}",
+            ),
+            (
+                "resources/views/never.html",
+                "{{ '12345'|number(0, locale='en', grouping='never') }}|{{ '12345'|currency('EUR', locale='en', grouping='never') }}|{{ '12345'|percent(0, locale='en', grouping='never') }}",
+            ),
+            (
+                "resources/views/min2.html",
+                "{{ '1234'|number(0, locale='en', grouping='min2') }}|{{ '12345'|number(0, locale='en', grouping='min2') }}|{{ '1234'|currency('EUR', locale='en', grouping='min2') }}|{{ '1234'|percent(0, locale='en', grouping='min2') }}",
+            ),
+            ("resources/views/bad.html", "{{ none|number(grouping='sometimes') }}"),
+            ("resources/views/type.html", "{{ none|currency('EUR', grouping=1) }}"),
+            (
+                "resources/views/auto.html",
+                "{{ '1234.5'|number(2, locale='it', grouping='auto') }}|{{ '1234.5'|currency('EUR', locale='it', grouping='auto') }}|{{ '1234.5'|percent(1, locale='it', grouping='auto') }}",
+            ),
+        ],
+    );
+    app(&root, true)
+        .scope(async || {
+            assert_eq!(
+                view("always", ()).render().unwrap().into_string(),
+                "1.234,50|1.234,50\u{a0}€|1.234,5%"
+            );
+            assert_eq!(
+                view("never", ()).render().unwrap().into_string(),
+                "12345|€12345.00|12345%"
+            );
+            assert_eq!(
+                view("min2", ()).render().unwrap().into_string(),
+                "1234|12,345|€1234.00|1234%"
+            );
+            assert_eq!(
+                view("auto", ()).render().unwrap().into_string(),
+                "1234,50|1234,50\u{a0}€|1234,5%"
+            );
+            for name in ["bad", "type"] {
+                assert!(view(name, ()).render().is_err());
+            }
+        })
+        .await;
+}

@@ -578,14 +578,17 @@ mod tests {
 
     #[test]
     fn the_process_stops_when_its_log_files_cant_be_written() {
-        let file = std::env::temp_dir().join(format!("laravel-unwritable-logs-{}", std::process::id()));
+        let root = tempfile::tempdir().unwrap();
+        // Keep the application root readable for translation discovery, but prevent logging
+        // from creating storage/logs by putting a file where the storage directory belongs.
+        let file = root.path().join("storage");
         std::fs::write(&file, "").unwrap();
         let app = Application::configure()
             .replace_env(crate::config::Env::default())
             .with_config({
-                let file = file.clone();
+                let base_path = root.path().to_owned();
                 move |config, _| {
-                    config.app.base_path = file;
+                    config.app.base_path = base_path;
                     config.logging.channels = vec![LogChannel::stderr(), LogChannel::daily()];
                 }
             })
