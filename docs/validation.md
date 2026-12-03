@@ -1396,6 +1396,16 @@ Application::configure()
 | `numbers()` | At least one number |
 | `symbols()` | At least one symbol, such as punctuation or a space |
 
+Password managers can suggest a password that meets these requirements when your password input has a [`passwordrules`](https://developer.apple.com/password-rules/) attribute. `to_password_rules_string` turns a rule into that attribute's value, such as `minlength: 8; required: digit;` for `PasswordRule::min(8).numbers()`. Resolve your application's rule from the [container](container.md) to pass the value to your page:
+
+```rust
+use laravel::validation::PasswordRule;
+
+let password_rules = laravel::resolve::<PasswordRule>()
+    .await?
+    .to_password_rules_string();
+```
+
 If a specific form needs different requirements than your application defaults, such as an admin password requiring 12 characters and a symbol, pass those options directly to the `password` rule:
 
 ```rust
