@@ -131,6 +131,15 @@ pub struct Post {
     pub author: BelongsTo<User>,
 }
 
+#[model]
+pub struct Memo {
+    pub id: i64,
+    pub author_nickname: Option<String>,
+    pub slug: String,
+    #[belongs_to(foreign_key = "author_nickname", owner_key = "nickname")]
+    pub author: BelongsTo<Option<User>>,
+}
+
 fn register(name: &str, email: &str) -> Register {
     Register {
         name: name.into(),
@@ -2762,6 +2771,67 @@ async fn encrypted_columns_that_no_key_decrypts_fail_the_query() -> laravel::Res
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+async fn a_parent_without_an_owner_key_owns_no_nested_model() -> laravel::Result<()> {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|config, _| {
+            config.database.default = "app".into();
+            config.database.add_connection("app", connection());
+            config.database.add_connection("directory", connection());
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/users/{user}/memos/{memo:slug}", |user: User, memo: Memo| async move {
+                    format!("{}: {}", user.name, memo.slug)
+                });
+            });
+        })
+        .create();
+    app.scope(async || {
+        create_tables().await?;
+        db::default_connection()?
+            .schema()
+            .create("memos", |table| {
+                table.id();
+                table.string("author_nickname").nullable();
+                table.string("slug");
+            })
+            .await?;
+        create!(User {
+            nickname: Some("otwell"),
+            ..register("Taylor", "taylor@laravel.com")
+        })
+        .await?;
+        create!(User {
+            ..register("Abigail", "abigail@laravel.com")
+        })
+        .await?;
+        create!(Memo {
+            author_nickname: Some("otwell"),
+            slug: "taylors"
+        })
+        .await?;
+        create!(Memo {
+            author_nickname: None,
+            slug: "nobodys"
+        })
+        .await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+
+    app.get("/users/1/memos/taylors")
+        .await
+        .assert_ok()
+        .assert_see("Taylor: taylors");
+    app.get("/users/2/memos/taylors").await.assert_not_found();
+    app.get("/users/1/memos/nobodys").await.assert_not_found();
+    app.get("/users/2/memos/nobodys").await.assert_not_found();
+
+    Ok(())
 }
 
 mod resource_users {

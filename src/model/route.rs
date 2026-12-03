@@ -201,7 +201,9 @@ where
         let parent: P = crate::routing::find_model_at(parent, grandparents).await?;
         let key = owner.get(&parent).clone();
         let foreign = col(format!("{}.{}", C::META.table, foreign));
-        let mut query = __query::<C>().filter(foreign.eq(key.clone()));
+        let mut query = __query::<C>()
+            .filter(foreign.clone().eq(key.clone()))
+            .filter(foreign.is_not_null());
         // With a `filter`, the relation holds the parent only when the parent meets it...
         if relation.condition().is_some() {
             query = query.filter(relation.exists(__query::<P>().filter(owner.expr().eq(key))));
