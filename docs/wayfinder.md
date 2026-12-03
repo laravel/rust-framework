@@ -17,6 +17,7 @@
     - [Request input](#request-input)
     - [Your own types](#your-own-types)
     - [Serde attributes](#serde-attributes)
+- [Environment variables](#environment-variables)
 - [Leaving things out](#leaving-things-out)
 - [Renaming types](#renaming-types)
 - [Deploying](#deploying)
@@ -386,6 +387,31 @@ Wayfinder reads the same Serde attributes that `Serialize` and `Deserialize` do,
 | `transparent` | The type is its only field's type. |
 | `tag`, `content`, `untagged` | The enum is the union its tagging writes, such as `{ type: "linked"; href: string }`. |
 | `with`, `serialize_with`, `deserialize_with` | The field is `unknown`, since only the function knows its JSON. |
+
+<a name="environment-variables"></a>
+## Environment variables
+
+Vite exposes the variables in your `.env` file that start with `VITE_` to your frontend on `import.meta.env`. Wayfinder declares each of them in `vite-env.d.ts`, so your editor completes their names and TypeScript knows they're strings:
+
+```ini
+VITE_APP_NAME="${APP_NAME}"
+VITE_REVERB_HOST=localhost
+```
+
+```ts
+/// <reference types="vite/client" />
+
+interface ImportMetaEnv {
+    readonly VITE_APP_NAME: string;
+    readonly VITE_REVERB_HOST: string;
+}
+
+interface ImportMeta {
+    readonly env: ImportMetaEnv;
+}
+```
+
+Wayfinder reads the names from both your `.env.example` and `.env` files, in your application's [base path](configuration.md#the-base-path). It only ever writes names, never values, so your secrets stay out of your frontend. Since it doesn't read the variables set on your machine, everyone on your team generates the same file, and a build machine without a `.env` file still has every variable your `.env.example` lists.
 
 <a name="leaving-things-out"></a>
 ## Leaving things out

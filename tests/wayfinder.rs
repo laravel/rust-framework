@@ -269,11 +269,14 @@ mod handlers {
     }
 }
 
-fn generated_app() -> laravel::Application {
+fn generated_app(base_path: &std::path::Path) -> laravel::Application {
     use handlers::posts;
 
     laravel::Application::configure()
-        .replace_env(laravel::config::Env::from_iter([("APP_ENV", "production")]))
+        .replace_env(laravel::config::Env::from_iter([
+            ("APP_ENV", "production"),
+            ("APP_BASE_PATH", base_path.to_str().unwrap()),
+        ]))
         // A build machine has no database, so generating mustn't boot the application...
         .booted(async |_| -> laravel::Result<()> { Err(laravel::Error::msg("the database is unreachable")) })
         .with_routing(|routing, _| {
@@ -298,7 +301,20 @@ async fn generate_writes_route_functions_types_and_enum_constants() {
     use laravel::testing::MakesConsoleRequests;
 
     let directory = tempfile::tempdir().unwrap();
-    let app = generated_app();
+    // `VITE_` variables come from `.env.example` and `.env`, so a machine without a `.env` still
+    // has the ones `.env.example` lists...
+    let base = tempfile::tempdir().unwrap();
+    std::fs::write(
+        base.path().join(".env.example"),
+        "APP_NAME=Laravel\nVITE_APP_NAME=\"${APP_NAME}\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        base.path().join(".env"),
+        "VITE_API_URL=https://api.test\nDB_PASSWORD=secret\n",
+    )
+    .unwrap();
+    let app = generated_app(base.path());
     app.command(&format!("wayfinder:generate --path={}", directory.path().display()))
         .await
         .assert_successful();
@@ -350,6 +366,13 @@ async fn generate_writes_route_functions_types_and_enum_constants() {
     assert!(models.contains("export const PostStatus = {"), "{models}");
     assert!(!directory.path().join("types.d.ts").exists());
     assert!(read("index.ts").contains("export const routeArgs"));
+    assert!(
+        read("vite-env.d.ts").ends_with(
+            "/// <reference types=\"vite/client\" />\n\ninterface ImportMetaEnv {\n    readonly VITE_API_URL: string;\n    readonly VITE_APP_NAME: string;\n}\n\ninterface ImportMeta {\n    readonly env: ImportMetaEnv;\n}\n"
+        ),
+        "{}",
+        read("vite-env.d.ts")
+    );
 
     let command = format!("wayfinder:generate --path={}", directory.path().display());
     let check = format!("{command} --check");

@@ -157,7 +157,7 @@ impl WayfinderGenerate {
         use crate::ErrorContext as _;
         use crate::routing::wayfinder::{generate, sync};
 
-        let files = match generate(app.routes()) {
+        let files = match generate(app.routes(), &app.config().app.base_path) {
             Ok(files) => files,
             Err(error) => {
                 console.error(error);
@@ -210,7 +210,7 @@ fn refresh_wayfinder(app: &Application, console: &mut Console) {
     if !app.config().app.env.is_local() || !Path::new("resources/js").is_dir() {
         return;
     }
-    let files = match generate(app.routes()) {
+    let files = match generate(app.routes(), &app.config().app.base_path) {
         Ok(files) => files,
         Err(error) => {
             console.warn(format!("Wayfinder couldn't update `{DEFAULT_PATH}`: {error}"));

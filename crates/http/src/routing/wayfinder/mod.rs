@@ -3,6 +3,9 @@
 //! types, in a file per top-level module. Paths leave out the crate, so `app::http::handlers::posts`
 //! is `http/handlers/posts.ts`.
 //!
+//! It also declares the `VITE_` variables of the application's `.env.example` and `.env` on
+//! `import.meta.env`, in `vite-env.d.ts`.
+//!
 //! Only handlers of the crate whose route file registers them are written, so the routes that the
 //! framework and packages register stay out, as do handlers marked `#[laravel::wayfinder(ignore)]`.
 
@@ -33,12 +36,13 @@ pub struct File {
     pub contents: String,
 }
 
-/// The files for the application's routes and types.
+/// The files for the application's routes and types, and for the `VITE_` variables of the `.env`
+/// files in `base_path`.
 ///
 /// # Errors
 ///
-/// Fails when two types in one file have the same name.
-pub fn generate(table: &RouteTable) -> Result<Vec<File>, String> {
+/// Fails when two types in one file have the same name, or when a `.env` file is invalid.
+pub fn generate(table: &RouteTable, base_path: &Path) -> Result<Vec<File>, String> {
     let mut types = Types::default();
     types.declare_all();
     let registry: HashMap<TypeId, &__Argument> = inventory::iter::<__Argument>
@@ -131,6 +135,7 @@ pub fn generate(table: &RouteTable) -> Result<Vec<File>, String> {
         path: "index.ts".to_owned(),
         contents: RUNTIME.to_owned(),
     }];
+    output.extend(vite_env(base_path)?);
     for (path, (imports, body)) in files {
         let mut contents = HEADER.to_owned();
         if with_runtime.contains(&path) {
@@ -145,6 +150,42 @@ pub fn generate(table: &RouteTable) -> Result<Vec<File>, String> {
         });
     }
     Ok(output)
+}
+
+/// `vite-env.d.ts`, which types each `VITE_` variable that Vite exposes on `import.meta.env`, from
+/// the `.env.example` and `.env` files in `base_path`, or nothing when they have none.
+///
+/// Only the files are read, not the process's environment, so every machine generates the same
+/// file, and a build machine without a `.env` still has the variables `.env.example` lists.
+fn vite_env(base_path: &Path) -> Result<Option<File>, String> {
+    let mut names = BTreeSet::new();
+    for file in [".env.example", ".env"] {
+        let path = base_path.join(file);
+        let Some(contents) = fs_read(&path) else {
+            continue;
+        };
+        let variables = crate::config::dotenv::parse(&contents)
+            .map_err(|error| format!("`{}` is invalid: {error}", path.display()))?;
+        names.extend(
+            variables
+                .into_iter()
+                .map(|(name, _)| name)
+                .filter(|name| name.starts_with("VITE_")),
+        );
+    }
+    if names.is_empty() {
+        return Ok(None);
+    }
+
+    let mut contents = format!("{HEADER}/// <reference types=\"vite/client\" />\n\ninterface ImportMetaEnv {{\n");
+    for name in names {
+        let _ = writeln!(contents, "    readonly {name}: string;");
+    }
+    contents.push_str("}\n\ninterface ImportMeta {\n    readonly env: ImportMetaEnv;\n}\n");
+    Ok(Some(File {
+        path: "vite-env.d.ts".to_owned(),
+        contents,
+    }))
 }
 
 /// The file of a handler module, without its crate: `http/handlers/posts` for
