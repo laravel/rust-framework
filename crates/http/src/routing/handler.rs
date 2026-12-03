@@ -1,4 +1,7 @@
 use std::any::{TypeId, type_name};
+use std::ops::AsyncFn;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 
 use axum::extract::{FromRequest, FromRequestParts};
 use axum::routing::{MethodFilter, MethodRouter};
@@ -64,6 +67,29 @@ impl HandlerId {
 /// An argument that reads the request body, such as `Valid<T>`, `ValidRequest<T>`, `Json<T>`, or
 /// `Request`, must come last. When a function isn't a handler, add
 /// [`#[debug_handler]`](macro@crate::routing::debug_handler) to it to see which part is wrong.
+///
+/// Methods that take `&self` are also handlers when the controller type implements
+/// [`StatefulHandler`]. The router resolves the controller from the container as
+/// [`Inject<Self>`](crate::container::Inject), then calls the method with `&self` and the remaining
+/// extractor arguments.
+///
+/// ```
+/// use laravel::routing::{Router, StatefulHandler};
+///
+/// struct HomeController;
+///
+/// impl StatefulHandler for HomeController {}
+///
+/// impl HomeController {
+///     pub async fn index(&self) -> &'static str {
+///         "ok"
+///     }
+/// }
+///
+/// fn routes(route: &mut Router) {
+///     route.get("/index", HomeController::index);
+/// }
+/// ```
 #[diagnostic::on_unimplemented(
     message = "this function can't handle requests",
     label = "not a handler",
@@ -76,6 +102,96 @@ pub trait Handler<T>: Clone + Send + Sync + 'static {
     fn into_method_router(self, filter: MethodFilter) -> MethodRouter;
 }
 
+/// A marker trait for controller structs that handle requests through `&self` methods.
+///
+/// Registering `route.get("/path", MyController::index)` resolves `MyController` from the container
+/// as [`Inject<MyController>`](crate::container::Inject) and calls the method with `&self`.
+/// Implement `StatefulHandler` manually, or apply `#[laravel::routing::stateful_handler]` to
+/// generate the `impl`. The controller must also be registered in the container (for example with
+/// `#[singleton]`) so it can be resolved at request time.
+///
+/// ```
+/// use laravel::routing::{Router, StatefulHandler};
+///
+/// struct ReportsController;
+///
+/// impl StatefulHandler for ReportsController {}
+///
+/// impl ReportsController {
+///     pub async fn index(&self) -> &'static str {
+///         "reports"
+///     }
+/// }
+///
+/// fn routes(route: &mut Router) {
+///     route.get("/reports", ReportsController::index);
+/// }
+/// ```
+///
+/// A controller can hold several services as fields. Register the controller and its services in
+/// the container, for example with `#[singleton]` (or `#[bind]`).
+///
+/// ```
+/// use laravel::http::Json;
+/// use std::sync::Arc;
+///
+/// enum Day { TODAY }
+///
+/// #[derive(serde::Serialize)]
+/// struct UserMetricData {
+///     total: u32,
+///     day: &'static str,
+/// }
+///
+/// #[laravel::container::singleton]
+/// struct UserService;
+///
+/// impl UserService {
+///     fn metrics(&self, _day: Day) -> UserMetricData {
+///         UserMetricData { total: 10, day: "today" }
+///     }
+/// }
+///
+/// #[laravel::container::singleton]
+/// struct BillingService;
+///
+/// #[laravel::container::singleton]
+/// struct NotificationService;
+///
+/// #[laravel::container::singleton]
+/// #[laravel::routing::stateful_handler]
+/// struct HomeController {
+///     #[inject]
+///     users: Arc<UserService>,
+///     #[inject]
+///     billing: Arc<BillingService>,
+///     #[inject]
+///     notifications: Arc<NotificationService>,
+/// }
+///
+/// impl HomeController {
+///     pub async fn index(&self) -> laravel::Result<Json<UserMetricData>> {
+///         let metrics = self.users.metrics(Day::TODAY);
+///         Ok(Json(metrics))
+///         // return json: { "total": 10, "day": "today" }
+///     }
+/// }
+/// ```
+///
+/// This trait only checks that the type is marked as a stateful handler. It does not prove that the
+/// container can resolve it or that its injected fields are configured.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't be used as a stateful handler",
+    label = "not a stateful handler",
+    note = "implement `laravel::routing::StatefulHandler` for `{Self}` and register it in the container"
+)]
+pub trait StatefulHandler: Send + Sync + 'static {}
+
+// Marker type for `Handler` impls of `&self` methods; keeps them distinct from free-function impls.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct StatefulHandlerMarker<T>(std::marker::PhantomData<fn() -> T>);
+
 impl<F, Fut> Handler<()> for F
 where
     F: FnOnce() -> Fut + Clone + Send + Sync + 'static,
@@ -83,6 +199,33 @@ where
 {
     fn into_method_router(self, filter: MethodFilter) -> MethodRouter {
         axum::routing::on(filter, move || async move { self().await.into_response().into_http() })
+    }
+}
+
+// SAFETY: controller handlers take &C (Sync) and Send extractors; the async fn future is Send
+// in normal use. This wrapper satisfies axum's Send bound without naming AsyncFn's unstable GAT.
+fn send_future<F: Future>(fut: F) -> impl Future<Output = F::Output> + Send {
+    struct Send<F>(F);
+    unsafe impl<F> std::marker::Send for Send<F> {}
+    impl<F: Future> Future for Send<F> {
+        type Output = F::Output;
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            unsafe { self.map_unchecked_mut(|s| &mut s.0) }.poll(cx)
+        }
+    }
+    Send(fut)
+}
+
+impl<F, Ret, C> Handler<StatefulHandlerMarker<((), C)>> for F
+where
+    F: for<'c> AsyncFn(&'c C) -> Ret + Clone + Send + Sync + 'static,
+    Ret: IntoResponse + 'static,
+    C: StatefulHandler,
+{
+    fn into_method_router(self, filter: MethodFilter) -> MethodRouter {
+        axum::routing::on(filter, move |c: crate::container::Inject<C>| async move {
+            send_future(self(&*c)).await.into_response().into_http()
+        })
     }
 }
 
@@ -99,6 +242,22 @@ macro_rules! handler {
             fn into_method_router(self, filter: MethodFilter) -> MethodRouter {
                 axum::routing::on(filter, move |$($part: $Part,)* $last: $Last| async move {
                     self($($part,)* $last).await.into_response().into_http()
+                })
+            }
+        }
+
+        impl<F, Ret, C, M, $($Part,)* $Last> Handler<StatefulHandlerMarker<(M, C, $($Part,)* $Last)>> for F
+        where
+            F: for<'c> AsyncFn(&'c C, $($Part,)* $Last) -> Ret + Clone + Send + Sync + 'static,
+            Ret: IntoResponse + 'static,
+            C: StatefulHandler,
+            $($Part: FromRequestParts<()> + Send + 'static,)*
+            $Last: FromRequest<(), M> + Send + 'static,
+            M: 'static,
+        {
+            fn into_method_router(self, filter: MethodFilter) -> MethodRouter {
+                axum::routing::on(filter, move |c: crate::container::Inject<C>, $($part: $Part,)* $last: $Last| async move {
+                    send_future(self(&*c, $($part,)* $last)).await.into_response().into_http()
                 })
             }
         }
@@ -120,7 +279,60 @@ handler!(a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, a6: A6, a7: A7, a8: A8, a9: A9,
 handler!(a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, a6: A6, a7: A7, a8: A8, a9: A9, a10: A10, a11: A11, a12: A12; a13: A13);
 handler!(a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, a6: A6, a7: A7, a8: A8, a9: A9, a10: A10, a11: A11, a12: A12, a13: A13; a14: A14);
 handler!(a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, a6: A6, a7: A7, a8: A8, a9: A9, a10: A10, a11: A11, a12: A12, a13: A13, a14: A14; a15: A15);
-handler!(a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, a6: A6, a7: A7, a8: A8, a9: A9, a10: A10, a11: A11, a12: A12, a13: A13, a14: A14, a15: A15; a16: A16);
+impl<F, Fut, M, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16>
+    Handler<(M, A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16)> for F
+where
+    F: FnOnce(A1, A2, A3, A4, A5, A6, A7, A8, A9, A10, A11, A12, A13, A14, A15, A16) -> Fut
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+    Fut: Future<Output: IntoResponse> + Send,
+    A1: FromRequestParts<()> + Send + 'static,
+    A2: FromRequestParts<()> + Send + 'static,
+    A3: FromRequestParts<()> + Send + 'static,
+    A4: FromRequestParts<()> + Send + 'static,
+    A5: FromRequestParts<()> + Send + 'static,
+    A6: FromRequestParts<()> + Send + 'static,
+    A7: FromRequestParts<()> + Send + 'static,
+    A8: FromRequestParts<()> + Send + 'static,
+    A9: FromRequestParts<()> + Send + 'static,
+    A10: FromRequestParts<()> + Send + 'static,
+    A11: FromRequestParts<()> + Send + 'static,
+    A12: FromRequestParts<()> + Send + 'static,
+    A13: FromRequestParts<()> + Send + 'static,
+    A14: FromRequestParts<()> + Send + 'static,
+    A15: FromRequestParts<()> + Send + 'static,
+    A16: FromRequest<(), M> + Send + 'static,
+    M: 'static,
+{
+    fn into_method_router(self, filter: MethodFilter) -> MethodRouter {
+        axum::routing::on(
+            filter,
+            move |a1: A1,
+                  a2: A2,
+                  a3: A3,
+                  a4: A4,
+                  a5: A5,
+                  a6: A6,
+                  a7: A7,
+                  a8: A8,
+                  a9: A9,
+                  a10: A10,
+                  a11: A11,
+                  a12: A12,
+                  a13: A13,
+                  a14: A14,
+                  a15: A15,
+                  a16: A16| async move {
+                self(a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16)
+                    .await
+                    .into_response()
+                    .into_http()
+            },
+        )
+    }
+}
 
 #[doc(hidden)]
 pub mod __debug {

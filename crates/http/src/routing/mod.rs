@@ -26,7 +26,7 @@ pub mod url;
 pub use self::files::Routing;
 #[doc(hidden)]
 pub use self::handler::HandlerId;
-pub use self::handler::{__debug, Handler, RouteHandler};
+pub use self::handler::{__debug, Handler, RouteHandler, StatefulHandler};
 pub use self::middleware::{ValidateSignature, ValidateSignatureIgnoring};
 #[doc(hidden)]
 pub use self::model::__Parameter;
@@ -126,3 +126,24 @@ pub use laravel_rust_http_macros::resource;
 /// }
 /// ```
 pub use laravel_rust_http_macros::debug_handler;
+
+/// Implement [`StatefulHandler`] for a controller struct.
+///
+/// This is shorthand for `impl StatefulHandler for MyController {}` so `&self` methods can be
+/// registered as route handlers.
+///
+/// ```
+/// use laravel::routing::{Router, stateful_handler};
+///
+/// #[stateful_handler]
+/// struct HomeController;
+///
+/// impl HomeController {
+///     async fn index(&self) -> &'static str { "home" }
+/// }
+///
+/// fn routes(route: &mut Router) {
+///     route.get("/", HomeController::index);
+/// }
+/// ```
+pub use laravel_rust_http_macros::stateful_handler;

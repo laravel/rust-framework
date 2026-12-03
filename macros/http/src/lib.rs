@@ -5,7 +5,7 @@
 //! - `#[laravel::auth::page]` and `laravel::auth::{Authenticatable, MustVerifyEmail, policy}`
 //! - `#[laravel::input]`
 //! - `#[laravel::http::middleware]`
-//! - `laravel::routing::{resource!, debug_handler}`
+//! - `laravel::routing::{resource!, debug_handler, stateful_handler}`
 
 mod auth_page;
 mod authenticatable;
@@ -15,6 +15,7 @@ mod middleware;
 mod policy;
 mod query;
 mod resource;
+mod stateful_handler;
 
 use laravel_rust_macro_support::{self as syntax, NoArguments, attribute, expand};
 use proc_macro::TokenStream;
@@ -71,6 +72,16 @@ pub fn debug_handler(args: TokenStream, input: TokenStream) -> TokenStream {
         input,
         "`#[debug_handler]` goes on a handler function",
         |NoArguments, function| debug_handler::expand(function),
+    )
+}
+
+#[proc_macro_attribute]
+pub fn stateful_handler(args: TokenStream, input: TokenStream) -> TokenStream {
+    attribute(
+        args,
+        input,
+        "`#[stateful_handler]` goes on a controller struct",
+        |NoArguments, item| stateful_handler::expand(item),
     )
 }
 

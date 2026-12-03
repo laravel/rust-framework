@@ -62,6 +62,63 @@ pub fn routes(route: &mut Router) {
 }
 ```
 
+### Stateful handlers
+
+A handler may also be a method on a controller struct when it needs shared services or state. Mark
+the struct with [`StatefulHandler`](../src/routing.rs) (or apply
+`#[laravel::routing::stateful_handler]`) and register the handler as `Controller::method`. The
+router resolves the controller from the [container](container.md) as
+`Inject<Controller>` and calls the method with `&self`.
+
+```rust
+use laravel::http::Json;
+use std::sync::Arc;
+
+enum Day {
+    Today,
+}
+
+#[derive(serde::Serialize)]
+struct UserMetricData {
+    total: u32,
+    day: &'static str,
+}
+
+#[laravel::container::singleton]
+struct UserService;
+
+impl UserService {
+    fn metrics(&self, _day: Day) -> UserMetricData {
+        UserMetricData {
+            total: 10,
+            day: "today",
+        }
+    }
+}
+
+#[laravel::container::singleton]
+#[laravel::routing::stateful_handler]
+struct HomeController {
+    #[inject]
+    users: Arc<UserService>,
+}
+
+impl HomeController {
+    pub async fn index(&self) -> laravel::Result<Json<UserMetricData>> {
+        let metrics = self.users.metrics(Day::Today);
+        Ok(Json(metrics))
+        // return json: { "total": 10, "day": "today" }
+    }
+}
+
+pub fn routes(route: &mut Router) {
+    route.get("/", HomeController::index);
+}
+```
+
+The controller and its injected services must be registered in the container (for example with
+`#[singleton]` or `#[bind]`) so they can be resolved at request time.
+
 <a name="the-default-route-files"></a>
 ### The default route files
 
