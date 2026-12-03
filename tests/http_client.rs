@@ -538,6 +538,41 @@ async fn transport_configuration_controls_redirects_without_bypassing_fakes() {
 }
 
 #[tokio::test]
+async fn redirects_to_another_host_dont_send_the_previous_url_as_a_referer() {
+    let elsewhere = serve(axum::Router::new().route(
+        "/file",
+        get(|headers: HeaderMap| async move {
+            let header = |name: &str| headers.get(name).map(|value| value.to_str().unwrap().to_owned());
+            Json(json!({ "referer": header("referer"), "authorization": header("authorization") }))
+        }),
+    ))
+    .await
+    .replace("127.0.0.1", "localhost");
+    let api = serve(axum::Router::new().route(
+        "/download",
+        get(move || {
+            let location = format!("{elsewhere}/file");
+            async move { axum::response::Redirect::temporary(&location) }
+        }),
+    ))
+    .await;
+
+    application()
+        .scope(async || {
+            let response = client::get(format!("{api}/download"))
+                .query([("api_key", "sk_live_secret")])
+                .token("secret")
+                .await
+                .unwrap();
+
+            let echoed: Value = response.json().unwrap();
+            assert_eq!(echoed["authorization"], Value::Null);
+            assert_eq!(echoed["referer"], Value::Null);
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn a_transport_that_cant_be_built_fails_requests_as_invalid_with_its_cause() {
     let app = application();
     app.scope(async || {
