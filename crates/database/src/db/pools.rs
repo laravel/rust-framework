@@ -234,23 +234,22 @@ impl<DB: Backend> Drop for Lease<DB> {
 }
 
 #[derive(Default)]
-pub(super) struct Lifecycle(Mutex<Resources>);
-
-#[derive(Default)]
-struct Resources {
-    closed: bool,
-    pools: Vec<Arc<dyn ManagedPools>>,
+pub(super) struct Lifecycle {
+    /// Set only while `pools` is locked, so `register` can't add a pool after `shutdown` took the
+    /// list. Queries read it without the lock.
+    closed: AtomicBool,
+    pools: Mutex<Vec<Arc<dyn ManagedPools>>>,
 }
 
 impl Lifecycle {
     fn register(&self, pools: &Arc<dyn ManagedPools>) -> Result<()> {
         let accepted = {
-            let mut resources = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            if resources.closed {
+            let mut registered = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
+            if self.closed.load(Ordering::Acquire) {
                 false
             } else {
-                resources.pools.retain(|pool| !pool.drained());
-                resources.pools.push(Arc::clone(pools));
+                registered.retain(|pool| !pool.drained());
+                registered.push(Arc::clone(pools));
                 true
             }
         };
@@ -262,14 +261,14 @@ impl Lifecycle {
     }
 
     fn is_closed(&self) -> bool {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).closed
+        self.closed.load(Ordering::Acquire)
     }
 
     pub(super) fn shutdown(&self) -> impl Future<Output = ()> + Send + use<> {
         let pools = {
-            let mut resources = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            resources.closed = true;
-            resources.pools.clone()
+            let registered = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
+            self.closed.store(true, Ordering::Release);
+            registered.clone()
         };
         // Close every pool before waiting for any connection, so cancellation cannot reopen admission...
         for pool in &pools {

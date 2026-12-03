@@ -1,4 +1,5 @@
 use std::panic::Location;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::Result;
@@ -153,23 +154,33 @@ struct Hooks {
 }
 
 #[derive(Default)]
-pub(super) struct Diagnostics(Mutex<Hooks>);
+pub(super) struct Diagnostics {
+    hooks: Mutex<Hooks>,
+    /// Whether a hook was ever added. Hooks are never removed, so while this is false a query skips
+    /// the lock.
+    registered: AtomicBool,
+}
 
 impl Diagnostics {
     fn hooks(&self) -> MutexGuard<'_, Hooks> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.hooks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn add(&self, add: impl FnOnce(&mut Hooks)) {
+        add(&mut self.hooks());
+        self.registered.store(true, Ordering::Release);
     }
 
     fn listen(&self, callback: impl Fn(&QueryInfo) + Send + Sync + 'static) {
-        self.hooks().listeners.push(Arc::new(callback));
+        self.add(|hooks| hooks.listeners.push(Arc::new(callback)));
     }
 
     fn before(&self, callback: impl Fn(&QueryInfo) -> Result<()> + Send + Sync + 'static) {
-        self.hooks().before.push(Arc::new(callback));
+        self.add(|hooks| hooks.before.push(Arc::new(callback)));
     }
 
     fn before_transaction(&self, callback: impl Fn(&str, usize) -> Result<()> + Send + Sync + 'static) {
-        self.hooks().before_transaction.push(Arc::new(callback));
+        self.add(|hooks| hooks.before_transaction.push(Arc::new(callback)));
     }
 }
 
@@ -197,6 +208,7 @@ impl Entry {
     fn hooks<T: Clone>(&self, select: impl Fn(&Hooks) -> &Vec<T>) -> Vec<T> {
         [&self.global_diagnostics, &self.diagnostics]
             .into_iter()
+            .filter(|diagnostics| diagnostics.registered.load(Ordering::Acquire))
             .flat_map(|diagnostics| select(&diagnostics.hooks()).clone())
             .collect()
     }
