@@ -214,3 +214,59 @@ async fn event_stream_channels_support_question_mark_context_and_stop_without_en
     assert_eq!(reported.len(), 1, "{reported:?}");
     assert!(reported[0].contains("stream exploded"), "{reported:?}");
 }
+
+#[tokio::test]
+async fn event_stream_channels_stop_their_producer_when_the_client_disconnects() {
+    use tower::ServiceExt as _;
+
+    let (orders, _) = tokio::sync::broadcast::channel::<String>(16);
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+        })
+        .with_routing({
+            let orders = orders.clone();
+            move |routing, _| {
+                routing.web(|route: &mut Router| {
+                    route.get("/orders", move || {
+                        let mut placed = orders.subscribe();
+                        async move {
+                            EventStream::channel(async move |sse| {
+                                sse.send("listening").await?;
+                                while let Ok(order) = placed.recv().await {
+                                    sse.send(order).await?;
+                                }
+                                Ok(())
+                            })
+                        }
+                    });
+                });
+            }
+        })
+        .create();
+
+    for _ in 0..3 {
+        let request = http::Request::get("/orders")
+            .header("host", "localhost")
+            .body(laravel::axum::body::Body::empty())
+            .unwrap();
+        let response = app.clone().into_router().oneshot(request).await.unwrap();
+        let mut body = response.into_body().into_data_stream();
+        let first = body.next().await.unwrap().unwrap();
+        assert_eq!(&first[..], b"event: update\ndata: listening\n\n");
+        drop(body);
+    }
+
+    let stopped = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while orders.receiver_count() > 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(
+        stopped.is_ok(),
+        "{} producers still wait for an order",
+        orders.receiver_count()
+    );
+}

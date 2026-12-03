@@ -65,10 +65,10 @@ impl Streamed {
     /// in the request's context, so helpers such as `view()` work inside it. The task starts when
     /// Laravel builds the response from this value.
     ///
-    /// [`Sender::send`] fails once the client disconnects, so `?` stops the producer without
-    /// reporting anything. When the producer returns any other error, or panics, Laravel
-    /// [reports](crate::errors) it and ends the response early, so the client can tell that
-    /// the response was cut short.
+    /// Once the client disconnects, Laravel drops the producer wherever it's waiting, and
+    /// [`Sender::send`] fails, so `?` stops it without reporting anything. When the producer
+    /// returns any other error, or panics, Laravel [reports](crate::errors) it and ends the
+    /// response early, so the client can tell that the response was cut short.
     pub fn channel<F, Fut>(produce: F) -> Self
     where
         F: FnOnce(Sender) -> Fut,
@@ -79,7 +79,12 @@ impl Streamed {
         let produced = produce(Sender(sender));
 
         let producer = async move {
-            if produce_failed(produced).await {
+            let failed = tokio::select! {
+                biased;
+                failed = produce_failed(produced) => failed,
+                () = failures.closed() => false,
+            };
+            if failed {
                 let _ = failures.send(Err(StreamFailed)).await;
             }
         };

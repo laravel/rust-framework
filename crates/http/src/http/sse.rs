@@ -100,10 +100,10 @@ impl EventStream {
     /// in the request's context, so helpers such as `view()` work inside it and errors propagate
     /// with `?`. The task starts when Laravel builds the response from this value.
     ///
-    /// [`Sender::send`] fails with [`ClientGone`] once the client disconnects, so `?` stops the
-    /// producer without reporting anything. When the producer returns any other error, or panics,
-    /// Laravel [reports](crate::errors) it and ends the stream early without sending the end
-    /// event.
+    /// Once the client disconnects, Laravel drops the producer wherever it's waiting, and
+    /// [`Sender::send`] fails with [`ClientGone`], so `?` stops it without reporting anything.
+    /// When the producer returns any other error, or panics, Laravel [reports](crate::errors) it
+    /// and ends the stream early without sending the end event.
     ///
     /// ```no_run
     /// use laravel::http::sse::{Event, EventStream};
@@ -126,7 +126,12 @@ impl EventStream {
         let produced = produce(Sender(sender));
 
         let producer = async move {
-            if produce_failed(produced).await {
+            let failed = tokio::select! {
+                biased;
+                failed = produce_failed(produced) => failed,
+                () = failures.closed() => false,
+            };
+            if failed {
                 let _ = failures.send(ChannelItem::Failed).await;
             }
         };

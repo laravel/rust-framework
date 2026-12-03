@@ -12,7 +12,16 @@ use serde::{Serialize, Serializer};
 use tower::ServiceExt;
 
 static STOPPED: AtomicBool = AtomicBool::new(false);
+static WAITING_STOPPED: AtomicBool = AtomicBool::new(false);
 static ABANDONED_PRODUCER_RAN: AtomicBool = AtomicBool::new(false);
+
+struct SetsOnDrop(&'static AtomicBool);
+
+impl Drop for SetsOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
 
 struct Unserializable;
 
@@ -54,13 +63,19 @@ fn app(reported: Arc<Mutex<Vec<String>>>) -> Application {
                 });
                 route.get("/endless", || async {
                     Streamed::channel(|sender| async move {
+                        let _stopped = SetsOnDrop(&STOPPED);
                         loop {
-                            if let Err(error) = sender.send("tick").await {
-                                STOPPED.store(true, Ordering::SeqCst);
-                                return Err(error);
-                            }
+                            sender.send("tick").await?;
                             tokio::time::sleep(Duration::from_millis(5)).await;
                         }
+                    })
+                });
+                route.get("/waiting", || async {
+                    Streamed::channel(|sender| async move {
+                        let _stopped = SetsOnDrop(&WAITING_STOPPED);
+                        sender.send("listening").await?;
+                        std::future::pending::<()>().await;
+                        Ok(())
                     })
                 });
                 route.get("/abandoned", || async {
@@ -171,6 +186,29 @@ async fn producers_stop_when_the_client_goes() {
 
     tokio::time::timeout(Duration::from_secs(5), async {
         while !STOPPED.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the producer stops");
+    assert!(reported.lock().unwrap().is_empty(), "a client leaving isn't a failure");
+}
+
+#[tokio::test]
+async fn producers_waiting_for_something_to_send_stop_when_the_client_goes() {
+    let reported = Arc::default();
+    let request = http::Request::get("/api/waiting")
+        .header("host", "localhost")
+        .body(laravel::axum::body::Body::empty())
+        .unwrap();
+    let response = app(Arc::clone(&reported)).into_router().oneshot(request).await.unwrap();
+
+    let mut body = response.into_body();
+    body.frame().await.unwrap().unwrap();
+    drop(body);
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !WAITING_STOPPED.load(Ordering::SeqCst) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
