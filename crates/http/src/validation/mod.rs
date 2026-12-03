@@ -2199,8 +2199,13 @@ fn validate_decoded_children<'a>(
                 }
                 Ok(())
             }
-            Decoded::Raw(raw_val) => {
-                let Some(schema) = fallback_schema else {
+            Decoded::Raw(_) | Decoded::Json(_) => {
+                let raw_val = if let Decoded::Raw(raw_val) = decoded {
+                    Some(*raw_val)
+                } else {
+                    raw
+                };
+                let (Some(schema), Some(raw_val)) = (fallback_schema, raw_val) else {
                     return Ok(());
                 };
                 schema

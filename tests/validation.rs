@@ -1827,6 +1827,60 @@ async fn nested_containers_and_type_aliases_run_child_rules() {
 }
 
 #[tokio::test]
+async fn runtime_child_rules_check_json_value_fields() {
+    #[derive(Debug, Deserialize, Validate)]
+    struct Webhook {
+        tags: Value,
+        address: Value,
+        labels: serde_json::Map<String, Value>,
+    }
+
+    impl ValidatesRequest for Webhook {
+        async fn authorize(_: &Request) -> laravel::Result<bool> {
+            Ok(true)
+        }
+
+        async fn rules(&self, _: &Request, rules: Rules) -> laravel::Result<Rules> {
+            Ok(rules
+                .each_value("tags", [Rule::max_length(3)])
+                .nested::<Address>("address")
+                .each_value("labels", [Rule::max_length(3)])
+                .keyed("labels"))
+        }
+    }
+
+    let app = api_app(|route: &mut Router| {
+        route.post("/webhooks", |Valid(_): Valid<Webhook>| async { "ok" });
+    });
+
+    app.post("/api/webhooks")
+        .json(json!({
+            "tags": ["php", "toolong"],
+            "address": { "country": "FR" },
+            "labels": { "home": "toolong", "work": "ok" },
+        }))
+        .await
+        .assert_status(422)
+        .assert_json_path(
+            "errors",
+            json!({
+                "tags.1": ["The tags.1 field must not be greater than 3 characters."],
+                "address.city": ["The address.city field is required."],
+                "labels.home": ["The labels.home field must not be greater than 3 characters."],
+            }),
+        );
+
+    app.post("/api/webhooks")
+        .json(json!({
+            "tags": ["php"],
+            "address": { "city": "Paris", "country": "FR" },
+            "labels": { "work": "ok" },
+        }))
+        .await
+        .assert_ok();
+}
+
+#[tokio::test]
 async fn middleware_validation_persists_hidden_passwords_through_into_http() {
     #[derive(Debug, Deserialize, Validate)]
     struct InnerSecret {
