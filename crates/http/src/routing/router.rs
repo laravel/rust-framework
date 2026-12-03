@@ -259,7 +259,8 @@ impl Router {
     #[track_caller]
     fn redirect_with(&mut self, from: &str, to: &str, status: StatusCode) -> &mut Route {
         let destination = to.to_owned();
-        let handler = move |request: crate::http::Request| {
+        let handler = move |request: axum::extract::Request| {
+            let request = crate::http::Request::from_http(request);
             let params = request.current_route().map_or(&[][..], CurrentRoute::params);
             let destination = redirect::destination(&destination, params);
             async move { Redirect::to(destination).status(status) }

@@ -368,6 +368,26 @@ async fn redirect_routes_fill_in_absolute_destinations() {
 }
 
 #[tokio::test]
+async fn redirect_routes_redirect_without_reading_the_body() {
+    let app = configure(|route| {
+        route.redirect("/old", "/new");
+        route.redirect("/articles/{post}", "/posts/{post}");
+    })
+    .create();
+
+    app.post("/old")
+        .header("content-type", "application/json")
+        .body("{")
+        .await
+        .assert_redirect_to("/new");
+    app.post("/articles/hello")
+        .header("content-type", "application/json")
+        .body("{")
+        .await
+        .assert_redirect_to("/posts/hello");
+}
+
+#[tokio::test]
 async fn parameters_that_arent_text_match_no_page() {
     let app = configure(|route| {
         route.redirect("/articles/{post}", "/posts/{post}");
