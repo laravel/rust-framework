@@ -35,6 +35,7 @@
 //! needs the native driver.
 
 mod commands;
+pub mod events;
 mod provider;
 mod seed;
 
