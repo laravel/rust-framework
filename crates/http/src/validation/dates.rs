@@ -157,10 +157,9 @@ pub(super) fn formatted(format: &str, text: &str) -> Result<(), jiff::Error> {
     }
     // A bare `%f` or `%.f` prints no trailing zeros, so `.120` must also be tried against a fixed precision...
     if normalized.to_string(format)? != text
-        && !(1..=9).any(|precision| {
-            fixed_precision(format, precision)
-                .is_some_and(|format| normalized.to_string(&format).is_ok_and(|rendered| rendered == text))
-        })
+        && !(1..=9)
+            .map_while(|precision| fixed_precision(format, precision))
+            .any(|format| normalized.to_string(&format).is_ok_and(|rendered| rendered == text))
     {
         return Err(jiff::Error::from_args(format_args!(
             "input does not match the date format exactly"
