@@ -158,6 +158,8 @@ The schema builder provides methods for adding every common column type to your 
 | `morphs`, `uuid_morphs`, `ulid_morphs`, and their `nullable_` forms | `{name}_type` and `{name}_id` columns with an index on both |
 | `remember_token()` | A nullable `remember_token` of 100 characters |
 
+On PostgreSQL, bound string parameters are typed as `text`, so comparing a `char(n)` column to a bound string casts the column to `text` and prevents lookups from using an index on that column. Define indexed fixed-length text columns with `table.string("name").length(n)` instead.
+
 Each column decodes into the same Rust type across every supported database, whether you map it onto a [model](models.md) or a [`db::FromRow`](database.md#mapping-rows-to-structs) struct:
 
 | Columns | Rust type |
