@@ -2017,8 +2017,9 @@ where
         self.distribute(parents, rows).map_err(|error| error.at(location))
     }
 
-    /// Computes `aggregate` from the related rows of `parents`, with one grouped query for each
-    /// chunk of their keys.
+    /// Computes `aggregate` from the related rows of `parents`, with one query for each chunk of
+    /// their keys. The query groups the related rows, or computes `exists`, `max`, and `min` with
+    /// a subquery per parent, which stops at the first row or index entry it needs.
     async fn aggregate_into(
         &self,
         parents: &mut [&mut P],
@@ -2033,7 +2034,11 @@ where
         related.select.offset = None;
         let mut owners = on_parents(__query::<P>(), parents).retyped::<()>().called_at(location);
         owners.select.group_by = vec![self.parent_column()];
-        let correlates = aggregate.correlates() && same_connection(&related.on, &owners.on);
+        // A `#[belongs_to]` relation's grouped query already reads one related row per key, while
+        // a subquery per parent would read every parent row that holds one of the keys.
+        let correlates = aggregate.correlates()
+            && !matches!(self.kind, Kind::BelongsTo(_))
+            && same_connection(&related.on, &owners.on);
         let mut grouped = related.clone().retyped::<()>().called_at(location);
         grouped.select.columns = vec![through.clone().alias(THROUGH), aggregate.select()];
         grouped.select.group_by = vec![through.clone()];

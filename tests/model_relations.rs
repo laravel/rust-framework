@@ -657,6 +657,42 @@ async fn with_exists_max_and_min_read_one_row_per_parent_not_every_related_row()
 }
 
 #[tokio::test]
+async fn with_exists_and_with_max_on_a_belongs_to_read_the_related_rows_by_key() -> laravel::Result<()> {
+    app()
+        .scope(async || {
+            seed().await?;
+            let (posts, sql) = statements(async || {
+                Post::query()
+                    .with_exists(Post::editor)
+                    .with_max(Post::user, User::id)
+                    .order_by(Post::id)
+                    .get()
+                    .await
+            })
+            .await?;
+
+            let values: Vec<_> = posts
+                .iter()
+                .map(|post| (post.editor.exists(), post.user.max(User::id)))
+                .collect();
+            assert_eq!(
+                values,
+                [(true, Some(1)), (false, Some(1)), (false, Some(1)), (false, Some(2))]
+            );
+            assert_eq!(sql.len(), 3, "{sql:#?}");
+            assert!(
+                sql[1..]
+                    .iter()
+                    .all(|statement| statement.contains("from `users`") && !statement.contains("from `posts`")),
+                "{sql:#?}"
+            );
+
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn load_count_and_its_relatives_compute_for_models_you_already_have() -> laravel::Result<()> {
     app()
         .scope(async || {
