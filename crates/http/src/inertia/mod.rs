@@ -978,16 +978,20 @@ fn config<T: Middleware>(middleware: &Arc<T>, failure: &Arc<Mutex<Option<Error>>
         None => config.version_with(move || vite.manifest_hash().unwrap_or_default()),
     };
 
-    if settings.inertia.ssr {
-        config.ssr(
-            HttpGateway::new()
-                .hot_file(settings.app.public_path("hot"))
-                .bundle(settings.app.base_path.join("bootstrap/ssr/app.js"))
-                .watch(settings.app.debug),
-        )
-    } else {
-        config
+    if !settings.inertia.ssr {
+        return config;
     }
+
+    let gateway = HttpGateway::new()
+        .hot_file(settings.app.public_path("hot"))
+        .bundle(settings.app.base_path.join("bootstrap/ssr/app.js"))
+        .watch(settings.app.debug);
+    #[cfg(feature = "opentelemetry")]
+    let gateway = gateway.headers_with(|headers| {
+        crate::foundation::telemetry::propagate(&tracing::Span::current(), headers);
+    });
+
+    config.ssr(gateway)
 }
 
 /// Inertia keeps its flash data and validation errors in the request's [`Session`](crate::session::Session).

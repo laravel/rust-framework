@@ -49,6 +49,11 @@ path = "tests/opentelemetry.rs"
 required-features = ["opentelemetry"]
 
 [[test]]
+name = "opentelemetry_inertia"
+path = "tests/opentelemetry_inertia.rs"
+required-features = ["opentelemetry", "inertia"]
+
+[[test]]
 name = "opentelemetry_exporter"
 path = "tests/opentelemetry_exporter.rs"
 required-features = ["opentelemetry"]
@@ -371,3 +376,7 @@ unnecessary_wraps = "warn"
 
 [lints]
 workspace = true
+
+# Until inertia-laravel-rust ships HttpGateway::headers_with.
+[patch.crates-io]
+inertia-laravel-rust = { git = "https://github.com/benodeveloper/inertia-laravel-rust", branch = "ssr-request-headers" }
