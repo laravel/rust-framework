@@ -15,7 +15,7 @@ use crate::time::Timestamp;
 use crate::time::civil::{Date, DateTime, Time};
 
 /// The alias of the computed value in the query that `with_count` and its relatives run.
-const AGGREGATE: &str = "laravel_aggregate";
+pub(super) const AGGREGATE: &str = "laravel_aggregate";
 
 /// The number of a model's related rows, such as `User::posts.count()`, which a query computes
 /// for each row it reads.
@@ -271,7 +271,8 @@ impl Aggregate {
     /// [`AGGREGATE`].
     pub(super) fn select(&self) -> crate::db::Selection {
         let value = match self {
-            Self::Count | Self::Exists => crate::db::col("*").count(),
+            Self::Count => crate::db::col("*").count(),
+            Self::Exists => crate::db::col("*").count().gt(0).into_expr(),
             Self::Column { function, column, .. } => match function {
                 Function::Sum => column.clone().sum(),
                 Function::Max => column.clone().max(),
@@ -280,6 +281,17 @@ impl Aggregate {
             },
         };
         value.alias(AGGREGATE)
+    }
+
+    pub(super) fn correlates(&self) -> bool {
+        matches!(
+            self,
+            Self::Exists
+                | Self::Column {
+                    function: Function::Max | Function::Min,
+                    ..
+                }
+        )
     }
 
     /// Returns whether `aggregates` already hold the value that this aggregate computes.
@@ -297,7 +309,7 @@ impl Aggregate {
         let count = || -> Result<u64> { row.map_or(Ok(0), |row| row.try_get(AGGREGATE)) };
         match self {
             Self::Count => aggregates.count = Some(count()?),
-            Self::Exists => aggregates.exists = Some(count()? > 0),
+            Self::Exists => aggregates.exists = Some(row.map_or(Ok(false), |row| row.try_get(AGGREGATE))?),
             Self::Column {
                 function, name, decode, ..
             } => aggregates.set_value(*function, name, decode(row)?),

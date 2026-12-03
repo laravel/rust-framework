@@ -612,6 +612,51 @@ async fn with_sum_max_min_avg_and_exists_put_each_value_in_the_relation_field() 
 }
 
 #[tokio::test]
+async fn with_exists_max_and_min_read_one_row_per_parent_not_every_related_row() -> laravel::Result<()> {
+    app()
+        .scope(async || {
+            seed().await?;
+            let (users, sql) = statements(async || {
+                User::query()
+                    .with_exists(User::posts)
+                    .with_max(User::posts, Post::votes)
+                    .with_min(User::posts, Post::title)
+                    .order_by(User::id)
+                    .get()
+                    .await
+            })
+            .await?;
+
+            let values: Vec<_> = users
+                .iter()
+                .map(|user| {
+                    (
+                        user.posts.exists(),
+                        user.posts.max(Post::votes),
+                        user.posts.min(Post::title),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                values,
+                [
+                    (true, Some(30), Some("One".to_owned())),
+                    (true, Some(5), Some("Four".to_owned())),
+                    (false, None, None),
+                ]
+            );
+            assert_eq!(sql.len(), 4, "{sql:#?}");
+            assert!(
+                sql[1..].iter().all(|statement| !statement.contains("group by `posts`")),
+                "{sql:#?}"
+            );
+
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn load_count_and_its_relatives_compute_for_models_you_already_have() -> laravel::Result<()> {
     app()
         .scope(async || {
