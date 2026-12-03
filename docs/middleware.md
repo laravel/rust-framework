@@ -376,7 +376,7 @@ Every route limits how large a request's body may be, and how long handling the 
 <a name="body-size"></a>
 ### Body size
 
-A body read into memory, such as JSON or a form, may be up to 2 MB. A multipart form, whose files stream to disk, may be up to 16 MB. A larger body gets a `413 Content Too Large` response before the route's middleware and handler run, even when nothing reads it. A form may also have at most 1,000 fields and upload at most 20 files, which you may raise with the `SERVER_MAX_INPUT_VARS` and `SERVER_MAX_FILE_UPLOADS` environment variables.
+A body read into memory, such as JSON or a form, may be up to 2 MB. A multipart form, whose files stream to disk, may be up to 16 MB. A larger body gets a `413 Content Too Large` response before the route's middleware and handler run, even when nothing reads it. A form may also have at most 1,000 fields and upload at most 20 files, which you may raise with the `SERVER_MAX_INPUT_VARS` and `SERVER_MAX_FILE_UPLOADS` environment variables. As in Laravel, a JSON body's keys, each counted with the keys it's nested in, may add up to at most 20 MB, so a long key over many items gets a `413` too.
 
 `LimitBody` sets the limit for bodies read into memory, and `LimitUploads` sets the limit for multipart forms:
 

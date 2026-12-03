@@ -349,16 +349,35 @@ pub(crate) fn from_json_map(map: Map<String, Value>) -> InputObject {
 /// default recursion limit.
 const MAX_JSON_DEPTH: usize = 128;
 
+/// The most bytes that a JSON body's keys may add up to, each counted with the keys it's nested
+/// in, as Laravel's `TransformsRequest` counts them. Reading, validating, or reporting the input
+/// works with every key's full path, so a long key over many items costs far more than its bytes.
+const MAX_KEY_BYTES: usize = 20 * 1024 * 1024;
+
 /// Parses a validated raw JSON value into an [`InputValue`] in a single `O(N)` pass, preserving
-/// exact number text and enforcing [`MAX_JSON_DEPTH`].
-pub(crate) fn from_raw_json(raw: &serde_json::value::RawValue) -> serde_json::Result<InputValue> {
+/// exact number text and enforcing [`MAX_JSON_DEPTH`] and [`MAX_KEY_BYTES`].
+pub(crate) fn from_raw_json(raw: &serde_json::value::RawValue) -> Result<InputValue, Error> {
     struct Cursor<'a> {
         src: &'a str,
         pos: usize,
         depth: usize,
+        prefix: usize,
+        key_bytes: usize,
     }
 
     impl<'a> Cursor<'a> {
+        /// Counts a key of `len` bytes under the current prefix, then makes the key and a dot the
+        /// prefix of the keys in its value. Returns the prefix to restore after the value.
+        fn enter(&mut self, len: usize) -> serde_json::Result<usize> {
+            self.key_bytes = self.key_bytes.saturating_add(self.prefix + len);
+            if self.key_bytes > MAX_KEY_BYTES {
+                return Err(serde::de::Error::custom("the keys are too large"));
+            }
+            let parent = self.prefix;
+            self.prefix += len + 1;
+            Ok(parent)
+        }
+
         fn skip_ws(&mut self) {
             let bytes = self.src.as_bytes();
             while let Some(&byte) = bytes.get(self.pos) {
@@ -450,7 +469,10 @@ pub(crate) fn from_raw_json(raw: &serde_json::value::RawValue) -> serde_json::Re
                 return Ok(InputValue::Array(items));
             }
             loop {
+                let index = items.len();
+                let parent = self.enter(index.checked_ilog10().map_or(1, |digits| digits as usize + 1))?;
                 items.push(self.parse_value()?);
+                self.prefix = parent;
                 self.skip_ws();
                 match self.peek() {
                     Some(b',') => self.pos += 1,
@@ -488,7 +510,9 @@ pub(crate) fn from_raw_json(raw: &serde_json::value::RawValue) -> serde_json::Re
                     return Err(serde::de::Error::custom("expected `:`"));
                 }
                 self.pos += 1;
+                let parent = self.enter(key.len())?;
                 let value = self.parse_value()?;
+                self.prefix = parent;
                 map.insert(key, value);
                 self.skip_ws();
                 match self.peek() {
@@ -504,17 +528,37 @@ pub(crate) fn from_raw_json(raw: &serde_json::value::RawValue) -> serde_json::Re
         }
     }
 
+    fn parse(cursor: &mut Cursor<'_>) -> serde_json::Result<InputValue> {
+        let value = cursor.parse_value()?;
+        cursor.skip_ws();
+        if cursor.pos != cursor.src.len() {
+            return Err(serde::de::Error::custom("trailing characters"));
+        }
+        Ok(value)
+    }
+
     let mut cursor = Cursor {
         src: raw.get(),
         pos: 0,
         depth: 0,
+        prefix: 0,
+        key_bytes: 0,
     };
-    let value = cursor.parse_value()?;
-    cursor.skip_ws();
-    if cursor.pos != cursor.src.len() {
-        return Err(serde::de::Error::custom("trailing characters"));
-    }
-    Ok(value)
+    parse(&mut cursor).map_err(|error| {
+        if cursor.key_bytes > MAX_KEY_BYTES {
+            crate::http::middleware::limits::post_too_large(format!(
+                "the JSON body's keys add up to more than {} MB, each counted with the keys it's nested in",
+                MAX_KEY_BYTES / (1024 * 1024)
+            ))
+        } else {
+            invalid_json(&error)
+        }
+    })
+}
+
+/// The `400` for a request body that isn't valid JSON.
+pub(crate) fn invalid_json(error: &dyn fmt::Display) -> Error {
+    crate::abort_with(http::StatusCode::BAD_REQUEST, format!("Invalid JSON body: {error}"))
 }
 
 /// Clones this input value without any [`InputValue::File`] entries, preserving exact number text.

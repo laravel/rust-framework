@@ -746,6 +746,31 @@ async fn json_over_the_body_limit_is_too_large() {
 }
 
 #[tokio::test]
+async fn json_whose_keys_add_up_to_more_than_twenty_megabytes_is_too_large() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/payload", |Json(payload): Json<serde_json::Value>| async move {
+                    payload.to_string().len().to_string()
+                });
+            });
+        })
+        .create();
+    let under_a_long_key = |items: usize| {
+        let mut body = serde_json::Map::new();
+        body.insert("k".repeat(64 * 1024), json!(vec![0; items]));
+        serde_json::Value::Object(body)
+    };
+
+    app.post("/api/payload")
+        .json(under_a_long_key(320))
+        .await
+        .assert_status(413);
+    app.post("/api/payload").json(under_a_long_key(300)).await.assert_ok();
+}
+
+#[tokio::test]
 async fn json_that_cant_be_serialized_is_a_reported_failure() {
     json_app()
         .get("/api/grid")

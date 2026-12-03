@@ -839,11 +839,9 @@ fn body_input(kind: BodyKind, bytes: &[u8], max_fields: usize) -> Result<InputOb
 
 /// Parses a JSON body into an [`InputValue`], keeping exact raw number text via `serde_json::value::RawValue`.
 fn parse_json_body(bytes: &[u8]) -> Result<InputValue> {
-    let invalid =
-        |error: &dyn fmt::Display| crate::abort_with(StatusCode::BAD_REQUEST, format!("Invalid JSON body: {error}"));
-    let text = std::str::from_utf8(bytes).map_err(|error| invalid(&error))?;
-    let raw: &serde_json::value::RawValue = serde_json::from_str(text).map_err(|error| invalid(&error))?;
-    input::from_raw_json(raw).map_err(|error| invalid(&error))
+    let text = std::str::from_utf8(bytes).map_err(|error| input::invalid_json(&error))?;
+    let raw: &serde_json::value::RawValue = serde_json::from_str(text).map_err(|error| input::invalid_json(&error))?;
+    input::from_raw_json(raw)
 }
 
 pub(crate) fn is_over_limit(error: &(dyn StdError + 'static)) -> bool {
