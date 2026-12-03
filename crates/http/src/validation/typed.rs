@@ -5,7 +5,6 @@ use std::num::{Saturating, Wrapping};
 
 use indexmap::IndexMap;
 use serde::de::{self, DeserializeOwned, DeserializeSeed, Visitor};
-use serde_json::Value;
 
 use super::messages::Message;
 use super::{InvalidInput, Sometimes};
@@ -130,15 +129,13 @@ pub fn decode_for_validation<T: DeserializeOwned>(input: &InputObject) -> Decode
 }
 
 pub fn deserialize_key<K: DeserializeOwned>(key: &str) -> Result<K, Failure> {
-    crate::numeric::without_private_number_map(|| {
-        if is_ulid_target::<K>() && !super::text::ulid(key) {
-            return Err(Failure::new(Kind::Invalid));
-        }
-        if is_decimal_target::<K>() && crate::numeric::validate_decimal_text(key).is_err() {
-            return Err(Failure::new(Kind::Invalid));
-        }
-        K::deserialize(Key(key))
-    })
+    if is_ulid_target::<K>() && !super::text::ulid(key) {
+        return Err(Failure::new(Kind::Invalid));
+    }
+    if is_decimal_target::<K>() && crate::numeric::validate_decimal_text(key).is_err() {
+        return Err(Failure::new(Kind::Invalid));
+    }
+    K::deserialize(Key(key))
 }
 
 fn default_message(path: &[String], message: &Message) -> String {
@@ -246,20 +243,18 @@ fn read<T: DeserializeOwned>(
 
 fn decode_slot<T: DeserializeOwned>(slot: Slot<'_>) -> DecodeOutcome<T> {
     let mut value = None;
-    let (completed, errors, failed_paths, passwords) = crate::numeric::without_private_number_map(|| {
-        read_with(slot, &mut |input, probe| {
-            if is_ulid_target::<T>() {
-                check_ulid_slot(input.slot)?;
-            }
-            if is_decimal_target::<T>() {
-                check_decimal_slot(input.slot)?;
-            }
-            let decoded = T::deserialize(input)?;
-            if !probe {
-                value = Some(decoded);
-            }
-            Ok(())
-        })
+    let (completed, errors, failed_paths, passwords) = read_with(slot, &mut |input, probe| {
+        if is_ulid_target::<T>() {
+            check_ulid_slot(input.slot)?;
+        }
+        if is_decimal_target::<T>() {
+            check_decimal_slot(input.slot)?;
+        }
+        let decoded = T::deserialize(input)?;
+        if !probe {
+            value = Some(decoded);
+        }
+        Ok(())
     });
 
     DecodeOutcome {
@@ -579,23 +574,9 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
     type Error = Failure;
 
     fn deserialize_any<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Failure> {
-        let output = std::any::type_name::<V::Value>();
-        let reject_object_for_number = |map: &InputObject| -> Result<(), Failure> {
-            // Untrusted maps must never spoof `serde_json::private::Number` for Decimal, Number, or Value...
-            if is_decimal_output::<V::Value>()
-                || output == std::any::type_name::<serde_json::Number>()
-                || (output == std::any::type_name::<Value>()
-                    && map.keys().next().map(String::as_str) == Some("$serde_json::private::Number"))
-            {
-                return Err(Failure::new(Kind::Invalid).at(&self.path));
-            }
-            Ok(())
-        };
-
         let value = match self.slot {
             Slot::Value(value) => value,
             Slot::Object(map) => {
-                reject_object_for_number(map)?;
                 let last_key = Cell::new(None);
                 return self.at(visitor.visit_map(Fields::new(&self, map, &[], &last_key)));
             }
@@ -613,16 +594,11 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
                     } else {
                         visitor.visit_str(number.as_str())
                     }
-                } else if output == std::any::type_name::<Value>()
-                    || output == std::any::type_name::<serde_json::Number>()
-                {
-                    de::Deserializer::deserialize_any(number, visitor).map_err(de::Error::custom)
                 } else if let Some(value) = number.as_u64() {
                     visitor.visit_u64(value)
                 } else if let Some(value) = number.as_i64() {
                     visitor.visit_i64(value)
                 } else if let Some(value) = number.as_f64().filter(|value| value.is_finite()) {
-                    // Untagged enums buffer ordinary numeric tokens, not serde_json's private number map...
                     visitor.visit_f64(value)
                 } else {
                     Err(de::Error::custom("JSON number exceeds the finite numeric range"))
@@ -644,7 +620,6 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
                 return self.at(visitor.visit_seq(Items::new(&self, items)));
             }
             InputValue::Object(map) => {
-                reject_object_for_number(map)?;
                 let last_key = Cell::new(None);
                 return self.at(visitor.visit_map(Fields::new(&self, map, &[], &last_key)));
             }
@@ -790,6 +765,16 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
                 self.mismatch(Message::rule("max_bytes").with("max", crate::hash::MAX_PASSWORD_BYTES.to_string()));
             }
             return visitor.visit_newtype_struct(self);
+        }
+        if name == "$serde_json::private::RawValue" {
+            let raw = match self.slot {
+                Slot::Placeholder(_) => "null".to_owned(),
+                Slot::Value(value) => crate::http::input::to_raw_json_string(value)
+                    .ok_or_else(|| Failure::new(Kind::Invalid).at(&self.path))?,
+                Slot::Object(map) => crate::http::input::object_to_raw_json_string(map)
+                    .ok_or_else(|| Failure::new(Kind::Invalid).at(&self.path))?,
+            };
+            return self.at(visitor.visit_map(RawValueEntry(Some(raw))));
         }
         visitor.visit_newtype_struct(self)
     }
@@ -1231,6 +1216,28 @@ impl<'a> de::Deserializer<'a> for Key<'a> {
     }
 }
 
+struct RawValueEntry(Option<String>);
+
+impl<'a> de::MapAccess<'a> for RawValueEntry {
+    type Error = Failure;
+
+    fn next_key_seed<K: DeserializeSeed<'a>>(&mut self, seed: K) -> Result<Option<K::Value>, Failure> {
+        if self.0.is_some() {
+            seed.deserialize(de::value::StrDeserializer::<Failure>::new(
+                "$serde_json::private::RawValue",
+            ))
+            .map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn next_value_seed<V: DeserializeSeed<'a>>(&mut self, seed: V) -> Result<V::Value, Failure> {
+        let raw = self.0.take().expect("next_value_seed called after next_key_seed");
+        seed.deserialize(de::value::StringDeserializer::<Failure>::new(raw))
+    }
+}
+
 struct Variant<'a>(&'a str);
 
 impl<'a> de::EnumAccess<'a> for Variant<'a> {
@@ -1358,7 +1365,7 @@ mod tests {
     use std::num::NonZeroU32;
 
     use serde::Deserialize;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::*;
 
@@ -1560,11 +1567,12 @@ mod tests {
             map: IndexMap<Decimal, String>,
         }
 
-        let payload: Value = serde_json::from_str(
+        let raw: &serde_json::value::RawValue = serde_json::from_str(
             r#"{"set":["1e9223372036854775807",1e9223372036854775807],"map":{"1e9223372036854775807":"x"}}"#,
         )
         .unwrap();
-        let invalid = read::<IndexedDecimals>(&payload).unwrap_err();
+        let payload = crate::http::input::from_raw_json(raw).unwrap();
+        let invalid = deserialize::<IndexedDecimals>(&payload).unwrap_err();
         let fields: Vec<&str> = invalid.errors().keys().map(String::as_str).collect();
         assert_eq!(fields, ["set.0", "set.1", "map.1e9223372036854775807"]);
     }

@@ -1,9 +1,8 @@
 use std::fmt;
-use std::sync::Arc;
 
 use axum::extract::FromRequestParts;
 use http::request::Parts;
-use http::{HeaderMap, HeaderName};
+use http::{HeaderMap, HeaderName, HeaderValue};
 
 /// The header that carries a request ID, both on the request and on the response.
 pub const HEADER: &str = "x-request-id";
@@ -21,26 +20,45 @@ pub const HEADER_NAME: HeaderName = HeaderName::from_static(HEADER);
 /// UUID. You may take a `RequestId` as a handler argument, or read the ID with
 /// [`Request::id`](crate::http::Request::id).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct RequestId(Arc<str>);
+pub struct RequestId(HeaderValue);
 
 impl RequestId {
     #[doc(hidden)]
     pub fn of(headers: &HeaderMap) -> Self {
-        headers
-            .get(HEADER_NAME)
-            .and_then(|value| value.to_str().ok())
-            .filter(|id| is_reasonable(id))
-            .map_or_else(Self::generate, |id| Self(id.into()))
+        if let Some(value) = headers.get(HEADER_NAME)
+            && value.to_str().is_ok_and(is_reasonable)
+        {
+            return Self(value.clone());
+        }
+        Self::generate()
     }
 
     fn generate() -> Self {
-        Self(crate::str::uuid7().to_string().into())
+        let mut buffer = [0_u8; uuid::fmt::Hyphenated::LENGTH];
+        let encoded = crate::str::uuid7().hyphenated().encode_lower(&mut buffer);
+        Self(HeaderValue::from_bytes(encoded.as_bytes()).expect("UUIDs are visible ASCII"))
     }
 
     /// The ID as a string.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.0
+        self.0.to_str().expect("request IDs are ASCII")
+    }
+}
+
+/// Framework-only accessors on [`RequestId`], kept off its public API.
+pub trait RequestIdInternals {
+    fn as_header_value(&self) -> HeaderValue;
+    fn into_header_value(self) -> HeaderValue;
+}
+
+impl RequestIdInternals for RequestId {
+    fn as_header_value(&self) -> HeaderValue {
+        self.0.clone()
+    }
+
+    fn into_header_value(self) -> HeaderValue {
+        self.0
     }
 }
 
@@ -56,7 +74,7 @@ fn is_reasonable(id: &str) -> bool {
 
 impl fmt::Display for RequestId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(self.as_str())
     }
 }
 
@@ -64,11 +82,15 @@ impl<S: Send + Sync> FromRequestParts<S> for RequestId {
     type Rejection = std::convert::Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        Ok(parts
-            .extensions
-            .get::<Self>()
-            .cloned()
-            .unwrap_or_else(|| Self::of(&parts.headers)))
+        if let Some(id) = parts.extensions.get::<Self>() {
+            return Ok(id.clone());
+        }
+        if let Some(id) = crate::context::Context::current()
+            .and_then(|context| crate::context::Internals::request(&context)?.id_header())
+        {
+            return Ok(Self(id));
+        }
+        Ok(Self::of(&parts.headers))
     }
 }
 

@@ -1186,7 +1186,8 @@ fn assemble(
     routing.routes(crate::workflow::routes);
     let files = routing.collect();
     let serving = table::Serving {
-        boundary: &|route| route.route_layer(crate::http::shared(boundary.clone())),
+        boundary: boundary.clone(),
+        leaf_boundary: boundary.for_leaf(),
         unmatched: |request| {
             Box::pin(async move {
                 crate::storage::web::serve(request)
@@ -1260,13 +1261,16 @@ fn assemble(
         .expect("the application registers its schedule")
         .check(&shared)
         .map_err(StartupError::Schedule)?;
-    let router = middleware.global.apply_to_router(router);
+    let (router, global_chain) = match crate::http::MiddlewareGroupInternals::fast_chain(&middleware.global) {
+        Some(chain) => (axum::Router::new().fallback_service(router), Some(chain)),
+        None => (middleware.global.apply_to_router(router), None),
+    };
     let kernel = Kernel {
         app: Arc::clone(&shared),
         proxies: middleware.proxies.on_laravel_cloud(shared.config.app.laravel_cloud),
         health: health_path,
     };
-    let router = kernel::wrap(router, kernel, boundary);
+    let router = kernel::wrap(router, kernel, boundary, global_chain);
 
     Ok(Application {
         router,

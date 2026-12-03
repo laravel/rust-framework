@@ -887,6 +887,8 @@ db::table("users").filter(col("votes").lt(10)).delete().await?;
 db::table("sessions").truncate().await?;
 ```
 
+`truncate` always empties the whole table, so calling it on a query with a filter, join, `having`, order, limit, or offset returns an error instead of running. Use `delete` to remove only the rows a query matches.
+
 On PostgreSQL, `truncate` also truncates tables with foreign keys that reference the target table. On SQLite, Laravel deletes the rows and resets the counter in one transaction, so any guards registered with `before_starting_transaction` apply.
 
 <a name="connections-and-transactions"></a>

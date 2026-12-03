@@ -795,7 +795,10 @@ macro_rules! list {
             }
         }
 
-        impl<N: Model $(, $join: JoinItem<N>)?> Slot<N> for $name<N $(, $join)?> {
+        impl<N: Model $(, $join: JoinItem<N>)?> Slot<N> for $name<N $(, $join)?>
+        where
+            list!(@item N $($join)?): Send + Sync,
+        {
             type Join = list!(@join $($join)?);
 
             fn fill(&mut self, related: Vec<(N, Self::Join)>, _relation: &'static str) -> Result<()> {

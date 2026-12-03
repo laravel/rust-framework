@@ -20,7 +20,7 @@ use super::presence::{parse_bool, parse_bool_str};
 use super::typed;
 use super::{Rules, Sometimes, blank, child_path, sorted_list_entries};
 use crate::http::UploadedFile;
-use crate::http::input::{InputObject, InputValue};
+use crate::http::input::{InputNumber, InputObject, InputValue};
 
 /// Whether validation runs on a request body (`Valid<T>`) or query parameters (`#[laravel::query]`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -389,16 +389,12 @@ impl<'a> Decoded<'a> {
         match self {
             Self::Missing | Self::Null => InputValue::Null,
             Self::Bool(b) => InputValue::Bool(*b),
-            Self::Int(n) => {
-                i64::try_from(*n).map_or_else(|_| InputValue::String(n.to_string()), |n| InputValue::Number(n.into()))
-            }
-            Self::UInt(n) => {
-                u64::try_from(*n).map_or_else(|_| InputValue::String(n.to_string()), |n| InputValue::Number(n.into()))
-            }
-            Self::F32(n) => serde_json::Number::from_f64(f64::from(*n))
+            Self::Int(n) => InputValue::Number(InputNumber::from(*n)),
+            Self::UInt(n) => InputValue::Number(InputNumber::from(*n)),
+            Self::F32(n) => InputNumber::from_f64(f64::from(*n))
                 .map_or_else(|| InputValue::String(n.to_string()), InputValue::Number),
             Self::F64(n) => {
-                serde_json::Number::from_f64(*n).map_or_else(|| InputValue::String(n.to_string()), InputValue::Number)
+                InputNumber::from_f64(*n).map_or_else(|| InputValue::String(n.to_string()), InputValue::Number)
             }
             Self::Decimal(d) => InputValue::String(d.to_string()),
             Self::String(s) => InputValue::String(s.clone()),
@@ -551,7 +547,7 @@ impl<'a> Decoded<'a> {
             Self::F64(n) => n.is_finite().then(|| RuleDecimal::parse(&n.to_string())).flatten(),
             Self::Decimal(d) => RuleDecimal::parse(&d.to_string()),
             Self::String(text) => RuleDecimal::parse(text),
-            Self::Json(Value::Number(n)) => RuleDecimal::parse(n.as_str()),
+            Self::Json(Value::Number(n)) => RuleDecimal::parse(&n.to_string()),
             Self::Json(Value::String(text)) => RuleDecimal::parse(text),
             Self::Raw(value) => RuleDecimal::from_value(Some(value)),
             _ => None,
@@ -637,7 +633,7 @@ impl<'a> Decoded<'a> {
 
     /// Checks whether this decoded value matches a rule condition value (`required_if`, `prohibited_if`,
     /// `contains`, `doesnt_contain`, etc.).
-    pub(crate) fn matches_condition(&self, expected: &Value) -> bool {
+    pub(crate) fn matches_condition(&self, expected: &InputValue) -> bool {
         if let Self::Raw(raw) = self {
             return raw_matches_condition(raw, expected);
         }
@@ -647,9 +643,9 @@ impl<'a> Decoded<'a> {
         }
 
         match expected {
-            Value::Null => self.is_null() || self.is_missing(),
-            Value::Bool(exp) => self.as_bool() == Some(*exp),
-            Value::Number(exp) => match self {
+            InputValue::Null => self.is_null() || self.is_missing(),
+            InputValue::Bool(exp) => self.as_bool() == Some(*exp),
+            InputValue::Number(exp) => match self {
                 Self::Bool(actual) => match exp.as_i64() {
                     Some(1) => *actual,
                     Some(0) => !*actual,
@@ -666,7 +662,7 @@ impl<'a> Decoded<'a> {
                 }
                 _ => false,
             },
-            Value::String(exp) => match self {
+            InputValue::String(exp) => match self {
                 Self::String(actual) => actual == exp,
                 Self::Bool(actual) => parse_bool_str(exp) == Some(*actual),
                 Self::Int(_)
@@ -685,7 +681,8 @@ impl<'a> Decoded<'a> {
                 | Self::SignedDuration(_) => self.matches_choice(exp),
                 _ => false,
             },
-            Value::Array(exp_items) => match self {
+            InputValue::File(exp) => matches!(self, Self::File(actual) if actual.same(exp)),
+            InputValue::Array(exp_items) => match self {
                 Self::List(items) => {
                     if items.len() != exp_items.len() {
                         return false;
@@ -715,14 +712,11 @@ impl<'a> Decoded<'a> {
                 }
                 _ => false,
             },
-            Value::Object(exp_map) => match self {
-                Self::Duration(actual) => {
-                    let input = InputValue::from(expected.clone());
-                    typed::deserialize_value::<Duration>(&input).ok() == Some(*actual)
-                }
+            InputValue::Object(exp_map) => match self {
+                Self::Duration(actual) => typed::deserialize_value::<Duration>(expected).ok() == Some(*actual),
                 Self::Struct(s) => {
                     for (name, field) in &s.fields {
-                        let exp_val = exp_map.get(*name).unwrap_or(&Value::Null);
+                        let exp_val = exp_map.get(*name).unwrap_or(&InputValue::Null);
                         if !field.value.matches_condition(exp_val) {
                             return false;
                         }
@@ -754,13 +748,7 @@ impl<'a> Decoded<'a> {
             Self::Raw(raw) => raw_strict_eq(raw, expected),
             Self::Json(json) => raw_strict_eq(&InputValue::from(json.clone()), expected),
             Self::String(actual) => expected.as_str() == Some(actual.as_str()),
-            other => match expected.to_json() {
-                Some(json) => other.matches_condition(&json),
-                None => match (other, expected) {
-                    (Self::File(a), InputValue::File(b)) => a.same(b),
-                    _ => false,
-                },
-            },
+            other => other.matches_condition(expected),
         }
     }
 
@@ -815,14 +803,14 @@ impl<'a> Decoded<'a> {
     }
 }
 
-fn raw_matches_condition(actual: &InputValue, expected: &Value) -> bool {
+fn raw_matches_condition(actual: &InputValue, expected: &InputValue) -> bool {
     match expected {
-        Value::Bool(expected) => parse_bool(actual) == Some(*expected),
-        Value::Number(expected) => RuleDecimal::parse(expected.as_str())
+        InputValue::Bool(expected) => parse_bool(actual) == Some(*expected),
+        InputValue::Number(expected) => RuleDecimal::parse(expected.as_str())
             .is_some_and(|expected| RuleDecimal::from_value(Some(actual)).as_ref() == Some(&expected)),
-        Value::Null => actual.is_null(),
-        Value::String(expected) => actual.as_str() == Some(expected.as_str()),
-        Value::Array(_) | Value::Object(_) => raw_strict_eq(actual, &InputValue::from(expected.clone())),
+        InputValue::Null => actual.is_null(),
+        InputValue::String(expected) => actual.as_str() == Some(expected.as_str()),
+        InputValue::File(_) | InputValue::Array(_) | InputValue::Object(_) => raw_strict_eq(actual, expected),
     }
 }
 
@@ -1303,6 +1291,15 @@ impl Project for Value {
 impl Project for serde_json::Map<String, Value> {
     fn project<'a>(&'a self, _: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
         Decoded::Json(Value::Object(self.clone()))
+    }
+}
+
+impl Project for serde_json::value::RawValue {
+    fn project<'a>(&'a self, raw: Option<&'a InputValue>, _: &str, _: &ProjectContext) -> Decoded<'a> {
+        if let Some(raw) = raw {
+            return Decoded::Raw(raw);
+        }
+        serde_json::from_str::<Value>(self.get()).map_or_else(|_| Decoded::String(self.get().to_owned()), Decoded::Json)
     }
 }
 

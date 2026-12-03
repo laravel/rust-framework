@@ -3,7 +3,6 @@ use std::fmt;
 use std::panic::Location;
 
 use super::handler::{Handler, HandlerId};
-use axum::Extension;
 use axum::routing::{MethodFilter, MethodRouter};
 use http::{Method, StatusCode};
 
@@ -260,8 +259,9 @@ impl Router {
     #[track_caller]
     fn redirect_with(&mut self, from: &str, to: &str, status: StatusCode) -> &mut Route {
         let destination = to.to_owned();
-        let handler = move |Extension(route): Extension<CurrentRoute>| {
-            let destination = redirect::destination(&destination, route.params());
+        let handler = move |request: crate::http::Request| {
+            let params = request.current_route().map_or(&[][..], CurrentRoute::params);
+            let destination = redirect::destination(&destination, params);
             async move { Redirect::to(destination).status(status) }
         };
 

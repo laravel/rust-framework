@@ -1183,9 +1183,9 @@ async fn validated_payment_contract(definition: ConnectionConfig) -> laravel::Re
             r#"{"id":2,"amount":"12345678901234567890.99","optional_amount":null,"quantity":4294967295,"optional_quantity":4294967295}"#,
         ),
     ] {
-        let input: serde_json::Value = serde_json::from_str(body)?;
         app.post("/api/payments")
-            .json(&input)
+            .header("content-type", "application/json")
+            .body(body)
             .await
             .assert_created()
             .assert_json(json!({
@@ -1222,8 +1222,11 @@ async fn validated_payment_contract(definition: ConnectionConfig) -> laravel::Re
         r#"{"id":4,"amount":"12.34","quantity":-1}"#,
         r#"{"id":4,"amount":"12.34","quantity":4294967296}"#,
     ] {
-        let input: serde_json::Value = serde_json::from_str(body)?;
-        app.post("/api/payments").json(input).await.assert_status(422);
+        app.post("/api/payments")
+            .header("content-type", "application/json")
+            .body(body)
+            .await
+            .assert_status(422);
     }
     assert_eq!(
         connection
