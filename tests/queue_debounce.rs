@@ -368,6 +368,24 @@ mod database {
     }
 
     #[tokio::test]
+    async fn a_dispatch_delayed_past_the_debounce_keeps_only_the_latest() {
+        let directory = crate::support::TempDir::new("queue-debounce-long-delay");
+        let app = application(&directory).await;
+        app.scope(async || {
+            Reindex::new(1, "first").dispatch().delay(10.minutes()).await?;
+            Reindex::new(1, "second").dispatch().delay(10.minutes()).await?;
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+        .unwrap();
+
+        app.travel(10.minutes());
+        let result = work(&app).await;
+        result.assert_successful();
+        assert_eq!(records(&app).await, ["reindexed 1 at second"], "{}", result.output());
+    }
+
+    #[tokio::test]
     async fn a_dispatch_runs_without_waiting_once_the_first_has_waited_max_wait() {
         let directory = crate::support::TempDir::new("queue-debounce-max-wait");
         let app = application(&directory).await;

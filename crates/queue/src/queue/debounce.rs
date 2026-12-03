@@ -53,7 +53,10 @@ pub(super) async fn claim(payload: &mut Payload, delay: Option<Duration>) -> cra
     let (Some(keys), Some(debounce_for)) = (Keys::of(payload), options.debounce_for.map(Duration::from)) else {
         return Ok((delay.unwrap_or_default(), None));
     };
-    let ttl = debounce_for.saturating_mul(10).max(MIN_TTL);
+    let ttl = debounce_for
+        .saturating_mul(10)
+        .max(MIN_TTL)
+        .saturating_add(delay.unwrap_or_default());
     let store = crate::cache::manager().default_store()?;
 
     store.put(&keys.latest, payload.id, ttl).await?;
