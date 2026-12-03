@@ -9,9 +9,9 @@ use crate::error::Result;
 ///
 /// Each application has its own memory store, so tests never see each other's values, and other
 /// processes never see this one's. Clones share the values. The store removes an expired value
-/// when it reads it, and removes every expired value after a batch of writes, so memory doesn't
-/// grow with keys that are never read again. The store keeps locks apart from values, so
-/// flushing the store leaves the locks alone.
+/// when it reads it, and sweeps expired values and locks after a batch of value writes or lock
+/// acquisitions, so memory doesn't grow with expired keys that are never read again. The store
+/// keeps locks apart from values, so flushing the store leaves the locks alone.
 #[derive(Debug, Clone, Default)]
 pub struct MemoryStore {
     entries: Arc<Mutex<Entries>>,
@@ -22,6 +22,7 @@ struct Entries {
     values: HashMap<String, Entry>,
     locks: HashMap<String, Entry>,
     writes_since_sweep: usize,
+    sweep_after: usize,
 }
 
 #[derive(Debug)]
@@ -53,12 +54,17 @@ impl Entries {
 
     fn insert(&mut self, key: &str, value: String, ttl: Duration, now: SystemTime) {
         self.values.insert(key.to_owned(), Entry::new(value, ttl, now));
+        self.sweep_if_needed(now);
+    }
 
+    fn sweep_if_needed(&mut self, now: SystemTime) {
         self.writes_since_sweep += 1;
-        if self.writes_since_sweep >= (self.values.len() + self.locks.len()).max(64) {
+        if self.writes_since_sweep >= self.sweep_after.max(64) {
             self.values.retain(|_, entry| entry.is_live(now));
             self.locks.retain(|_, lock| lock.is_live(now));
             self.writes_since_sweep = 0;
+            // Fix the next batch size now: growing the maps must not postpone the sweep forever.
+            self.sweep_after = self.values.len() + self.locks.len();
         }
     }
 
@@ -209,6 +215,7 @@ impl Store for MemoryStore {
         entries
             .locks
             .insert(name.to_owned(), Entry::new(owner.to_owned(), ttl, now));
+        entries.sweep_if_needed(now);
 
         Ok(true)
     }
@@ -273,6 +280,77 @@ mod tests {
 
         assert!(store.entries().values.len() < 80, "expired values were swept");
         assert_eq!(store.get("79").await.unwrap().as_deref(), Some("1"));
+    }
+
+    #[tokio::test]
+    async fn writes_keep_sweeping_when_new_keys_grow_the_store() {
+        let store = MemoryStore::default();
+        for generation in 0..3 {
+            for key in 0..64 {
+                store
+                    .put(&format!("{generation}:{key}"), "1".into(), Duration::MAX)
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(store.entries().values.len(), 64, "previous generations were swept");
+            assert_eq!(
+                store.get(&format!("{generation}:63")).await.unwrap().as_deref(),
+                Some("1")
+            );
+            for value in store.entries().values.values_mut() {
+                value.expires_at = Some(SystemTime::UNIX_EPOCH);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn lock_acquisitions_sweep_expired_locks_without_cache_writes() {
+        let store = MemoryStore::default();
+        for key in 0..10 {
+            assert!(store.acquire_lock(&key.to_string(), "owner", MINUTE).await.unwrap());
+        }
+        for lock in store.entries().locks.values_mut() {
+            lock.expires_at = Some(SystemTime::UNIX_EPOCH);
+        }
+
+        for key in 10..80 {
+            assert!(
+                store
+                    .acquire_lock(&key.to_string(), "owner", Duration::MAX)
+                    .await
+                    .unwrap()
+            );
+        }
+
+        assert_eq!(store.entries().locks.len(), 70, "expired lock entries were swept");
+        assert_eq!(store.lock_owner("79").await.unwrap().as_deref(), Some("owner"));
+        assert!(!store.acquire_lock("79", "other", MINUTE).await.unwrap());
+        assert!(!store.release_lock("79", "other").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn lock_acquisitions_sweep_expired_values_and_keep_live_values() {
+        let store = MemoryStore::default();
+        for key in 0..10 {
+            store.put(&key.to_string(), "expired".into(), MINUTE).await.unwrap();
+        }
+        for value in store.entries().values.values_mut() {
+            value.expires_at = Some(SystemTime::UNIX_EPOCH);
+        }
+        store.put("live", "kept".into(), Duration::MAX).await.unwrap();
+
+        for key in 0..80 {
+            assert!(
+                store
+                    .acquire_lock(&key.to_string(), "owner", Duration::MAX)
+                    .await
+                    .unwrap()
+            );
+        }
+
+        assert_eq!(store.entries().values.len(), 1, "expired cache values were swept");
+        assert_eq!(store.get("live").await.unwrap().as_deref(), Some("kept"));
+        assert_eq!(store.lock_owner("79").await.unwrap().as_deref(), Some("owner"));
     }
 
     #[tokio::test]
