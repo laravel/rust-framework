@@ -186,9 +186,14 @@ impl Application {
     /// server answers requests that are still running with a `503`, even if the runtime keeps
     /// running other work.
     ///
+    /// When a systemd socket unit starts the application, the server listens on the socket systemd
+    /// passes instead of `address`. systemd keeps that socket open while the application restarts,
+    /// so connections that arrive in between wait for the new process instead of being refused.
+    ///
     /// # Errors
     ///
-    /// Returns an error when the application fails to boot, or when the server can't bind its address.
+    /// Returns an error when the application fails to boot, when the server can't bind its address,
+    /// or when the socket systemd passes doesn't listen for TCP connections.
     pub async fn serve(self, address: impl tokio::net::ToSocketAddrs) -> std::io::Result<()> {
         self.serve_with_output(address, &mut Console::terminal()).await
     }
@@ -205,7 +210,14 @@ impl Application {
                 .await
                 .map_err(|error| std::io::Error::other(error.for_boot("the application failed to boot")))?;
 
-            let listener = tokio::net::TcpListener::bind(address).await?;
+            #[cfg(target_os = "linux")]
+            let inherited = super::systemd::listener();
+            #[cfg(not(target_os = "linux"))]
+            let inherited: Option<std::io::Result<tokio::net::TcpListener>> = None;
+            let listener = match inherited {
+                Some(listener) => listener?,
+                None => tokio::net::TcpListener::bind(address).await?,
+            };
             self.serve_on(listener, console, shutdown_signal()).await
         }
         .await;
