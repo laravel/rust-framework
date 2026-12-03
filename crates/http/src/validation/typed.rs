@@ -304,6 +304,7 @@ fn read_with(
     slot: Slot<'_>,
     deserialize: &mut dyn for<'a, 's> FnMut(Input<'a, 's>, bool) -> Result<(), Failure>,
 ) -> (bool, Vec<DecodeError>, HashMap<String, DecodeFailure>, Vec<Vec<String>>) {
+    let texts = RefCell::new(HashMap::new());
     let mut failed: IndexMap<Vec<String>, Failed> = IndexMap::new();
     let mut password_paths: Vec<Vec<String>> = Vec::new();
     let values_read = Cell::new(0);
@@ -314,6 +315,7 @@ fn read_with(
             errors: RefCell::new(Vec::new()),
             error_fields: RefCell::new(HashSet::new()),
             failed_paths: RefCell::new(HashMap::new()),
+            texts: &texts,
             served: RefCell::new(None),
             password_paths: RefCell::new(Vec::new()),
             failed: &failed,
@@ -415,6 +417,8 @@ struct State<'f> {
     errors: RefCell<Vec<DecodeError>>,
     error_fields: RefCell<HashSet<String>>,
     failed_paths: RefCell<HashMap<String, DecodeFailure>>,
+    /// The [`PLACEHOLDER_TEXT`] that first decoded each type, by its name, for every reading.
+    texts: &'f RefCell<HashMap<&'static str, usize>>,
     /// The last placeholder a type read, by its path, and how many values it can offer...
     served: RefCell<Option<(Vec<String>, usize)>>,
     /// Input-tree paths where `Password` was deserialized during this reading...
@@ -488,6 +492,15 @@ impl State<'_> {
             return None;
         }
         self.failed(&path_of(parent, field))
+    }
+
+    /// The [`PLACEHOLDER_TEXT`] a placeholder's `attempt` offers `target`: on the first attempt, the
+    /// text that first decoded the type, so each later value of it costs no extra reading.
+    fn placeholder_text(&self, target: &'static str, attempt: usize) -> usize {
+        match attempt {
+            0 => self.texts.borrow().get(target).copied().unwrap_or(0),
+            attempt => attempt.min(PLACEHOLDER_TEXT.len() - 1),
+        }
     }
 }
 
@@ -797,7 +810,13 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
             }
             Slot::Placeholder(attempt) => {
                 self.serve(PLACEHOLDER_TEXT.len());
-                self.at(visitor.visit_borrowed_str(PLACEHOLDER_TEXT[attempt.min(PLACEHOLDER_TEXT.len() - 1)]))
+                let target = std::any::type_name::<V::Value>();
+                let text = self.state.placeholder_text(target, attempt);
+                let value = visitor.visit_borrowed_str(PLACEHOLDER_TEXT[text]);
+                if value.is_ok() {
+                    self.state.texts.borrow_mut().entry(target).or_insert(text);
+                }
+                self.at(value)
             }
             Slot::Value(_) | Slot::Object(_) => {
                 self.mismatch(Message::rule("string").implied_by_type());
@@ -1582,6 +1601,30 @@ mod tests {
                 ("title", "The title field is required."),
                 ("remember", "The remember field is required."),
             ]
+        );
+    }
+
+    #[test]
+    fn a_type_that_needs_a_placeholder_text_finds_it_once() {
+        #[derive(Debug, Deserialize)]
+        #[expect(dead_code, reason = "only deserialized")]
+        struct Ticket {
+            event_id: uuid::Uuid,
+        }
+
+        #[derive(Debug, Deserialize)]
+        #[expect(dead_code, reason = "only deserialized")]
+        struct Tickets {
+            tickets: Vec<Ticket>,
+        }
+
+        let invalid = read::<Tickets>(&json!({ "tickets": vec![json!({}); 250] })).unwrap_err();
+
+        let errors = errors(&invalid);
+        assert_eq!(errors.len(), 250);
+        assert_eq!(
+            errors.last(),
+            Some(&("tickets.249.event_id", "The tickets.249.event_id field is required."))
         );
     }
 
