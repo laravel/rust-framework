@@ -45,14 +45,17 @@ pub struct Session {
     #[section(default = Lottery::odds(2, 100))]
     pub lottery: Lottery,
     /// The name of the session cookie, read from `SESSION_COOKIE`. The default comes from
-    /// `APP_NAME`, so `My App` uses `my_app_session`.
+    /// `APP_NAME`, so `My App` uses `my_app_session`. The name must be a non-empty HTTP token, and
+    /// any other name stops the application from starting.
     #[env(with = cookie_from_env, default = cookie_name(&App::default().name))]
     pub cookie: String,
-    /// The path that the browser sends the session cookie for.
+    /// The path that the browser sends the session cookie for. Must be non-empty printable ASCII
+    /// without `;` or control characters, and any other value stops the application from starting.
     #[env("SESSION_PATH", default = "/")]
     pub path: String,
     /// The domain that the browser sends the session cookie for. `None` sends it only to the
-    /// host that set it.
+    /// host that set it. When set, must be non-empty printable ASCII without whitespace, `;`, or
+    /// control characters, and any other value stops the application from starting.
     #[env("SESSION_DOMAIN")]
     pub domain: Option<String>,
     /// Whether the browser sends the cookie only over HTTPS. `None` decides from `APP_URL`, and

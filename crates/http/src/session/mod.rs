@@ -427,6 +427,64 @@ pub(crate) fn session_cookie(app: &Config, name: &str, value: String) -> CookieB
     cookie
 }
 
+/// Check that the session cookie's name, path, and domain can be written into a `Set-Cookie`
+/// header without corrupting or dropping it.
+///
+/// # Errors
+///
+/// Returns an error when the session cookie name isn't a valid HTTP token, when the path is
+/// empty or contains `;` or non-printable characters, or when the domain is empty or contains
+/// whitespace, `;`, or non-printable characters.
+#[doc(hidden)]
+pub fn validate(config: &crate::config::session::Session) -> std::result::Result<(), String> {
+    if config.cookie.is_empty() {
+        return Err("the session cookie name can't be empty".to_owned());
+    }
+    if !config.cookie.bytes().all(is_cookie_name_byte) {
+        return Err(format!(
+            "the session cookie name `{}` must be an HTTP token without whitespace, control characters, or delimiters",
+            config.cookie.escape_debug()
+        ));
+    }
+
+    if config.path.trim().is_empty() {
+        return Err("the session cookie path can't be empty".to_owned());
+    }
+    if !config
+        .path
+        .bytes()
+        .all(|byte| (0x20..=0x7E).contains(&byte) && byte != b';')
+    {
+        return Err(format!(
+            "the session cookie path `{}` must be printable ASCII without `;` or control characters",
+            config.path.escape_debug()
+        ));
+    }
+
+    if let Some(domain) = &config.domain {
+        if domain.is_empty() {
+            return Err("the session cookie domain can't be empty".to_owned());
+        }
+        if !domain.bytes().all(|byte| byte.is_ascii_graphic() && byte != b';') {
+            return Err(format!(
+                "the session cookie domain `{}` must be printable ASCII without whitespace, `;`, or control characters",
+                domain.escape_debug()
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+/// RFC 6265 §4.1.1 / RFC 9110 §5.6.2 `tchar`: visible ASCII except HTTP delimiters.
+fn is_cookie_name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
+        )
+}
+
 fn push_unique(keys: &mut Vec<String>, key: &str) {
     if !keys.iter().any(|existing| existing == key) {
         keys.push(key.to_owned());
@@ -825,5 +883,59 @@ mod tests {
         let session = session();
 
         assert!(!format!("{session:?}").contains(&session.id()));
+    }
+
+    #[test]
+    fn validate_accepts_valid_cookie_settings_and_rejects_invalid_ones() {
+        let mut config = crate::config::session::Session::default();
+        assert_eq!(validate(&config), Ok(()));
+
+        for name in ["laravel_session", "my_app-session", "__Host-session", "app.sid$1"] {
+            config.cookie = name.to_owned();
+            assert_eq!(validate(&config), Ok(()), "{name}");
+        }
+        for name in [
+            "", " ", "app\r", "app\n", "app\0", "app\x7f", "a;b", "a=b", "a,b", "a/b", "a(b)", "café",
+        ] {
+            config.cookie = name.to_owned();
+            assert!(validate(&config).is_err(), "{name:?}");
+        }
+        config.cookie = "laravel_session".to_owned();
+
+        for path in ["/", "/app", "/api/v1", "/my app"] {
+            config.path = path.to_owned();
+            assert_eq!(validate(&config), Ok(()), "{path}");
+        }
+        for path in [
+            "",
+            "   ",
+            "/app\r",
+            "/app\n",
+            "/app\t",
+            "/app\x7f",
+            "/; Domain=evil.com",
+            "/café",
+        ] {
+            config.path = path.to_owned();
+            assert!(validate(&config).is_err(), "{path:?}");
+        }
+        config.path = "/".to_owned();
+
+        for domain in [None, Some("example.com"), Some(".example.com"), Some("127.0.0.1")] {
+            config.domain = domain.map(str::to_owned);
+            assert_eq!(validate(&config), Ok(()), "{domain:?}");
+        }
+        for domain in [
+            "",
+            "   ",
+            "example.com\r",
+            "example.com\n",
+            "example.com; Secure",
+            "a b",
+            "exämple.com",
+        ] {
+            config.domain = Some(domain.to_owned());
+            assert!(validate(&config).is_err(), "{domain:?}");
+        }
     }
 }

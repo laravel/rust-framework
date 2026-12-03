@@ -2,7 +2,8 @@ use laravel::Application;
 use laravel::config::Env;
 use laravel::config::session::Driver;
 use laravel::crypt::{Cipher, Encrypter};
-use laravel::http::Request;
+use laravel::foundation::StartupError;
+use laravel::http::{Request, header};
 use laravel::testing::MakesHttpRequests;
 use rstest::rstest;
 use serde_json::json;
@@ -83,4 +84,166 @@ async fn a_request_in_flight_during_logout_does_not_store_the_session_again(#[ca
         .with_cookies_from(&slow)
         .await
         .assert_json(json!({ "user": null }));
+}
+
+#[rstest]
+#[case::carriage_return("app\r")]
+#[case::newline("app\n")]
+#[case::space("my session")]
+#[case::semicolon("a;b")]
+#[case::equals("a=b")]
+#[case::comma("a,b")]
+#[case::non_ascii("café")]
+#[case::whitespace_only(" ")]
+fn invalid_session_cookie_names_stop_startup(#[case] name: &str) {
+    let error = Application::configure()
+        .replace_env(Env::from_iter([("SESSION_COOKIE", name)]))
+        .try_create()
+        .unwrap_err();
+
+    let StartupError::Session(message) = error else {
+        panic!("expected StartupError::Session, got {error:?}");
+    };
+    assert!(message.contains("session cookie name"), "{message}");
+}
+
+#[test]
+fn empty_session_cookie_name_stops_startup() {
+    let error = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.session.cookie = String::new();
+        })
+        .try_create()
+        .unwrap_err();
+
+    let StartupError::Session(message) = error else {
+        panic!("expected StartupError::Session, got {error:?}");
+    };
+    assert!(message.contains("session cookie name"), "{message}");
+}
+
+#[rstest]
+#[case::carriage_return("/app\r")]
+#[case::newline("/app\n")]
+#[case::tab("/app\t")]
+#[case::semicolon("/; Domain=evil.com")]
+#[case::non_ascii("/café")]
+#[case::whitespace_only("   ")]
+fn invalid_session_cookie_paths_stop_startup(#[case] path: &str) {
+    let error = Application::configure()
+        .replace_env(Env::from_iter([("SESSION_PATH", path)]))
+        .try_create()
+        .unwrap_err();
+
+    let StartupError::Session(message) = error else {
+        panic!("expected StartupError::Session, got {error:?}");
+    };
+    assert!(message.contains("session cookie path"), "{message}");
+}
+
+#[test]
+fn empty_session_cookie_path_stops_startup() {
+    let error = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.session.path = String::new();
+        })
+        .try_create()
+        .unwrap_err();
+
+    let StartupError::Session(message) = error else {
+        panic!("expected StartupError::Session, got {error:?}");
+    };
+    assert!(message.contains("session cookie path"), "{message}");
+}
+
+#[rstest]
+#[case::carriage_return("example.com\r")]
+#[case::newline("example.com\n")]
+#[case::semicolon("example.com; Secure")]
+#[case::space("example.com bad")]
+#[case::non_ascii("exämple.com")]
+#[case::whitespace_only("   ")]
+fn invalid_session_cookie_domains_stop_startup(#[case] domain: &str) {
+    let error = Application::configure()
+        .replace_env(Env::from_iter([("SESSION_DOMAIN", domain)]))
+        .try_create()
+        .unwrap_err();
+
+    let StartupError::Session(message) = error else {
+        panic!("expected StartupError::Session, got {error:?}");
+    };
+    assert!(message.contains("session cookie domain"), "{message}");
+}
+
+#[test]
+fn empty_session_cookie_domain_stops_startup() {
+    let error = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.session.domain = Some(String::new());
+        })
+        .try_create()
+        .unwrap_err();
+
+    let StartupError::Session(message) = error else {
+        panic!("expected StartupError::Session, got {error:?}");
+    };
+    assert!(message.contains("session cookie domain"), "{message}");
+}
+
+#[tokio::test]
+async fn valid_session_cookie_settings_boot_and_send_set_cookie() {
+    let key = Encrypter::generate_key(Cipher::Aes256Cbc);
+
+    let custom = Application::configure()
+        .replace_env(Env::from_iter([
+            ("APP_KEY", key.as_str()),
+            ("SESSION_DRIVER", "memory"),
+            ("SESSION_COOKIE", "my_app-session"),
+            ("SESSION_PATH", "/app"),
+            ("SESSION_DOMAIN", ".example.com"),
+        ]))
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/", || async { "ok" });
+            });
+        })
+        .create();
+
+    let response = custom.get("/").await;
+    response.assert_ok();
+    let set_cookie = response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find(|value| value.starts_with("my_app-session="))
+        .expect("the session cookie is sent");
+    assert!(set_cookie.contains("; Path=/app; Domain=example.com"), "{set_cookie}");
+
+    let blank_domain = Application::configure()
+        .replace_env(Env::from_iter([
+            ("APP_KEY", key.as_str()),
+            ("SESSION_DRIVER", "memory"),
+            ("SESSION_DOMAIN", ""),
+        ]))
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/", || async { "ok" });
+            });
+        })
+        .create();
+
+    let response = blank_domain.get("/").await;
+    response.assert_ok();
+    let set_cookie = response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find(|value| value.starts_with("laravel_session="))
+        .expect("the default session cookie is sent");
+    assert!(!set_cookie.contains("; Domain="), "{set_cookie}");
 }

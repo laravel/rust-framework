@@ -1059,6 +1059,7 @@ fn register(
     registrar.instance_as::<dyn crate::http::identity::Identify>(Arc::clone(&auth) as _);
     registrar.instance_as(auth);
 
+    crate::session::validate(&config.session).map_err(StartupError::Session)?;
     #[cfg(feature = "database")]
     crate::session::database::validate(&config.session).map_err(|error| StartupError::Session(error.to_string()))?;
     std::mem::take(&mut registrar.sessions)
@@ -1313,8 +1314,9 @@ pub enum StartupError {
     /// injects a service that isn't registered.
     #[error("the application's ticks are invalid: {0}")]
     Ticks(String),
-    /// The selected session driver isn't registered.
-    #[error("the application's session driver is invalid: {0}")]
+    /// The selected session driver isn't registered, or a session cookie or table setting is
+    /// invalid.
+    #[error("the application's session is invalid: {0}")]
     Session(String),
     /// The selected feature store isn't registered.
     #[error("the application's feature store is invalid: {0}")]
