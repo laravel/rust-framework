@@ -285,6 +285,11 @@ impl Chained for BuiltinSync {
                     SyncStep::Async(request)
                 }
             }
+            Self::TrimStrings(_) | Self::ConvertEmptyStringsToNull(_)
+                if crate::http::request::has_loaded_input(request.extensions()) =>
+            {
+                SyncStep::Async(request)
+            }
             Self::TrimStrings(trim) => {
                 trim.apply_to_http(&mut request, can_skip_empty);
                 SyncStep::Continue { request, after: None }

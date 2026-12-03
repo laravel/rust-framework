@@ -9,7 +9,7 @@ use laravel::config::session::Driver;
 use laravel::config::{Config, Env};
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::http::client::Attachment;
-use laravel::http::middleware::{LimitBody, PreventRequestForgery, TrimStrings};
+use laravel::http::middleware::{ConvertEmptyStringsToNull, LimitBody, PreventRequestForgery, TrimStrings};
 use laravel::http::{HeaderValue, Json, Redirect, Request, Response, header};
 use laravel::http::{Middleware, Next};
 use laravel::routing::{Resource, Router};
@@ -1089,6 +1089,35 @@ async fn removed_middleware_doesnt_run() {
         .json(json!({ "name": " Taylor " }))
         .await
         .assert_json(json!({ "name": " Taylor " }));
+}
+
+#[tokio::test]
+async fn route_input_middleware_transforms_input_the_csrf_check_loaded() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| configure(config, Driver::Memory))
+        .with_routing(|routing, _| {
+            routing.web(|route: &mut Router| {
+                routes(route);
+                route
+                    .post("/trimmed", echo)
+                    .middleware((TrimStrings::default(), ConvertEmptyStringsToNull::default()));
+            });
+        })
+        .with_middleware(|middleware, _| {
+            middleware.remove::<TrimStrings>();
+            middleware.remove::<ConvertEmptyStringsToNull>();
+        })
+        .create();
+    let page = app.get("/token").await;
+    let token = page.text();
+
+    app.post("/trimmed")
+        .header("sec-fetch-site", "cross-site")
+        .with_cookies_from(&page)
+        .form([("_token", token.as_str()), ("name", "  Taylor "), ("bio", "")])
+        .await
+        .assert_json(json!({ "name": "Taylor", "bio": null }));
 }
 
 #[tokio::test]
