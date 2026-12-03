@@ -343,12 +343,12 @@ form.submit(store());
 <a name="your-own-types"></a>
 ### Your own types
 
-For any other type your frontend receives, such as the props of an Inertia page, derive `TypeScript` alongside `Serialize` or `Deserialize`:
+For any other type your frontend receives, such as the props of an Inertia page, derive `Wayfinder` alongside `Serialize` or `Deserialize`:
 
 ```rust
-use laravel::wayfinder::TypeScript;
+use laravel::wayfinder::Wayfinder;
 
-#[derive(Serialize, TypeScript)]
+#[derive(Serialize, Wayfinder)]
 pub struct DashboardStats {
     pub posts: u64,
     pub drafts: u64,
@@ -428,7 +428,7 @@ pub async fn stripe(request: Request) -> StatusCode {
 Likewise, you may leave a type out by adding `#[wayfinder(ignore)]` to it. Any type that refers to it has `unknown` in its place:
 
 ```rust
-#[derive(Serialize, TypeScript)]
+#[derive(Serialize, Wayfinder)]
 #[wayfinder(ignore)]
 pub struct QueryLog {
     pub queries: Vec<String>,
@@ -457,7 +457,7 @@ Since types are grouped by top-level module, two types with the same name in the
 
 ```rust
 /// A post as a list shows it.
-#[derive(Serialize, TypeScript)]
+#[derive(Serialize, Wayfinder)]
 #[wayfinder(rename = "PostSummary")]
 pub struct Post {
     pub title: String,

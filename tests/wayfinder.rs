@@ -49,7 +49,7 @@ mod models {
 
 mod http {
     use laravel::validation::Sometimes;
-    use laravel::wayfinder::TypeScript;
+    use laravel::wayfinder::Wayfinder;
     use serde::Serialize;
 
     use super::models::PostStatus;
@@ -75,7 +75,7 @@ mod http {
     }
 
     #[allow(dead_code)]
-    #[derive(Serialize, TypeScript)]
+    #[derive(Serialize, Wayfinder)]
     #[serde(tag = "type", rename_all = "snake_case")]
     pub enum Notice {
         Plain { text: String },
@@ -83,7 +83,7 @@ mod http {
         Cleared,
     }
 
-    #[derive(Serialize, TypeScript)]
+    #[derive(Serialize, Wayfinder)]
     pub struct Stats {
         pub counts: std::collections::BTreeMap<String, u64>,
         #[wayfinder(ignore)]
@@ -96,19 +96,19 @@ mod http {
     }
 
     /// A type the frontend never reads, which other types refer to as `unknown`.
-    #[derive(Serialize, TypeScript)]
+    #[derive(Serialize, Wayfinder)]
     #[wayfinder(ignore)]
     pub struct Debug {
         pub queries: Vec<String>,
     }
 
-    #[derive(Serialize, TypeScript)]
+    #[derive(Serialize, Wayfinder)]
     pub struct Totals {
         pub views: u64,
     }
 
     /// A post as a list shows it, which shares its Rust name with the model.
-    #[derive(Serialize, TypeScript)]
+    #[derive(Serialize, Wayfinder)]
     #[wayfinder(rename = "PostSummary")]
     pub struct Post {
         pub title: String,
@@ -221,7 +221,7 @@ mod handlers {
     pub mod posts {
         use laravel::prelude::*;
         use laravel::routing::Params;
-        use laravel::wayfinder::TypeScript;
+        use laravel::wayfinder::Wayfinder;
         use serde::Deserialize;
 
         use crate::http::{NewPost, PostFilters};
@@ -244,7 +244,7 @@ mod handlers {
         }
 
         #[allow(dead_code)]
-        #[derive(Deserialize, TypeScript)]
+        #[derive(Deserialize, Wayfinder)]
         pub struct ArchiveParams {
             pub year: Option<u16>,
             pub month: Option<u8>,

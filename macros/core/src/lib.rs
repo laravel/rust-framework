@@ -9,7 +9,7 @@
 //! - `laravel::errors::Status`
 //! - `#[laravel::feature::flag]`
 //! - `#[laravel::schedule::tasks]`
-//! - `laravel::wayfinder::TypeScript`
+//! - `laravel::wayfinder::Wayfinder`
 
 mod command;
 mod embed;
@@ -44,8 +44,8 @@ pub fn flag(args: TokenStream, input: TokenStream) -> TokenStream {
     )
 }
 
-#[proc_macro_derive(TypeScript, attributes(wayfinder))]
-pub fn typescript(input: TokenStream) -> TokenStream {
+#[proc_macro_derive(Wayfinder, attributes(wayfinder))]
+pub fn wayfinder(input: TokenStream) -> TokenStream {
     expand(input, |input: syn::DeriveInput| {
         // A struct with named fields may receive a route's parameters, as `Params<T>` does...
         let named = matches!(&input.data, syn::Data::Struct(data) if matches!(data.fields, syn::Fields::Named(_)));

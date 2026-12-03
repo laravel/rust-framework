@@ -2,7 +2,7 @@
 //!
 //! A type implements [`TypeScript`] to describe itself as a TypeScript type. `#[model]`,
 //! `#[derive(Enum)]`, `#[derive(Newtype)]`, `#[derive(db::Json)]`, `#[derive(db::Embed)]`,
-//! `#[laravel::input]`, and `#[laravel::query]` implement it for you, and `#[derive(TypeScript)]`
+//! `#[laravel::input]`, and `#[laravel::query]` implement it for you, and `#[derive(Wayfinder)]`
 //! implements it for any other type that derives `Serialize` or `Deserialize`. Each follows the
 //! type's Serde attributes, so the TypeScript type matches the JSON that Serde reads and writes.
 //!
@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 /// A Rust type's TypeScript type.
 ///
-/// Derive it with `#[derive(TypeScript)]`. To write it by hand, return a TypeScript type
+/// Derive it with `#[derive(Wayfinder)]`. To write it by hand, return a TypeScript type
 /// expression, and declare named types with [`Types::declare`]:
 ///
 /// ```

@@ -1,5 +1,5 @@
 //! `impl TypeScript` for a type, following its Serde attributes so the TypeScript type matches the
-//! JSON that Serde reads or writes. `#[derive(TypeScript)]` and the macros that describe their
+//! JSON that Serde reads or writes. `#[derive(Wayfinder)]` and the macros that describe their
 //! types for `wayfinder:generate`, such as `#[model]`, share it.
 
 use proc_macro2::{Ident, TokenStream};
@@ -147,7 +147,7 @@ pub fn expand(input: &DeriveInput, options: &Options) -> syn::Result<TokenStream
             Fields::Unnamed(_) | Fields::Unit => (transparent(&data.fields), None),
         },
         Data::Enum(data) => (enumeration(data, &container, options)?, None),
-        Data::Union(_) => return Err(syn::Error::new_spanned(name, "`TypeScript` doesn't support unions")),
+        Data::Union(_) => return Err(syn::Error::new_spanned(name, "`Wayfinder` doesn't support unions")),
     };
 
     let wayfinder = Wayfinder::of(input.attrs.iter().chain(&options.attrs), true)?;
