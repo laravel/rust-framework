@@ -213,10 +213,10 @@ pub(super) fn spawn_producer(producer: BoxFuture<'static, ()>) {
 /// }
 /// ```
 ///
-/// For a stream that can fail, such as a model's [`cursor`](crate::db::Builder::cursor), use
-/// [`try_new`](Self::try_new). When the stream fails or an item can't be serialized, Laravel
-/// reports the error and ends the response early. The client then sees broken JSON rather than
-/// a list that looks complete.
+/// For a stream that can fail, such as a model's
+/// [`lazy_by_id`](crate::db::Builder::lazy_by_id), use [`try_new`](Self::try_new). When the
+/// stream fails or an item can't be serialized, Laravel reports the error and ends the response
+/// early. The client then sees broken JSON rather than a list that looks complete.
 #[must_use = "a JSON stream does nothing unless it's returned"]
 pub struct JsonStream {
     items: stream::BoxStream<'static, std::result::Result<Bytes, StreamFailed>>,
@@ -242,11 +242,11 @@ impl JsonStream {
     /// use laravel::http::JsonStream;
     /// # use laravel::stream::{self, Stream};
     /// # #[derive(serde::Serialize)] struct User { name: String }
-    /// # fn cursor() -> impl Stream<Item = laravel::Result<User>> + Send + 'static { stream::empty() }
+    /// # fn lazy_by_id() -> impl Stream<Item = laravel::Result<User>> + Send + 'static { stream::empty() }
     ///
     /// async fn users() -> JsonStream {
-    ///     // Such as User::query().cursor()...
-    ///     JsonStream::try_new(cursor())
+    ///     // Such as User::query().lazy_by_id(1000)...
+    ///     JsonStream::try_new(lazy_by_id())
     /// }
     /// ```
     ///
