@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::error::Error as StdError;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -230,11 +231,9 @@ impl Request {
 
         {
             let mut guard = self.passwords.lock().unwrap_or_else(PoisonError::into_inner);
-            for path in paths {
-                if !guard.contains(&path) {
-                    guard.push(path);
-                }
-            }
+            let mut hidden: HashSet<&Vec<String>> = guard.iter().collect();
+            let added: Vec<Vec<String>> = paths.iter().filter(|path| hidden.insert(path)).cloned().collect();
+            guard.extend(added);
         }
         self.publish_form_input();
     }

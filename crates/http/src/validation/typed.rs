@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::num::{Saturating, Wrapping};
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use serde::de::{self, DeserializeOwned, DeserializeSeed, Visitor};
 
 use super::messages::Message;
@@ -273,7 +273,7 @@ fn read_with(
     deserialize: &mut dyn for<'a, 's> FnMut(Input<'a, 's>, bool) -> Result<(), Failure>,
 ) -> (bool, Vec<DecodeError>, HashMap<String, DecodeFailure>, Vec<Vec<String>>) {
     let mut failed: IndexMap<Vec<String>, Failed> = IndexMap::new();
-    let mut password_paths: Vec<Vec<String>> = Vec::new();
+    let mut password_paths: IndexSet<Vec<String>> = IndexSet::new();
     let values_read = Cell::new(0);
 
     loop {
@@ -282,7 +282,7 @@ fn read_with(
             error_fields: RefCell::new(HashSet::new()),
             failed_paths: RefCell::new(HashMap::new()),
             served: RefCell::new(None),
-            password_paths: RefCell::new(Vec::new()),
+            password_paths: RefCell::new(IndexSet::new()),
             failed: &failed,
             values_read: &values_read,
         };
@@ -303,7 +303,7 @@ fn read_with(
                     true,
                     state.errors.into_inner(),
                     state.failed_paths.into_inner(),
-                    password_paths,
+                    password_paths.into_iter().collect(),
                 );
             }
             Err(failure) => failure,
@@ -355,18 +355,14 @@ fn read_with(
                     failed_paths.entry(field_key).or_insert(kind);
                     errors.push(DecodeError { path, message, kind });
                 }
-                return (false, errors, failed_paths, password_paths);
+                return (false, errors, failed_paths, password_paths.into_iter().collect());
             }
         }
     }
 }
 
-fn record_direct_passwords(paths: Vec<Vec<String>>, out: &mut Vec<Vec<String>>) {
-    for path in paths {
-        if !path.is_empty() && !out.contains(&path) {
-            out.push(path);
-        }
-    }
+fn record_direct_passwords(paths: IndexSet<Vec<String>>, out: &mut IndexSet<Vec<String>>) {
+    out.extend(paths.into_iter().filter(|path| !path.is_empty()));
 }
 
 struct Failed {
@@ -385,7 +381,7 @@ struct State<'f> {
     /// The last placeholder a type read, by its path, and how many values it can offer...
     served: RefCell<Option<(Vec<String>, usize)>>,
     /// Input-tree paths where `Password` was deserialized during this reading...
-    password_paths: RefCell<Vec<Vec<String>>>,
+    password_paths: RefCell<IndexSet<Vec<String>>>,
     failed: &'f IndexMap<Vec<String>, Failed>,
     values_read: &'f Cell<usize>,
 }
@@ -411,8 +407,8 @@ impl State<'_> {
             return;
         }
         let mut paths = self.password_paths.borrow_mut();
-        if !paths.iter().any(|existing| existing == path) {
-            paths.push(path.to_vec());
+        if !paths.contains(path) {
+            paths.insert(path.to_vec());
         }
     }
 

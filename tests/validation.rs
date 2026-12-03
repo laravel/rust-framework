@@ -5769,3 +5769,46 @@ mod decode_first_projection {
             .assert_see("Taylor?:POST");
     }
 }
+
+#[derive(Deserialize, Validate)]
+struct Member {
+    password: laravel::hash::Password,
+}
+
+#[derive(Deserialize, Validate)]
+#[validate(anyone)]
+struct Invite {
+    members: Vec<Member>,
+}
+
+#[tokio::test]
+async fn many_password_fields_are_hidden_in_linear_time() {
+    let app = api_app(|route: &mut Router| {
+        route.post("/invite", |Valid(form): Valid<Invite>| async move {
+            form.members.len().to_string()
+        });
+    });
+    let invite = |count: usize| {
+        let members: Vec<Value> = (0..count).map(|_| json!({ "password": "secret" })).collect();
+        json!({ "members": members })
+    };
+    let took = async |count: usize| {
+        let started = std::time::Instant::now();
+        app.post("/api/invite")
+            .json(invite(count))
+            .await
+            .assert_ok()
+            .assert_see(&count.to_string());
+        started.elapsed()
+    };
+
+    let (mut small, mut large) = (std::time::Duration::MAX, std::time::Duration::MAX);
+    for _ in 0..3 {
+        small = small.min(took(1_000).await);
+        large = large.min(took(8_000).await);
+    }
+    assert!(
+        large < small * 24,
+        "hiding 8,000 passwords took {large:?}, and 1,000 took {small:?}"
+    );
+}
