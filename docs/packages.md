@@ -103,7 +103,7 @@ Inside `register`, `Registrar` exposes builders corresponding to the callbacks i
 | `logging()` | Custom [`tracing` layers](#logging) | `with_logging` |
 | `head()` | Default [`<head>` tags](head.md) | `with_head` |
 | `migrations()` | Package [migrations](#migrations) | `with_migrations` |
-| `sessions()`, `cache()`, `mail()`, `queue()`, `features()` | Custom drivers such as a [session store](session.md#session-stores-of-your-own) or [cache store](cache.md#custom-drivers) | `with_services` |
+| `sessions()`, `cache()`, `database()`, `mail()`, `queue()`, `features()` | Custom drivers such as a [session store](session.md#session-stores-of-your-own), [cache store](cache.md#custom-drivers), or [database connection](database.md#custom-connections) | `with_services` |
 
 Packages cannot register [authentication guards](authentication.md#registering-a-guard); only the application registers guards via `with_auth`.
 

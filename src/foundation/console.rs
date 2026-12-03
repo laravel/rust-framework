@@ -754,6 +754,41 @@ mod tests {
 
     #[cfg(feature = "database-sqlite")]
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_command_shuts_down_custom_database_connections_when_it_finishes() -> crate::Result<()> {
+        use crate::config::database::ConnectionConfig;
+        use crate::db::DatabaseManager;
+
+        struct DocumentClient;
+
+        let app = working(async { Ok(()) })
+            .with_config(|config, _| {
+                config
+                    .database
+                    .add_connection("documents", ConnectionConfig::custom("documents"));
+            })
+            .with_services(|app| {
+                app.database()
+                    .extend("documents", |_app, _definition| async { Ok(DocumentClient) });
+            })
+            .create();
+        let manager = app.resolve::<DatabaseManager>().await;
+        manager.custom::<DocumentClient>("documents").await?;
+
+        let (code, _) = run_and_finish(&app, "route:list", std::future::pending()).await;
+
+        assert_eq!(code, 0);
+        let Err(error) = manager.custom::<DocumentClient>("documents").await else {
+            panic!("the finished command shut the database manager down");
+        };
+        assert!(
+            error.to_string().contains("after the database manager shut down"),
+            "{error}"
+        );
+        Ok(())
+    }
+
+    #[cfg(feature = "database-sqlite")]
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_command_closes_database_pools_after_its_background_work() -> crate::Result<()> {
         use crate::config::database::ConnectionConfig;
         use crate::db::{DatabaseManager, sqlx::Sqlite};

@@ -86,6 +86,8 @@ pub struct Registrar {
     pub(crate) schedule: Schedule,
     pub(crate) ticks: Ticks,
     #[cfg(feature = "database")]
+    pub(crate) database: crate::db::Drivers,
+    #[cfg(feature = "database")]
     pub(crate) migrations: crate::db::Migrations,
     #[cfg(feature = "database")]
     pub(crate) seeders: crate::db::seeders::Seeders,
@@ -119,6 +121,8 @@ impl Registrar {
             commands: Commands::default(),
             schedule: Schedule::default(),
             ticks: Ticks::default(),
+            #[cfg(feature = "database")]
+            database: crate::db::Drivers::default(),
             #[cfg(feature = "database")]
             migrations: crate::db::Migrations::default(),
             #[cfg(feature = "database")]
@@ -436,6 +440,29 @@ impl Registrar {
     #[cfg(feature = "database")]
     pub const fn migrations(&mut self) -> &mut crate::db::Migrations {
         &mut self.migrations
+    }
+
+    /// Returns the database connection drivers, to register a named driver for databases the
+    /// framework doesn't support itself. The driver's factory creates the client of each custom
+    /// connection that uses the driver, when the application first asks for it with
+    /// [`db::custom`](crate::db::custom).
+    ///
+    /// ```
+    /// use laravel::{container::Registrar, foundation::ServiceProvider};
+    ///
+    /// struct DocumentClient;
+    ///
+    /// struct Package;
+    ///
+    /// impl ServiceProvider for Package {
+    ///     fn register(&self, app: &mut Registrar) {
+    ///         app.database().extend("documents", |_app, _definition| async { Ok(DocumentClient) });
+    ///     }
+    /// }
+    /// ```
+    #[cfg(feature = "database")]
+    pub const fn database(&mut self) -> &mut crate::db::Drivers {
+        &mut self.database
     }
 
     /// Registers a service that's already built. Everything that resolves `T` shares it.

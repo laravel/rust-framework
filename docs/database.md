@@ -30,6 +30,7 @@
     - [Preventing stale reads across requests](#preventing-stale-database-reads)
 - [Listening for queries](#query-diagnostics)
 - [Native SQLx access](#native-sqlx-access)
+- [Custom connections](#custom-connections)
 - [Testing](#testing)
 
 <a name="introduction"></a>
@@ -1110,6 +1111,36 @@ let count: i64 = db::sqlx::query_scalar("SELECT count(*) FROM users")
 In a transaction that you begin on such a connection, run SQLx queries on `tx.native()` instead, so they join the transaction.
 
 Queries you run on a native connection skip Laravel's query listeners and sticky reads. After writing through one on a sticky connection, call `connection.set_record_modification_state(true)`.
+
+<a name="custom-connections"></a>
+## Custom connections
+
+Packages can add connections to databases Laravel doesn't support itself, such as a document database. A custom connection names a driver, and the driver's factory creates the connection's client, of whatever type the driver uses, the first time your application asks for it. Register the driver with `app.database().extend`, in `src/app.rs` or in a package's [service provider](packages.md#service-providers):
+
+```rust
+Application::configure()
+    .with_services(|app| {
+        app.database().extend("documents", |app, definition| async move {
+            DocumentClient::connect(&app.config().section::<DocumentsConfig>().url).await
+        });
+    })
+```
+
+Then define a connection that uses the driver in `src/config/database.rs`:
+
+```rust
+database.add_connection("documents", ConnectionConfig::custom("documents"));
+```
+
+Ask for the client with `db::custom`, naming its type. Every lookup shares the client until the connection is [disconnected or purged](#laziness-and-dynamic-connections):
+
+```rust
+let documents = db::custom::<DocumentClient>("documents").await?;
+```
+
+If several connections share one driver with different settings, attach per-connection settings with `ConnectionConfig::custom(CustomConnection::new("documents").settings(..))` and read them in your factory with `definition.settings::<T>()`.
+
+Laravel runs no SQL on a custom connection. `db::connection` returns an error for one, and the connection's pool settings, initialization SQL, and read and write endpoints do nothing. The application doesn't start when a connection uses a driver that isn't registered. `refresh_database` can't refresh a custom connection, so keep a SQL connection as the default connection in tests that refresh the database.
 
 <a name="testing"></a>
 ## Testing

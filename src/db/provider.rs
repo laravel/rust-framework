@@ -10,10 +10,7 @@ pub(crate) struct DatabaseServiceProvider;
 
 impl ServiceProvider for DatabaseServiceProvider {
     fn register(&self, app: &mut Registrar) {
-        app.instance(DatabaseManager::new(
-            &app.config().database,
-            &app.config().app.base_path,
-        ));
+        // The application builds the manager once every provider has registered its drivers...
         app.part(crate::model::Factories::default());
     }
 
