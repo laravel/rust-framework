@@ -15,7 +15,6 @@ use crate::crypt::{Encrypter, hmac};
 use crate::error::{Error, Result};
 use crate::hash::{self, MAX_PASSWORD_BYTES, Password, PasswordHash};
 use crate::http::Request;
-use crate::http::RequestDetails;
 use crate::session::Session;
 use crate::str::try_random;
 use crate::type_map::TypeMap;
@@ -308,7 +307,7 @@ impl<U: Authenticatable> Auth<U> {
     /// that needs it creates it.
     #[doc(hidden)]
     pub async fn of(parts: &Parts) -> Result<Self> {
-        let cache = parts.extensions.get::<RequestDetails>().map(|details| &details.auth);
+        let cache = parts.extensions.get::<AuthCache>();
         if let Some(auth) = cache.and_then(|cache| cache.lock().get::<Self>().cloned()) {
             return Ok(auth);
         }

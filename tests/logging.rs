@@ -22,6 +22,12 @@ fn app(env: Env) -> Application {
                     request.id().unwrap_or_default().to_owned()
                 });
                 route.get("/id", |id: RequestId| async move { id.to_string() });
+                route.get("/id-extension", |request: Request| async move {
+                    request
+                        .extension::<RequestId>()
+                        .map(ToString::to_string)
+                        .unwrap_or_default()
+                });
                 route.get("/broken", || async {
                     std::fs::read("/no/such/file")?;
                     Ok::<_, laravel::Error>("read")
@@ -75,6 +81,14 @@ async fn request_id_extractor_matches_the_response_header() {
         id,
         "the extractor sees the same ID the kernel generated"
     );
+}
+
+#[tokio::test]
+async fn request_ids_can_be_read_from_the_extensions() {
+    let response = app(Env::default()).get("/id-extension").await;
+    let id = response.header("x-request-id").expect("a request ID");
+
+    assert_eq!(response.text(), id);
 }
 
 #[tokio::test]

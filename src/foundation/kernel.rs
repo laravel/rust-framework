@@ -20,7 +20,7 @@ use crate::errors::{Handled, ResponseBoundary};
 use crate::http::middleware::TrustProxies;
 use crate::http::request::origin;
 use crate::http::request_id;
-use crate::http::{Around, AroundLayer, RequestDetails, RequestId, call_next};
+use crate::http::{Around, AroundLayer, RequestId, call_next};
 use crate::session::Flash;
 
 pub(super) struct Kernel {
@@ -113,18 +113,15 @@ where
         request_span(&request, &id, &origin)
     };
 
-    // The request's framework values go in as two grouped extensions instead of one insert per
-    // value, so a request pays for three inserts instead of six: these two, and the services
-    // the layer below inserts.
+    // The internal values share one extension. `RequestId` stays on its own, since applications
+    // may read it from the extensions.
     request.extensions_mut().insert(RequestExtensions {
         config: Arc::clone(&kernel.app.config),
         encrypter: kernel.app.encrypter.clone(),
         span: RequestSpan(span.clone()),
     });
-    request.extensions_mut().insert(RequestDetails {
-        auth: crate::auth::AuthCache::default(),
-        id: id.clone(),
-    });
+    request.extensions_mut().insert(crate::auth::AuthCache::default());
+    request.extensions_mut().insert(id.clone());
 
     if let Some(RecordRoot(recorded)) = request.extensions().get::<RecordRoot>() {
         let _ = recorded.set(origin.clone());

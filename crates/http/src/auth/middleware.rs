@@ -4,9 +4,8 @@ use std::sync::Arc;
 
 use http::{Method, StatusCode};
 
-use super::{INTENDED, Registry, RequestGuard, RequestUser};
+use super::{AuthCache, INTENDED, Registry, RequestGuard, RequestUser};
 use crate::error::{Error, Result};
-use crate::http::RequestDetails;
 use crate::http::{Middleware, Next};
 use crate::http::{Redirect, Request, Response};
 use crate::routing::url::route_to;
@@ -149,8 +148,8 @@ impl<G: RequestGuard> Middleware for AuthenticateVia<G> {
                 return Err(unauthenticated());
             };
 
-            if let Some(details) = request.extension::<RequestDetails>() {
-                details.auth.forget::<G::User>();
+            if let Some(cache) = request.extension::<AuthCache>() {
+                cache.forget::<G::User>();
             }
             RequestUser::insert(request.extensions_mut(), user);
         }
