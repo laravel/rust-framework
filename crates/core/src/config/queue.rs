@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::sync::Arc;
 
 use jiff::ZonedDateTimeArithmetic;
 use serde::Deserialize;
@@ -340,6 +341,80 @@ impl Default for DatabaseQueue {
     }
 }
 
+/// Encodes and decodes Redis queue job payloads.
+///
+/// By default, [`RedisQueue`] stores each job's JSON payload unchanged as UTF-8 bytes.
+/// Registering a `PayloadCodec` lets an application or package transcode payloads to a compact or
+/// compressed binary format (such as MessagePack or zstd) before writing to Redis and decode them
+/// back to JSON when a worker reserves a job.
+///
+/// If an application switches an active queue to a binary format, [`PayloadCodec::decode`] can
+/// accept both the new format and plain JSON so existing pending and delayed jobs continue to
+/// drain.
+pub trait PayloadCodec: fmt::Debug + Send + Sync + 'static {
+    /// Encodes a JSON job payload into bytes for storage in Redis.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the payload can't be encoded.
+    fn encode(&self, payload: &str) -> crate::Result<Vec<u8>>;
+
+    /// Decodes bytes read from Redis back into a JSON job payload.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the stored bytes can't be decoded into a valid JSON payload.
+    fn decode(&self, bytes: &[u8]) -> crate::Result<String>;
+}
+
+/// A configured [`PayloadCodec`] for [`RedisQueue`].
+///
+/// Two `RedisPayloadCodec` values are equal only when one is a clone of the other.
+#[derive(Clone)]
+pub struct RedisPayloadCodec {
+    inner: Arc<dyn PayloadCodec>,
+}
+
+impl RedisPayloadCodec {
+    /// Wraps a [`PayloadCodec`] for [`RedisQueue::codec`].
+    #[must_use]
+    pub fn new(codec: impl PayloadCodec) -> Self {
+        Self { inner: Arc::new(codec) }
+    }
+
+    /// Encodes a JSON job payload into bytes for storage in Redis.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the underlying codec fails to encode the payload.
+    pub fn encode(&self, payload: &str) -> crate::Result<Vec<u8>> {
+        self.inner.encode(payload)
+    }
+
+    /// Decodes bytes read from Redis back into a JSON job payload.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the underlying codec fails to decode the bytes.
+    pub fn decode(&self, bytes: &[u8]) -> crate::Result<String> {
+        self.inner.decode(bytes)
+    }
+}
+
+impl fmt::Debug for RedisPayloadCodec {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&*self.inner, formatter)
+    }
+}
+
+impl PartialEq for RedisPayloadCodec {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+}
+
+impl Eq for RedisPayloadCodec {}
+
 /// A connection that keeps jobs in Redis through a named Redis connection, with the `redis`
 /// driver. Needs the `redis` feature.
 ///
@@ -365,6 +440,8 @@ pub struct RedisQueue {
     /// How long a worker waits for a job to be pushed when none is available, or `None` to return
     /// at once. Waiting needs a connection to one server, not to a cluster.
     pub block_for: Option<ExactDuration>,
+    /// An optional codec that transcodes job payloads when writing to and reading from Redis.
+    pub codec: Option<RedisPayloadCodec>,
 }
 
 impl RedisQueue {
@@ -376,6 +453,7 @@ impl RedisQueue {
             connection: "default".into(),
             queue: "default".into(),
             block_for: None,
+            codec: None,
         }
     }
 
@@ -388,6 +466,7 @@ impl RedisQueue {
             connection: env.get("REDIS_QUEUE_CONNECTION").unwrap_or(queue.connection),
             queue: env.get("REDIS_QUEUE").unwrap_or(queue.queue),
             block_for: queue.block_for,
+            codec: queue.codec,
         }
     }
 
@@ -410,6 +489,13 @@ impl RedisQueue {
     #[must_use]
     pub fn block_for(mut self, block_for: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.block_for = Some(crate::clock::exact_duration(block_for).into());
+        self
+    }
+
+    /// Sets a [`PayloadCodec`] for encoding and decoding job payloads stored in Redis.
+    #[must_use]
+    pub fn codec(mut self, codec: impl PayloadCodec) -> Self {
+        self.codec = Some(RedisPayloadCodec::new(codec));
         self
     }
 }
