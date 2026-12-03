@@ -883,6 +883,74 @@ async fn a_nested_binding_scopes_through_has_many_through(app: Application) -> l
     Ok(())
 }
 
+async fn of_many_and_through_filters_keep_nested_subqueries_on_the_same_table(app: Application) -> laravel::Result<()> {
+    mod filtered {
+        use laravel::db;
+        use laravel::model::{HasMany, HasManyThrough, HasOne, model};
+
+        fn direct_of_root() -> db::Condition {
+            Category::parent_id.is_in(
+                db::table("categories")
+                    .select([Category::id])
+                    .filter(Category::name.eq("root")),
+            )
+        }
+
+        #[model(table = "categories")]
+        pub struct Category {
+            pub id: i64,
+            pub parent_id: Option<i64>,
+            pub name: String,
+            #[has_many(foreign_key = "parent_id")]
+            pub children: HasMany<Category>,
+            #[has_many(foreign_key = "parent_id", filter = direct_of_root())]
+            pub direct_children: HasMany<Category>,
+            #[has_one(foreign_key = "parent_id", latest_of_many, filter = direct_of_root())]
+            pub latest_direct_child: HasOne<Option<Category>>,
+            #[has_many_through(Category::direct_children, Category::children)]
+            pub grandchildren: HasManyThrough<Category>,
+        }
+    }
+
+    app.scope(async || {
+        seed().await?;
+
+        let categories = filtered::Category::query()
+            .with((
+                filtered::Category::latest_direct_child,
+                filtered::Category::grandchildren,
+            ))
+            .order_by(filtered::Category::id)
+            .get()
+            .await?;
+        assert_eq!(
+            categories[0].latest_direct_child.as_ref().map(|it| it.name.as_str()),
+            Some("b")
+        );
+        let mut grandchildren: Vec<&str> = categories[0].grandchildren.iter().map(|it| it.name.as_str()).collect();
+        grandchildren.sort_unstable();
+        assert_eq!(grandchildren, ["x", "y"]);
+
+        assert_eq!(
+            filtered::Category::query()
+                .has(filtered::Category::latest_direct_child)
+                .pluck(filtered::Category::name)
+                .await?,
+            ["root"]
+        );
+        assert_eq!(
+            filtered::Category::query()
+                .has(filtered::Category::grandchildren)
+                .pluck(filtered::Category::name)
+                .await?,
+            ["root"]
+        );
+
+        Ok(())
+    })
+    .await
+}
+
 on_each_database! {
     has_many_through_loads_each_parents_rows_with_one_query => "laravel_through_load",
     has_many_through_counts_and_filters_through_the_intermediate_rows => "laravel_through_has",
@@ -895,4 +963,5 @@ on_each_database! {
     conditions_on_of_many_apply_after_the_pick => "laravel_of_many_conditions",
     a_nested_binding_scopes_through_has_many_through => "laravel_through_bindings",
     aggregates_and_count_filters_reach_rows_through_the_intermediate_table => "laravel_through_aggregates",
+    of_many_and_through_filters_keep_nested_subqueries_on_the_same_table => "laravel_through_shadowed",
 }

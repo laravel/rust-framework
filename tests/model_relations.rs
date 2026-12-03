@@ -1120,6 +1120,111 @@ async fn has_has_where_and_doesnt_have_filter_by_related_rows() -> laravel::Resu
 }
 
 #[tokio::test]
+async fn self_relation_filters_keep_nested_subqueries_on_the_same_table() -> laravel::Result<()> {
+    mod shadowed {
+        use laravel::model::{BelongsToMany, HasMany, model};
+
+        #[model(table = "categories")]
+        pub struct Category {
+            pub id: i64,
+            pub parent_id: Option<i64>,
+            pub name: String,
+            #[has_many(foreign_key = "parent_id")]
+            pub children: HasMany<Category>,
+            #[belongs_to_many(
+                table = "category_label",
+                foreign_join_key = "category_id",
+                related_join_key = "label_id"
+            )]
+            pub labels: BelongsToMany<Label>,
+        }
+
+        #[model(table = "labels")]
+        pub struct Label {
+            pub id: i64,
+            pub name: String,
+            #[belongs_to_many(
+                table = "category_label",
+                foreign_join_key = "label_id",
+                related_join_key = "category_id"
+            )]
+            pub categories: BelongsToMany<Category>,
+        }
+    }
+
+    app()
+        .scope(async || {
+            seed().await?;
+            let connection = db::default_connection()?;
+            connection
+                .schema()
+                .create("labels", |table| {
+                    table.id();
+                    table.string("name");
+                })
+                .await?;
+            connection
+                .schema()
+                .create("category_label", |table| {
+                    table.big_integer("category_id");
+                    table.big_integer("label_id");
+                })
+                .await?;
+            db::table("categories")
+                .insert(db::values! { parent_id: 2, name: "Grandchild" })
+                .await?;
+            db::table("labels").insert(db::values! { name: "shared" }).await?;
+            db::table("category_label")
+                .insert([
+                    db::values! { category_id: 2, label_id: 1 },
+                    db::values! { category_id: 3, label_id: 1 },
+                ])
+                .await?;
+
+            let shares_label_with_lonely = shadowed::Category::labels
+                .exists_where(shadowed::Label::categories.exists_where(shadowed::Category::name.eq("Lonely")));
+            assert_eq!(
+                shadowed::Category::query()
+                    .has_where(shadowed::Category::children, shares_label_with_lonely.clone())
+                    .pluck(shadowed::Category::name)
+                    .await?,
+                ["Root"]
+            );
+            assert_eq!(
+                shadowed::Category::query()
+                    .filter(shadowed::Category::children.count_where(shares_label_with_lonely).ge(1),)
+                    .pluck(shadowed::Category::name)
+                    .await?,
+                ["Root"]
+            );
+
+            let below_max =
+                shadowed::Category::id.lt(db::table("categories").select((db::col("categories.id").max(),)));
+            assert_eq!(
+                shadowed::Category::query()
+                    .has_where(shadowed::Category::children, below_max)
+                    .order_by(shadowed::Category::id)
+                    .pluck(shadowed::Category::name)
+                    .await?,
+                ["Root"]
+            );
+
+            // A nested self-relation aliases its own table, so it must still correlate to the
+            // enclosing child row.
+            assert_eq!(
+                shadowed::Category::query()
+                    .has_where(shadowed::Category::children, shadowed::Category::children.exists())
+                    .pluck(shadowed::Category::name)
+                    .await?,
+                ["Root"]
+            );
+
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn a_relation_query_keeps_its_constraint_around_an_or() -> laravel::Result<()> {
     app()
         .scope(async || {

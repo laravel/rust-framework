@@ -449,18 +449,31 @@ pub(crate) struct Requalify<'a> {
 
 impl Requalify<'_> {
     pub(crate) fn select(&self, query: &mut Select) {
+        self.sources(query);
+        self.clauses(query);
+    }
+
+    /// Requalify a nested query's derived tables and union members, and its clauses unless its own
+    /// `from` or `join` sources name `self.table`.
+    fn subquery(&self, query: &mut Select) {
+        self.sources(query);
+        if !self.shadows(query) {
+            self.clauses(query);
+        }
+    }
+
+    fn sources(&self, query: &mut Select) {
+        self.source(&mut query.from);
+        for join in &mut query.joins {
+            self.source(&mut join.source);
+        }
+    }
+
+    fn clauses(&self, query: &mut Select) {
         for selection in &mut query.columns {
             self.expr(&mut selection.expr);
         }
-        match &mut query.from.0 {
-            SourceKind::Subquery { query, .. } => self.select(Arc::make_mut(query)),
-            SourceKind::Union { queries, .. } => queries.iter_mut().for_each(|query| self.select(Arc::make_mut(query))),
-            SourceKind::Table { .. } | SourceKind::Raw(_) => {}
-        }
         for join in &mut query.joins {
-            if let SourceKind::Subquery { query, .. } = &mut join.source.0 {
-                self.select(Arc::make_mut(query));
-            }
             if let JoinKind::Inner(on) | JoinKind::Left(on) | JoinKind::Right(on) = &mut join.kind {
                 self.condition(on);
             }
@@ -469,6 +482,41 @@ impl Requalify<'_> {
         query.group_by.iter_mut().for_each(|expr| self.expr(expr));
         query.having.iter_mut().for_each(|condition| self.condition(condition));
         query.order_by.iter_mut().for_each(|order| self.expr(&mut order.expr));
+    }
+
+    fn source(&self, source: &mut Source) {
+        match &mut source.0 {
+            SourceKind::Subquery { query, .. } => self.subquery(Arc::make_mut(query)),
+            SourceKind::Union { queries, .. } => {
+                queries.iter_mut().for_each(|query| self.subquery(Arc::make_mut(query)));
+            }
+            SourceKind::Table { .. } | SourceKind::Raw(_) => {}
+        }
+    }
+
+    fn shadows(&self, query: &Select) -> bool {
+        let from = match &query.from.0 {
+            SourceKind::Union { .. } if query.only_reads_from() => false,
+            _ => self.binds(&query.from),
+        };
+        from || query.joins.iter().any(|join| self.binds(&join.source))
+    }
+
+    fn binds(&self, source: &Source) -> bool {
+        match &source.0 {
+            SourceKind::Table { name, alias: None } => match self.table {
+                [table] => table == &name.name,
+                [schema, table] => name.schema.as_deref() == Some(schema.as_str()) && table == &name.name,
+                _ => false,
+            },
+            SourceKind::Table { alias: Some(alias), .. } | SourceKind::Subquery { alias, .. } => {
+                matches!(self.table, [table] if table == alias)
+            }
+            SourceKind::Union { queries, .. } => {
+                matches!(self.table, [table] if table == union_alias(queries))
+            }
+            SourceKind::Raw(_) => false,
+        }
     }
 
     fn column(&self, column: &mut ColumnRef) {
@@ -486,7 +534,7 @@ impl Requalify<'_> {
                 self.expr(right);
             }
             ExprKind::Function(_, expr) | ExprKind::Aggregate(_, expr) | ExprKind::JsonLength(expr) => self.expr(expr),
-            ExprKind::Subquery(query) => self.select(Arc::make_mut(query)),
+            ExprKind::Subquery(query) => self.subquery(Arc::make_mut(query)),
             ExprKind::Condition(condition) => self.condition(condition),
             ExprKind::Relevance(search) => self.search(search),
             ExprKind::RowNumber(partition, order) => {
@@ -519,7 +567,7 @@ impl Requalify<'_> {
                 self.expr(expr);
                 match list {
                     List::Items(items) => items.iter_mut().for_each(|item| self.expr(item)),
-                    List::Subquery(query) => self.select(Arc::make_mut(query)),
+                    List::Subquery(query) => self.subquery(Arc::make_mut(query)),
                 }
             }
             ConditionKind::Null(expr)
@@ -531,7 +579,7 @@ impl Requalify<'_> {
                 self.expr(low);
                 self.expr(high);
             }
-            ConditionKind::Exists(query) => self.select(Arc::make_mut(query)),
+            ConditionKind::Exists(query) => self.subquery(Arc::make_mut(query)),
             ConditionKind::Search(search) => self.search(search),
             ConditionKind::Typed(condition, _) => self.condition(condition),
         }
@@ -2089,5 +2137,128 @@ impl Values {
         self.0
             .iter()
             .map(|(column, value)| Expr::from(column.clone()).eq(value.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::compile::{Statement, compile};
+    use super::super::{sub, table, union};
+    use super::*;
+    use crate::db::Driver;
+
+    fn requalified(name: &str, mut query: Builder) -> String {
+        let parts: Vec<String> = name.split('.').map(str::to_owned).collect();
+        Requalify {
+            table: &parts,
+            alias: "r0",
+        }
+        .select(&mut query.select);
+        compile(Driver::Sqlite, Statement::Select(&query.select))
+            .unwrap()
+            .text()
+            .to_owned()
+    }
+
+    #[test]
+    fn requalify_respects_table_shadowing_in_nested_subqueries() {
+        // Aliased inner table does not shadow; aliased join with the same name does.
+        let sql = requalified(
+            "categories",
+            table("categories")
+                .filter(exists(
+                    table("categories as c").filter(col("c.parent_id").eq(col("categories.id"))),
+                ))
+                .filter(exists(
+                    table("posts")
+                        .join("labels as categories", col("categories.id").eq(col("posts.label_id")))
+                        .filter(col("categories.name").eq("x")),
+                )),
+        );
+        assert!(sql.contains("`c`.`parent_id` = `r0`.`id`"), "{sql}");
+        assert!(sql.contains("`categories`.`id` = `posts`.`label_id`"), "{sql}");
+        assert!(sql.contains("`categories`.`name` = ?"), "{sql}");
+
+        // Schema-qualified inner tables shadow unqualified outer tables, while unqualified inner
+        // tables don't shadow a schema-qualified outer table.
+        let unqualified = requalified(
+            "events",
+            table("events").filter(exists(table("analytics.events").filter(col("events.id").eq(1)))),
+        );
+        assert!(unqualified.contains("where `events`.`id` = ?"), "{unqualified}");
+
+        let qualified = requalified(
+            "analytics.events",
+            table("analytics.events")
+                .filter(exists(
+                    table("analytics.events").filter(col("analytics.events.id").eq(1)),
+                ))
+                .filter(exists(
+                    table("events").filter(col("events.parent_id").eq(col("analytics.events.id"))),
+                )),
+        );
+        assert!(qualified.contains("where `analytics`.`events`.`id` = ?"), "{qualified}");
+        assert!(qualified.contains("`events`.`parent_id` = `r0`.`id`"), "{qualified}");
+    }
+
+    #[test]
+    fn requalify_handles_derived_tables_and_unions() {
+        // A joined derived table that reads `categories` keeps its own references, while the outer
+        // join's `on` clause still rewrites.
+        let derived = table("categories")
+            .select(["categories.id"])
+            .filter(col("categories.active").eq(true));
+        let sql = requalified(
+            "categories",
+            table("categories").join(sub(derived, "active"), col("active.id").eq(col("categories.id"))),
+        );
+        assert!(
+            sql.contains("(select `categories`.`id` from `categories` where `categories`.`active` = ?) as `active`"),
+            "{sql}"
+        );
+        assert!(sql.contains("on `active`.`id` = `r0`.`id`"), "{sql}");
+
+        // A derived table aliased as `categories` shadows the outer clauses, not its own inner query.
+        let inner = table("posts")
+            .select(["posts.id"])
+            .filter(col("posts.category_id").eq(col("categories.id")));
+        let shadowed_derived = requalified(
+            "categories",
+            table("categories").filter(exists(
+                table(sub(inner, "categories")).filter(col("categories.id").gt(1)),
+            )),
+        );
+        assert!(
+            shadowed_derived.contains("`posts`.`category_id` = `r0`.`id`"),
+            "{shadowed_derived}"
+        );
+        assert!(
+            shadowed_derived.contains("as `categories` where `categories`.`id` > ?"),
+            "{shadowed_derived}"
+        );
+
+        // A union visits each member independently and respects the derived alias on outer filters.
+        let combined = union([
+            table("categories")
+                .select(["categories.id"])
+                .filter(col("categories.active").eq(true)),
+            table("posts")
+                .select(["posts.id"])
+                .filter(col("posts.category_id").eq(col("categories.id"))),
+        ]);
+        let bare = requalified("categories", table("categories").filter(exists(combined.clone())));
+        assert!(bare.contains("where `categories`.`active` = ?"), "{bare}");
+        assert!(bare.contains("`posts`.`category_id` = `r0`.`id`"), "{bare}");
+
+        let filtered = requalified(
+            "categories",
+            table("categories").filter(exists(combined.filter(col("categories.id").gt(1)))),
+        );
+        assert!(filtered.contains("where `categories`.`active` = ?"), "{filtered}");
+        assert!(filtered.contains("`posts`.`category_id` = `r0`.`id`"), "{filtered}");
+        assert!(
+            filtered.contains("as `categories` where `categories`.`id` > ?"),
+            "{filtered}"
+        );
     }
 }
