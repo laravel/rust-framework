@@ -562,16 +562,15 @@ impl Server {
                 shared.answered();
                 shared
             }
-            Err(error) if is_unusable(&error) => {
+            Err(_) => {
                 self.forget(&shared);
                 self.shared()
             }
-            Err(_) => shared,
         }
     }
 
-    /// Send on the shared connection, and forget it when the reply shows it's lost: an unusable socket, or a
-    /// reply that `read_only` says came from a demoted primary...
+    /// Send on the shared connection, and forget it when the reply shows it's lost: any error, since server
+    /// errors arrive as replies, or a reply that `read_only` says came from a demoted primary.
     async fn send<T>(
         &self,
         send: impl AsyncFnOnce(ConnectionManager) -> RedisResult<T>,
@@ -581,7 +580,7 @@ impl Server {
         let reply = send(shared.manager.clone()).await;
         let lost = match &reply {
             Ok(reply) => read_only(reply),
-            Err(error) => is_unusable(error),
+            Err(_) => true,
         };
         if lost {
             self.forget(&shared);
@@ -671,12 +670,6 @@ fn should_repeat(cmd: &Cmd, reply: &RedisResult<Value>) -> bool {
         Ok(value) => is_read_only(value),
         Err(error) => error.is_connection_dropped() && is_read(cmd),
     }
-}
-
-/// Whether a failed command leaves its connection unusable: the socket dropped, or it stopped answering and
-/// never closes.
-fn is_unusable(error: &RedisError) -> bool {
-    error.is_connection_dropped() || error.is_timeout()
 }
 
 fn is_read_only(value: &Value) -> bool {

@@ -12,6 +12,7 @@ use laravel::redis::{self, Commands, Message, RedisManager, Subscription};
 use laravel::stream::StreamExt;
 use laravel::testing::MakesHttpRequests;
 use laravel::time::ToSpan;
+use rstest::rstest;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
 pub(crate) use crate::support::redis::{key, server};
@@ -257,6 +258,63 @@ async fn a_connection_that_stops_answering_is_replaced_after_a_timeout() {
 
     assert!(timed_out.is_timeout(), "{timed_out:?}");
     assert_eq!(connection.incr("visits", 1).await.unwrap(), 1);
+}
+
+#[rstest]
+#[case::select_while_a_script_runs(
+    "",
+    "/1",
+    "-BUSY Redis is busy running a script. You can only call SCRIPT KILL or SHUTDOWN NOSAVE.\r\n",
+    "busy running a script"
+)]
+#[case::password_before_it_rotates(
+    ":rotated@",
+    "",
+    "-WRONGPASS invalid username-password pair or user is disabled.\r\n",
+    "authentication failed"
+)]
+#[tokio::test]
+async fn a_connection_the_server_refused_to_open_opens_once_the_server_accepts_it(
+    #[case] credentials: &str,
+    #[case] database: &str,
+    #[case] refusal: &'static str,
+    #[case] reason: &str,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("redis://{credentials}{}{database}", listener.local_addr().unwrap());
+    let refusing = Arc::new(AtomicBool::new(true));
+    let server_refusing = Arc::clone(&refusing);
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let refusing = Arc::clone(&server_refusing);
+            tokio::spawn(async move {
+                let (reader, mut writer) = socket.into_split();
+                let mut reader = tokio::io::BufReader::new(reader);
+                while let Some(command) = read_command(&mut reader).await {
+                    let reply = match command.as_str() {
+                        _ if refusing.load(Ordering::SeqCst) => refusal.as_bytes(),
+                        "INCRBY" => b":1\r\n",
+                        _ => b"+OK\r\n",
+                    };
+                    if writer.write_all(reply).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    let mut connection = manager([("default", ConnectionConfig::new(url))])
+        .default_connection()
+        .unwrap();
+
+    let refused = connection.incr("visits", 1).await.unwrap_err();
+    refusing.store(false, Ordering::SeqCst);
+
+    assert!(refused.to_string().to_lowercase().contains(reason), "{refused:?}");
+    assert_eq!(
+        connection.incr("visits", 1).await.map_err(|error| error.to_string()),
+        Ok(1)
+    );
 }
 
 #[tokio::test]
