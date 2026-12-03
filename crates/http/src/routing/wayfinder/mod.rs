@@ -10,7 +10,7 @@
 //! framework and packages register stay out, as do handlers marked `#[laravel::wayfinder(ignore)]`.
 
 use std::any::TypeId;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -106,12 +106,21 @@ pub fn generate(table: &RouteTable, base_path: &Path) -> Result<Vec<File>, Strin
         .into_iter()
         .map(|(path, module)| (path, (module.imports, module.body)))
         .collect();
+    // The names each file declares, which a handler's input types mustn't take...
+    let mut names: HashMap<String, HashSet<&str>> = HashMap::new();
+    for declaration in types.declarations() {
+        names
+            .entry(types.file_of(&declaration.path))
+            .or_default()
+            .insert(declaration.name());
+    }
     let mut with_runtime = BTreeSet::new();
     for (path, module, specs_of, exports) in handlers {
         let mut source = String::new();
-        for ((function, specs), name) in specs_of.iter().zip(&exports) {
+        let taken = names.remove(&path).unwrap_or_default();
+        for (function, specs) in &specs_of {
             let handler = format!("{module}::{function}");
-            write_handler(&mut source, name, function, &handler, specs, &path, &types)?;
+            write_handler(&mut source, function, &handler, specs, &path, &types, &taken)?;
         }
         let (imports, body) = files.entry(path.clone()).or_default();
         let source = types.resolve(&source, &path, imports);
@@ -414,13 +423,14 @@ fn non_null(ty: &str) -> String {
 /// dictionary of their functions by URI.
 fn write_handler(
     source: &mut String,
-    name: &str,
     function: &str,
     handler: &str,
     specs: &[Spec],
     file: &str,
     types: &Types,
+    taken: &HashSet<&str>,
 ) -> Result<(), String> {
+    let name = &safe(function);
     // The handler's input types, by the handler's name, for `useForm<StoreRequest>()`...
     let pascal = pascal(function);
     let body = specs.iter().find_map(|spec| spec.body.as_ref());
@@ -437,7 +447,7 @@ fn write_handler(
                     let _ = writeln!(source, "export type {{ {ty} }};\n");
                 }
             }
-            _ if types.names_in(file).any(|name| name == alias) => {
+            _ if taken.contains(alias.as_str()) => {
                 return Err(format!(
                     "the {what} type of `{handler}` would be `{alias}` in `{file}.ts`, which another type there \
                      is named: rename that type with `#[wayfinder(rename = \"..\")]`"

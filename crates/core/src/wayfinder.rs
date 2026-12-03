@@ -154,14 +154,6 @@ impl Types {
             .unwrap_or_else(|| module_of(path))
     }
 
-    /// The name of each type written to `file`.
-    pub fn names_in(&self, file: &str) -> impl Iterator<Item = &str> {
-        self.declarations
-            .iter()
-            .filter(move |declaration| self.file_of(&declaration.path) == file)
-            .map(Declaration::name)
-    }
-
     /// Replace the references in `text`, written in the file `from`, with the names of the types
     /// they refer to, and add the types of other files to `imports`.
     pub fn resolve(&self, text: &str, from: &str, imports: &mut Imports) -> String {
