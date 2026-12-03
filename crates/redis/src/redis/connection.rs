@@ -569,8 +569,10 @@ impl Server {
         }
     }
 
-    /// Send on the shared connection, and forget it when the reply shows it's lost: any error, since server
-    /// errors arrive as replies, or a reply that `read_only` says came from a demoted primary.
+    /// Send on the shared connection, and forget it after any error or a reply that `read_only` says came
+    /// from a demoted primary. Most server errors arrive as replies, so an error usually means the
+    /// connection is lost or never opened; one that isn't, such as a transaction the server aborts with
+    /// `EXECABORT`, costs a reconnect.
     async fn send<T>(
         &self,
         send: impl AsyncFnOnce(ConnectionManager) -> RedisResult<T>,
