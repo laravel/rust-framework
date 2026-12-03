@@ -211,6 +211,10 @@ pub struct ConnectionConfig {
     /// Whether reads use the writer after the current request, command, or scope has written. A
     /// read that runs concurrently with a write may still use a reader, so await the write first.
     pub sticky: bool,
+    /// How a SQLite transaction begins. The default, [`TransactionMode::Deferred`], waits for
+    /// the first write to take the write lock. A SQLite URL's `transaction_mode` option replaces
+    /// it. Other databases support only the default.
+    pub transaction_mode: TransactionMode,
 }
 
 impl ConnectionConfig {
@@ -307,6 +311,7 @@ impl ConnectionConfig {
             write: None,
             read: None,
             sticky: false,
+            transaction_mode: TransactionMode::Deferred,
         }
     }
 
@@ -439,6 +444,75 @@ impl ConnectionConfig {
 
         self
     }
+
+    /// Sets how a SQLite transaction begins. The default is [`TransactionMode::Deferred`]. A
+    /// SQLite URL's `transaction_mode` option, such as `?transaction_mode=immediate`, replaces it.
+    ///
+    /// ```
+    /// use laravel::config::database::{ConnectionConfig, TransactionMode};
+    ///
+    /// let connection = ConnectionConfig::new("sqlite://storage/app/database.sqlite?mode=rwc&journal_mode=wal")
+    ///     .transaction_mode(TransactionMode::Immediate);
+    ///
+    /// assert_eq!(connection.transaction_mode, TransactionMode::Immediate);
+    /// ```
+    #[must_use]
+    pub const fn transaction_mode(mut self, mode: TransactionMode) -> Self {
+        self.transaction_mode = mode;
+
+        self
+    }
+}
+
+/// How a SQLite transaction begins, as Laravel PHP's `transaction_mode` option sets it. Savepoints
+/// inside a transaction always begin the same way.
+///
+/// SQLite allows one writer at a time. A deferred transaction takes the write lock at its first
+/// write, so under the `wal` journal mode, a transaction that reads and then writes fails with
+/// `SQLITE_BUSY_SNAPSHOT`, without waiting for the busy timeout, when another connection wrote
+/// after its read. An immediate transaction takes the write lock as it begins, waiting for it up
+/// to the busy timeout, so its reads see the latest data and its writes don't fail that way.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum TransactionMode {
+    /// `BEGIN DEFERRED`: take locks as the transaction reads and writes. Reads don't block other
+    /// connections' writes.
+    #[default]
+    Deferred,
+    /// `BEGIN IMMEDIATE`: take the write lock as the transaction begins. Other connections may
+    /// still read, but their write transactions wait.
+    Immediate,
+    /// `BEGIN EXCLUSIVE`: take the write lock as the transaction begins. Under the `wal` journal
+    /// mode, it's the same as [`Immediate`](Self::Immediate). Under other journal modes, other
+    /// connections can't read until it ends either.
+    Exclusive,
+}
+
+impl TransactionMode {
+    /// The statement that begins a transaction in this mode.
+    #[must_use]
+    pub const fn begin_sql(self) -> &'static str {
+        match self {
+            Self::Deferred => "BEGIN DEFERRED",
+            Self::Immediate => "BEGIN IMMEDIATE",
+            Self::Exclusive => "BEGIN EXCLUSIVE",
+        }
+    }
+}
+
+impl FromStr for TransactionMode {
+    type Err = String;
+
+    /// Parses `deferred`, `immediate`, or `exclusive`, in any case.
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.to_ascii_lowercase().as_str() {
+            "deferred" => Ok(Self::Deferred),
+            "immediate" => Ok(Self::Immediate),
+            "exclusive" => Ok(Self::Exclusive),
+            _ => Err(format!(
+                "unknown value {value:?} for `transaction_mode`: use `deferred`, `immediate`, or `exclusive`"
+            )),
+        }
+    }
 }
 
 impl fmt::Debug for ConnectionConfig {
@@ -454,6 +528,7 @@ impl fmt::Debug for ConnectionConfig {
             .field("write", &self.write)
             .field("read", &self.read)
             .field("sticky", &self.sticky)
+            .field("transaction_mode", &self.transaction_mode)
             .finish()
     }
 }

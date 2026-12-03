@@ -454,6 +454,12 @@ impl Entry {
         }
     }
 
+    /// The statement that begins a root transaction, or `None` for the backend's plain `BEGIN`: the
+    /// writer URL's `transaction_mode` option, or else the configured one.
+    fn begin_sql<DB: Backend>(&self) -> Result<Option<&'static str>> {
+        DB::begin_sql(&self.writer_source(), self.config.transaction_mode)
+    }
+
     fn disconnect(&self) {
         self.connect_with(self.pools().mode().clone());
     }

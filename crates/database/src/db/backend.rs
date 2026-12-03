@@ -3,7 +3,7 @@ use std::path::Path;
 use sqlx::Database;
 
 use super::Driver;
-use crate::config::database::Source;
+use crate::config::database::{Source, TransactionMode};
 use crate::{Error, Result};
 
 /// A `SQLx` backend that [`Connection`](super::Connection) supports: `sqlx::Postgres`,
@@ -44,6 +44,12 @@ pub trait Backend:
     }
     #[doc(hidden)]
     fn retryable(error: &Error) -> bool;
+    /// The statement that begins a root transaction on `source`, when it isn't the backend's
+    /// plain `BEGIN`.
+    #[doc(hidden)]
+    fn begin_sql(_source: &Source, _configured: TransactionMode) -> Result<Option<&'static str>> {
+        Ok(None)
+    }
     #[doc(hidden)]
     #[must_use]
     fn invalidates_transaction(_: &Error) -> bool {
@@ -337,13 +343,19 @@ impl Backend for sqlx::Sqlite {
             .and_then(|code| code.parse::<u32>().ok())
             .is_some_and(|code| matches!(code & 0xff, 5 | 6))
     }
+    fn begin_sql(source: &Source, configured: TransactionMode) -> Result<Option<&'static str>> {
+        let mode = transaction_mode(source, configured)?;
+        // A deferred transaction keeps SQLx's own `BEGIN`, which means the same...
+        Ok((mode != TransactionMode::Deferred).then(|| mode.begin_sql()))
+    }
 }
 
 /// Parses a SQLite URL, applying the `journal_mode`, `synchronous`, and `busy_timeout` (in
-/// milliseconds) options that Laravel PHP accepts and `SQLx` doesn't.
+/// milliseconds) options that Laravel PHP accepts and `SQLx` doesn't. The `transaction_mode`
+/// option is checked here, and [`transaction_mode`] reads it when a transaction begins.
 #[cfg(feature = "database-sqlite")]
 fn sqlite_url_options(url: &str) -> Result<sqlx::sqlite::SqliteConnectOptions> {
-    const PRAGMAS: [&str; 3] = ["journal_mode", "synchronous", "busy_timeout"];
+    const PRAGMAS: [&str; 4] = ["journal_mode", "synchronous", "busy_timeout", "transaction_mode"];
 
     let Some((database, query)) = url.split_once('?') else {
         return Ok(url.parse()?);
@@ -368,6 +380,10 @@ fn sqlite_url_options(url: &str) -> Result<sqlx::sqlite::SqliteConnectOptions> {
         options = match &*key {
             "journal_mode" => options.journal_mode(value.parse()?),
             "synchronous" => options.synchronous(value.parse()?),
+            "transaction_mode" => {
+                value.parse::<TransactionMode>().map_err(crate::error::fail)?;
+                options
+            }
             _ => {
                 let millis = value
                     .parse()
@@ -378,4 +394,20 @@ fn sqlite_url_options(url: &str) -> Result<sqlx::sqlite::SqliteConnectOptions> {
     }
 
     Ok(options)
+}
+
+/// The mode in which a transaction on `source` begins: its URL's `transaction_mode` option, such
+/// as `?transaction_mode=immediate`, or else the `configured` one.
+pub(super) fn transaction_mode(source: &Source, configured: TransactionMode) -> Result<TransactionMode> {
+    let url = match source {
+        Source::Url(url) => url,
+        _ => return Ok(configured),
+    };
+    let Some((_, query)) = url.split_once('?') else {
+        return Ok(configured);
+    };
+    url::form_urlencoded::parse(query.as_bytes())
+        .filter(|(key, _)| key == "transaction_mode")
+        .last()
+        .map_or(Ok(configured), |(_, value)| value.parse().map_err(crate::error::fail))
 }

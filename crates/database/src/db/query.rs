@@ -1069,6 +1069,8 @@ pub(super) enum Waiting {
     Pooled { in_transaction: bool },
     /// A statement in a transaction, which waits only for other connections.
     Transaction,
+    /// A transaction's `BEGIN`, which waits for the write lock in the immediate or exclusive mode.
+    Begin,
 }
 
 /// Put SQLite's busy errors in words, because SQLite's own message names only the lock.
@@ -1088,18 +1090,28 @@ pub(super) fn explain_busy<DB: Backend>(error: crate::Error, waiting: Waiting) -
              can't write. Retry the transaction, such as with `transaction_with_attempts`"
         }
         Waiting::Pooled { in_transaction: true } => {
-            "the SQLite database is locked by another write. This task has a transaction open, and SQLite allows \
-             one writer, so once that transaction has written, a write on another connection to the same database \
-             waits for it until the busy timeout. Run the write in the transaction, or after it"
+            "the SQLite database is locked by another connection, and the busy timeout passed. This task has a \
+             transaction open, and a statement on another connection to the same database waits for the locks that \
+             transaction holds: from its first write, from its start in the `immediate` or `exclusive` transaction \
+             mode, or, outside the `wal` journal mode, from its first read. Run the statement in the transaction, or \
+             after it"
         }
         Waiting::Pooled { in_transaction: false } => {
-            "the SQLite database is locked by another connection's write, and the busy timeout passed. If this task \
-             began a transaction with `begin` and has written in it, run this query inside `tx.scope` or through \
-             `tx`, because a query beside the transaction waits for it"
+            "the SQLite database is locked by another connection, and the busy timeout passed. If this task began a \
+             transaction with `begin`, run this query inside `tx.scope` or through `tx`, because a query beside the \
+             transaction waits for the locks it holds: from its first write, from its start in the `immediate` or \
+             `exclusive` transaction mode, or, outside the `wal` journal mode, from its first read"
         }
         Waiting::Transaction => {
-            "the SQLite database is locked by another connection's write, and the busy timeout passed, so this \
-             transaction couldn't write"
+            "the SQLite database is locked by another connection, and the busy timeout passed, so this transaction's \
+             statement couldn't run"
+        }
+        Waiting::Begin => {
+            "the SQLite database is locked by another connection, and the busy timeout passed, so this transaction \
+             couldn't begin: a transaction in the `immediate` or `exclusive` mode takes SQLite's write lock as it \
+             begins, so it waits for another transaction that holds it, from its first write or from its start in \
+             the `immediate` or `exclusive` transaction mode. Outside the `wal` journal mode, an `exclusive` one \
+             waits for other connections' reads too"
         }
     };
     error.context(message)

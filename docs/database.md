@@ -87,6 +87,28 @@ You may also set SQLite's [`journal_mode`](https://www.sqlite.org/pragma.html#pr
 DATABASE_URL=sqlite://storage/app/database.sqlite?mode=rwc&journal_mode=wal&synchronous=normal
 ```
 
+<a name="sqlite-transaction-mode"></a>
+#### Transaction mode
+
+By default, a SQLite transaction begins as `BEGIN DEFERRED`, so it only takes SQLite's single write lock once it first writes. Under the `wal` journal mode, a transaction that reads and then writes fails with `SQLITE_BUSY_SNAPSHOT` when another connection wrote after its read, and it fails immediately, without waiting for the `busy_timeout`. Setting the `transaction_mode` option to `immediate` begins every transaction on the connection with `BEGIN IMMEDIATE` instead. The transaction then takes the write lock as it begins, waiting up to the `busy_timeout` for other write transactions to finish, so its reads see the latest data and its writes can't fail this way:
+
+```ini
+DATABASE_URL=sqlite://storage/app/database.sqlite?mode=rwc&journal_mode=wal&busy_timeout=5000&transaction_mode=immediate
+```
+
+The option accepts `deferred`, `immediate`, and `exclusive`. Savepoints inside a transaction aren't affected. Because SQLite allows one writer at a time, an immediate transaction that only reads still waits for, and holds up, other write transactions. If some of your transactions only read, you may [define a second connection](#defining-more-connections) to the same file that keeps the default mode for them.
+
+When you define a connection in code, such as one with [typed driver options](#typed-options-and-session-policy), you may set the mode with the `transaction_mode` method instead. A `transaction_mode` option in the connection's URL takes precedence over it:
+
+```rust
+use laravel::config::database::{ConnectionConfig, TransactionMode};
+
+let connection = ConnectionConfig::new("sqlite://storage/app/database.sqlite?mode=rwc&journal_mode=wal")
+    .transaction_mode(TransactionMode::Immediate);
+```
+
+If the connection has [several write hosts](#read-and-write-connections), each must use the same mode, or the connection returns an error from its first query. Only SQLite supports transaction modes. On other databases, a connection whose mode isn't `TransactionMode::Deferred`, whether set by the method or by its URL, returns an error from its first query.
+
 <a name="defining-more-connections"></a>
 ### Defining more connections
 
@@ -796,6 +818,8 @@ db::transaction_with_attempts(3, async |tx| {
 })
 .await?;
 ```
+
+On SQLite, a transaction that reads and then writes may also fail when another connection wrote in between. `transaction_with_attempts` retries those failures too, but you may avoid them entirely by beginning transactions in the [`immediate` mode](#sqlite-transaction-mode).
 
 Each attempt runs a fresh copy of the closure, so the closure must be `Clone`. It may borrow your variables, but not change them. Other errors, such as a constraint violation, don't retry. Keep side effects that can't run twice, such as sending an email, out of the closure, and register them as [after-commit work](#after-commit-work-from-business-logic) instead.
 
