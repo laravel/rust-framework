@@ -129,19 +129,12 @@ impl Pages {
     }
 
     /// The problems with the verification pages, given whether the session guard's user type
-    /// derives `MustVerifyEmail`: a verification page without the derive, or the derive without a
-    /// page for its links to open.
+    /// derives `MustVerifyEmail`: a verification page without the derive. The derive doesn't need a
+    /// `verify_email` page, because `EmailVerification::url_for` links to any route, and `url`
+    /// fails at runtime, naming the attribute, when there's no page.
     pub(crate) fn check_verification(&self, verifies_emails: bool) -> Vec<String> {
         if verifies_emails {
-            return match self.verify_email {
-                Some(_) => Vec::new(),
-                None => vec![
-                    "the session guard's user type derives `MustVerifyEmail`, so verification links need a page \
-                     to open: mark the handler of a route such as `/verify-email/{id}/{hash}` \
-                     `#[laravel::auth::page(verify_email)]`"
-                        .to_owned(),
-                ],
-            };
+            return Vec::new();
         }
 
         [
