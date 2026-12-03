@@ -305,6 +305,45 @@ async fn read_through_attributes_do_not_promote_but_stream_reads_finish_promotio
 }
 
 #[laravel::test(app = crate::storage::application)]
+async fn local_disks_give_file_system_paths_and_buckets_give_none(_app: laravel::Application) {
+    use laravel::config::filesystems::LaravelCloudDisk;
+    let (root, manager) = fixture();
+    let primary = manager.disk("primary").unwrap();
+    primary.put("reports/monthly.csv", "name,total").await.unwrap();
+
+    let path = primary.path("reports/monthly.csv").unwrap().unwrap();
+    assert_eq!(path, root.path().join("primary/reports/monthly.csv"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "name,total");
+    assert_eq!(primary.path("").unwrap().unwrap(), root.path().join("primary"));
+    assert_eq!(
+        primary.path("./reports//missing.csv").unwrap().unwrap(),
+        root.path().join("primary/reports/missing.csv")
+    );
+    assert_eq!(
+        manager.disk("through").unwrap().path("reports/monthly.csv").unwrap(),
+        Some(path)
+    );
+    for invalid in ["../secrets.txt", "/etc/passwd", "reports\\monthly.csv"] {
+        assert!(primary.path(invalid).unwrap_err().is::<InvalidPath>(), "{invalid}");
+    }
+
+    let bucket = manager
+        .build(LaravelCloudDisk::new(
+            "fls-private",
+            "http://127.0.0.1:1",
+            "key",
+            "secret",
+        ))
+        .unwrap();
+    assert_eq!(bucket.path("reports/monthly.csv").unwrap(), None);
+
+    laravel::storage::fake("local").unwrap();
+    laravel::storage::put("avatar.png", "png").await.unwrap();
+    let avatar = laravel::storage::path("avatar.png").unwrap().unwrap();
+    assert_eq!(std::fs::read_to_string(avatar).unwrap(), "png");
+}
+
+#[laravel::test(app = crate::storage::application)]
 async fn read_through_can_disable_promotion_and_nest(_app: laravel::Application) {
     let (root, manager) = fixture();
     let fallback = manager.disk("fallback").unwrap();
