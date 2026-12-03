@@ -327,8 +327,46 @@ async fn a_locked_aggregate_locks_the_rows_it_reads(app: Application) -> laravel
     .await
 }
 
+async fn numbers_of_any_type_bound_to_the_same_query_keep_their_values(app: Application) -> laravel::Result<()> {
+    use laravel::numeric::Decimal;
+
+    app.scope(async || {
+        let connection = db::default_connection()?;
+        connection.schema().drop_if_exists("accounts").await?;
+        connection
+            .schema()
+            .create("accounts", |table| {
+                table.id();
+                table.decimal("balance", 12, 2);
+                table.double("price");
+            })
+            .await?;
+        db::table("accounts")
+            .insert(values! { balance: Decimal::from(100), price: 0.0 })
+            .await?;
+
+        db::transaction(async |_| {
+            let account = || db::table("accounts").filter(col("id").eq(1));
+            account().update(values! { price: 10 }).await?;
+            account().update(values! { price: 9.99 }).await?;
+            account().decrement("balance", Decimal::from(25)).await?;
+            account().decrement("balance", 25).await?;
+
+            let read = (
+                account().value::<f64>("price").await?,
+                account().value::<Decimal>("balance").await?,
+            );
+            assert_eq!(read, (Some(9.99), Some(Decimal::from(50))));
+            Ok(())
+        })
+        .await
+    })
+    .await
+}
+
 on_each_database! {
     a_locked_aggregate_keeps_the_lock_on_derived_queries => "laravel_writes_locked_aggregate",
     upserts_read_the_tables_alias => "laravel_writes_upsert_alias",
     a_locked_aggregate_locks_the_rows_it_reads => "laravel_writes_locked_aggregate_rows",
+    numbers_of_any_type_bound_to_the_same_query_keep_their_values => "laravel_writes_number_types",
 }

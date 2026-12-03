@@ -145,8 +145,14 @@ impl Parameters for Vec<Value<'static>> {
     fn write(&mut self, driver: Driver, sql: &mut String, value: Value<'static>) {
         match driver {
             Driver::Postgres => {
-                self.push(widened(value));
-                let _ = write!(sql, "${}", self.len());
+                let value = widened(value);
+                let cast = match value {
+                    Value::Double(_) => "::float8",
+                    Value::Decimal(_) => "::numeric",
+                    _ => "",
+                };
+                self.push(value);
+                let _ = write!(sql, "${}{cast}", self.len());
             }
             Driver::MySql | Driver::MariaDb | Driver::Sqlite => {
                 self.push(value);
@@ -1477,7 +1483,9 @@ impl Compiler<'_> {
 
 /// PostgreSQL reuses a prepared statement's parameter types for the same SQL, so `find(1)` after
 /// `find(id)` with an `i64` would send four bytes where it expects eight. Every integer binds as
-/// `bigint` and every float as `double precision`, which PostgreSQL converts for narrower columns.
+/// `bigint` and every float as `double precision`, which PostgreSQL converts for narrower columns,
+/// and a float or decimal names its type after its placeholder, so that it gets a statement of its
+/// own rather than one that reads its bytes as an integer's.
 fn widened(value: Value<'static>) -> Value<'static> {
     match value {
         Value::SmallInteger(value) => Value::BigInteger(value.map(i64::from)),

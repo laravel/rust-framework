@@ -2299,7 +2299,7 @@ fn postgres_binds_every_integer_as_bigint() {
         &postgres()
             .table("users")
             .filter(col("id").eq(1_i16) | col("id").eq(2_i32) | col("ratio").gt(0.5_f32)),
-        r#"select * from "users" where "id" = $1 or "id" = $2 or "ratio" > $3"#,
+        r#"select * from "users" where "id" = $1 or "id" = $2 or "ratio" > $3::float8"#,
         &[value(1_i64), value(2_i64), value(0.5_f64)],
     );
 }
@@ -2521,7 +2521,7 @@ fn reversed_filter_order_and_negations_preserve_parentheses_across_dialects() {
             .filter(col("embedding").cosine_distance(&[0.1, 0.2]).le(0.3_f64) | col("title").contains("urgent")),
         concat!(
             r#"select * from "documents" where "tenant_id" = $1 "#,
-            r#"and (("embedding" <=> $2::vector) <= $3 or "title"::text ilike $4)"#,
+            r#"and (("embedding" <=> $2::vector) <= $3::float8 or "title"::text ilike $4)"#,
         ),
         &[value(1_i64), text("[0.1,0.2]"), value(0.3_f64), text("%urgent%")],
     );
