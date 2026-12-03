@@ -496,7 +496,7 @@ impl ServiceProvider for BillingServiceProvider {
         errors.dont_flash(["card.number", "card.cvc"]);
 
         errors.render(|error: &CardDeclined, request, status| {
-            if !request.wants_json() {
+            if !request.expects_json() {
                 return None;
             }
 

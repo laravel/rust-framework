@@ -828,7 +828,7 @@ Application::configure()
         errors
             .status::<CardDeclined>(402)
             .render(|error: &CardDeclined, request, status| {
-                if request.wants_json() {
+                if request.expects_json() {
                     let body = json!({
                         "message": error.to_string(),
                         "code": error.code,
