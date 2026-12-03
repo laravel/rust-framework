@@ -3,6 +3,7 @@
 
 #[doc(hidden)]
 pub mod assets;
+mod cors;
 mod dispatch;
 mod domain;
 mod files;

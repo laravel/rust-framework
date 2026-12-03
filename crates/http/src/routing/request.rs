@@ -70,14 +70,7 @@ impl Request {
     /// Write patterns as readable text, as you write route URIs: the pattern is percent-encoded as
     /// browsers encode a path, so `café/*` matches `/caf%C3%A9/menu`.
     pub fn resembles(&self, pattern: &str) -> bool {
-        let path = self.path().trim_matches('/');
-        let pattern = pattern.trim_matches('/');
-
-        if pattern.bytes().any(needs_encoding) {
-            path.resembles(&encode_text(pattern))
-        } else {
-            path.resembles(pattern)
-        }
+        path_resembles(self.path(), pattern)
     }
 
     /// A domain or path parameter of the matched route, such as `user` in `/users/{user}`. Returns
@@ -181,5 +174,18 @@ impl Request {
             ignore,
             crate::clock::system_now(),
         )
+    }
+}
+
+/// Whether a path matches a pattern the way [`Request::resembles`] does, for code that has the
+/// path but no [`Request`].
+pub(super) fn path_resembles(path: &str, pattern: &str) -> bool {
+    let path = path.trim_matches('/');
+    let pattern = pattern.trim_matches('/');
+
+    if pattern.bytes().any(needs_encoding) {
+        path.resembles(&encode_text(pattern))
+    } else {
+        path.resembles(pattern)
     }
 }

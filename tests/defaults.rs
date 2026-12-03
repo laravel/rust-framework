@@ -25,6 +25,7 @@ fn app_with(env: &[(&str, &str)], configure: impl FnOnce(&mut laravel::config::C
         .with_routing(|routing, _| {
             routing.routes(|route: &mut Router| {
                 route.get("/", || async { "home" });
+                route.get("/café/menu", || async { "menu" });
                 route.get("/unframeable", || async {
                     Response::new("never framed").with_header("x-frame-options", "DENY")
                 });
@@ -181,6 +182,23 @@ async fn cross_origin_requests_to_other_paths_get_no_cors_headers() {
         .await
         .assert_ok()
         .assert_header_missing("access-control-allow-origin");
+}
+
+#[tokio::test]
+async fn cors_paths_written_as_readable_text_match_encoded_requests() {
+    let app = app_with(&[], |config| config.cors.paths.push("café/*".to_owned()));
+
+    app.get("/caf%C3%A9/menu")
+        .header("origin", "https://spa.example.com")
+        .await
+        .assert_ok()
+        .assert_header("access-control-allow-origin", "*");
+    app.request(laravel::http::Method::OPTIONS, "/caf%C3%A9/menu")
+        .header("origin", "https://spa.example.com")
+        .header("access-control-request-method", "GET")
+        .await
+        .assert_ok()
+        .assert_header("access-control-allow-methods", "GET");
 }
 
 #[tokio::test]
