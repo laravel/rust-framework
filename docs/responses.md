@@ -445,7 +445,7 @@ pub async fn export() -> laravel::Result<Download> {
 }
 ```
 
-For a large export, holding the entire file in memory isn't practical. Instead, pass a [stream](#streamed-responses) of chunks to `Download::try_stream` when producing chunks can fail, such as reading rows with a model's `cursor`. Laravel sends each chunk as it's produced:
+For a large export, holding the entire file in memory isn't practical. Instead, pass a [stream](#streamed-responses) of chunks to `Download::try_stream` when producing chunks can fail, such as reading rows with a model's `lazy_by_id`, which loads them a page at a time. Laravel sends each chunk as it's produced:
 
 ```rust
 use laravel::http::Download;
@@ -455,12 +455,14 @@ use crate::models::User;
 
 pub async fn export() -> Download {
     let rows = User::query()
-        .cursor()
+        .lazy_by_id(1000)
         .map(|row| row.map(|user| format!("{},{}\n", user.name, user.email)));
 
     Download::try_stream("users.csv", rows)
 }
 ```
+
+Don't send a query's `cursor` this way. A cursor keeps its database connection until the stream ends, and the client decides how long that takes, so a client that stops reading holds a connection from the pool. On SQLite, it also holds a lock that makes other requests' writes fail. `lazy_by_id` only needs the connection while it loads each page.
 
 If your stream of chunks can't fail, use `Download::stream` instead.
 
@@ -539,7 +541,7 @@ export default function Deploy() {
 
 When you need to return a large list as JSON, such as every user in your database, loading the entire list into memory at once can be slow and expensive. Instead, return a `JsonStream`, which serializes and sends each item as it arrives.
 
-Use `JsonStream::try_new` with a stream that can fail, such as a model query's `cursor`, which reads one row at a time from the database. By default, `JsonStream` sends the items as a JSON array:
+Use `JsonStream::try_new` with a stream that can fail, such as a model query's `lazy_by_id`, which reads the rows from the database a page at a time. As with [downloads](#downloads-of-generated-content), don't pass a query's `cursor`, which keeps its connection until the client has read the whole response. By default, `JsonStream` sends the items as a JSON array:
 
 ```rust
 use laravel::http::JsonStream;
@@ -547,7 +549,7 @@ use laravel::http::JsonStream;
 use crate::models::User;
 
 pub async fn users() -> JsonStream {
-    JsonStream::try_new(User::query().cursor()) // [{"id":1,...},...]
+    JsonStream::try_new(User::query().lazy_by_id(1000)) // [{"id":1,...},...]
 }
 ```
 
@@ -555,11 +557,11 @@ If you'd rather wrap the array in a JSON object under a top-level key, chain `ke
 
 ```rust
 pub async fn users() -> JsonStream {
-    JsonStream::try_new(User::query().cursor()).key("users") // {"users":[{"id":1,...},...]}
+    JsonStream::try_new(User::query().lazy_by_id(1000)).key("users") // {"users":[{"id":1,...},...]}
 }
 ```
 
-If the query fails part way, Laravel [reports](errors.md#reporting-errors) the error and ends the response abruptly, so the client sees incomplete JSON rather than a list that looks finished. If your stream can't fail, use `JsonStream::new` instead. To build a fallible stream yourself instead of using a query cursor, use `try_stream!` from `laravel::stream`, which lets you use `?` inside the stream body and `yield` each item as it becomes ready.
+If the query fails part way, Laravel [reports](errors.md#reporting-errors) the error and ends the response abruptly, so the client sees incomplete JSON rather than a list that looks finished. If your stream can't fail, use `JsonStream::new` instead. To build a fallible stream yourself instead of using a query, use `try_stream!` from `laravel::stream`, which lets you use `?` inside the stream body and `yield` each item as it becomes ready.
 
 On the frontend, the `useJsonStream` hook from `@laravel/stream-react` or `@laravel/stream-vue` reads the streamed response and parses the JSON once the stream finishes:
 

@@ -65,9 +65,9 @@ impl Download {
     }
 
     /// A download made from a stream that can fail, such as rows read with a model's
-    /// [`cursor`](crate::db::Builder::cursor). When the stream fails, Laravel reports the first error
-    /// and ends the response early. The browser then marks the download as failed
-    /// rather than saving a file that looks complete.
+    /// [`lazy_by_id`](crate::db::Builder::lazy_by_id). When the stream fails, Laravel reports
+    /// the first error and ends the response early. The browser then marks the download as
+    /// failed rather than saving a file that looks complete.
     pub fn try_stream<S, T, E>(name: impl Into<String>, chunks: S) -> Self
     where
         S: Stream<Item = Result<T, E>> + Send + 'static,
