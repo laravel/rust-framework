@@ -7,7 +7,7 @@ use syn::{Fields, ItemStruct, Meta, MetaNameValue};
 use crate::syntax::{NoArguments, serde_default, sometimes_inner};
 
 pub(crate) fn expand(_: NoArguments, mut item: ItemStruct) -> syn::Result<TokenStream> {
-    let typescript_attrs = crate::syntax::typescript::take(&mut item.attrs);
+    let typescript_options = crate::syntax::typescript::take(&mut item)?;
     let Fields::Named(fields) = &mut item.fields else {
         return Err(syn::Error::new_spanned(
             &item.ident,
@@ -86,7 +86,7 @@ pub(crate) fn expand(_: NoArguments, mut item: ItemStruct) -> syn::Result<TokenS
         }
     });
 
-    let typescript = crate::input::typescript(&item, typescript_attrs, &["http::Query"], "Query")?;
+    let typescript = crate::input::typescript(&item, typescript_options, &["http::Query"], "Query")?;
 
     Ok(quote! {
         #[derive(

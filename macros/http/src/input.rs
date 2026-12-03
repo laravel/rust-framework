@@ -34,7 +34,7 @@ impl Parse for Input {
 }
 
 pub(crate) fn expand(input: Input, mut item: ItemStruct) -> syn::Result<TokenStream> {
-    let typescript_attrs = crate::syntax::typescript::take(&mut item.attrs);
+    let typescript_options = crate::syntax::typescript::take(&mut item)?;
     let Fields::Named(fields) = &mut item.fields else {
         return Err(syn::Error::new_spanned(
             &item.ident,
@@ -56,7 +56,7 @@ pub(crate) fn expand(input: Input, mut item: ItemStruct) -> syn::Result<TokenStr
     } else {
         &[]
     };
-    let typescript = typescript(&item, typescript_attrs, extractors, "Body")?;
+    let typescript = typescript(&item, typescript_options, extractors, "Body")?;
     let fill = input
         .fills
         .map(|model| quote!(#[derive(::laravel::model::Fill)] #[fills(#model)]));
@@ -97,7 +97,7 @@ fn says_who(attrs: &[syn::Attribute]) -> bool {
 /// the route's `role`, such as `Valid<Self>` for the request body.
 pub(crate) fn typescript(
     item: &ItemStruct,
-    attrs: Vec<syn::Attribute>,
+    options: crate::syntax::typescript::Options,
     extractors: &[&str],
     role: &str,
 ) -> syn::Result<TokenStream> {
@@ -122,8 +122,7 @@ pub(crate) fn typescript(
     let options = crate::syntax::typescript::Options {
         input: true,
         extra: extra.unwrap_or_default(),
-        attrs,
-        ..Default::default()
+        ..options
     };
     crate::syntax::typescript::expand(&item.clone().into(), &options)
 }

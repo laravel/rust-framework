@@ -26,7 +26,7 @@ pub mod url;
 #[doc(hidden)]
 pub mod wayfinder;
 
-pub use self::files::Routing;
+pub use self::files::{Routing, configured_by as __configured_by};
 #[doc(hidden)]
 pub use self::handler::HandlerId;
 pub use self::handler::{__debug, Handler, RouteHandler};

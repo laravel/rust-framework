@@ -128,7 +128,7 @@ pub(crate) struct Column {
 }
 
 pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<TokenStream> {
-    let typescript_attrs = syntax::typescript::take(&mut item.attrs);
+    let typescript_options = syntax::typescript::take(&mut item)?;
     crate::without_generics(&item.generics, "`#[model]` requires a struct")?;
     let Fields::Named(fields) = &mut item.fields else {
         return Err(syn::Error::new_spanned(
@@ -576,8 +576,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
         &syntax::typescript::Options {
             relations: relations.iter().map(|relation| relation.ident.clone()).collect(),
             extra: quote!(#(#binding)*),
-            attrs: typescript_attrs,
-            ..Default::default()
+            ..typescript_options
         },
     )?;
 

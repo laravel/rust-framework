@@ -167,6 +167,9 @@ pub struct RouteTable {
     routes: Vec<RouteInfo>,
     /// The types of each route's handler arguments, in the order of `routes`.
     pub(crate) arguments: Vec<Vec<std::any::TypeId>>,
+    /// The application's crate for each route that one of its route files registered, in the
+    /// order of `routes`.
+    pub(crate) applications: Vec<Option<&'static str>>,
     pub(crate) handlers: HashMap<HandlerId, Vec<usize>>,
     /// For each name that a template's `route("..")` accepts, the handlers it can mean.
     names: HashMap<&'static str, Vec<HandlerId>>,
@@ -231,6 +234,7 @@ impl RouteTable {
         }
         self.routes.push(info);
         self.arguments.push(route.arguments.clone());
+        self.applications.push(route.application);
     }
 
     #[cfg(feature = "minijinja")]

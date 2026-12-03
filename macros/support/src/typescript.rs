@@ -6,7 +6,8 @@ use proc_macro2::{Ident, TokenStream};
 use quote::quote;
 use syn::ext::IdentExt as _;
 use syn::{
-    Attribute, Data, DataEnum, DeriveInput, Expr, ExprLit, Fields, GenericParam, Lit, LitStr, Meta, Type, parse_quote,
+    Attribute, Data, DataEnum, DeriveInput, Expr, ExprLit, Fields, GenericParam, ItemStruct, Lit, LitStr, Meta, Type,
+    parse_quote,
 };
 
 use crate::{option_inner, sometimes_inner};
@@ -22,46 +23,88 @@ pub struct Options {
     /// More items to expand when the `wayfinder` feature is on, such as the handler arguments
     /// the type registers.
     pub extra: TokenStream,
-    /// The `#[typescript(..)]` attributes that an attribute macro took off its item with [`take`].
+    /// The struct's `#[wayfinder(..)]` attributes, which an attribute macro took off its item with
+    /// [`take`].
     pub attrs: Vec<Attribute>,
+    /// The fields marked `#[wayfinder(ignore)]`, which an attribute macro took off its item with
+    /// [`take`].
+    pub ignored: Vec<Ident>,
 }
 
-/// Take the `#[typescript(..)]` attributes off an item, as an attribute macro must before it
-/// emits the item, since no derive on the item declares them.
-pub fn take(attrs: &mut Vec<Attribute>) -> Vec<Attribute> {
-    let (taken, kept) = std::mem::take(attrs)
-        .into_iter()
-        .partition(|attr| attr.path().is_ident("typescript"));
-    *attrs = kept;
-    taken
-}
-
-/// The name that `#[typescript(rename = "..")]` gives a type in TypeScript.
-fn renamed<'a>(attrs: impl Iterator<Item = &'a Attribute>) -> syn::Result<Option<String>> {
-    let mut name = None;
-    for attr in attrs.filter(|attr| attr.path().is_ident("typescript")) {
-        attr.parse_nested_meta(|meta| {
-            if !meta.path.is_ident("rename") {
-                return Err(meta.error("`typescript` takes `rename = \"..\"`"));
-            }
-            let value = meta.value()?.parse::<LitStr>()?;
-            if syn::parse_str::<Ident>(&value.value()).is_err() {
-                return Err(syn::Error::new_spanned(
-                    value,
-                    "a TypeScript type's name is an identifier",
-                ));
-            }
-            name = Some(value.value());
-            Ok(())
-        })?;
+/// Take the `#[wayfinder(..)]` attributes off a struct and its fields, as an attribute macro must
+/// before it emits the struct, since no derive on it declares them.
+///
+/// # Errors
+///
+/// Fails for a field's `#[wayfinder(..)]` that isn't `ignore`.
+pub fn take(item: &mut ItemStruct) -> syn::Result<Options> {
+    let wayfinder = |attr: &Attribute| attr.path().is_ident("wayfinder");
+    let mut options = Options {
+        attrs: item.attrs.iter().filter(|attr| wayfinder(attr)).cloned().collect(),
+        ..Options::default()
+    };
+    item.attrs.retain(|attr| !wayfinder(attr));
+    for field in &mut item.fields {
+        if Wayfinder::of(&field.attrs, false)?.ignore
+            && let Some(ident) = &field.ident
+        {
+            options.ignored.push(ident.clone());
+        }
+        field.attrs.retain(|attr| !wayfinder(attr));
     }
-    Ok(name)
+    Ok(options)
+}
+
+/// What a `#[wayfinder(..)]` attribute says: `rename = ".."` gives a type another name in
+/// TypeScript, and `ignore` leaves a type, a field, or a variant out.
+#[derive(Default)]
+struct Wayfinder {
+    rename: Option<String>,
+    ignore: bool,
+}
+
+impl Wayfinder {
+    /// Read the attributes of a type, or of a field or variant, which can't be renamed here
+    /// because Serde names them.
+    fn of<'a>(attrs: impl IntoIterator<Item = &'a Attribute>, of_type: bool) -> syn::Result<Self> {
+        let mut wayfinder = Self::default();
+        for attr in attrs.into_iter().filter(|attr| attr.path().is_ident("wayfinder")) {
+            attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("ignore") {
+                    wayfinder.ignore = true;
+                    return Ok(());
+                }
+                if !meta.path.is_ident("rename") {
+                    return Err(meta.error(if of_type {
+                        "`wayfinder` takes `rename = \"..\"` or `ignore`"
+                    } else {
+                        "`wayfinder` takes `ignore` on a field or variant"
+                    }));
+                }
+                if !of_type {
+                    return Err(meta.error(
+                        "a field or variant has the name Serde gives it: rename it with `#[serde(rename = \"..\")]`",
+                    ));
+                }
+                let value = meta.value()?.parse::<LitStr>()?;
+                if syn::parse_str::<Ident>(&value.value()).is_err() {
+                    return Err(syn::Error::new_spanned(
+                        value,
+                        "a TypeScript type's name is an identifier",
+                    ));
+                }
+                wayfinder.rename = Some(value.value());
+                Ok(())
+            })?;
+        }
+        Ok(wayfinder)
+    }
 }
 
 /// `impl TypeScript` for the type, wrapped in `::laravel::__wayfinder!` so that it expands only
-/// when the application enables the `wayfinder` feature. A type without generics is declared in
-/// `types.d.ts` under its module path and listed for `wayfinder:generate`, whether or not a route
-/// uses it.
+/// when the application enables the `wayfinder` feature. A type without generics is declared under
+/// its module path and listed for `wayfinder:generate`, whether or not a route uses it, unless it's
+/// marked `#[wayfinder(ignore)]`.
 pub fn expand(input: &DeriveInput, options: &Options) -> syn::Result<TokenStream> {
     let container = Serde::of(&input.attrs, options.input)?;
     let name = &input.ident;
@@ -107,8 +150,12 @@ pub fn expand(input: &DeriveInput, options: &Options) -> syn::Result<TokenStream
         Data::Union(_) => return Err(syn::Error::new_spanned(name, "`TypeScript` doesn't support unions")),
     };
 
-    let name_text = renamed(input.attrs.iter().chain(&options.attrs))?.unwrap_or_else(|| name.unraw().to_string());
-    let typescript = if generic {
+    let wayfinder = Wayfinder::of(input.attrs.iter().chain(&options.attrs), true)?;
+    let name_text = wayfinder.rename.unwrap_or_else(|| name.unraw().to_string());
+    // An ignored type isn't declared, so the types that refer to it have `unknown` in its place...
+    let typescript = if wayfinder.ignore {
+        quote!(::std::string::String::from("unknown"))
+    } else if generic {
         quote!(#body)
     } else if let Data::Enum(data) = &input.data
         && unit_enum(data, &container)
@@ -116,7 +163,10 @@ pub fn expand(input: &DeriveInput, options: &Options) -> syn::Result<TokenStream
         let variants = data
             .variants
             .iter()
-            .filter(|variant| !Serde::of(&variant.attrs, options.input).is_ok_and(|serde| serde.skip))
+            .filter(|variant| {
+                !Serde::of(&variant.attrs, options.input).is_ok_and(|serde| serde.skip)
+                    && !Wayfinder::of(&variant.attrs, false).is_ok_and(|wayfinder| wayfinder.ignore)
+            })
             .map(|variant| {
                 let ident = variant.ident.unraw().to_string();
                 let json = variant_name(variant, &container, options.input);
@@ -139,7 +189,7 @@ pub fn expand(input: &DeriveInput, options: &Options) -> syn::Result<TokenStream
             }
         }
     });
-    let declared = (!generic).then(|| {
+    let declared = (!generic && !wayfinder.ignore).then(|| {
         quote! {
             ::laravel::__inventory::submit! {
                 ::laravel::wayfinder::__Declared {
@@ -211,6 +261,9 @@ fn shape<'a>(
         let rust = ident.unraw().to_string();
         let docs = docs(&field.attrs);
 
+        if options.ignored.contains(ident) || Wayfinder::of(&field.attrs, false)?.ignore {
+            continue;
+        }
         if options.relations.contains(ident) {
             let described = describe(ty);
             pushes.push(quote! {
@@ -303,7 +356,7 @@ fn enumeration(data: &DataEnum, container: &Serde, options: &Options) -> syn::Re
     let mut variants = Vec::new();
     for variant in &data.variants {
         let serde = Serde::of(&variant.attrs, options.input)?;
-        if serde.skip {
+        if serde.skip || Wayfinder::of(&variant.attrs, false)?.ignore {
             continue;
         }
         let name = variant_name(variant, container, options.input);

@@ -24,28 +24,28 @@ pub fn from_row(input: TokenStream) -> TokenStream {
     expand(input, from_row::expand)
 }
 
-#[proc_macro_derive(Json, attributes(typescript))]
+#[proc_macro_derive(Json, attributes(wayfinder))]
 pub fn json(input: TokenStream) -> TokenStream {
     expand(input, |input: syn::DeriveInput| {
         with_typescript(&input.clone(), Ok(binding::expand_json(input)))
     })
 }
 
-#[proc_macro_derive(Enum, attributes(typescript))]
+#[proc_macro_derive(Enum, attributes(wayfinder))]
 pub fn database_enum(input: TokenStream) -> TokenStream {
     expand(input, |input: syn::DeriveInput| {
         with_typescript(&input.clone(), binding::expand_enum(input))
     })
 }
 
-#[proc_macro_derive(Newtype, attributes(typescript))]
+#[proc_macro_derive(Newtype, attributes(wayfinder))]
 pub fn newtype(input: TokenStream) -> TokenStream {
     expand(input, |input: syn::DeriveInput| {
         with_typescript(&input.clone(), binding::expand_newtype(input))
     })
 }
 
-#[proc_macro_derive(Embed, attributes(typescript))]
+#[proc_macro_derive(Embed, attributes(wayfinder))]
 pub fn embeddable(input: TokenStream) -> TokenStream {
     expand(input, |input: syn::DeriveInput| {
         with_typescript(&input.clone(), embeddable::expand(input))

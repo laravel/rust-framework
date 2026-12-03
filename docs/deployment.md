@@ -30,6 +30,8 @@ npm run build
 
 Cargo writes the binary to `target/release/`, named after your project, such as `target/release/example-app`. Release builds take longer than development builds, but they run much faster, so always deploy a release build.
 
+If you use [Wayfinder](wayfinder.md) and don't commit its files, run `./target/release/example-app wayfinder:generate` before `npm run build`, since your frontend imports them. It doesn't connect to your database, so it works on any build machine.
+
 If you use Inertia [server-side rendering](https://inertiajs.com/docs/v3/advanced/server-side-rendering), build with `npm run build:ssr` instead, and set `INERTIA_SSR=true` in your production environment.
 
 <a name="what-goes-on-the-server"></a>

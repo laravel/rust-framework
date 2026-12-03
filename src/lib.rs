@@ -264,6 +264,19 @@ pub use laravel_rust_http_macros::input;
 /// ```
 pub use laravel_rust_http_macros::query;
 
+/// Leave a handler out of `wayfinder:generate`, which otherwise writes a TypeScript function for
+/// each of the application's handlers, such as a webhook that only another server calls.
+///
+/// ```
+/// #[laravel::wayfinder(ignore)]
+/// async fn stripe() -> &'static str {
+///     "ok"
+/// }
+/// ```
+///
+/// Without the `wayfinder` feature, the attribute does nothing.
+pub use laravel_rust_http_macros::wayfinder;
+
 /// Make a notification from the `impl` block that holds its `mail` and `sms` methods.
 ///
 /// Importing `laravel::notification` brings in both this attribute and the module. The

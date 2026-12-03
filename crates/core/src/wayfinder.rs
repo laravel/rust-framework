@@ -10,7 +10,10 @@
 //! `app::models::post::Post` and `app::models::customer::Plan` are both imported from
 //! `@/wayfinder/models`, as Rust code imports them from `crate::models`. An enum of unit variants is
 //! a constant and a type of the same name, so `PostStatus.InReview` is the value `"in_review"`.
-//! Two types with the same name in one module need `#[typescript(rename = "..")]` on one of them.
+//! A type in a handler module is written next to its handlers' route functions instead, so
+//! `ArchiveParams` in `app::handlers::posts` is in `@/wayfinder/handlers/posts`. Two types with the
+//! same name in one file need `#[wayfinder(rename = "..")]` on one of them, and
+//! `#[wayfinder(ignore)]` leaves a type, a field, or a variant out.
 
 use std::any::TypeId;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -51,6 +54,8 @@ pub trait TypeScript: 'static {
 pub struct Types {
     declarations: Vec<Declaration>,
     by_type: HashMap<TypeId, usize>,
+    /// The file of each module whose types aren't written to their top-level module's file.
+    placed: HashMap<String, String>,
 }
 
 /// A named type, as `export type Post = { .. }` declares it.
@@ -71,14 +76,7 @@ impl Declaration {
     /// The type's name, such as `Post`.
     #[must_use]
     pub fn name(&self) -> &str {
-        self.path.rsplit("::").next().unwrap_or(&self.path)
-    }
-
-    /// The file the type is written to, without `.ts`: `models` for `app::models::post::Post`,
-    /// or `types` for a type at the crate's root.
-    #[must_use]
-    pub fn module(&self) -> String {
-        module_of(&self.path)
+        name_of(&self.path)
     }
 }
 
@@ -139,29 +137,72 @@ impl Types {
         }
     }
 
+    /// Write the types declared in `module`, such as `app::handlers::posts`, to `file`, such as
+    /// `handlers/posts`, instead of the file of their top-level module.
+    pub fn place(&mut self, module: &str, file: String) {
+        self.placed.insert(module.to_owned(), file);
+    }
+
+    /// The file a type is written to, without `.ts`: the file [`place`](Self::place) gave its
+    /// module, or else its top-level module's, such as `models` for `app::models::post::Post`, or
+    /// `types` for a type at the crate's root.
+    #[must_use]
+    pub fn file_of(&self, path: &str) -> String {
+        path.rsplit_once("::")
+            .and_then(|(module, _)| self.placed.get(module))
+            .cloned()
+            .unwrap_or_else(|| module_of(path))
+    }
+
+    /// The name of each type written to `file`.
+    pub fn names_in(&self, file: &str) -> impl Iterator<Item = &str> {
+        self.declarations
+            .iter()
+            .filter(move |declaration| self.file_of(&declaration.path) == file)
+            .map(Declaration::name)
+    }
+
+    /// Replace the references in `text`, written in the file `from`, with the names of the types
+    /// they refer to, and add the types of other files to `imports`.
+    pub fn resolve(&self, text: &str, from: &str, imports: &mut Imports) -> String {
+        let mut parts = text.split(MARK);
+        let mut resolved = parts.next().unwrap_or_default().to_owned();
+        while let (Some(path), Some(rest)) = (parts.next(), parts.next()) {
+            let name = name_of(path);
+            let file = self.file_of(path);
+            if file != from {
+                imports.0.entry(file).or_default().insert(name.to_owned());
+            }
+            resolved.push_str(name);
+            resolved.push_str(rest);
+        }
+        resolved
+    }
+
     /// The declarations, in the order they were declared.
     #[must_use]
     pub fn declarations(&self) -> &[Declaration] {
         &self.declarations
     }
 
-    /// The file of each top-level module, by its path without `.ts`, such as `models`, with its
-    /// types sorted by name.
+    /// The file of each top-level module, and of each module given a file with
+    /// [`place`](Self::place), by its path without `.ts`, such as `models`, with its types sorted
+    /// by name.
     ///
     /// # Errors
     ///
-    /// Fails when two types in one module have the same name.
+    /// Fails when two types in one file have the same name.
     pub fn modules(&self) -> Result<BTreeMap<String, Module>, String> {
         let mut named: BTreeMap<(String, &str), &Declaration> = BTreeMap::new();
         for declaration in &self.declarations {
-            if let Some(other) = named.insert((declaration.module(), declaration.name()), declaration) {
+            let file = self.file_of(&declaration.path);
+            if let Some(other) = named.insert((file.clone(), declaration.name()), declaration) {
                 return Err(format!(
-                    "`{}` and `{}` would both be `{}` in `{}.ts`: give one of them another name with \
-                     `#[typescript(rename = \"..\")]`",
+                    "`{}` and `{}` would both be `{}` in `{file}.ts`: give one of them another name with \
+                     `#[wayfinder(rename = \"..\")]`",
                     other.path,
                     declaration.path,
                     declaration.name(),
-                    declaration.module()
                 ));
             }
         }
@@ -183,7 +224,7 @@ impl Types {
                     "}} as const;\n\nexport type {name} = (typeof {name})[keyof typeof {name}];"
                 );
             } else {
-                let body = resolve(&declaration.body, &path, &mut module.imports);
+                let body = self.resolve(&declaration.body, &path, &mut module.imports);
                 let _ = writeln!(module.body, "export type {name} = {body};");
             }
         }
@@ -232,23 +273,6 @@ impl Imports {
     }
 }
 
-/// Replace the references in `text`, written in the file `from`, with the names of the types they
-/// refer to, and add the types of other files to `imports`.
-pub fn resolve(text: &str, from: &str, imports: &mut Imports) -> String {
-    let mut parts = text.split(MARK);
-    let mut resolved = parts.next().unwrap_or_default().to_owned();
-    while let (Some(path), Some(rest)) = (parts.next(), parts.next()) {
-        let name = path.rsplit("::").next().unwrap_or(path);
-        let module = module_of(path);
-        if module != from {
-            imports.0.entry(module).or_default().insert(name.to_owned());
-        }
-        resolved.push_str(name);
-        resolved.push_str(rest);
-    }
-    resolved
-}
-
 /// The path from the file at `from` to the output directory, such as `../../` for
 /// `http/handlers/posts`.
 #[must_use]
@@ -264,6 +288,19 @@ const MARK: char = '\u{1}';
 
 fn reference(path: &str) -> String {
     format!("{MARK}{path}{MARK}")
+}
+
+/// The path of the type that `text` is only a reference to, such as the body of
+/// `type StoreRequest = NewPost`.
+#[must_use]
+pub fn referenced(text: &str) -> Option<&str> {
+    text.strip_prefix(MARK)?
+        .strip_suffix(MARK)
+        .filter(|path| !path.contains(MARK))
+}
+
+fn name_of(path: &str) -> &str {
+    path.rsplit("::").next().unwrap_or(path)
 }
 
 /// The file of a type: its crate's top-level module that holds it, or `types` at the crate's root.
@@ -339,6 +376,16 @@ pub struct __Declared {
 }
 
 inventory::collect!(__Declared);
+
+/// A handler that `#[laravel::wayfinder(ignore)]` leaves out of `wayfinder:generate`, by its path,
+/// such as `app::handlers::webhooks::stripe`.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct __Ignored {
+    pub handler: &'static str,
+}
+
+inventory::collect!(__Ignored);
 
 #[doc(hidden)]
 pub mod __private {
@@ -635,11 +682,31 @@ mod tests {
         assert_eq!(render("types"), "export type Node = { children: Node[] };\n");
 
         let mut imports = Imports::default();
-        assert_eq!(resolve(&posts, "http/handlers/posts", &mut imports), "(Post | null)[]");
+        assert_eq!(
+            types.resolve(&posts, "http/handlers/posts", &mut imports),
+            "(Post | null)[]"
+        );
         assert_eq!(
             imports.render("http/handlers/posts"),
             "import type { Post } from \"../../models\";\n"
         );
+    }
+
+    #[test]
+    fn a_placed_module_writes_its_types_to_its_own_file() {
+        let mut types = Types::default();
+        types.place("app::models::post", "handlers/posts".to_owned());
+        let post = Post::typescript(&mut types);
+        let modules = types.modules().unwrap();
+
+        assert!(!modules.contains_key("models"), "{:?}", modules.keys());
+        assert_eq!(
+            modules["handlers/posts"].render("handlers/posts"),
+            "import type { Status } from \"../enums\";\n\n/**\n * A blog post.\n */\nexport type Post = {\n    status: Status;\n};\n"
+        );
+        let mut imports = Imports::default();
+        assert_eq!(types.resolve(&post, "handlers/posts", &mut imports), "Post");
+        assert_eq!(imports.render("handlers/posts"), "");
     }
 
     #[test]
@@ -655,6 +722,6 @@ mod tests {
             ),
             "{error}"
         );
-        assert!(error.contains("#[typescript(rename = \"..\")]"), "{error}");
+        assert!(error.contains("#[wayfinder(rename = \"..\")]"), "{error}");
     }
 }

@@ -14,6 +14,8 @@ mod models {
         InReview,
         #[serde(rename = "live")]
         Published,
+        #[wayfinder(ignore)]
+        Purged,
     }
 
     #[model]
@@ -24,6 +26,8 @@ mod models {
         pub email_verified_at: Option<laravel::time::Timestamp>,
         #[serde(skip)]
         pub remember_token: Option<String>,
+        #[wayfinder(ignore)]
+        pub is_admin: bool,
         #[has_many]
         pub posts: HasMany<Post>,
     }
@@ -58,6 +62,9 @@ mod http {
         pub body: Option<String>,
         pub status: Sometimes<PostStatus>,
         pub tags: Vec<String>,
+        /// A field that only bots fill in.
+        #[wayfinder(ignore)]
+        pub website: Option<String>,
     }
 
     #[laravel::query]
@@ -79,10 +86,20 @@ mod http {
     #[derive(Serialize, TypeScript)]
     pub struct Stats {
         pub counts: std::collections::BTreeMap<String, u64>,
+        #[wayfinder(ignore)]
+        pub cache_key: String,
+        pub debug: Debug,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub notice: Option<Notice>,
         #[serde(flatten)]
         pub totals: Totals,
+    }
+
+    /// A type the frontend never reads, which other types refer to as `unknown`.
+    #[derive(Serialize, TypeScript)]
+    #[wayfinder(ignore)]
+    pub struct Debug {
+        pub queries: Vec<String>,
     }
 
     #[derive(Serialize, TypeScript)]
@@ -92,7 +109,7 @@ mod http {
 
     /// A post as a list shows it, which shares its Rust name with the model.
     #[derive(Serialize, TypeScript)]
-    #[typescript(rename = "PostSummary")]
+    #[wayfinder(rename = "PostSummary")]
     pub struct Post {
         pub title: String,
     }
@@ -181,7 +198,7 @@ fn derived_types_follow_tagging_skipping_flattening_and_renames() {
 
     assert!(
         http.contains(
-            "export type Stats = {\n    counts: Record<string, number>;\n    notice?: Notice | null;\n    views: number;\n};"
+            "export type Stats = {\n    counts: Record<string, number>;\n    debug: unknown;\n    notice?: Notice | null;\n    views: number;\n};"
         ),
         "{http}"
     );
@@ -191,7 +208,8 @@ fn derived_types_follow_tagging_skipping_flattening_and_renames() {
         ),
         "{http}"
     );
-    // `#[typescript(rename)]` lets two types that share a Rust name live side by side...
+    assert!(!http.contains("Debug"), "{http}");
+    // `#[wayfinder(rename)]` lets two types that share a Rust name live side by side...
     assert!(
         http.contains("export type PostSummary = {\n    title: string;\n};"),
         "{http}"
@@ -243,6 +261,11 @@ mod handlers {
         pub async fn delete() -> &'static str {
             ""
         }
+
+        #[laravel::wayfinder(ignore)]
+        pub async fn webhook() -> &'static str {
+            ""
+        }
     }
 }
 
@@ -263,6 +286,7 @@ fn generated_app() -> laravel::Application {
                 route.get("/feed", posts::feed);
                 route.get("/feed.xml", posts::feed);
                 route.delete("/everything", posts::delete);
+                route.post("/webhook", posts::webhook);
                 route.get("/closure", async || "");
             });
         })
@@ -312,6 +336,15 @@ async fn generate_writes_route_functions_types_and_enum_constants() {
     assert!(posts.contains("export const deleteMethod = "), "{posts}");
     assert!(posts.contains("formSafeOptions(\"delete\", options)"), "{posts}");
     assert!(!posts.contains("closure"), "{posts}");
+    assert!(!posts.contains("webhook"), "{posts}");
+    // The handler module's own types are next to its route functions...
+    assert!(
+        posts.contains("export type ArchiveParams = {\n    year: number | null;\n    month: number | null;\n};"),
+        "{posts}"
+    );
+    assert!(!directory.path().join("handlers.ts").exists());
+    // Only the application's handlers have route functions, not the framework's...
+    assert!(!directory.path().join("workflow").exists());
 
     let models = read("models.ts");
     assert!(models.contains("export const PostStatus = {"), "{models}");
