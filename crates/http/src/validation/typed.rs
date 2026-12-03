@@ -727,6 +727,10 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
         }
         match self.slot {
             Slot::Value(InputValue::Null) | Slot::Placeholder(_) => self.at(visitor.visit_none()),
+            // `TrimStrings` leaves passwords alone, so one of only whitespace reads as empty here...
+            Slot::Value(InputValue::String(text)) if is_password_target::<V::Value>() && super::blank(text) => {
+                self.at(visitor.visit_none())
+            }
             Slot::Value(_) | Slot::Object(_) => visitor.visit_some(self),
         }
     }
@@ -759,10 +763,13 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
             } else {
                 self.state.record_password(&self.input_path);
             }
-            if let Slot::Value(InputValue::String(text)) = self.slot
-                && text.len() > crate::hash::MAX_PASSWORD_BYTES
-            {
-                self.mismatch(Message::rule("max_bytes").with("max", crate::hash::MAX_PASSWORD_BYTES.to_string()));
+            if let Slot::Value(InputValue::String(text)) = self.slot {
+                if super::blank(text) {
+                    self.state
+                        .record(&self.path, &Message::rule("required"), DecodeFailure::MissingOrNull);
+                } else if text.len() > crate::hash::MAX_PASSWORD_BYTES {
+                    self.mismatch(Message::rule("max_bytes").with("max", crate::hash::MAX_PASSWORD_BYTES.to_string()));
+                }
             }
             return visitor.visit_newtype_struct(self);
         }
@@ -1575,5 +1582,79 @@ mod tests {
         let invalid = deserialize::<IndexedDecimals>(&payload).unwrap_err();
         let fields: Vec<&str> = invalid.errors().keys().map(String::as_str).collect();
         assert_eq!(fields, ["set.0", "set.1", "map.1e9223372036854775807"]);
+    }
+
+    #[test]
+    fn a_password_of_only_whitespace_reads_as_empty() {
+        use crate::hash::Password;
+
+        #[derive(Debug, Deserialize)]
+        struct Form {
+            optional: Option<Password>,
+            boxed: Option<Box<Password>>,
+            given: Password,
+            sometimes_optional: Sometimes<Option<Password>>,
+            sometimes_given: Sometimes<Password>,
+            #[serde(default)]
+            list: Vec<Password>,
+        }
+
+        let input = crate::http::input::from_json_map(
+            json!({
+                "optional": " \t\n\r\0\u{b}",
+                "boxed": " ",
+                "given": " ",
+                "sometimes_optional": "\t\0",
+                "sometimes_given": " ",
+                "list": [" "]
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        let (result, passwords) = deserialize_input_passwords::<Form>(&input);
+        let invalid = result.unwrap_err();
+        assert_eq!(
+            errors(&invalid),
+            [
+                ("given", "The given field is required."),
+                ("sometimes_given", "The sometimes given field is required."),
+                ("list.0", "The list.0 field is required."),
+            ]
+        );
+        assert!(passwords.contains(&vec!["optional".to_owned()]));
+        assert!(passwords.contains(&vec!["boxed".to_owned()]));
+        assert!(passwords.contains(&vec!["given".to_owned()]));
+
+        let form = read::<Form>(&json!({
+            "optional": " ",
+            "boxed": "\0",
+            "given": " secret ",
+            "sometimes_optional": " \t",
+        }))
+        .unwrap();
+        assert!(form.optional.is_none());
+        assert!(form.boxed.is_none());
+        assert_eq!(form.given.as_str(), " secret ");
+        assert_eq!(form.sometimes_optional, Sometimes::Present(None));
+        assert_eq!(form.sometimes_given, Sometimes::Missing);
+        assert!(form.list.is_empty());
+
+        let nbsp = read::<Form>(&json!({ "given": "\u{a0}" })).unwrap();
+        assert_eq!(nbsp.given.as_str(), "\u{a0}");
+
+        let over_limit = format!("{}a  ", " ".repeat(crate::hash::MAX_PASSWORD_BYTES));
+        let too_long = read::<Form>(&json!({ "given": over_limit })).unwrap_err();
+        assert_eq!(
+            errors(&too_long),
+            [(
+                "given",
+                format!(
+                    "The given field must not be greater than {} bytes.",
+                    crate::hash::MAX_PASSWORD_BYTES
+                )
+                .as_str()
+            )]
+        );
     }
 }

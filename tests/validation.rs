@@ -326,6 +326,138 @@ async fn nul_bytes_that_skip_rules_as_blank_dont_reach_the_handler() {
 }
 
 #[tokio::test]
+async fn blank_passwords_dont_bypass_rules_and_stay_scrubbed() {
+    use laravel::hash::Password;
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    struct PasswordForm {
+        #[validate(password, confirmed)]
+        password: Option<Password>,
+        current_password: Password,
+        #[validate(required_with(password))]
+        note: Option<String>,
+    }
+
+    let app = api_app(|route: &mut Router| {
+        route.post("/password", |Valid(form): Valid<PasswordForm>| async move {
+            Json(json!({
+                "password": form.password.as_ref().map(Password::as_str),
+                "current_password": form.current_password.as_str(),
+                "note": form.note,
+            }))
+        });
+    });
+
+    app.post("/api/password")
+        .json(json!({ "password": " ", "current_password": "secret" }))
+        .await
+        .assert_ok()
+        .assert_exact_json(json!({
+            "password": null,
+            "current_password": "secret",
+            "note": null,
+        }));
+
+    app.post("/api/password")
+        .json(json!({ "password": "\t\n\0", "current_password": " " }))
+        .await
+        .assert_status(422)
+        .assert_json_path(
+            "errors",
+            json!({ "current_password": ["The current password field is required."] }),
+        );
+
+    app.post("/api/password")
+        .json(json!({ "password": " short ", "current_password": "secret" }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["password", "note"]);
+
+    app.post("/api/password")
+        .json(json!({
+            "password": " long enough ",
+            "password_confirmation": " long enough ",
+            "current_password": "secret",
+            "note": "ok",
+        }))
+        .await
+        .assert_ok()
+        .assert_exact_json(json!({
+            "password": " long enough ",
+            "current_password": "secret",
+            "note": "ok",
+        }));
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    struct CustomMessageForm {
+        #[validate(required.message("Enter your current password."))]
+        current_password: Password,
+        #[validate(password, confirmed)]
+        password: Password,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    struct FilledPasswordForm {
+        #[validate(filled)]
+        password: Option<Password>,
+    }
+
+    let custom = api_app(|route: &mut Router| {
+        route.post("/custom", |Valid(_): Valid<CustomMessageForm>| async { "ok" });
+        route.post("/filled", |Valid(_): Valid<FilledPasswordForm>| async { "ok" });
+    });
+
+    custom
+        .post("/api/custom")
+        .json(json!({
+            "current_password": " ",
+            "password": " ",
+        }))
+        .await
+        .assert_status(422)
+        .assert_json_path(
+            "errors",
+            json!({
+                "current_password": ["Enter your current password."],
+                "password": ["The password field is required."],
+            }),
+        );
+
+    custom
+        .post("/api/filled")
+        .json(json!({ "password": " " }))
+        .await
+        .assert_status(422)
+        .assert_json_path(
+            "errors",
+            json!({ "password": ["The password field must have a value."] }),
+        );
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    struct ScrubBlankPasswordForm {
+        #[validate(required)]
+        label: String,
+        #[validate(confirmed)]
+        password: Option<Password>,
+    }
+
+    assert_scrubbed::<ScrubBlankPasswordForm>(
+        Submit::Form(&[
+            ("label", ""),
+            ("password", " "),
+            ("password_confirmation", "LEAK_BLANK_PW_CONFIRM"),
+        ]),
+        &[],
+        &["LEAK_BLANK_PW_CONFIRM"],
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn browser_forms_redirect_with_errors_and_old_input_for_one_request() {
     let app = app();
     let response = app

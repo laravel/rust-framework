@@ -141,6 +141,22 @@ impl ValidatesRequest for UpdatePassword {
 }
 
 #[derive(Deserialize, Validate)]
+#[validate(anyone)]
+struct UpdateProfile {
+    #[validate(password, confirmed)]
+    password: Option<Password>,
+    #[validate(required_with(password), current_password)]
+    current_password: Option<Password>,
+}
+
+#[derive(Deserialize, Validate)]
+#[validate(anyone)]
+struct ConfirmPassword {
+    #[validate(current_password)]
+    current_password: Password,
+}
+
+#[derive(Deserialize, Validate)]
 struct ForgotPassword {
     #[validate(required, email)]
     email: String,
@@ -367,6 +383,18 @@ async fn update_password(auth: Auth<User>, Valid(form): Valid<UpdatePassword>) -
     Ok(Redirect::back())
 }
 
+async fn update_profile(auth: Auth<User>, Valid(form): Valid<UpdateProfile>) -> laravel::Result<Redirect> {
+    if let Some(password) = &form.password {
+        auth.update_password(password).await?;
+    }
+
+    Ok(Redirect::back())
+}
+
+async fn confirm_password(Valid(_): Valid<ConfirmPassword>) -> &'static str {
+    "confirmed"
+}
+
 async fn reset_to_a_default_password(auth: Auth<User>) -> laravel::Result<Redirect> {
     auth.update_password(&"default-password".into()).await?;
 
@@ -496,6 +524,10 @@ fn configure(users: &Arc<Users>) -> ApplicationBuilder {
                 route.post("/logout", logout);
                 route.post("/sessions/{email}", log_in_by_email);
                 route.post("/password", update_password).middleware(Authenticate);
+                route.post("/profile", update_profile).middleware(Authenticate);
+                route
+                    .post("/confirm-password", confirm_password)
+                    .middleware(Authenticate);
                 route.post("/password/default", reset_to_a_default_password);
                 route.put("/teams/{team}", rename_team);
                 route.get("/projects/{project}/edit", edit_project);
@@ -913,6 +945,101 @@ async fn the_current_password_must_match_to_change_it() {
         .assert_valid(&["password"]);
 
     assert_eq!(users.get("taylor@example.com").password, before);
+}
+
+#[tokio::test]
+async fn a_blank_optional_password_does_not_change_the_password_without_current_password() {
+    let (app, users) = with_taylor().await;
+    let session = log_in(&app, "secret-password", false).await;
+    let taylor = users.get("taylor@example.com");
+    let before = taylor.password.clone();
+
+    for blank in [" ", "\t", "\0", " \t\n\r\0\u{b}"] {
+        app.post("/profile")
+            .acting_as(&taylor)
+            .json(json!({ "password": blank }))
+            .await
+            .assert_status(302);
+        assert_eq!(
+            users.get("taylor@example.com").password,
+            before,
+            "JSON blank password `{blank:?}` must not overwrite the password"
+        );
+
+        app.post("/profile")
+            .with_cookies_from(&session)
+            .form([
+                ("password", blank),
+                ("password_confirmation", ""),
+                ("current_password", ""),
+            ])
+            .await
+            .assert_status(302);
+        assert_eq!(
+            users.get("taylor@example.com").password,
+            before,
+            "form blank password `{blank:?}` must not overwrite the password"
+        );
+    }
+
+    app.post("/profile")
+        .acting_as(&taylor)
+        .json(json!({
+            "password": "new-password",
+            "password_confirmation": "new-password",
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["current_password"]);
+    assert_eq!(users.get("taylor@example.com").password, before);
+
+    app.post("/profile")
+        .acting_as(&taylor)
+        .json(json!({
+            "password": "new-password",
+            "password_confirmation": "new-password",
+            "current_password": "secret-password",
+        }))
+        .await
+        .assert_status(302);
+    assert_ne!(users.get("taylor@example.com").password, before);
+}
+
+#[tokio::test]
+async fn current_password_without_required_rejects_blank_passwords() {
+    let (app, users) = with_taylor().await;
+    let session = log_in(&app, "secret-password", false).await;
+    let taylor = users.get("taylor@example.com");
+
+    for blank in [" ", "\t\0"] {
+        app.post("/confirm-password")
+            .acting_as(&taylor)
+            .json(json!({ "current_password": blank }))
+            .await
+            .assert_status(422)
+            .assert_invalid_messages(&[("current_password", "The current password field is required.")]);
+    }
+
+    app.post("/confirm-password")
+        .with_cookies_from(&session)
+        .form([("current_password", " ")])
+        .await
+        .assert_status(302)
+        .assert_invalid(&["current_password"]);
+
+    app.post("/confirm-password")
+        .acting_as(&taylor)
+        .json(json!({ "current_password": " secret-password" }))
+        .await
+        .assert_status(422)
+        .assert_invalid_messages(&[("current_password", "The password is incorrect.")]);
+
+    app.post("/confirm-password")
+        .acting_as(&taylor)
+        .json(json!({ "current_password": "secret-password" }))
+        .await
+        .assert_ok()
+        .assert_see("confirmed");
 }
 
 #[tokio::test]

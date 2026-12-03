@@ -68,6 +68,8 @@ Declare password fields in your forms as `Password` rather than `String`. Its de
 
 `Password` also enforces bcrypt's length limit. Bcrypt uses only the first 72 bytes of a password, so `make` rejects longer inputs with a `422` error. A `Password` field instead fails validation and attaches an error message to that field for display to the user.
 
+Because `TrimStrings` leaves passwords untrimmed, a `Password` made only of whitespace or NUL bytes counts as empty: an `Option<Password>` reads as `None`, and a non-optional `Password` fails validation as required. Passwords that contain any other character keep their leading and trailing spaces intact.
+
 <a name="storing-hashes"></a>
 ### Storing hashes
 
