@@ -9,7 +9,7 @@ use laravel::container::Inject;
 use laravel::foundation::ApplicationBuilder;
 use laravel::queue::Queueable;
 use laravel::queue::{Attempt, QueueSizes, job};
-use laravel::redis::{RedisManager, client};
+use laravel::redis::{Connection, RedisManager, client};
 use laravel::testing::{MakesConsoleRequests, TestCommandResult};
 use laravel::time::{Timestamp, ToSpan};
 
@@ -79,12 +79,18 @@ const NOW: i64 = 1_800_000_000;
 const NOW_MS: i64 = NOW * 1000;
 
 fn configure(block_for: Option<Duration>) -> (ApplicationBuilder, String) {
+    configure_with_prefix(block_for, "")
+}
+
+fn configure_with_prefix(block_for: Option<Duration>, prefix: &str) -> (ApplicationBuilder, String) {
     let (url, queue) = (server(), key("jobs"));
     let mut connection = RedisQueue::new().queue(&queue);
     connection.block_for = block_for.map(Into::into);
+    let prefix = prefix.to_owned();
     let builder = Application::configure()
         .replace_env(Env::default())
         .with_config(move |config, _| {
+            config.redis.prefix.clone_from(&prefix);
             config
                 .redis
                 .add_connection("default", ConnectionConfig::new(url).database(14));
@@ -135,9 +141,21 @@ struct State {
     notify: usize,
 }
 
-async fn state(app: &Application, queue: &str) -> State {
-    let mut redis = app.resolve::<RedisManager>().await.default_connection().unwrap();
-    let key = |suffix: &str| format!("queues:{{{queue}}}{suffix}");
+async fn state(_app: &Application, queue: &str) -> State {
+    state_under("", queue).await
+}
+
+/// A connection to the test database without a prefix, which sees keys as they're stored.
+fn unprefixed() -> Connection {
+    let mut config = laravel::config::redis::Redis::default();
+    config.add_connection("default", ConnectionConfig::new(server()).database(14));
+
+    RedisManager::new(&config).default_connection().unwrap()
+}
+
+async fn state_under(prefix: &str, queue: &str) -> State {
+    let mut redis = unprefixed();
+    let key = |suffix: &str| format!("{prefix}queues:{{{queue}}}{suffix}");
     let stored: BTreeMap<String, String> = client::cmd("HGETALL")
         .arg(key(":payloads"))
         .query_async(&mut redis)
@@ -604,6 +622,94 @@ async fn reserving_moves_at_most_a_hundred_due_jobs_per_script() {
     work(&app, "").await.assert_successful();
     assert_eq!(records(&app).await.len(), 150);
     assert_eq!(state(&app, &queue).await, empty());
+}
+
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_REDIS_URL pointing to a disposable Redis server"]
+async fn a_redis_prefix_starts_every_queue_key_and_keeps_the_hash_tag() {
+    let prefix = format!("{}:", key("prefix"));
+    let (builder, queue) = configure_with_prefix(Some(Duration::from_secs(10)), &prefix);
+    let app = builder.create();
+    app.travel_to(Timestamp::from_second(NOW).unwrap());
+    let mut redis = unprefixed();
+    let mut stored = async |pattern: String| -> Vec<String> {
+        let mut keys: Vec<String> = client::cmd("KEYS").arg(pattern).query_async(&mut redis).await.unwrap();
+        keys.sort();
+        keys
+    };
+
+    dispatch(&app, ReleaseOnce).await;
+    dispatch(&app, Note("first".into())).await;
+    app.scope(async || Note("delayed".into()).dispatch().delay(5.minutes()).await)
+        .await
+        .unwrap();
+    assert_eq!(
+        state_under(&prefix, &queue).await,
+        State {
+            available: named(["release", "first"]),
+            delayed: scored([("delayed", NOW_MS + 300_000)]),
+            payloads: 3,
+            notify: 2,
+            ..empty()
+        }
+    );
+    let sizes = sizes(&app, &queue).await;
+    assert_eq!((sizes.pending, sizes.delayed, sizes.reserved), (2, 1, 0));
+    let under_prefix =
+        ["", ":delayed", ":notify", ":payloads"].map(|suffix| format!("{prefix}queues:{{{queue}}}{suffix}"));
+    assert_eq!(stored(format!("{prefix}queues:{{{queue}}}*")).await, under_prefix);
+
+    // Taking, releasing, and deleting jobs all go through the prefixed keys...
+    let worker = app.command("queue:work --max-jobs=2");
+    tokio::time::timeout(Duration::from_secs(20), worker)
+        .await
+        .unwrap()
+        .assert_error_output_contains(" released  ");
+    assert_eq!(records(&app).await, ["release ran as attempt 1", "first as attempt 1"]);
+    assert_eq!(
+        state_under(&prefix, &queue).await,
+        State {
+            delayed: scored([("release", NOW_MS + 30_000), ("delayed", NOW_MS + 300_000)]),
+            attempts: attempts([("release", 1)]),
+            payloads: 2,
+            ..empty()
+        }
+    );
+    app.travel(5.minutes());
+    let worker = app.command("queue:work --max-jobs=2");
+    tokio::time::timeout(Duration::from_secs(20), worker)
+        .await
+        .unwrap()
+        .assert_successful();
+    assert_eq!(
+        records(&app).await[2..],
+        ["release ran as attempt 2", "delayed as attempt 1"]
+    );
+    assert_eq!(state_under(&prefix, &queue).await, empty());
+
+    // A waiting worker blocks on the prefixed `notify` key, so a push wakes it at once...
+    let started = Instant::now();
+    let worker = app.command("queue:work --sleep=30 --max-jobs=1");
+    let push = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        dispatch(&app, Note("woken".into())).await;
+    };
+    let (result, ()) = tokio::join!(worker, push);
+    result.assert_successful();
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    assert_eq!(records(&app).await[4..], ["woken as attempt 1"]);
+    assert_eq!(
+        stored(format!("queues:{{{queue}}}*")).await,
+        Vec::<String>::new(),
+        "nothing went unprefixed"
+    );
+
+    dispatch(&app, Note("cleared".into())).await;
+    app.command("queue:clear")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("1 job cleared from `redis:");
+    assert_eq!(state_under(&prefix, &queue).await, empty());
 }
 
 #[cfg(feature = "database-sqlite")]

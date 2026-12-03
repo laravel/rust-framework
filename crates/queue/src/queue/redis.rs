@@ -1,7 +1,8 @@
 //! The `redis` driver: jobs in Redis, through the application's Redis connections.
 //!
 //! Each queue keeps its jobs under keys that share the queue's name as a hash tag, so a cluster
-//! keeps them on one node:
+//! keeps them on one node. The Redis connection adds its prefix to the start of each key, such as
+//! `app:queues:{name}` for the prefix `app:`, which keeps the hash tag:
 //!
 //! | Key | Type | Holds |
 //! | --- | --- | --- |
@@ -221,12 +222,19 @@ impl RedisDriver {
     }
 
     async fn wait(&self, queues: &[String], block_for: Duration) -> Result<Option<String>> {
+        let connection = self.connection()?;
         let taken = self.blocking.lock().unwrap_or_else(PoisonError::into_inner).take();
         let mut blocking = match taken {
             Some(blocking) => blocking,
-            None => self.connection()?.dedicated().await?,
+            None => connection.dedicated().await?,
         };
-        let notify: Vec<String> = queues.iter().map(|queue| key(queue, ":notify")).collect();
+        // A dedicated connection doesn't add the connection's prefix, so add it to the keys, and take it off the
+        // key that answers...
+        let prefix = connection.prefix();
+        let notify: Vec<String> = queues
+            .iter()
+            .map(|queue| format!("{prefix}{}", key(queue, ":notify")))
+            .collect();
 
         let notified: Option<[String; 2]> =
             tokio::time::timeout(block_for + BLOCK_SLACK, blocking.blpop(notify, block_for.as_secs_f64()))
@@ -239,7 +247,7 @@ impl RedisDriver {
                 })??;
         *self.blocking.lock().unwrap_or_else(PoisonError::into_inner) = Some(blocking);
 
-        Ok(notified.map(|[notify, _]| notify))
+        Ok(notified.map(|[notify, _]| notify.strip_prefix(prefix).map(str::to_owned).unwrap_or(notify)))
     }
 }
 

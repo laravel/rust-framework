@@ -6,7 +6,7 @@ use laravel::Application;
 use laravel::cache::{CacheManager, Repository};
 use laravel::config::Env;
 use laravel::config::cache::StoreConfig;
-use laravel::config::redis::ConnectionConfig;
+use laravel::config::redis::{ConnectionConfig, Redis};
 use laravel::redis::{Commands, Connection, RedisManager, client};
 
 use crate::redis::{key, server};
@@ -18,12 +18,18 @@ const HOUR: Duration = Duration::from_secs(60 * 60);
 /// database 13, which only these tests flush, and its `default` connection, for locks, is database 14. Its
 /// `failover` store tries the `redis` store, then the `memory` store.
 fn application(store: &str, prefix: &str) -> Application {
-    let (url, prefix) = (server(), prefix.to_owned());
+    application_under(store, prefix, "")
+}
+
+/// An application like [`application`]'s, whose Redis connections add `redis_prefix` to every key.
+fn application_under(store: &str, prefix: &str, redis_prefix: &str) -> Application {
+    let (url, prefix, redis_prefix) = (server(), prefix.to_owned(), redis_prefix.to_owned());
 
     Application::configure()
         .replace_env(Env::from_iter([("CACHE_STORE", store)]))
         .with_config(move |config, _| {
             config.cache.prefix = prefix;
+            config.redis.prefix = redis_prefix;
             config
                 .redis
                 .add_connection("default", ConnectionConfig::new(url.clone()).database(14));
@@ -45,6 +51,14 @@ async fn stores(app: &Application) -> laravel::Result<(Repository, Connection, C
         redis.connection("cache")?,
         redis.connection("default")?,
     ))
+}
+
+/// A connection to `database` without a prefix, which sees keys as they're stored.
+fn unprefixed(database: u32) -> Connection {
+    let mut config = Redis::default();
+    config.add_connection("raw", ConnectionConfig::new(server()).database(database));
+
+    RedisManager::new(&config).connection("raw").unwrap()
 }
 
 async fn expires_in(connection: &mut Connection, key: &str) -> i64 {
@@ -128,6 +142,57 @@ async fn values_contract(app: &Application, prefix: &str) -> laravel::Result<()>
     lock.release().await?;
 
     crate::cache::concurrency_contract().await
+}
+
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_REDIS_URL pointing to a disposable Redis server"]
+async fn the_redis_prefix_comes_before_the_cache_prefix() -> laravel::Result<()> {
+    let (redis_prefix, prefix) = (format!("{}:", key("redis")), key("cache"));
+    let app = application_under("redis", &prefix, &redis_prefix);
+
+    // The values contract flushes the cache database, which another test uses at the same time, so this test
+    // checks the stacked keys without flushing...
+    app.scope(async || {
+        locks_contract(&app, &prefix).await?;
+
+        let (cache, _, _) = stores(&app).await?;
+        let (mut values, mut locks) = (unprefixed(13), unprefixed(14));
+        let stacked = |key: &str| format!("{redis_prefix}{prefix}{key}");
+
+        cache.put("user", vec!["Taylor"], MINUTE).await?;
+        assert_eq!(cache.get::<Vec<String>>("user").await?, Some(vec!["Taylor".to_owned()]));
+        assert_eq!(values.get(stacked("user")).await?.as_deref(), Some(r#"["Taylor"]"#));
+        assert!(
+            !values.exists(format!("{prefix}user")).await?,
+            "nothing is kept without the Redis prefix"
+        );
+
+        assert_eq!(cache.increment_or_add("visits", 3, MINUTE).await?, 3);
+        assert_eq!(cache.decrement("visits", 1).await?, Some(2));
+        assert_eq!(values.get(stacked("visits")).await?.as_deref(), Some("2"));
+
+        cache.put_many([("a", 1), ("b", 2)], MINUTE).await?;
+        assert_eq!(
+            cache.many::<i64>(["b", "missing", "a"]).await?,
+            [Some(2), None, Some(1)]
+        );
+        assert!(cache.touch("a", HOUR).await?);
+        assert!((59 * 60 * 1000..=60 * 60 * 1000).contains(&expires_in(&mut values, &stacked("a")).await));
+        assert!(cache.forget("a").await?);
+        assert!(!values.exists(stacked("a")).await?);
+
+        let lock = cache.lock("invoices", MINUTE);
+        assert!(lock.acquire().await?);
+        assert_eq!(locks.get(stacked("invoices")).await?.as_deref(), Some(lock.owner()));
+        assert!(!locks.exists(format!("{prefix}invoices")).await?);
+        assert!(lock.release().await?);
+        assert!(!locks.exists(stacked("invoices")).await?);
+
+        values.del(&[stacked("user"), stacked("visits"), stacked("b")]).await?;
+
+        Ok::<_, laravel::Error>(())
+    })
+    .await
 }
 
 #[tokio::test]

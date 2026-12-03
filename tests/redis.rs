@@ -16,6 +16,10 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
 pub(crate) use crate::support::redis::{key, server};
 
+/// Held by a test that flushes the server's script cache, and by tests that run scripts in this file, so a flush
+/// can't land between a script's reload and its retry.
+static SCRIPT_CACHE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn manager(connections: impl IntoIterator<Item = (&'static str, ConnectionConfig)>) -> RedisManager {
     let mut config = Redis::default();
     config.connections.clear();
@@ -137,6 +141,98 @@ async fn read_command_args(reader: &mut (impl AsyncBufRead + Unpin)) -> Option<V
     }
 
     Some(parts)
+}
+
+/// A server that answers `+OK`, or `:1` to `PUBLISH`, and keeps each command it receives.
+async fn recording_server() -> (String, Arc<Mutex<Vec<Vec<String>>>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("redis://{}", listener.local_addr().unwrap());
+    let received = Arc::<Mutex<Vec<Vec<String>>>>::default();
+    let recorded = Arc::clone(&received);
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let recorded = Arc::clone(&recorded);
+            tokio::spawn(async move {
+                let (reader, mut writer) = socket.into_split();
+                let mut reader = tokio::io::BufReader::new(reader);
+                while let Some(args) = read_command_args(&mut reader).await {
+                    let reply: &[u8] = if args[0].eq_ignore_ascii_case("PUBLISH") {
+                        b":1\r\n"
+                    } else {
+                        b"+OK\r\n"
+                    };
+                    recorded.lock().unwrap().push(args);
+                    if writer.write_all(reply).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+
+    (url, received)
+}
+
+#[tokio::test]
+async fn a_prefix_starts_every_key_and_channel_a_connection_sends() {
+    let (url, received) = recording_server().await;
+    let mut config = Redis::default();
+    config.connections.clear();
+    config.prefix = "app:".into();
+    config.add_connection("default", ConnectionConfig::new(url.clone()));
+    config.add_connection("own", ConnectionConfig::new(url).prefix("own:"));
+    let manager = RedisManager::new(&config);
+    let mut connection = manager.default_connection().unwrap();
+
+    connection.set("name", "Taylor").await.unwrap();
+    let () = connection
+        .command("MSET")
+        .arg("a")
+        .arg(1)
+        .arg("b")
+        .arg(2)
+        .await
+        .unwrap();
+    let _: String = connection
+        .eval("return redis.call('GET', KEYS[1])")
+        .key("name")
+        .arg("name")
+        .await
+        .unwrap();
+    let () = connection
+        .pipeline(|pipe| {
+            pipe.get("a").ignore().cmd("PING").ignore();
+        })
+        .await
+        .unwrap();
+    connection.publish("orders", "shipped").await.unwrap();
+    let () = connection.command("CLIENT").arg("SETNAME").arg("worker").await.unwrap();
+    manager.connection("own").unwrap().set("name", 1).await.unwrap();
+
+    let sent = received.lock().unwrap().clone();
+    let find = |name: &str| -> Vec<Vec<String>> {
+        sent.iter()
+            .filter(|args| args[0].eq_ignore_ascii_case(name))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(connection.prefix(), "app:");
+    assert_eq!(
+        find("SET"),
+        [vec!["SET", "app:name", "Taylor"], vec!["SET", "own:name", "1"]]
+    );
+    assert_eq!(find("MSET"), [vec!["MSET", "app:a", "1", "app:b", "2"]]);
+    assert_eq!(
+        find("EVALSHA")[0][2..],
+        ["1", "app:name", "name"],
+        "only `KEYS` get the prefix"
+    );
+    assert_eq!(find("GET"), [vec!["GET", "app:a"]]);
+    assert_eq!(find("PUBLISH"), [vec!["PUBLISH", "app:orders", "shipped"]]);
+    assert!(
+        find("CLIENT").contains(&vec!["CLIENT".to_owned(), "SETNAME".to_owned(), "worker".to_owned()]),
+        "commands without keys are sent as they are"
+    );
 }
 
 #[tokio::test]
@@ -673,6 +769,57 @@ async fn subscriptions_receive_published_messages() {
     assert_eq!(matched.pattern(), Some(format!("{channel}*").as_str()));
 }
 
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_REDIS_URL pointing to a disposable Redis server"]
+async fn a_prefix_applies_to_script_keys_and_subscriptions_but_not_to_what_they_return() {
+    let prefix = format!("{}:", key("prefix"));
+    let mut config = Redis::default();
+    config.connections.clear();
+    config.prefix.clone_from(&prefix);
+    config.add_connection("default", ConnectionConfig::new(server()).database(14));
+    config.add_connection("raw", ConnectionConfig::new(server()).database(14).prefix(""));
+    let manager = RedisManager::new(&config);
+    let (mut connection, mut raw) = (
+        manager.default_connection().unwrap(),
+        manager.connection("raw").unwrap(),
+    );
+    let visits = key("visits");
+
+    let scripts = SCRIPT_CACHE.lock().await;
+    let total: i64 = connection
+        .eval("return redis.call('INCRBY', KEYS[1], ARGV[1])")
+        .key(visits.as_str())
+        .arg(5)
+        .await
+        .unwrap();
+    drop(scripts);
+    assert_eq!(total, 5);
+    assert_eq!(connection.get(visits.as_str()).await.unwrap().as_deref(), Some("5"));
+    assert_eq!(
+        raw.get(format!("{prefix}{visits}")).await.unwrap().as_deref(),
+        Some("5")
+    );
+    assert!(
+        !raw.exists(visits.as_str()).await.unwrap(),
+        "an empty prefix turns it off"
+    );
+    let keys: Vec<String> = connection.command("KEYS").arg(format!("{visits}*")).await.unwrap();
+    assert_eq!(keys, [format!("{prefix}{visits}")], "replies keep the prefix");
+
+    let channel = key("orders");
+    let mut messages = connection.subscribe(channel.as_str()).await.unwrap();
+    let mut matching = connection.psubscribe(format!("{channel}*")).await.unwrap();
+    assert_eq!(raw.publish(&channel, "unprefixed").await.unwrap(), 0);
+    assert_eq!(connection.publish(&channel, "shipped").await.unwrap(), 2);
+    let (message, matched) = (next(&mut messages).await, next(&mut matching).await);
+    assert_eq!(message.channel(), channel, "messages' channels drop the prefix");
+    assert_eq!(message.text(), "shipped");
+    assert_eq!(matched.channel(), channel);
+    assert_eq!(matched.pattern(), Some(format!("{channel}*").as_str()));
+
+    connection.del(visits.as_str()).await.unwrap();
+}
+
 struct Proxy {
     url: String,
     connections: Arc<Mutex<Vec<tokio::task::AbortHandle>>>,
@@ -866,6 +1013,7 @@ async fn commands_and_scripts_without_methods_run_on_a_connection() {
         .unwrap();
     assert_eq!(encoding, "int");
 
+    let _flushing = SCRIPT_CACHE.lock().await;
     let () = connection.command("SCRIPT").arg("FLUSH").await.unwrap();
     let script = "return {redis.call('INCRBY', KEYS[1], ARGV[1]) + redis.call('GET', KEYS[2]), #KEYS, #ARGV}";
     for expected in [12, 22] {

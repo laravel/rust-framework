@@ -66,7 +66,7 @@ CACHE_STORE=database
 
 The `memory` store works well when your application runs on a single server and doesn't need its cache to survive a restart.
 
-`CACHE_PREFIX` is prepended to every cache key so multiple applications sharing a store don't collide. It defaults to a prefix derived from your application's name, such as `my_app_cache_`.
+`CACHE_PREFIX` is prepended to every cache key so multiple applications sharing a store don't collide. It defaults to a prefix derived from your application's name, such as `my_app_cache_`. On the `redis` store, the Redis connection's [key prefix](redis.md#key-prefixes) comes before it, so with `REDIS_PREFIX=myapp:` the key `users` is stored as `myapp:my_app_cache_users`.
 
 <a name="the-database-store"></a>
 ### The database store

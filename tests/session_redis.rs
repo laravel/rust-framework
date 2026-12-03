@@ -21,19 +21,28 @@ struct Gate {
 }
 
 fn application(prefix: &str) -> Application {
-    let (url, prefix) = (server(), prefix.to_owned());
+    application_under(prefix, None)
+}
+
+/// An application like [`application`]'s, whose Redis connections add `global:` to every key, and whose
+/// `sessions` connection adds `sessions_prefix` instead, when there is one.
+fn application_under(prefix: &str, sessions_prefix: Option<&str>) -> Application {
+    let (url, prefix, sessions_prefix) = (server(), prefix.to_owned(), sessions_prefix.map(str::to_owned));
 
     Application::configure()
         .replace_env(Env::default())
         .with_config(move |config, _| {
             config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
             config.cache.prefix = prefix;
+            let mut sessions = ConnectionConfig::new(url.clone()).database(14);
+            if let Some(sessions_prefix) = &sessions_prefix {
+                config.redis.prefix = "global:".into();
+                sessions = sessions.prefix(sessions_prefix.as_str());
+            }
             config
                 .redis
-                .add_connection("default", ConnectionConfig::new(url.clone()).database(15));
-            config
-                .redis
-                .add_connection("sessions", ConnectionConfig::new(url).database(14));
+                .add_connection("default", ConnectionConfig::new(url).database(15));
+            config.redis.add_connection("sessions", sessions);
             config.session.driver = Driver::Redis;
             config.session.connection = Some("sessions".into());
         })
@@ -134,6 +143,41 @@ async fn sessions_are_kept_on_the_session_connection_for_their_lifetime() -> lar
         .with_cookies_from(&first)
         .await
         .assert_json(json!({ "id": id, "name": null }));
+
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_REDIS_URL pointing to a disposable Redis server"]
+async fn sessions_are_kept_under_the_session_connections_own_redis_prefix() -> laravel::Result<()> {
+    let (prefix, sessions_prefix) = (key("sessions"), format!("{}:", key("redis")));
+    let app = application_under(&prefix, Some(&sessions_prefix));
+    let mut raw = RedisManager::new(&{
+        let mut config = laravel::config::redis::Redis::default();
+        config.add_connection("raw", ConnectionConfig::new(server()).database(14));
+        config
+    })
+    .connection("raw")?;
+
+    let first = app.post("/remember").json(json!({ "name": "Taylor" })).await;
+    let id = first.text();
+    app.get("/show")
+        .with_cookies_from(&first)
+        .await
+        .assert_json(json!({ "id": id, "name": "Taylor" }));
+
+    let sessions = app.resolve::<RedisManager>().await.connection("sessions")?;
+    assert_eq!(
+        sessions.prefix(),
+        sessions_prefix,
+        "the connection's own prefix replaces the global one"
+    );
+    assert!(raw.exists(format!("{sessions_prefix}{prefix}{id}").as_str()).await?);
+    assert!(!raw.exists(format!("global:{prefix}{id}").as_str()).await?);
+    assert!(!raw.exists(format!("{prefix}{id}").as_str()).await?);
+
+    let _logout = app.post("/logout").with_cookies_from(&first).await;
+    assert!(!raw.exists(format!("{sessions_prefix}{prefix}{id}").as_str()).await?);
 
     Ok(())
 }

@@ -196,7 +196,7 @@ To store queued jobs in Redis, enable Laravel's `redis` feature in `Cargo.toml`,
 laravel-rust = { version = "0.1", features = ["database-postgres", "redis"] }
 ```
 
-Store queued jobs in a separate Redis database from your [cache](cache.md), since flushing the cache clears every key in that database. By default, the `default` Redis connection uses database 0 and the `cache` connection uses database 1. If your `REDIS_URL` specifies a database number, both connections share it, so you should configure a dedicated Redis connection for queues. Because Laravel does not prefix queue keys, separate applications should use their own Redis servers.
+Store queued jobs in a separate Redis database from your [cache](cache.md), since flushing the cache clears every key in that database. By default, the `default` Redis connection uses database 0 and the `cache` connection uses database 1. If your `REDIS_URL` specifies a database number, both connections share it, so you should configure a dedicated Redis connection for queues. A queue's keys start with `queues:{name}`, such as `queues:{emails}` and `queues:{emails}:delayed`, after the Redis connection's [key prefix](redis.md#key-prefixes), if it has one. Separate applications that share a Redis server should use their own databases. A `REDIS_PREFIX` keeps their keys apart, but flushing a cache on the same database still deletes their queued jobs. The `{name}` hash tag keeps each queue's keys on one node of a Redis Cluster, with or without a prefix.
 
 <a name="blocking"></a>
 #### Blocking

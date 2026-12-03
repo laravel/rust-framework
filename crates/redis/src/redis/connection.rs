@@ -13,9 +13,9 @@ use futures_util::future::{BoxFuture, Shared};
 use serde::Serialize;
 use tracing::Instrument;
 
-use super::message;
 use super::pending::{PendingCommand, PendingScript};
 use super::subscription::{Subscription, Topics};
+use super::{message, prefix};
 use crate::Result;
 use crate::config::redis::{ConnectionConfig, Source};
 use crate::foundation::telemetry::Summary;
@@ -39,6 +39,12 @@ use crate::foundation::telemetry::Summary;
 /// [scripts](crate::redis::client::Script). [`command`](Self::command) runs any other command, and
 /// [`eval`](Self::eval) runs a Lua script.
 ///
+/// A connection with a [prefix](Self::prefix) adds it to the start of every key it sends, and of every channel it
+/// publishes or subscribes to, as Laravel's PHP Redis clients add their `prefix` option. It finds a command's keys
+/// from a table of Redis's commands, so a command the table doesn't list, such as a module's, is sent as it is.
+/// Replies keep the prefix, such as the key names that `KEYS` and `SCAN` return. [Dedicated
+/// connections](Self::dedicated) don't add it.
+///
 /// ```no_run
 /// # async fn example() -> laravel::Result<()> {
 /// use laravel::redis::{self, Commands};
@@ -53,6 +59,7 @@ pub struct Connection(Arc<Inner>);
 
 struct Inner {
     name: String,
+    prefix: String,
     target: Target,
 }
 
@@ -62,7 +69,7 @@ enum Target {
 }
 
 impl Connection {
-    pub(super) fn new(name: &str, config: &ConnectionConfig) -> Result<Self> {
+    pub(super) fn new(name: &str, config: &ConnectionConfig, prefix: &str) -> Result<Self> {
         crate::tls::install_crypto_provider();
 
         let invalid = |error| crate::error::fail(format!("Redis connection `{name}` is invalid: {error}"));
@@ -79,6 +86,7 @@ impl Connection {
 
         Ok(Self(Arc::new(Inner {
             name: name.to_owned(),
+            prefix: config.prefix.as_deref().unwrap_or(prefix).to_owned(),
             target,
         })))
     }
@@ -86,6 +94,12 @@ impl Connection {
     /// The connection's name.
     pub fn name(&self) -> &str {
         &self.0.name
+    }
+
+    /// The text that the connection adds to the start of every key and channel, or an empty string for none. Add it
+    /// yourself to keys you send on a [dedicated connection](Self::dedicated), or that a script builds itself.
+    pub fn prefix(&self) -> &str {
+        &self.0.prefix
     }
 
     /// Run commands in one transaction, with `MULTI` and `EXEC`, and return their results.
@@ -221,13 +235,16 @@ impl Connection {
     ///
     /// The dedicated connection selects the same database, has no response timeout, and closes when it's dropped.
     /// It doesn't reconnect, so a lost connection fails the next command instead of silently dropping a `WATCH`.
+    /// It doesn't add the connection's [prefix](Self::prefix), so add it to the keys you send on it, and expect it
+    /// on the keys it returns.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
     /// use laravel::redis::{self, Commands};
     ///
-    /// let mut worker = redis::default_connection()?.dedicated().await?;
-    /// let job = worker.blpop("queue:default", 5.0).await?;
+    /// let connection = redis::default_connection()?;
+    /// let mut worker = connection.dedicated().await?;
+    /// let job = worker.blpop(format!("{}queue:default", connection.prefix()), 5.0).await?;
     /// # Ok(()) }
     /// ```
     ///
@@ -283,8 +300,18 @@ impl Connection {
 
     async fn listen(&self, topics: Topics) -> Result<Subscription> {
         let server = self.server("subscriptions")?;
+        let topics = match topics {
+            Topics::Channels(channels) => Topics::Channels(prefix::topics(&self.0.prefix, channels)),
+            Topics::Patterns(patterns) => Topics::Patterns(prefix::topics(&self.0.prefix, patterns)),
+        };
 
-        Subscription::open(server.client.clone(), server.connect_timeout, topics).await
+        Subscription::open(
+            server.client.clone(),
+            server.connect_timeout,
+            topics,
+            self.0.prefix.clone(),
+        )
+        .await
     }
 
     fn server(&self, feature: &str) -> Result<&Server> {
@@ -300,8 +327,10 @@ impl Connection {
 
 impl ConnectionLike for Connection {
     fn req_packed_command<'a>(&'a mut self, cmd: &'a Cmd) -> RedisFuture<'a, Value> {
+        let prefixed = prefix::command(&self.0.prefix, cmd);
         let target = &self.0.target;
         let send = async move {
+            let cmd = prefixed.as_ref().unwrap_or(cmd);
             match target.send(cmd).await {
                 reply if should_repeat(cmd, &reply) => target.send(cmd).await,
                 reply => reply,
@@ -317,7 +346,12 @@ impl ConnectionLike for Connection {
         offset: usize,
         count: usize,
     ) -> RedisFuture<'a, Vec<Value>> {
-        let send = self.0.target.send_pipeline(pipeline, offset, count);
+        let prefixed = prefix::pipeline(&self.0.prefix, pipeline);
+        let target = &self.0.target;
+        let send = async move {
+            let pipeline = prefixed.as_ref().unwrap_or(pipeline);
+            target.send_pipeline(pipeline, offset, count).await
+        };
 
         self.traced(None, pipeline.len(), send, |replies| match replies {
             Ok(replies) => replies.iter().find_map(server_error),
