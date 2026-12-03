@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use crate::http::Request;
-pub use crate::http::input::{InputObject, InputValue};
+pub use crate::http::input::{InputNumber, InputObject, InputValue};
 
 pub(crate) mod invalid_input;
 #[doc(inline)]
@@ -120,9 +120,9 @@ pub mod __private {
         project_confirm_transformed, project_enum, project_json,
     };
 
-    /// A `contains(..)` argument, as JSON...
-    pub fn value(value: impl Into<super::RuleValue>) -> serde_json::Value {
-        value.into().into_json()
+    /// A `contains(..)` argument, as a [`RuleValue`](super::RuleValue)...
+    pub fn value(value: impl Into<super::RuleValue>) -> super::RuleValue {
+        value.into()
     }
 
     /// Looks up a field's raw submitted value by its primary name or any serde alias.

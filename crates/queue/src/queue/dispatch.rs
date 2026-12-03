@@ -142,13 +142,15 @@ impl<J: Job> PendingDispatch<J> {
     }
 }
 
-pub(super) async fn send(
+// Boxed here so the drivers it reaches compile once, in this crate, rather than again in every crate that
+// dispatches a job: rustc compiles an awaited `async fn`'s body in each crate that awaits it.
+pub(super) fn send(
     manager: Inject<QueueManager>,
     mut payload: Payload,
     connection: String,
     queue: String,
     delay: Option<Duration>,
-) -> Result<()> {
+) -> BoxFuture<'static, Result<()>> {
     let push = move || async move {
         let (delay, claim) = debounce::claim(&mut payload, delay).await?;
         if manager.fakes.record(&payload, &connection, &queue, delay) {
@@ -168,7 +170,7 @@ pub(super) async fn send(
         pushed
     };
 
-    super::after_commit(push).await
+    Box::pin(super::after_commit(push))
 }
 
 impl<J: Job> IntoFuture for PendingDispatch<J> {

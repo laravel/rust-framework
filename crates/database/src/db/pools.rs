@@ -156,11 +156,20 @@ async fn sweep<DB: Backend>(parking: Weak<Parking<DB>>) {
 
 /// A connection one of the framework's queries or transactions holds. Once marked clean, it's parked
 /// for the next query when dropped. Otherwise it goes back to `SQLx`, which tests it on check-in.
-pub(super) struct Lease<DB: Backend> {
+pub struct Lease<DB: Backend> {
     connection: Option<PoolConnection<DB>>,
     parking: Option<(Arc<Parking<DB>>, OwnedSemaphorePermit)>,
     leased_at: Instant,
     clean: bool,
+}
+
+impl<DB: Backend> std::fmt::Debug for Lease<DB> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Lease")
+            .field("leased_at", &self.leased_at)
+            .field("clean", &self.clean)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<DB: Backend> Lease<DB> {
@@ -426,11 +435,11 @@ impl Group {
         let mut last_host = None;
         for offset in 0..pools.len() {
             let index = (start + offset) % pools.len();
-            // SQLx's acquire future holds its whole connect and TLS handshake. Erasing its type keeps...
-            // that depth out of every future that acquires, which rustc's layout and `Send` checks walk...
+            // SQLx's acquire future holds its whole connect and TLS handshake. `Backend::acquire_from` boxes
+            // this future, which keeps that depth out of every future that acquires, which rustc's layout and
+            // `Send` checks walk.
             let deadline = tokio::time::Instant::now() + *entry.config.acquire_timeout;
-            let acquire: BoxFuture<'static, sqlx::Result<Lease<DB>>> = Box::pin(lease(&pools[index], deadline));
-            match acquire.await {
+            match lease(&pools[index], deadline).await {
                 Ok(connection) => {
                     if let Some(state) = state {
                         *state.reader.lock().unwrap_or_else(PoisonError::into_inner) = Some((self.id, index));

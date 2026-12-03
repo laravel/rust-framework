@@ -45,8 +45,8 @@ pub struct Connection<DB: Backend> {
 }
 
 /// The pools a connection comes from: the reader, routed by the request's state, or the writer.
-#[derive(Clone, Copy)]
-enum Side<'a> {
+#[derive(Clone, Copy, Debug)]
+pub enum Side<'a> {
     Reader(Option<&'a RoutingState>),
     Writer,
 }
@@ -187,9 +187,15 @@ impl<DB: Backend> Connection<DB> {
         self.acquire_from(Side::Writer).await
     }
 
+    async fn acquire_from(&self, side: Side<'_>) -> Result<Lease<DB>> {
+        DB::acquire_from(self, side).await
+    }
+
     /// Acquire from `side`'s pools. A lost connection replaces the pools and closes the old ones,
     /// which fails every wait on them, so a closed wait moves to the new pools...
-    async fn acquire_from(&self, side: Side<'_>) -> Result<Lease<DB>> {
+    ///
+    /// [`Backend::acquire_from`] calls it, so it's compiled in this crate once per backend.
+    pub(super) async fn acquire_from_pools(&self, side: Side<'_>) -> Result<Lease<DB>> {
         let pools = self.entry.pools();
         let acquired = self.acquire_in(&pools, side).await;
         let current = self.entry.pools();
@@ -280,6 +286,12 @@ impl<DB: Backend> Connection<DB> {
     /// rejects it. Also returns an error when another task, such as the one that spawned this
     /// one, runs a transaction open on this connection.
     pub async fn begin(&self) -> Result<Transaction<'static, DB>> {
+        DB::begin_root(self).await
+    }
+
+    /// Begin a transaction, or a savepoint inside a joined one. [`Backend`]'s sealed `begin_root` calls it, so
+    /// it's compiled in this crate once per backend, like [`Transaction::begin_level`].
+    pub(super) async fn begin_transaction(&self) -> Result<Transaction<'static, DB>> {
         if let Some(joined) = self.joined(None)? {
             self.entry.before_transaction(joined.pinned.depth)?;
             let frame = Arc::clone(&joined.frame);
@@ -517,6 +529,9 @@ impl<DB: Backend> Connection<DB> {
         self.entry.before_transaction(0)?;
         let pinned = super::transaction::share(self.lease().await?);
         let off = super::transaction::ForeignKeysOff::turn_off(&pinned).await?;
-        Ok((Transaction::new(self.clone(), pinned, None).await?, off))
+        // Erased like the transactions `Backend::begin_root` begins.
+        let begun: futures_util::future::BoxFuture<'_, Result<Transaction<'static, DB>>> =
+            Box::pin(Transaction::new(self.clone(), pinned, None));
+        Ok((begun.await?, off))
     }
 }

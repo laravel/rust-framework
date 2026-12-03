@@ -31,7 +31,7 @@ impl Request {
     /// the type. In middleware that hasn't read the body with [`load_input`](Self::load_input),
     /// returns a `500` error.
     pub fn json<T: FromInput>(&self) -> Result<T> {
-        let value = InputValue::from(self.json_body()?);
+        let value = self.json_body()?;
         let (decoded, passwords) = typed::deserialize_passwords::<T>(&value);
         let passwords = match &value {
             InputValue::Object(object) => expand_password_confirmations(object, passwords),

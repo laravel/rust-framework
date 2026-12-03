@@ -292,9 +292,14 @@ async fn an_eager_load_without_the_scope_picks_one_of_many_among_every_row() -> 
             assert_eq!(users[0].latest_project.as_ref().unwrap().name, "Delta");
 
             let users = TENANT
-                .sync_scope(1, || User::query().with(User::latest_project).get())
+                .sync_scope(1, || {
+                    let users = User::query().has(User::latest_project);
+                    users.with(User::latest_project).with_count(User::latest_project).get()
+                })
                 .await?;
+            assert_eq!(users.len(), 1);
             assert_eq!(users[0].latest_project.as_ref().unwrap().name, "Beta");
+            assert_eq!(users[0].latest_project.count(), 1);
             Ok(())
         })
         .await
@@ -323,6 +328,7 @@ async fn query_writes_apply_the_global_scope() -> laravel::Result<()> {
             create_tables().await?;
             TENANT
                 .scope(1, async {
+                    assert!(Project::query().truncate().await.is_err());
                     assert_eq!(Project::query().update().name("Ours").await?, 2);
                     assert_eq!(Project::destroy([1, 3]).await?, 1);
 
