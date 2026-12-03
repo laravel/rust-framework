@@ -309,7 +309,9 @@ mod sqs {
     use aws_sdk_sqs::types::QueueAttributeName;
     use aws_smithy_http_client::tls::{Provider, rustls_provider::CryptoMode};
     use laravel::config::database::ConnectionConfig as DatabaseConnection;
-    use laravel::config::queue::{CloudQueue, SqsOverflow, SqsQueue};
+    #[cfg(unix)]
+    use laravel::config::queue::CloudQueue;
+    use laravel::config::queue::{SqsOverflow, SqsQueue};
     use laravel::db;
     use laravel::queue::QueueSizes;
 
@@ -444,6 +446,7 @@ mod sqs {
         assert_eq!(sizes(&app, &name).await.total(), 0);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     #[ignore = "requires LARAVEL_TEST_SQS_ENDPOINT pointing to an SQS emulator"]
     async fn cloud_batches_send_their_jobs_to_sqs_and_report_each_one_queued() {
@@ -833,8 +836,10 @@ mod sqs {
         assert!(error.to_string().contains("more than an SQS message holds"), "{error}");
     }
 
+    #[cfg(unix)]
     type Results = Arc<Mutex<Vec<serde_json::Value>>>;
 
+    #[cfg(unix)]
     async fn agent(socket: std::path::PathBuf, url: String, broken: bool) -> Results {
         use axum::Json;
         use axum::extract::State;
@@ -916,6 +921,7 @@ mod sqs {
         results
     }
 
+    #[cfg(unix)]
     fn events(socket: &std::path::Path) -> Results {
         use tokio::io::AsyncBufReadExt;
 
@@ -937,6 +943,7 @@ mod sqs {
         events
     }
 
+    #[cfg(unix)]
     async fn collected(events: &Results, expected: usize) -> Vec<serde_json::Value> {
         for _ in 0..50 {
             if events.lock().unwrap().len() >= expected {
@@ -948,10 +955,12 @@ mod sqs {
         events.lock().unwrap().clone()
     }
 
+    #[cfg(unix)]
     fn of_type<'a>(events: &'a [serde_json::Value], kind: &str) -> Vec<&'a serde_json::Value> {
         events.iter().filter(|event| event["type"] == kind).collect()
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     #[ignore = "requires LARAVEL_TEST_SQS_ENDPOINT pointing to an SQS emulator"]
     async fn cloud_workers_take_jobs_from_the_agent_and_report_them_to_laravel_cloud() {
@@ -1071,6 +1080,7 @@ mod sqs {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     #[ignore = "requires LARAVEL_TEST_SQS_ENDPOINT pointing to an SQS emulator"]
     async fn cloud_workers_stop_once_the_agent_cant_take_a_result() {
