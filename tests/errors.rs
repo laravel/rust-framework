@@ -1502,7 +1502,218 @@ async fn a_reporter_that_panics_doesnt_stop_the_response() {
 }
 
 #[tokio::test]
-async fn render_all_renders_any_error_and_falls_back_when_returning_none() {
+async fn render_json_formats_every_json_error_with_safe_messages_and_leaves_browser_responses_alone() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.app.key = Some(laravel::crypt::Encrypter::generate_key(
+                laravel::crypt::Cipher::Aes256Cbc,
+            ));
+            config.session.driver = laravel::config::session::Driver::Memory;
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/missing-with-context", || async {
+                    Err::<(), _>(laravel::abort(404).context("loading secret tenant acme"))
+                });
+                route.post("/checkout", checkout);
+                route.get("/disk", disk);
+                route.get("/upgrading", || async {
+                    Err::<(), _>(laravel::abort_with(503, "We're upgrading."))
+                });
+                route.get("/panic", || async {
+                    panic!("boom at internal path");
+                    #[expect(unreachable_code, reason = "compile return type")]
+                    ""
+                });
+            });
+            routing.web(|route| {
+                route.post("/invite", invite);
+            });
+        })
+        .with_errors(|errors, _| {
+            errors.status::<PaymentFailed>(402).render_json(|error, request| {
+                assert!(!error.debug());
+
+                let mut body = json!({
+                    "title": error.reason(),
+                    "status": error.status().as_u16(),
+                    "detail": error.message(),
+                    "instance": request.path(),
+                });
+
+                if let Some(fields) = error.validation_errors() {
+                    body["errors"] = json!(fields);
+                }
+
+                Some((
+                    error.status(),
+                    [(header::CONTENT_TYPE, "application/problem+json")],
+                    laravel::http::Json(body),
+                ))
+            });
+        })
+        .create();
+
+    app.get("/missing-with-context")
+        .header("accept", "application/json")
+        .await
+        .assert_not_found()
+        .assert_header("content-type", "application/problem+json")
+        .assert_json(json!({
+            "title": "Not Found",
+            "status": 404,
+            "detail": "Not Found",
+            "instance": "/missing-with-context",
+        }));
+
+    app.post("/checkout")
+        .header("accept", "application/json")
+        .await
+        .assert_status(402)
+        .assert_json(json!({
+            "title": "Payment Required",
+            "status": 402,
+            "detail": "The card was declined",
+            "instance": "/checkout",
+        }));
+
+    app.post("/invite")
+        .header("accept", "application/json")
+        .await
+        .assert_status(422)
+        .assert_json(json!({
+            "title": "Unprocessable Content",
+            "status": 422,
+            "detail": "That email is already invited.",
+            "instance": "/invite",
+            "errors": { "email": ["That email is already invited."] },
+        }));
+
+    app.get("/disk")
+        .header("accept", "application/json")
+        .await
+        .assert_internal_server_error()
+        .assert_json(json!({
+            "title": "Internal Server Error",
+            "status": 500,
+            "detail": "Server Error",
+            "instance": "/disk",
+        }));
+
+    app.get("/upgrading")
+        .header("accept", "application/json")
+        .await
+        .assert_status(503)
+        .assert_json(json!({
+            "title": "Service Unavailable",
+            "status": 503,
+            "detail": "We're upgrading.",
+            "instance": "/upgrading",
+        }));
+
+    app.get("/panic")
+        .header("accept", "application/json")
+        .await
+        .assert_internal_server_error()
+        .assert_json(json!({
+            "title": "Internal Server Error",
+            "status": 500,
+            "detail": "Server Error",
+            "instance": "/panic",
+        }));
+
+    app.post("/checkout")
+        .await
+        .assert_status(402)
+        .assert_header("content-type", "text/html; charset=utf-8");
+
+    app.post("/invite")
+        .header("sec-fetch-site", "same-origin")
+        .header("referer", "http://localhost/invitations")
+        .form([("email", "taylor@example.com")])
+        .await
+        .assert_redirect_to("/invitations")
+        .assert_invalid(&["email"]);
+}
+
+#[tokio::test]
+async fn render_json_exposes_debug_flag_and_failure_message_in_debug_mode() {
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_DEBUG", "true")]))
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/disk", disk);
+            });
+        })
+        .with_errors(|errors, _| {
+            errors.render_json(|error, _request| {
+                Some((
+                    error.status(),
+                    laravel::http::Json(json!({
+                        "debug": error.debug(),
+                        "detail": error.message(),
+                        "type": error.error().type_name(),
+                    })),
+                ))
+            });
+        })
+        .create();
+
+    app.get("/disk")
+        .header("accept", "application/json")
+        .await
+        .assert_internal_server_error()
+        .assert_json(json!({
+            "debug": true,
+            "detail": "the disk is full",
+            "type": type_name::<std::io::Error>(),
+        }));
+}
+
+#[tokio::test]
+async fn typed_renderers_always_take_precedence_over_render_json() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/missing", || async { Err::<(), _>(laravel::abort(404)) });
+                route.post("/checkout", checkout);
+            });
+        })
+        .with_errors(|errors, _| {
+            errors
+                .status::<PaymentFailed>(402)
+                .render(|_: &PaymentFailed, _request, status| {
+                    Some((status, laravel::http::Json(json!({ "typed": true }))))
+                })
+                .render_json(|error, _request| {
+                    Some((
+                        error.status(),
+                        laravel::http::Json(json!({
+                            "status": error.status().as_u16(),
+                            "detail": error.message(),
+                        })),
+                    ))
+                });
+        })
+        .create();
+
+    app.post("/checkout")
+        .header("accept", "application/json")
+        .await
+        .assert_status(402)
+        .assert_json(json!({ "typed": true }));
+
+    app.get("/missing")
+        .header("accept", "application/json")
+        .await
+        .assert_not_found()
+        .assert_json(json!({ "status": 404, "detail": "Not Found" }));
+}
+
+#[tokio::test]
+async fn render_json_falls_back_to_earlier_json_renderers_and_default_json_on_none() {
     let app = Application::configure()
         .replace_env(Env::default())
         .with_routing(|routing, _| {
@@ -1510,23 +1721,29 @@ async fn render_all_renders_any_error_and_falls_back_when_returning_none() {
                 route.get("/missing", || async { Err::<(), _>(laravel::abort(404)) });
                 route.post("/checkout", checkout);
                 route.post("/invite", invite);
-                route.get("/disk", disk);
             });
         })
         .with_errors(|errors, _| {
             errors
                 .status::<PaymentFailed>(402)
-                .render_all(|error, request, status| {
-                    if !request.expects_json() {
+                .render_json(|error, _request| {
+                    if error.validation_errors().is_some() {
                         return None;
                     }
 
                     Some((
-                        status,
-                        laravel::http::Json(json!({
-                            "status": status.as_u16(),
-                            "detail": error.to_string(),
-                        })),
+                        error.status(),
+                        laravel::http::Json(json!({ "layer": "inner", "detail": error.message() })),
+                    ))
+                })
+                .render_json(|error, _request| {
+                    if error.status() != StatusCode::NOT_FOUND {
+                        return None;
+                    }
+
+                    Some((
+                        error.status(),
+                        laravel::http::Json(json!({ "layer": "outer", "detail": error.message() })),
                     ))
                 });
         })
@@ -1536,95 +1753,26 @@ async fn render_all_renders_any_error_and_falls_back_when_returning_none() {
         .header("accept", "application/json")
         .await
         .assert_not_found()
-        .assert_json(json!({ "status": 404, "detail": "Not Found" }));
+        .assert_json(json!({ "layer": "outer", "detail": "Not Found" }));
 
     app.post("/checkout")
         .header("accept", "application/json")
         .await
         .assert_status(402)
-        .assert_json(json!({ "status": 402, "detail": "The card was declined" }));
+        .assert_json(json!({ "layer": "inner", "detail": "The card was declined" }));
 
     app.post("/invite")
         .header("accept", "application/json")
         .await
         .assert_status(422)
-        .assert_json(json!({ "status": 422, "detail": "That email is already invited." }));
-
-    app.get("/disk")
-        .header("accept", "application/json")
-        .await
-        .assert_internal_server_error()
-        .assert_json(json!({ "status": 500, "detail": "the disk is full" }));
-
-    app.post("/checkout")
-        .await
-        .assert_status(402)
-        .assert_header("content-type", "text/html; charset=utf-8");
+        .assert_json(json!({
+            "message": "That email is already invited.",
+            "errors": { "email": ["That email is already invited."] },
+        }));
 }
 
 #[tokio::test]
-async fn typed_renderer_registered_after_render_all_takes_precedence() {
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_routing(|routing, _| {
-            routing.routes(|route: &mut Router| {
-                route.get("/missing", || async { Err::<(), _>(laravel::abort(404)) });
-                route.post("/checkout", checkout);
-            });
-        })
-        .with_errors(|errors, _| {
-            errors
-                .status::<PaymentFailed>(402)
-                .render_all(|error, _request, status| {
-                    Some((
-                        status,
-                        laravel::http::Json(json!({
-                            "status": status.as_u16(),
-                            "detail": error.to_string(),
-                        })),
-                    ))
-                })
-                .render(|_: &PaymentFailed, _request, status| {
-                    Some((status, laravel::http::Json(json!({ "typed": true }))))
-                });
-        })
-        .create();
-
-    app.post("/checkout")
-        .await
-        .assert_status(402)
-        .assert_json(json!({ "typed": true }));
-
-    app.get("/missing")
-        .await
-        .assert_not_found()
-        .assert_json(json!({ "status": 404, "detail": "Not Found" }));
-}
-
-#[tokio::test]
-async fn application_render_all_overrides_provider_renderer_and_falls_back_on_none() {
-    let app = billing_app(|errors, _| {
-        errors.status::<PaymentFailed>(402).render_all(|_, request, status| {
-            request
-                .expects_json()
-                .then(|| (status, laravel::http::Json(json!({ "envelope": true }))))
-        });
-    });
-
-    app.post("/checkout")
-        .header("accept", "application/json")
-        .await
-        .assert_status(402)
-        .assert_json(json!({ "envelope": true }));
-
-    app.post("/checkout")
-        .await
-        .assert_status(402)
-        .assert_see("The package's page");
-}
-
-#[tokio::test]
-async fn render_all_keeps_error_headers_and_runs_responders() {
+async fn render_json_keeps_error_headers_and_runs_responders() {
     let app = Application::configure()
         .replace_env(Env::default())
         .with_routing(|routing, _| {
@@ -1636,10 +1784,13 @@ async fn render_all_keeps_error_headers_and_runs_responders() {
         })
         .with_errors(|errors, _| {
             errors
-                .render_all(|error, _request, status| {
+                .render_json(|error, _request| {
                     Some((
-                        status,
-                        laravel::http::Json(json!({ "status": status.as_u16(), "detail": error.to_string() })),
+                        error.status(),
+                        laravel::http::Json(json!({
+                            "status": error.status().as_u16(),
+                            "detail": error.message(),
+                        })),
                     ))
                 })
                 .respond(|response, _error, _request| response.with_header("x-responder", "ran"));
@@ -1647,6 +1798,7 @@ async fn render_all_keeps_error_headers_and_runs_responders() {
         .create();
 
     app.get("/limited")
+        .header("accept", "application/json")
         .await
         .assert_status(429)
         .assert_json(json!({ "status": 429, "detail": "Too Many Requests" }))
@@ -1655,7 +1807,7 @@ async fn render_all_keeps_error_headers_and_runs_responders() {
 }
 
 #[tokio::test]
-async fn a_panicking_render_all_falls_back_to_built_in_server_error() {
+async fn a_panicking_render_json_falls_back_to_built_in_server_error() {
     let app = Application::configure()
         .replace_env(Env::default())
         .with_routing(|routing, _| {
@@ -1664,12 +1816,13 @@ async fn a_panicking_render_all_falls_back_to_built_in_server_error() {
             });
         })
         .with_errors(|errors, _| {
-            errors.render_all(|_, _, _| -> Option<&str> { panic!("the catch-all renderer failed") });
+            errors.render_json(|_, _| -> Option<&str> { panic!("the json renderer failed") });
         })
         .create();
 
     app.get("/missing")
+        .header("accept", "application/json")
         .await
         .assert_internal_server_error()
-        .assert_see("Server Error");
+        .assert_json(json!({ "message": "Server Error" }));
 }

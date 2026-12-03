@@ -1,11 +1,11 @@
 use std::fmt;
 use std::sync::{Mutex, PoisonError};
 
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use http::StatusCode;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 use crate::context::Internals;
 use crate::error::Error;
@@ -154,17 +154,13 @@ impl fmt::Display for InvalidInput {
 
 impl std::error::Error for InvalidInput {}
 
-/// The built-in rendering of invalid input: JSON with the field messages, or a redirect back with
-/// the errors and old input for a browser form that has a session.
+/// The built-in rendering of invalid input for a browser form that has a session: a redirect back
+/// with the errors and old input. JSON requests fall through to [`ErrorHandler`](crate::errors)
+/// so [`Errors::render_json`](crate::errors::Errors::render_json) can shape them too.
 pub(crate) fn render(error: &Error, request: &Request, status: StatusCode) -> Option<Response> {
     let invalid = error.downcast_ref::<InvalidInput>()?;
-    if status.is_server_error() {
+    if status.is_server_error() || request.expects_json() {
         return None;
-    }
-
-    if request.expects_json() {
-        let body = json!({ "message": error.to_string(), "errors": invalid });
-        return Some((status, axum::Json(body)).into_response());
     }
     if status != StatusCode::UNPROCESSABLE_ENTITY || request.session().is_err() {
         return None;

@@ -445,26 +445,35 @@ errors.render(|error: &PaymentError, request, status| {
 });
 ```
 
-To render every error into a shared shape regardless of its type—such as a custom global JSON error envelope—register a catch-all renderer with `render_all`. Its closure receives `laravel::Error`, the request, and the status code, and returns `Option<Response>`. Returning `None` falls back to earlier renderers and Laravel's default rendering:
+To customize the shape of every JSON error response—such as returning RFC 7807 Problem Details or another shared JSON envelope—register a fallback JSON renderer with `render_json`. It runs only when the request expects JSON and no typed `render` callback handled the error, so browser redirects, HTML error views, and Inertia pages stay untouched.
+
+Your closure receives a `JsonError` holding the framework-resolved status, reason phrase, client-safe message, debug flag, validation field errors (if any), and underlying `laravel::Error`, alongside the request. Returning `None` falls back to earlier JSON renderers and Laravel's default JSON response:
 
 ```rust
+use laravel::http::header;
 use serde_json::json;
 
-errors.render_all(|error, request, status| {
-    if !request.expects_json() {
-        return None;
-    }
-
-    let body = json!({
-        "status": status.as_u16(),
-        "detail": error.to_string(),
+errors.render_json(|error, request| {
+    let mut body = json!({
+        "title": error.reason(),
+        "status": error.status().as_u16(),
+        "detail": error.message(),
+        "instance": request.path(),
     });
 
-    Some((status, Json(body)).into_response())
+    if let Some(fields) = error.validation_errors() {
+        body["errors"] = json!(fields);
+    }
+
+    Some((
+        error.status(),
+        [(header::CONTENT_TYPE, "application/problem+json")],
+        Json(body),
+    ))
 });
 ```
 
-Later renderers run first, so a typed `render` registration added after `render_all` still takes precedence for that error type.
+Typed `render` registrations always take precedence over `render_json`, regardless of the order in which you register them.
 
 <a name="adjusting-every-error-response"></a>
 ### Adjusting every error response
@@ -496,7 +505,7 @@ Packages configure their own errors through `app.errors()` in their service prov
 <a name="inspecting-errors"></a>
 ### Inspecting errors
 
-Inside catch-all renderers, reporters, responders, and tests, you may inspect a `laravel::Error` with these methods:
+Inside JSON renderers (via `error.error()`), reporters, responders, and tests, you may inspect a `laravel::Error` with these methods:
 
 | Method | Returns |
 | --- | --- |
