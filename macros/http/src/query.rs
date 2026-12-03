@@ -86,7 +86,28 @@ pub(crate) fn expand(_: NoArguments, mut item: ItemStruct) -> syn::Result<TokenS
         }
     });
 
-    let typescript = crate::input::typescript(&item, typescript_options, &["http::Query"], "Query")?;
+    // `Query<Self>` gives the route functions' `query` option its type...
+    let extra = item.generics.params.is_empty().then(|| {
+        let name = &item.ident;
+        quote! {
+            ::laravel::__inventory::submit! {
+                ::laravel::wayfinder::__Argument {
+                    type_id: ::core::any::TypeId::of::<::laravel::http::Query<#name>>,
+                    describe: |__types| ::laravel::wayfinder::__Role::Query(
+                        <#name as ::laravel::wayfinder::TypeScript>::typescript(__types),
+                    ),
+                }
+            }
+        }
+    });
+    let typescript = crate::syntax::typescript::expand(
+        &item.clone().into(),
+        &crate::syntax::typescript::Options {
+            input: true,
+            extra: extra.unwrap_or_default(),
+            ..typescript_options
+        },
+    )?;
 
     Ok(quote! {
         #[derive(

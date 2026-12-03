@@ -282,15 +282,6 @@ fn reference(path: &str) -> String {
     format!("{MARK}{path}{MARK}")
 }
 
-/// The path of the type that `text` is only a reference to, such as the body of
-/// `type StoreRequest = NewPost`.
-#[must_use]
-pub fn referenced(text: &str) -> Option<&str> {
-    text.strip_prefix(MARK)?
-        .strip_suffix(MARK)
-        .filter(|path| !path.contains(MARK))
-}
-
 fn name_of(path: &str) -> &str {
     path.rsplit("::").next().unwrap_or(path)
 }
@@ -349,8 +340,6 @@ pub enum __Role {
         key: &'static str,
         fields: Vec<__Field>,
     },
-    /// The request body.
-    Body(String),
     /// The query string.
     Query(String),
     /// The route parameters, from `Params<T>`.

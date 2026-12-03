@@ -299,7 +299,7 @@ Your [JSON columns](models.md#json-columns) and embedded values get types too.
 <a name="form-input"></a>
 ## Form input
 
-Your [form input](validation.md) gets a type with the fields your frontend sends. Fields that may be left out, such as optional ones and those with a default, are optional:
+Your [form input](validation.md) gets a type with the same name, and the fields your frontend sends. Fields that may be left out, such as optional ones and those with a default, are optional. For example, this input sits in `src/http/handlers/posts.rs`, next to the handler that receives it:
 
 ```rust
 #[laravel::input]
@@ -316,13 +316,13 @@ pub async fn store(Valid(input): Valid<NewPost>) -> Redirect {
 }
 ```
 
-So you don't need to remember which input each handler takes, every handler's file also names its input after the handler. For example, `StoreRequest` is the input of the `store` handler, and `IndexQuery` is the query string of the `index` handler. You may pass them to Inertia's `useForm`:
+So your frontend imports `NewPost` from the same file as `store`, and may pass it to Inertia's `useForm`:
 
 ```ts
 import { useForm } from "@inertiajs/react";
-import { store, type StoreRequest } from "@/wayfinder/http/handlers/posts";
+import { store, type NewPost } from "@/wayfinder/http/handlers/posts";
 
-const form = useForm<StoreRequest>({ title: "", tags: [] });
+const form = useForm<NewPost>({ title: "", tags: [] });
 
 form.submit(store());
 ```

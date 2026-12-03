@@ -334,11 +334,14 @@ async fn generate_writes_route_functions_types_and_enum_constants() {
     );
     // The query string has the handler's query type...
     assert!(posts.contains("RouteQueryOptions<PostFilters>"), "{posts}");
-    // The handler's input types are named after it, and imported from their modules...
-    assert!(posts.contains("export type StoreRequest = NewPost;"), "{posts}");
-    assert!(posts.contains("export type IndexQuery = PostFilters;"), "{posts}");
+    // Input keeps its own name, and is imported from its module only where a route function
+    // refers to it, as the query string's type...
     assert!(
-        posts.contains("import type { NewPost, PostFilters } from \"../http\";"),
+        !posts.contains("StoreRequest") && !posts.contains("IndexQuery"),
+        "{posts}"
+    );
+    assert!(
+        posts.contains("import type { PostFilters } from \"../http\";"),
         "{posts}"
     );
     assert!(posts.contains("import * as __wayfinder from \"../index\";"), "{posts}");
