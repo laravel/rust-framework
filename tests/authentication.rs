@@ -437,6 +437,22 @@ impl RequestGuard for EmailTokens {
     }
 }
 
+/// Authenticates only the administrator's bearer token.
+struct AdminTokens {
+    users: Arc<Users>,
+}
+
+impl RequestGuard for AdminTokens {
+    type User = User;
+
+    async fn user(&self, request: &Request) -> laravel::Result<Option<User>> {
+        match request.bearer_token() {
+            Some(token @ "admin@example.com") => self.users.find_for_login(token).await,
+            _ => Ok(None),
+        }
+    }
+}
+
 fn app(users: &Arc<Users>) -> Application {
     configure(users).create()
 }
@@ -450,6 +466,11 @@ fn configure(users: &Arc<Users>) -> ApplicationBuilder {
             app.instance_as(users);
             app.singleton(|app| async move {
                 Ok(EmailTokens {
+                    users: app.resolve::<Users>().await?,
+                })
+            });
+            app.singleton(|app| async move {
+                Ok(AdminTokens {
                     users: app.resolve::<Users>().await?,
                 })
             });
@@ -515,6 +536,9 @@ fn configure(users: &Arc<Users>) -> ApplicationBuilder {
                     route.get("/me", me);
                     route.post("/logout", api_logout);
                     route.get("/logged-in", logged_in);
+                    route.middleware(Authenticate::via::<AdminTokens>()).group(|route| {
+                        route.get("/admin", me);
+                    });
                 });
             });
             routing.routes(|route| {
@@ -1086,6 +1110,27 @@ async fn request_guards_authenticate_routes_without_a_session() {
         .assert_unauthorized();
     app.get("/api/me").await.assert_unauthorized();
     app.get("/api/me")
+        .acting_as(&users.get("taylor@example.com"))
+        .await
+        .assert_ok()
+        .assert_see("Hello, taylor@example.com");
+}
+
+#[tokio::test]
+async fn every_request_guard_on_a_route_checks_the_request() {
+    let (app, users) = with_taylor().await;
+    users.add("admin@example.com", None);
+
+    app.get("/api/admin")
+        .header("authorization", "Bearer admin@example.com")
+        .await
+        .assert_ok()
+        .assert_see("Hello, admin@example.com");
+    app.get("/api/admin")
+        .header("authorization", "Bearer taylor@example.com")
+        .await
+        .assert_unauthorized();
+    app.get("/api/admin")
         .acting_as(&users.get("taylor@example.com"))
         .await
         .assert_ok()

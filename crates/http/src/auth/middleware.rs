@@ -1,3 +1,4 @@
+use std::any::TypeId;
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -142,7 +143,11 @@ impl<G> fmt::Debug for AuthenticateVia<G> {
 
 impl<G: RequestGuard> Middleware for AuthenticateVia<G> {
     async fn handle(&self, mut request: Request, next: Next) -> Result<Response> {
-        if request.extension::<RequestUser<G::User>>().is_none() {
+        let id = TypeId::of::<G>();
+        let authenticated = request
+            .extension::<RequestUser<G::User>>()
+            .is_some_and(|user| user.1.is_none_or(|by| by == id));
+        if !authenticated {
             let guard = super::services(&request.parts().extensions)?.resolve::<G>().await?;
             let Some(user) = guard.user(&request).await? else {
                 return Err(unauthenticated());
@@ -153,7 +158,7 @@ impl<G: RequestGuard> Middleware for AuthenticateVia<G> {
             if let Some(cache) = request.extension::<AuthCache>().or(context_cache.as_deref()) {
                 cache.forget::<G::User>();
             }
-            RequestUser::insert(request.extensions_mut(), user);
+            RequestUser::insert_from(request.extensions_mut(), user, Some(id));
         }
 
         Ok(next.run(request).await)

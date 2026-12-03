@@ -90,7 +90,7 @@ impl<U: Authenticatable> ErasedGuard for Definition<U> {
 /// either a [`RequestGuard`](super::RequestGuard) that [`Authenticate::via`](super::Authenticate::via)
 /// ran, or [`TestRequest::acting_as`](crate::testing::TestRequest::acting_as).
 #[derive(Clone)]
-pub struct RequestUser<U>(pub(crate) U);
+pub struct RequestUser<U>(pub(crate) U, pub(crate) Option<std::any::TypeId>);
 
 impl<U> std::fmt::Debug for RequestUser<U> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -109,6 +109,10 @@ pub(crate) struct ErasedRequestUser {
 
 impl<U: Authenticatable> RequestUser<U> {
     pub fn insert(extensions: &mut http::Extensions, user: U) {
+        Self::insert_from(extensions, user, None);
+    }
+
+    pub(crate) fn insert_from(extensions: &mut http::Extensions, user: U, guard: Option<std::any::TypeId>) {
         if let Ok(id) = serde_json::to_value(user.auth_id()) {
             extensions.insert(ErasedRequestUser {
                 user_type: std::any::type_name::<U>(),
@@ -116,7 +120,7 @@ impl<U: Authenticatable> RequestUser<U> {
                 password: user.auth_password().cloned(),
             });
         }
-        extensions.insert(Self(user));
+        extensions.insert(Self(user, guard));
     }
 }
 
