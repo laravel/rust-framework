@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::Arc;
 
@@ -9,7 +10,6 @@ use tower::ServiceExt;
 use super::domain::Domain;
 
 pub(super) struct HostRoutes {
-    pub(super) domain: Option<Domain>,
     pub(super) paths: matchit::Router<Vec<(Method, usize)>>,
     pub(super) fallbacks: matchit::Router<usize>,
     pub(super) root_fallback: Option<usize>,
@@ -19,31 +19,59 @@ pub(super) struct HostRoutes {
 #[derive(Clone)]
 pub(super) struct DomainParams(pub(super) Vec<(String, String)>);
 
-pub(super) fn router(mut routes: Vec<HostRoutes>) -> axum::Router {
-    if routes.len() == 1 && routes[0].domain.is_none() {
-        return routes.pop().expect("one router").router;
+struct Routes {
+    generic: HostRoutes,
+    fixed: HashMap<String, HostRoutes>,
+    patterns: Vec<(Domain, HostRoutes)>,
+}
+
+pub(super) fn router(hosts: Vec<(Option<Domain>, HostRoutes)>) -> axum::Router {
+    let mut generic = None;
+    let mut fixed = HashMap::new();
+    let mut patterns = Vec::new();
+    for (domain, routes) in hosts {
+        match domain {
+            None => generic = Some(routes),
+            Some(domain) => {
+                if let Some(host) = domain.literal_host() {
+                    fixed.insert(host, routes);
+                } else {
+                    patterns.push((domain, routes));
+                }
+            }
+        }
     }
-    let routes = Arc::new(routes);
+    let generic = generic.expect("a generic router is always compiled");
+    if fixed.is_empty() && patterns.is_empty() {
+        return generic.router;
+    }
+    let routes = Arc::new(Routes {
+        generic,
+        fixed,
+        patterns,
+    });
     axum::Router::new().fallback_service(tower::service_fn(move |request| dispatch(request, Arc::clone(&routes))))
 }
 
-async fn dispatch(mut request: Request, routes: Arc<Vec<HostRoutes>>) -> Result<Response, Infallible> {
-    let origin = crate::http::request::origin(request.headers(), request.uri());
-    let host = crate::http::middleware::hosts::host_of(&origin);
+async fn dispatch(mut request: Request, routes: Arc<Routes>) -> Result<Response, Infallible> {
+    let origin = crate::http::request::lazy_origin(request.headers(), request.uri());
+    let host = crate::http::middleware::hosts::host_of(origin.host_str()).to_ascii_lowercase();
+    let fixed = routes.fixed.get(&host).map(|routes| (false, routes, Vec::new()));
+    let labels: Vec<_> = if routes.patterns.is_empty() {
+        Vec::new()
+    } else {
+        host.split('.').collect()
+    };
+    let patterns = routes
+        .patterns
+        .iter()
+        .filter_map(|(domain, routes)| domain.captures(&labels).map(|params| (false, routes, params)));
+    let generic = (true, &routes.generic, Vec::new());
+
     let mut allowed = Vec::new();
     let mut fallback = None;
-    let mut generic = None;
     let mut selected = None;
-    for routes in routes.iter() {
-        let params = if let Some(domain) = &routes.domain {
-            match domain.captures(host) {
-                Some(params) => params,
-                None => continue,
-            }
-        } else {
-            generic = Some(routes);
-            Vec::new()
-        };
+    for (is_generic, routes, params) in fixed.into_iter().chain(patterns).chain([generic]) {
         if let Ok(matched) = routes.paths.at(request.uri().path()) {
             let methods = matched.value;
             let matched_method = methods
@@ -55,7 +83,7 @@ async fn dispatch(mut request: Request, routes: Arc<Vec<HostRoutes>>) -> Result<
                         .flatten()
                 });
             if let Some((_, order)) = matched_method {
-                let priority = (routes.domain.is_none(), *order);
+                let priority = (is_generic, *order);
                 if selected.as_ref().is_none_or(|(current, _, _)| priority < *current) {
                     selected = Some((priority, routes, params));
                 }
@@ -73,7 +101,7 @@ async fn dispatch(mut request: Request, routes: Arc<Vec<HostRoutes>>) -> Result<
             .map(|matched| *matched.value)
             .or(routes.root_fallback);
         if let Some(order) = fallback_order {
-            let priority = (routes.domain.is_none(), order);
+            let priority = (is_generic, order);
             if fallback.as_ref().is_none_or(|(current, _, _)| priority < *current) {
                 fallback = Some((priority, routes, params));
             }
@@ -90,7 +118,7 @@ async fn dispatch(mut request: Request, routes: Arc<Vec<HostRoutes>>) -> Result<
     }
 
     let (selected, params) = fallback.map_or_else(
-        || (generic.expect("a generic router is always compiled"), Vec::new()),
+        || (&routes.generic, Vec::new()),
         |(_, selected, params)| (selected, params),
     );
     request.extensions_mut().insert(DomainParams(params));

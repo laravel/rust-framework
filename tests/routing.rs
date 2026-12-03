@@ -705,6 +705,12 @@ async fn methods_and_limits_survive_domain_dispatch() {
                 })
                 .middleware(LimitBody::bytes(10));
         });
+        route.domain("{account}.example.com").group(|route| {
+            route.patch("/users", || async { "patched" });
+        });
+        route.domain("staff.example.com").group(|route| {
+            route.put("/users", || async { "staff only" });
+        });
         route.post("/users", || async { "generic POST" });
     })
     .create();
@@ -720,12 +726,12 @@ async fn methods_and_limits_survive_domain_dispatch() {
         .header("host", "admin.example.com")
         .await
         .assert_status(405)
-        .assert_header("allow", "DELETE, GET, HEAD, POST");
+        .assert_header("allow", "DELETE, GET, HEAD, PATCH, POST");
     app.request(Method::OPTIONS, "/users")
         .header("host", "admin.example.com")
         .await
         .assert_ok()
-        .assert_header("allow", "DELETE, GET, HEAD, POST");
+        .assert_header("allow", "DELETE, GET, HEAD, PATCH, POST");
     app.post("/users")
         .header("host", "admin.example.com")
         .form(json!({"_method": "DELETE"}))
@@ -1055,9 +1061,15 @@ async fn pairs(Params(params): Params<Vec<(String, String)>>) -> Json<Vec<(Strin
 async fn interleaved_domains_follow_matching_route_registration_order() {
     let app = configure(|route| {
         route.domain("{account}.example.com").group(|route| {
-            route.get("/other", || async { "other" });
+            route.get("/other", |request: Request| async move {
+                request.route("account").unwrap().to_owned()
+            });
+            route.prefix("/reports").group(|route| {
+                route.fallback(|| async { "reports fallback" });
+            });
         });
-        route.domain("admin.example.com").group(|route| {
+        route.domain("Admin.Example.Com").group(|route| {
+            route.get("/other", || async { "specific" });
             route.get("/dashboard", || async { "specific" });
             route.fallback(|| async { "specific fallback" });
         });
@@ -1067,8 +1079,16 @@ async fn interleaved_domains_follow_matching_route_registration_order() {
         });
     })
     .create();
-    app.get("/dashboard")
+    app.get("/other")
+        .header("host", "ADMIN.example.com:9000")
+        .await
+        .assert_see("admin");
+    app.get("/reports/missing")
         .header("host", "admin.example.com")
+        .await
+        .assert_see("reports fallback");
+    app.get("/dashboard")
+        .header("host", "ADMIN.example.com:9000")
         .await
         .assert_see("specific");
     app.get("/missing")

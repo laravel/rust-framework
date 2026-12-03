@@ -43,16 +43,27 @@ impl Domain {
         })
     }
 
-    pub(super) fn captures(&self, host: &str) -> Option<Vec<(String, String)>> {
-        let host: Vec<_> = host.split('.').collect();
+    pub(super) fn literal_host(&self) -> Option<String> {
+        self.labels
+            .iter()
+            .map(|label| match label {
+                Label::Literal(value) => Some(value.as_str()),
+                Label::Parameter(_) => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(|labels| labels.join("."))
+    }
+
+    /// Capture parameters from the lowercase labels of the request host.
+    pub(super) fn captures(&self, host: &[&str]) -> Option<Vec<(String, String)>> {
         if host.len() != self.labels.len() {
             return None;
         }
         let mut params = Vec::new();
-        for (label, value) in self.labels.iter().zip(host) {
+        for (label, &value) in self.labels.iter().zip(host) {
             match label {
-                Label::Literal(label) if label.eq_ignore_ascii_case(value) => {}
-                Label::Parameter(name) if is_label(value) => params.push((name.clone(), value.to_ascii_lowercase())),
+                Label::Literal(label) if label == value => {}
+                Label::Parameter(name) if is_label(value) => params.push((name.clone(), value.to_owned())),
                 _ => return None,
             }
         }

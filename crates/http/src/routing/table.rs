@@ -636,7 +636,7 @@ fn compile_host<B: BoundaryLayer>(
     serving: &Serving<B>,
     public_path: &Path,
     assets: &Arc<Assets>,
-) -> std::result::Result<super::dispatch::HostRoutes, Vec<String>> {
+) -> std::result::Result<(Option<Domain>, super::dispatch::HostRoutes), Vec<String>> {
     let domain = pattern
         .map(Domain::parse)
         .transpose()
@@ -702,8 +702,7 @@ fn compile_host<B: BoundaryLayer>(
         return Err(problems);
     }
 
-    Ok(super::dispatch::HostRoutes {
-        domain,
+    let host = super::dispatch::HostRoutes {
         paths,
         fallbacks,
         root_fallback,
@@ -715,7 +714,8 @@ fn compile_host<B: BoundaryLayer>(
             public_path,
             Arc::clone(assets),
         ),
-    })
+    };
+    Ok((domain, host))
 }
 
 /// The middleware of the route's group, without the middleware the route opts out of.
