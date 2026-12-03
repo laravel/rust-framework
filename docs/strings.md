@@ -65,6 +65,7 @@ A slug keeps accented letters, so `"Café".slug()` is `café`. To drop the accen
 | `"category".plural()` | `categories` |
 | `"child".plural()` | `children` |
 | `"BlogPost".plural()` | `BlogPosts` |
+| `"feedback".plural()` | `feedback` |
 | `"blog_posts".singular()` | `blog_post` |
 | `"people".singular()` | `person` |
 

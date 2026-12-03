@@ -92,8 +92,8 @@ pub trait Str: sealed::Sealed {
     /// Returns the plural of an English word, or of the last word in a name, keeping its case.
     ///
     /// `post` becomes `posts`, `child` becomes `children`, and `BlogPost` becomes `BlogPosts`. A
-    /// word that's already plural stays as it is. So do uncountable words, such as `sheep`, and
-    /// words that end in a letter outside ASCII, such as `café`.
+    /// word that's already plural stays as it is. So do uncountable words, such as `sheep` and
+    /// `money`, and words that end in a letter outside ASCII, such as `café`.
     #[must_use]
     fn plural(&self) -> String;
 
