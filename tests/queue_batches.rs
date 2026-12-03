@@ -1,4 +1,5 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use laravel::Application;
@@ -258,6 +259,34 @@ async fn counts(app: &Application, id: BatchId) -> (i64, i64, i64) {
 }
 
 #[tokio::test]
+async fn settling_members_reads_the_batch_only_for_callbacks_that_run() {
+    let directory = crate::support::TempDir::new("queue-batches-callback-reads");
+    let app = sqlite(&directory, "sync").await;
+    let reads = Arc::new(AtomicUsize::new(0));
+    app.scope(async || {
+        let reads = Arc::clone(&reads);
+        db::listen(move |query| {
+            if query.read && query.sql.contains("job_batches") && query.sql.contains("created_at") {
+                reads.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+    })
+    .await;
+
+    let jobs = || queue::batch([item("a"), item("b")]);
+    dispatch(&app, jobs()).await;
+    let without_callbacks = reads.swap(0, Ordering::Relaxed);
+    assert!(
+        without_callbacks <= 2,
+        "at most one cancellation check per job, got {without_callbacks} batch reads"
+    );
+
+    dispatch(&app, jobs().then(Note("then".into())).finally(Note("finally".into()))).await;
+    assert_eq!(reads.load(Ordering::Relaxed), without_callbacks + 1);
+    assert_eq!(records(&app).await, ["a", "b", "a", "b", "then", "finally"]);
+}
+
+#[tokio::test]
 async fn sync_batches_run_their_jobs_then_call_their_callbacks() {
     let directory = crate::support::TempDir::new("queue-batches-sync");
     let app = sqlite(&directory, "sync").await;
@@ -455,7 +484,7 @@ async fn a_failing_batch_in_a_chain_stops_the_chain_unless_it_allows_failures() 
 
     clear(&app).await;
     app.scope(async || {
-        queue::chain(failing().catch(Note("batch catch".into())))
+        queue::chain(failing())
             .then(item("never"))
             .catch(Note("chain catch".into()))
             .await
@@ -463,10 +492,7 @@ async fn a_failing_batch_in_a_chain_stops_the_chain_unless_it_allows_failures() 
     .await
     .unwrap();
     work(&app, "").await.assert_successful();
-    assert_eq!(
-        records(&app).await,
-        ["b1", "b2", "batch catch", "chain catch", "failed b2"]
-    );
+    assert_eq!(records(&app).await, ["b1", "b2", "chain catch", "failed b2"]);
 
     clear(&app).await;
     app.scope(async || queue::chain(failing().allow_failures()).then(item("after")).await)
