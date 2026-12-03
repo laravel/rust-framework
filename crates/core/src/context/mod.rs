@@ -218,9 +218,27 @@ pub struct RequestState {
     cold: OnceLock<Box<ColdRequestState>>,
 }
 
+type FormInputBuilder = Box<dyn FnOnce() -> Arc<Map<String, Value>> + Send + Sync>;
+type DeferredFormInput = LazyLock<Arc<Map<String, Value>>, FormInputBuilder>;
+
+#[derive(Clone)]
+enum FormInput {
+    Ready(Arc<Map<String, Value>>),
+    Deferred(Arc<DeferredFormInput>),
+}
+
+impl FormInput {
+    fn get(self) -> Arc<Map<String, Value>> {
+        match self {
+            Self::Ready(input) => input,
+            Self::Deferred(input) => Arc::clone(LazyLock::force(&input)),
+        }
+    }
+}
+
 #[derive(Default)]
 struct ColdRequestState {
-    input: Mutex<Option<Arc<serde_json::Map<String, serde_json::Value>>>>,
+    input: Mutex<Option<FormInput>>,
     locals: Locals,
 }
 
@@ -386,21 +404,38 @@ impl RequestState {
 
     /// The input the request's form was validated from, which a failed validation flashes.
     pub fn form_input(&self) -> Option<Arc<serde_json::Map<String, serde_json::Value>>> {
-        self.cold
+        let input = self
+            .cold
             .get()?
             .input
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+            .clone();
+        // The builder may do substantial work; never run it under the publication lock.
+        input.map(FormInput::get)
     }
 
     pub fn set_form_input(&self, input: Arc<serde_json::Map<String, serde_json::Value>>) {
-        *self
+        self.replace_form_input(FormInput::Ready(input));
+    }
+
+    /// Publish a snapshot built once on its first read. Replacing it invalidates the cached value.
+    #[doc(hidden)]
+    pub fn set_form_input_lazy(&self, build: impl FnOnce() -> Arc<Map<String, Value>> + Send + Sync + 'static) {
+        let build: FormInputBuilder = Box::new(build);
+        self.replace_form_input(FormInput::Deferred(Arc::new(LazyLock::new(build))));
+    }
+
+    fn replace_form_input(&self, input: FormInput) {
+        let previous = self
             .cold
             .get_or_init(Box::default)
             .input
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(input);
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(input);
+        // Dropping an unforced builder also drops its captured values.
+        drop(previous);
     }
 
     /// The request's own `T`, created the first time it's asked for. The session keeps the

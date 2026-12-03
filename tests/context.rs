@@ -198,3 +198,100 @@ async fn urls_pass_through_and_lose_trailing_slashes() {
         ]
     );
 }
+
+mod form_input_snapshots {
+    use laravel_core::context::RequestState;
+    use serde_json::{Map, Value, json};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    fn state() -> Arc<RequestState> {
+        Arc::new(RequestState::new(
+            &http::Request::new(()),
+            "http://localhost".to_owned(),
+        ))
+    }
+    fn snapshot(value: &str) -> Arc<Map<String, Value>> {
+        Arc::new(serde_json::from_value(json!({"value":value})).unwrap())
+    }
+    #[test]
+    fn existing_setter_keeps_shared_identity() {
+        let state = state();
+        assert!(state.form_input().is_none());
+        let value = snapshot("ready");
+        state.set_form_input(Arc::clone(&value));
+        assert!(Arc::ptr_eq(&state.form_input().unwrap(), &value));
+    }
+    #[test]
+    fn concurrent_reads_build_one_snapshot() {
+        let state = state();
+        let built = Arc::new(AtomicUsize::new(0));
+        state.set_form_input_lazy({
+            let built = Arc::clone(&built);
+            move || {
+                built.fetch_add(1, Ordering::SeqCst);
+                snapshot("once")
+            }
+        });
+        assert_eq!(built.load(Ordering::SeqCst), 0);
+        let values = std::thread::scope(|scope| {
+            (0..16)
+                .map(|_| {
+                    let state = Arc::clone(&state);
+                    scope.spawn(move || state.form_input().unwrap())
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|task| task.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(built.load(Ordering::SeqCst), 1);
+        assert!(values.iter().all(|value| Arc::ptr_eq(value, &values[0])));
+    }
+    #[test]
+    fn replacing_a_publication_invalidates_only_the_new_snapshot() {
+        let state = state();
+        state.set_form_input_lazy(|| snapshot("before"));
+        let before = state.form_input().unwrap();
+        state.set_form_input_lazy(|| snapshot("after"));
+        let after = state.form_input().unwrap();
+        assert_eq!(before["value"], "before");
+        assert_eq!(after["value"], "after");
+        assert!(Arc::ptr_eq(&after, &state.form_input().unwrap()));
+        assert!(!Arc::ptr_eq(&before, &after));
+    }
+    struct Captured(Arc<AtomicUsize>);
+    impl Drop for Captured {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    #[test]
+    fn forcing_releases_builder_captures() {
+        let state = state();
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let captured = Captured(Arc::clone(&dropped));
+        state.set_form_input_lazy(move || {
+            std::hint::black_box(&captured);
+            snapshot("ready")
+        });
+        assert_eq!(dropped.load(Ordering::SeqCst), 0);
+        let _ = state.form_input();
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+    }
+    #[test]
+    fn replacing_an_unused_builder_drops_it_without_running_it() {
+        let state = state();
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let captured = Captured(Arc::clone(&dropped));
+        state.set_form_input_lazy(move || {
+            std::hint::black_box(&captured);
+            panic!("unused snapshots must not be built")
+        });
+        state.set_form_input(snapshot("replacement"));
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+        assert_eq!(state.form_input().unwrap()["value"], "replacement");
+    }
+}

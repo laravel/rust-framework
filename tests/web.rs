@@ -1359,3 +1359,44 @@ async fn flushing_the_session_keeps_its_csrf_token() {
         .await
         .assert_ok();
 }
+
+#[tokio::test]
+async fn published_snapshot_is_refreshed_after_transforms_and_password_decoding() {
+    use laravel_core::context::Internals;
+    #[derive(serde::Deserialize, laravel::validation::Validate)]
+    struct Input {
+        email: String,
+        secret: laravel::hash::Password,
+    }
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route| {
+                route.post("/snapshots", |mut request: Request| async move {
+                    let context = laravel::context::Context::current().unwrap();
+                    let state = context.request().unwrap();
+                    let before = state.form_input().unwrap();
+                    request.transform_input(|input| {
+                        input.insert("email".to_owned(), json!("changed@example.com"));
+                    });
+                    let transformed = state.form_input().unwrap();
+                    assert_eq!(before["email"], "original@example.com");
+                    assert_eq!(transformed["email"], "changed@example.com");
+                    assert!(Arc::ptr_eq(&transformed, &state.form_input().unwrap()));
+                    let parsed: Input = request.parse()?;
+                    assert_eq!(parsed.email, "changed@example.com");
+                    std::hint::black_box(&parsed.secret);
+                    let scrubbed = state.form_input().unwrap();
+                    assert!(!scrubbed.contains_key("secret"));
+                    assert!(!scrubbed.contains_key("secret_confirmation"));
+                    assert!(Arc::ptr_eq(&scrubbed, &state.form_input().unwrap()));
+                    Ok::<_, laravel::Error>("ok")
+                });
+            });
+        })
+        .create();
+    app.post("/api/snapshots")
+        .json(json!({"email":"original@example.com", "secret":"password", "secret_confirmation":"password"}))
+        .await
+        .assert_ok();
+}
