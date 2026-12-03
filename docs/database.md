@@ -178,6 +178,8 @@ fn database(env: &Env) -> Database {
 
 `ConnectionConfig::mysql`, `ConnectionConfig::mariadb`, and `ConnectionConfig::sqlite` accept the same builder options. When replacing the default connection with driver options, chain `max_connections` or `time_precision` directly on the `ConnectionConfig` if you need a custom pool size or time precision.
 
+Like Laravel, PostgreSQL plans each query with the values it's run with, even when the same query runs again and again on a connection, so a lookup of a rare value always uses its index. On PostgreSQL 12 and later, Laravel sets `plan_cache_mode` to `force_custom_plan` for each connection. SQL you pass to `initialize` runs afterwards, so it may set a different `plan_cache_mode`.
+
 <a name="raw-queries"></a>
 ## Running queries
 

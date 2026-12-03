@@ -1152,6 +1152,50 @@ async fn postgres_caught_statement_error_cannot_commit_or_dispatch_callbacks() -
     Ok(())
 }
 
+/// Laravel prepares each query afresh, so PostgreSQL plans every run with its values. A statement
+/// that stays prepared on the connection may switch to one generic plan after five runs, which
+/// walks every order from the newest to find the few refunded ones.
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn postgres_plans_each_run_of_a_query_with_its_values() -> laravel::Result<()> {
+    let mut config =
+        crate::support::fresh_database(&std::env::var("LARAVEL_TEST_POSTGRES_URL")?, "laravel_plans").await?;
+    config.max_connections = 1;
+    let manager = application().resolve::<DatabaseManager>().await;
+    let connection = manager.connect(config)?;
+    for sql in [
+        "CREATE TABLE orders (id BIGSERIAL PRIMARY KEY, status TEXT NOT NULL)",
+        "INSERT INTO orders (status) SELECT CASE WHEN id <= 20 THEN 'refunded' ELSE 'completed' END FROM generate_series(1, 200000) id",
+        "CREATE INDEX orders_status_index ON orders (status)",
+        "ANALYZE orders",
+    ] {
+        connection.query(sql).unprepared().await?;
+    }
+    let latest = |status: &'static str| {
+        connection
+            .table("orders")
+            .filter(db::col("status").eq(status))
+            .order_by(db::col("id").desc())
+            .limit(15)
+            .pluck::<i64>("id")
+    };
+    for _ in 0..6 {
+        latest("completed").await?;
+    }
+    let started = std::time::Instant::now();
+    assert_eq!(latest("refunded").await?.len(), 15);
+    let took = started.elapsed();
+
+    let generic: Vec<(i64,)> = connection
+        .query(r#"SELECT generic_plans FROM pg_prepared_statements WHERE statement LIKE 'select %from "orders"%'"#)
+        .select_as()
+        .await?;
+    assert_eq!(generic, [(0,)], "the latest refunded orders took {took:?}");
+    connection.close().await;
+    Ok(())
+}
+
 #[cfg(feature = "database-postgres")]
 #[tokio::test]
 #[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]

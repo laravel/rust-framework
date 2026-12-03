@@ -634,7 +634,9 @@ fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mo
         .into_iter()
         .map(|(source, host)| {
             let options = DB::options(&source, &entry.base_path, host)?;
-            let statements = Arc::new(config.init_sql.clone());
+            let plans = matches!(DB::DRIVER, Driver::Postgres).then(|| SqlStr::from_static(POSTGRES_PLAN_EACH_RUN));
+            let statements: Arc<Vec<SqlStr>> =
+                Arc::new(plans.into_iter().chain(config.init_sql.iter().cloned()).collect());
             let pool = match mode {
                 Mode::Configured => PoolOptions::<DB>::new()
                     .max_connections(config.max_connections)
@@ -669,6 +671,13 @@ fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mo
 
 /// How long a pooled connection may sit idle before it's pinged on checkout.
 const PING_IDLE_AFTER: Duration = Duration::from_mins(1);
+
+/// Laravel prepares each query afresh, so PostgreSQL plans every run with its values. SQLx keeps a
+/// connection's statements prepared, and after five runs PostgreSQL may switch one to a generic
+/// plan, which can read a whole table for a value its index finds at once. PostgreSQL 12 added
+/// `plan_cache_mode`, and an older server skips the setting.
+const POSTGRES_PLAN_EACH_RUN: &str = "SELECT set_config('plan_cache_mode', 'force_custom_plan', false) \
+     WHERE current_setting('server_version_num')::int >= 120000";
 
 /// How long a test waits for its one connection, which only an unfinished transaction or query
 /// can hold.
