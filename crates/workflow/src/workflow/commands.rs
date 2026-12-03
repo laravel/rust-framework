@@ -12,6 +12,7 @@ use crate::Result;
 use crate::console::theme::{Tone, elapsed, type_label};
 use crate::console::{Commands, Console, clap};
 use crate::context::{Context, Internals};
+use crate::stream::TryStreamExt;
 
 pub fn register(commands: &mut Commands) {
     commands
@@ -402,12 +403,15 @@ struct Recover;
 #[crate::console::command]
 impl Recover {
     async fn handle(self, console: &mut Console) -> Result<()> {
-        let runs = store()?.overdue(now()).await?;
-        for run in &runs {
+        let store = store()?;
+        let mut runs = store.recoverable(now());
+        let mut woken = 0_u64;
+        while let Some(run) = runs.try_next().await? {
             advance::schedule(run.id, &run.workflow, &run.connection, &run.queue, None).await?;
+            woken += 1;
         }
 
-        match runs.len() {
+        match woken {
             0 => console.info("No overdue workflow runs found."),
             1 => console.success("1 workflow run woken."),
             woken => console.success(format!("{woken} workflow runs woken.")),

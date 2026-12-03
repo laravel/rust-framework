@@ -5,9 +5,10 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use jiff::Timestamp;
 
-use super::{Claim, Created, Delivery, Entry, Filter, Lease, NewRun, Outcome, RunRecord, Waited};
+use super::{Claim, Created, Delivery, Entry, Filter, Lease, NewRun, Outcome, RecoverableRun, RunRecord, Waited};
 use crate::Result;
 use crate::container::LazyDriver;
+use crate::stream::{BoxStream, TryStreamExt, try_stream};
 use crate::workflow::ErasedStore;
 use crate::workflow::{RunId, StoreDefinition};
 
@@ -87,6 +88,16 @@ impl ErasedStore for LazyStore {
 
     fn overdue(&self, now: Timestamp) -> BoxFuture<'_, Result<Vec<RunRecord>>> {
         Box::pin(async move { self.get().await?.overdue(now).await })
+    }
+
+    fn recoverable(&self, now: Timestamp) -> BoxStream<'_, Result<RecoverableRun>> {
+        Box::pin(try_stream! {
+            let store = self.get().await?;
+            let mut runs = store.recoverable(now);
+            while let Some(run) = runs.try_next().await? {
+                yield run;
+            }
+        })
     }
 
     fn prune(&self, before: Timestamp) -> BoxFuture<'_, Result<u64>> {

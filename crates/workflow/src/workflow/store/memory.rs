@@ -1,11 +1,16 @@
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 
-use super::{Claim, Created, Delivery, Entry, EntryStatus, Filter, Lease, NewRun, Outcome, RunRecord, Store, Waited};
+use super::{
+    Claim, Created, Delivery, Entry, EntryStatus, Filter, Lease, NewRun, Outcome, RECOVERY_PAGE_SIZE, RecoverableRun,
+    RunRecord, Store, Waited,
+};
 use crate::Result;
+use crate::stream::{BoxStream, try_stream};
 use crate::workflow::{RunId, Status};
 
 /// Keeps runs in the application's memory, for tests and local experiments.
@@ -21,7 +26,7 @@ struct State {
     /// The run that owns each token, with the number of the value it waits for now.
     owners: HashMap<String, (RunId, Option<u32>)>,
     /// The values each run keeps for each of its tokens, in the order they arrived.
-    values: HashMap<(RunId, String), Vec<String>>,
+    values: HashMap<RunId, HashMap<String, Vec<String>>>,
     /// The unique keys unfinished runs hold.
     unique: HashMap<String, RunId>,
 }
@@ -79,15 +84,31 @@ impl State {
         }
         self.release_tokens(id);
         if status != Status::Failed || purge {
-            self.values.retain(|(run, _), _| *run != id);
+            self.values.remove(&id);
         }
     }
 
-    /// Whether the `number`th value that the run keeps for the token has arrived.
-    fn has_arrived(&self, id: RunId, token: &str, number: u32) -> bool {
-        self.values
-            .get(&(id, token.to_owned()))
-            .is_some_and(|values| values.len() >= number as usize)
+    fn has_resumed_wait(&self, id: RunId) -> bool {
+        let Some(tokens) = self.values.get(&id) else {
+            return false;
+        };
+        tokens.iter().any(|(token, values)| {
+            matches!(self.owners.get(token), Some((owner, Some(number))) if *owner == id && values.len() >= *number as usize)
+        })
+    }
+
+    fn overdue_after(&self, now: Timestamp, after: Option<RunId>) -> impl Iterator<Item = &RunRecord> {
+        self.runs
+            .range((after.map_or(Unbounded, Excluded), Unbounded))
+            .filter(move |(_, kept)| match kept.run.status {
+                Status::Pending => kept.run.wake_at.is_some_and(|wake_at| wake_at <= now),
+                Status::Waiting => {
+                    kept.run.wake_at.is_some_and(|wake_at| wake_at <= now) || self.has_resumed_wait(kept.run.id)
+                }
+                Status::Running => !kept.is_leased(),
+                Status::Completed | Status::Failed | Status::Cancelled => false,
+            })
+            .map(|(_, kept)| &kept.run)
     }
 }
 
@@ -182,7 +203,8 @@ impl Store for MemoryStore {
         }
         let value = state
             .values
-            .get(&(id, token.to_owned()))
+            .get(&id)
+            .and_then(|tokens| tokens.get(token))
             .and_then(|values| values.get((number as usize).checked_sub(1)?))
             .cloned();
         state
@@ -209,7 +231,12 @@ impl Store for MemoryStore {
         let Some(&(owner, waiting)) = state.owners.get(token) else {
             return Ok(Delivery::NotFound);
         };
-        let values = state.values.entry((owner, token.to_owned())).or_default();
+        let values = state
+            .values
+            .entry(owner)
+            .or_default()
+            .entry(token.to_owned())
+            .or_default();
         values.push(value);
         let arrived = values.len();
 
@@ -322,27 +349,27 @@ impl Store for MemoryStore {
     }
 
     async fn overdue(&self, now: Timestamp) -> Result<Vec<RunRecord>> {
-        let state = self.state();
-        let resumed: Vec<RunId> = state
-            .owners
-            .iter()
-            .filter(|(token, (run, number))| number.is_some_and(|number| state.has_arrived(*run, token, number)))
-            .map(|(_, (run, _))| *run)
-            .collect();
+        Ok(self.state().overdue_after(now, None).cloned().collect())
+    }
 
-        Ok(state
-            .runs
-            .values()
-            .filter(|kept| match kept.run.status {
-                Status::Pending => kept.run.wake_at.is_some_and(|wake_at| wake_at <= now),
-                Status::Waiting => {
-                    kept.run.wake_at.is_some_and(|wake_at| wake_at <= now) || resumed.contains(&kept.run.id)
+    fn recoverable(&self, now: Timestamp) -> BoxStream<'_, Result<RecoverableRun>> {
+        Box::pin(try_stream! {
+            let mut after = None;
+            loop {
+                let page: Vec<_> = self.state().overdue_after(now, after)
+                    .take(RECOVERY_PAGE_SIZE)
+                    .map(RecoverableRun::from)
+                    .collect();
+                let full = page.len() == RECOVERY_PAGE_SIZE;
+                after = page.last().map(|run| run.id);
+                for run in page {
+                    yield run;
                 }
-                Status::Running => !kept.is_leased(),
-                Status::Completed | Status::Failed | Status::Cancelled => false,
-            })
-            .map(|kept| kept.run.clone())
-            .collect())
+                if !full {
+                    break;
+                }
+            }
+        })
     }
 
     async fn prune(&self, before: Timestamp) -> Result<u64> {
@@ -357,7 +384,7 @@ impl Store for MemoryStore {
         for id in &finished {
             state.runs.remove(id);
             state.release_tokens(*id);
-            state.values.retain(|(run, _), _| run != id);
+            state.values.remove(id);
         }
 
         Ok(finished.len() as u64)

@@ -7,8 +7,11 @@ use futures_util::future::BoxFuture;
 use jiff::Timestamp;
 
 use super::RunId;
-use super::store::{Claim, Created, Delivery, Entry, Filter, Lease, NewRun, Outcome, RunRecord, Store, Waited};
+use super::store::{
+    Claim, Created, Delivery, Entry, Filter, Lease, NewRun, Outcome, RecoverableRun, RunRecord, Store, Waited,
+};
 use crate::Result;
+use crate::stream::BoxStream;
 
 /// A [`Store`] behind `dyn`, as the framework holds the application's store.
 pub trait ErasedStore: Send + Sync + 'static {
@@ -39,6 +42,9 @@ pub trait ErasedStore: Send + Sync + 'static {
     fn cancel(&self, id: RunId, reason: Option<String>, now: Timestamp) -> BoxFuture<'_, Result<bool>>;
     fn retry(&self, id: RunId, now: Timestamp) -> BoxFuture<'_, Result<bool>>;
     fn overdue(&self, now: Timestamp) -> BoxFuture<'_, Result<Vec<RunRecord>>>;
+    fn recoverable(&self, now: Timestamp) -> BoxStream<'_, Result<RecoverableRun>> {
+        super::store::recoverable_from_records(self.overdue(now))
+    }
     fn prune(&self, before: Timestamp) -> BoxFuture<'_, Result<u64>>;
 }
 
@@ -116,6 +122,10 @@ impl<S: Store> ErasedStore for S {
 
     fn overdue(&self, now: Timestamp) -> BoxFuture<'_, Result<Vec<RunRecord>>> {
         Box::pin(Store::overdue(self, now))
+    }
+
+    fn recoverable(&self, now: Timestamp) -> BoxStream<'_, Result<RecoverableRun>> {
+        Store::recoverable(self, now)
     }
 
     fn prune(&self, before: Timestamp) -> BoxFuture<'_, Result<u64>> {

@@ -1537,6 +1537,72 @@ mod database {
         the_database_store_keeps_runs(application(url).await).await;
     }
 
+    #[tokio::test]
+    async fn sqlite_recovers_a_backlog_in_pages_and_lists_each_runs_attributes() {
+        let directory = crate::support::TempDir::new("workflow-recovery-pages");
+        let url = format!("sqlite://{}?mode=rwc", directory.join("workflows.sqlite").display());
+        let app = application(url).await;
+        let mut labels = std::collections::HashMap::new();
+        app.scope(async || {
+            for index in 0..205 {
+                let label = index.to_string();
+                let id = ReadBankDetails
+                    .start()
+                    .delay(1.hours())
+                    .attribute("tenant", &label)
+                    .await
+                    .unwrap();
+                labels.insert(id.to_string(), label);
+            }
+        })
+        .await;
+
+        let listed = app.command("workflow:list --limit=205 --json").await;
+        listed.assert_successful();
+        let rows: Vec<serde_json::Value> = serde_json::from_str(listed.output()).unwrap();
+        for row in rows {
+            let label = labels.remove(row["id"].as_str().unwrap()).unwrap();
+            assert_eq!(row["attributes"]["tenant"], label);
+        }
+        assert!(labels.is_empty());
+
+        app.travel(1.hours());
+        {
+            // With the advances held in the queue, only recovery reads reach the database.
+            let _queue = app.scope(async || laravel::queue::fake()).await;
+            let queries = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            app.scope(async || {
+                let queries = queries.clone();
+                db::default_connection().unwrap().listen(move |query| {
+                    queries.lock().unwrap().push(query.sql.to_string());
+                });
+            })
+            .await;
+            app.command("workflow:recover")
+                .await
+                .assert_successful()
+                .assert_error_output_contains("205 workflow runs woken.");
+            let queries = queries.lock().unwrap();
+            assert!(queries.len() > 1, "{queries:?}");
+            for query in queries.iter() {
+                assert!(
+                    query.contains("limit") && !query.contains("workflow_attributes") && !query.contains("\"input\""),
+                    "{query}"
+                );
+            }
+        }
+
+        // With the sync queue each advance removes its run from the backlog before the next page.
+        app.command("workflow:recover")
+            .await
+            .assert_successful()
+            .assert_error_output_contains("205 workflow runs woken.");
+        app.command("workflow:recover")
+            .await
+            .assert_successful()
+            .assert_error_output_contains("No overdue workflow runs found.");
+    }
+
     #[derive(Default)]
     struct TakeoverGate {
         attempts: std::sync::atomic::AtomicU32,

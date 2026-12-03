@@ -34,6 +34,7 @@ use jiff::Timestamp;
 
 use super::{RunId, Status};
 use crate::Result;
+use crate::stream::{BoxStream, try_stream};
 
 #[cfg(feature = "database")]
 pub(super) mod database;
@@ -146,6 +147,42 @@ pub enum Delivery {
     Queued(RunId),
     /// The run that owns the token waits for the value, so it should advance.
     Due(RunId),
+}
+
+/// The fields needed to queue an advance for an overdue run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoverableRun {
+    /// The run to advance.
+    pub id: RunId,
+    /// The workflow's registered name.
+    pub workflow: String,
+    /// The queue connection the run's jobs use.
+    pub connection: String,
+    /// The queue the run's jobs join.
+    pub queue: String,
+}
+
+impl From<&RunRecord> for RecoverableRun {
+    fn from(run: &RunRecord) -> Self {
+        Self {
+            id: run.id,
+            workflow: run.workflow.clone(),
+            connection: run.connection.clone(),
+            queue: run.queue.clone(),
+        }
+    }
+}
+
+pub(super) const RECOVERY_PAGE_SIZE: usize = 200;
+
+pub(super) fn recoverable_from_records<'a>(
+    records: impl Future<Output = Result<Vec<RunRecord>>> + Send + 'a,
+) -> BoxStream<'a, Result<RecoverableRun>> {
+    Box::pin(try_stream! {
+        for run in records.await? {
+            yield RecoverableRun::from(&run);
+        }
+    })
 }
 
 /// A run as a store keeps it, without its [entries](Entry).
@@ -738,6 +775,13 @@ pub trait Store: Send + Sync + 'static {
     /// [`wait`](Self::wait) a [`resume`](Self::resume) has answered, and running runs whose lease
     /// has run out.
     fn overdue(&self, now: Timestamp) -> impl Future<Output = Result<Vec<RunRecord>>> + Send;
+
+    /// Stream the queue destinations of the runs eligible for [`overdue`](Self::overdue).
+    /// Stores can override this to fetch the destinations in pages. The default reads
+    /// [`overdue`](Self::overdue) once.
+    fn recoverable(&self, now: Timestamp) -> BoxStream<'_, Result<RecoverableRun>> {
+        recoverable_from_records(self.overdue(now))
+    }
 
     /// Delete the runs that finished before `before`, with their entries and values.
     ///

@@ -1,15 +1,17 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
 
 use super::{
-    Claim, Created, Delivery, Entry, EntryStatus, Filter, Kind, Lease, NewRun, Outcome, RunRecord, Store, Waited,
+    Claim, Created, Delivery, Entry, EntryStatus, Filter, Kind, Lease, NewRun, Outcome, RECOVERY_PAGE_SIZE,
+    RecoverableRun, RunRecord, Store, Waited,
 };
 use crate::Result;
 use crate::config::workflow::DatabaseStore as DatabaseStoreConfig;
-use crate::db::{AnyConnection, Builder, DatabaseManager, col, values};
+use crate::db::{AnyConnection, Builder, DatabaseManager, col, exists, values};
+use crate::stream::{BoxStream, try_stream};
 use crate::workflow::{RunId, Status};
 
 /// How many runs one prune statement deletes, within every database's limit on placeholders.
@@ -249,11 +251,26 @@ impl DatabaseStore {
         )))
     }
 
+    fn overdue_runs(&self, now: Timestamp) -> Result<Builder> {
+        let waiting = [Status::Pending, Status::Waiting].map(Status::as_str);
+        let due = col("status").is_in(waiting) & col("wake_at").le(now);
+        let abandoned = col("status").eq(Status::Running.as_str())
+            & (col("leased_until").is_null() | col("leased_until").le(system_now()));
+        let answered = self
+            .waits()?
+            .filter(col("run_id").eq(col(format!("{}.id", self.runs_table))))
+            .filter(!col("number").is_null() & !col("resumed_at").is_null());
+        let resumed = col("status").eq(Status::Waiting.as_str()) & exists(answered);
+
+        Ok(self.runs()?.filter(due | abandoned | resumed).order_by("id"))
+    }
+
     async fn select(&self, runs: Builder) -> Result<Vec<RunRecord>> {
         let rows: Vec<RunRow> = runs.select(RUN_COLUMNS).use_write_connection().get().await?;
         let mut runs: Vec<RunRecord> = rows.into_iter().map(run_record).collect::<Result<_>>()?;
 
         let ids: Vec<String> = runs.iter().map(|run| run.id.to_string()).collect();
+        let positions: HashMap<_, _> = ids.iter().enumerate().map(|(index, id)| (id.as_str(), index)).collect();
         for ids in ids.chunks(CHUNK) {
             let attributes: Vec<(String, String, String)> = self
                 .attributes()?
@@ -263,8 +280,8 @@ impl DatabaseStore {
                 .get()
                 .await?;
             for (id, name, value) in attributes {
-                if let Some(run) = runs.iter_mut().find(|run| run.id.to_string() == id) {
-                    run.attributes.insert(name, value);
+                if let Some(&index) = positions.get(id.as_str()) {
+                    runs[index].attributes.insert(name, value);
                 }
             }
         }
@@ -670,22 +687,32 @@ impl Store for DatabaseStore {
     }
 
     async fn overdue(&self, now: Timestamp) -> Result<Vec<RunRecord>> {
-        let waiting = [Status::Pending, Status::Waiting].map(Status::as_str);
-        let due = col("status").is_in(waiting) & col("wake_at").le(now);
-        let abandoned = col("status").eq(Status::Running.as_str())
-            & (col("leased_until").is_null() | col("leased_until").le(system_now()));
-        let resumed: Vec<String> = self
-            .waits()?
-            .filter(!col("number").is_null() & !col("resumed_at").is_null())
-            .use_write_connection()
-            .pluck("run_id")
-            .await?;
-        let mut overdue = due | abandoned;
-        if !resumed.is_empty() {
-            overdue |= col("status").eq(Status::Waiting.as_str()) & col("id").is_in(&resumed);
-        }
+        self.select(self.overdue_runs(now)?).await
+    }
 
-        self.select(self.runs()?.filter(overdue).order_by("id")).await
+    fn recoverable(&self, now: Timestamp) -> BoxStream<'_, Result<RecoverableRun>> {
+        Box::pin(try_stream! {
+            let runs = self.overdue_runs(now)?
+                .select(["id", "workflow", "connection", "queue"])
+                .limit(RECOVERY_PAGE_SIZE as u64)
+                .use_write_connection();
+            let mut after = None;
+            loop {
+                let mut page = runs.clone();
+                if let Some(id) = after {
+                    page = page.filter(col("id").gt(id));
+                }
+                let rows: Vec<(String, String, String, String)> = page.get().await?;
+                let full = rows.len() == RECOVERY_PAGE_SIZE;
+                after = rows.last().map(|row| row.0.clone());
+                for (id, workflow, connection, queue) in rows {
+                    yield RecoverableRun { id: run_id(&id)?, workflow, connection, queue };
+                }
+                if !full {
+                    break;
+                }
+            }
+        })
     }
 
     async fn prune(&self, before: Timestamp) -> Result<u64> {
