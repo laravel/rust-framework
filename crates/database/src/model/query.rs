@@ -12,8 +12,9 @@ use super::Loader;
 use super::relation::load_all;
 use super::{Column, ComparableTo, Model, ModelNotFound, QueryTable, Timestamps};
 use crate::Result;
-use crate::db::{AnyRow, Builder, ColumnName, Condition, Decode, Expr, ExprKind, IntoColumn, IntoExpr, RowReader, col};
-use crate::db::{On, Source, read};
+use crate::db::{
+    AnyRow, Builder, ColumnName, Condition, Decode, Expr, ExprKind, IntoColumn, IntoExpr, On, RowReader, Source, col,
+};
 use crate::pagination::{CursorPaginator, Paginate, Paginator, SimplePaginator};
 
 /// Returns a new query of `M` on the model's connection.
@@ -285,17 +286,13 @@ impl<M: Model> Builder<M> {
             query.select.order_by.push(M::META.key.asc());
         }
         select_joined_orders::<M>(&mut query);
-        let connection = query.connection_name();
         crate::pagination::cursor_paginate(
             query,
             per_page,
-            |page| Box::pin(page.model_rows().into_query().select()),
-            move |rows| {
+            |page| Box::pin(page.model_rows().rows()),
+            move |rows, reader| {
                 Box::pin(async move {
-                    let models = rows
-                        .iter()
-                        .map(|row| read(row, connection.as_ref()))
-                        .collect::<Result<Vec<_>>>()?;
+                    let models = rows.iter().map(|row| reader.read(row)).collect::<Result<Vec<_>>>()?;
                     loaded(loaders, models, location).await
                 })
             },

@@ -561,9 +561,8 @@ pub fn __first_or_create<M: Model>(condition: impl IntoCondition, values: impl I
         .__into_create(location)
         .with_attributes(attributes(condition.as_ref()));
     let query = __query::<M>().called_at(location).filter(condition);
-    let existing = query.first();
     FindOrCreate(Box::pin(async move {
-        match existing.await? {
+        match query.first().await? {
             Some(model) => Ok(FoundOrCreated::Found(model)),
             None => insert_or_first(create, query).await,
         }
@@ -579,9 +578,8 @@ pub fn __update_or_create<M: Model>(condition: impl IntoCondition, values: impl 
         .__into_create(location)
         .with_attributes(attributes(condition.as_ref()));
     let query = __query::<M>().called_at(location).filter(condition);
-    let existing = query.first();
     FindOrCreate(Box::pin(async move {
-        if let Some(mut model) = existing.await? {
+        if let Some(mut model) = query.first().await? {
             create.into_update(&mut model, "update_or_create")?.await?;
             return Ok(FoundOrCreated::Found(model));
         }

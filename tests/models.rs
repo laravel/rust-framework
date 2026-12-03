@@ -1412,6 +1412,87 @@ async fn models_write_and_relate_on_the_connection_they_were_read_from() -> lara
 }
 
 #[tokio::test]
+async fn cursor_pages_and_find_or_creates_run_on_the_connection_in_scope_when_awaited() -> laravel::Result<()> {
+    let app = app();
+
+    app.scope(async || {
+        create_tables().await?;
+        let directory = db::connection("directory")?;
+        directory
+            .schema()
+            .create("teams", |table| {
+                table.id();
+                table.string("name");
+            })
+            .await?;
+        directory
+            .schema()
+            .create("projects", |table| {
+                table.id();
+                table.big_integer("team_id");
+                table.string("name");
+            })
+            .await?;
+        db::table("teams").insert(db::values! { id: 1, name: "App" }).await?;
+        db::table("projects")
+            .insert(db::values! { team_id: 1, name: "App Project" })
+            .await?;
+        directory
+            .table("teams")
+            .insert(db::values! { id: 1, name: "Directory" })
+            .await?;
+        directory
+            .table("projects")
+            .insert(db::values! { team_id: 1, name: "Directory Project" })
+            .await?;
+
+        let page = Team::query().with(Team::projects).cursor_paginate(10);
+        let teams = db::using_connection("directory", async move { page.await })
+            .await?
+            .into_items();
+        assert_eq!(teams[0].name, "Directory");
+        assert_eq!(
+            teams[0]
+                .projects
+                .iter()
+                .map(|project| project.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Directory Project"]
+        );
+        assert_eq!(
+            teams[0].fresh().await?.map(|team| team.name).as_deref(),
+            Some("Directory")
+        );
+
+        let page = db::table("teams").order_by("id").cursor_paginate::<Team>(10);
+        let teams = db::using_connection("directory", async move { page.await })
+            .await?
+            .into_items();
+        assert_eq!(
+            teams[0].fresh().await?.map(|team| team.name).as_deref(),
+            Some("Directory")
+        );
+
+        let pending = Team::first_or_create(Team::name.eq("App"), create!(Team { .. }));
+        assert!(
+            db::using_connection("directory", pending.found_or_created())
+                .await?
+                .was_created()
+        );
+
+        let pending = Team::update_or_create(Team::id.eq(1), Team::create().name("Renamed"));
+        db::using_connection("directory", async move { pending.await }).await?;
+        let app_names: Vec<String> = db::table("teams").pluck("name").await?;
+        assert_eq!(app_names, ["App"], "the default connection's row is untouched");
+        let directory_names: Vec<String> = directory.table("teams").order_by("id").pluck("name").await?;
+        assert_eq!(directory_names, ["Renamed", "App"]);
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn first_or_create_update_or_create_upsert_and_insert() -> laravel::Result<()> {
     let app = app();
 

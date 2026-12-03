@@ -307,10 +307,17 @@ pub(crate) fn cursor_paginate<M, T, R, F>(
 where
     M: 'static,
     T: Send + 'static,
-    R: FnOnce(crate::db::Builder<M>) -> futures_util::future::BoxFuture<'static, crate::Result<Vec<crate::db::AnyRow>>>
-        + Send
+    R: FnOnce(
+            crate::db::Builder<M>,
+        ) -> futures_util::future::BoxFuture<
+            'static,
+            crate::Result<(Vec<crate::db::AnyRow>, crate::db::RowReader)>,
+        > + Send
         + 'static,
-    F: FnOnce(Vec<crate::db::AnyRow>) -> futures_util::future::BoxFuture<'static, crate::Result<Vec<T>>>
+    F: FnOnce(
+            Vec<crate::db::AnyRow>,
+            crate::db::RowReader,
+        ) -> futures_util::future::BoxFuture<'static, crate::Result<Vec<T>>>
         + Send
         + 'static,
 {
@@ -329,7 +336,7 @@ where
             let backwards = cursor.as_ref().is_some_and(|cursor| !cursor.points_to_next);
             let page = query::page(query, &orders, cursor.as_ref(), backwards, per_page);
 
-            let mut rows = rows(page).await?;
+            let (mut rows, reader) = rows(page).await?;
             query::check_not_null(&rows, &orders).map_err(|error| error.at(location))?;
             let has_more = rows.len() as u64 > per_page;
             rows.truncate(usize::try_from(per_page).unwrap_or(usize::MAX));
@@ -345,7 +352,7 @@ where
             };
 
             Ok(CursorPaginator {
-                items: map(rows).await?,
+                items: map(rows, reader).await?,
                 per_page,
                 cursor,
                 requested,
