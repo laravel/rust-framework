@@ -161,6 +161,7 @@ impl MiniJinja {
                 .map_err(|error| helper_error(&error))
         });
         environment.add_function("__", translate);
+        environment.add_function("trans_choice", translate_choice);
         environment.add_function("url", |path: &str| crate::url::to(path));
         environment.add_function("route", routes::route);
         environment.add_function("attributes", attributes::attributes);
@@ -203,7 +204,10 @@ impl MiniJinja {
 
 /// `__("Welcome back, :name!", name=user.name)`: the text in the current language, with its
 /// placeholders filled in from the keyword arguments.
-#[expect(clippy::needless_pass_by_value, reason = "MiniJinja passes keyword arguments by value")]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "MiniJinja passes keyword arguments by value"
+)]
 fn translate(text: &str, replacements: Kwargs) -> Result<String, minijinja::Error> {
     let replacements = replacements
         .args()
@@ -211,6 +215,33 @@ fn translate(text: &str, replacements: Kwargs) -> Result<String, minijinja::Erro
         .collect::<Result<Vec<_>, minijinja::Error>>()?;
 
     Ok(crate::lang::replace(&crate::lang::translate(text), &replacements))
+}
+
+/// `trans_choice("There is one apple|There are many apples", count, name=user.name)`: the form of
+/// the text for the count, in the current language. The count may be a number or a list, which
+/// counts its items.
+#[expect(clippy::needless_pass_by_value, reason = "MiniJinja passes arguments by value")]
+fn translate_choice(text: &str, count: Value, replacements: Kwargs) -> Result<String, minijinja::Error> {
+    let count = if let Some(integer) = count.as_i64() {
+        crate::lang::Number::Integer(integer)
+    } else if count.kind() == ValueKind::Number {
+        crate::lang::Number::Float(f64::try_from(count)?)
+    } else if matches!(count.kind(), ValueKind::Seq | ValueKind::Map)
+        && let Some(length) = count.len()
+    {
+        crate::lang::Count::__number(&length)
+    } else {
+        return Err(minijinja::Error::new(
+            ErrorKind::InvalidOperation,
+            format!("trans_choice needs a number or a list to count, not {}", count.kind()),
+        ));
+    };
+    let replacements = replacements
+        .args()
+        .map(|name| Ok((name, replacements.get::<Value>(name)?.to_string())))
+        .collect::<Result<Vec<_>, minijinja::Error>>()?;
+
+    Ok(crate::lang::pluralize(text, count, &replacements))
 }
 
 impl Default for MiniJinja {

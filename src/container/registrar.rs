@@ -76,6 +76,7 @@ pub struct Registrar {
     pub(crate) middleware: MiddlewareConfig,
     pub(crate) views: ViewConfig,
     pub(crate) translations: Vec<crate::embed::Embedded>,
+    pub(crate) translation_handlers: crate::lang::Handlers,
     pub(crate) logging: LogLayers,
     pub(crate) exceptions: Exceptions,
     pub(crate) head: HeadConfig,
@@ -98,6 +99,7 @@ impl Registrar {
         Self {
             views: ViewConfig::new(&config),
             translations: Vec::new(),
+            translation_handlers: crate::lang::Handlers::default(),
             services: Bindings::new(config),
             events: Dispatcher::default(),
             sessions: Drivers::default(),
@@ -288,6 +290,39 @@ impl Registrar {
     /// application's own files in `lang` replace a package's translation of the same text.
     pub fn translations(&mut self, translations: crate::embed::Embedded) -> &mut Self {
         self.translations.push(translations);
+        self
+    }
+
+    /// Gives the line for text that no language translates, from the text and the current
+    /// language. Returning `None` keeps the text as written. Text the callback translates itself
+    /// doesn't call it again.
+    ///
+    /// ```no_run
+    /// # use laravel::container::Registrar;
+    /// # fn register(app: &mut Registrar) {
+    /// app.handle_missing_translations_using(|text, locale| {
+    ///     tracing::warn!(text, locale, "missing translation");
+    ///
+    ///     None
+    /// });
+    /// # }
+    /// ```
+    pub fn handle_missing_translations_using(
+        &mut self,
+        handler: impl Fn(&str, &str) -> Option<String> + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.translation_handlers.missing(handler);
+        self
+    }
+
+    /// Orders the languages a text is looked up in. The callback receives the default order: the
+    /// current language, the language without its region, then the same for the fallback
+    /// language.
+    pub fn determine_translation_locales_using(
+        &mut self,
+        handler: impl Fn(Vec<String>) -> Vec<String> + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.translation_handlers.locales(handler);
         self
     }
 

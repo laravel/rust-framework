@@ -412,6 +412,7 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
             }
             callbacks::run_committed(callbacks, cut_off).await
         };
+        let commit = crate::lang::inherit(commit);
         let task = tokio::spawn(tracing::Instrument::instrument(commit, tracing::Span::current()));
         task.await.unwrap_or_else(|error| Err(error.into()))
     }

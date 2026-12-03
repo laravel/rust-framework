@@ -886,6 +886,32 @@ async fn record_after_commit(records: Arc<Mutex<Vec<i64>>>, value: i64) -> larav
 }
 
 #[tokio::test]
+async fn after_commit_callbacks_keep_the_scoped_locale() -> laravel::Result<()> {
+    let app = application();
+    let connection = default_connection(&app).await?;
+    let locales = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&locales);
+
+    app.scope(async move || {
+        laravel::lang::with_locale(
+            "es",
+            connection.transaction(async move |_| {
+                db::after_commit(move || {
+                    recorded.lock().unwrap().push(laravel::lang::locale());
+                    std::future::ready(Ok(()))
+                })
+                .await
+            }),
+        )
+        .await
+    })
+    .await?;
+
+    assert_eq!(*locales.lock().unwrap(), ["es"]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn after_commit_preserves_nested_order_and_discards_rolled_back_descendants() -> laravel::Result<()> {
     let app = application();
     let connection = default_connection(&app).await?;

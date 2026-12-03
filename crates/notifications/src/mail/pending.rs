@@ -28,6 +28,7 @@ use crate::time::Moment;
 pub struct PendingMail {
     mailer: Option<String>,
     envelope: Envelope,
+    locale: Option<String>,
 }
 
 impl PendingMail {
@@ -35,6 +36,7 @@ impl PendingMail {
         Self {
             mailer: None,
             envelope: Envelope::default(),
+            locale: None,
         }
     }
 
@@ -61,6 +63,31 @@ impl PendingMail {
     /// If no mailer has this name, the send fails.
     pub fn mailer(mut self, name: impl Into<String>) -> Self {
         self.mailer = Some(name.into());
+        self
+    }
+
+    /// Build the mailable in this language instead of the current one, such as the language the
+    /// recipient picked.
+    ///
+    /// ```no_run
+    /// use laravel::mail::{self, Message};
+    /// use laravel::lang;
+    ///
+    /// # async fn example() -> laravel::Result<()> {
+    /// # struct OrderShipped;
+    /// # impl laravel::mail::Mailable for OrderShipped {
+    /// #     fn build(&self) -> laravel::Result<Message> {
+    /// #         Ok(Message::new().subject(lang::get!("Your order has shipped.")))
+    /// #     }
+    /// # }
+    /// mail::to("taylor@laravel.com").locale("es").send(OrderShipped).await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// The mailable's [`build`](Mailable::build) and its template run in this language. Text
+    /// translated before the call, as in this `Message`, keeps the language it was translated in.
+    pub fn locale(mut self, locale: impl Into<String>) -> Self {
+        self.locale = Some(locale.into());
         self
     }
 
@@ -207,7 +234,7 @@ impl PendingMail {
         let mailer = manager
             .mailer(self.mailer.as_deref().unwrap_or(&manager.default))?
             .clone();
-        let email = render(context, &mailable, self.envelope)?;
+        let email = crate::lang::with_locale_sync(self.locale, || render(context, &mailable, self.envelope))?;
         if email.recipient_count() == 0 {
             return Err(crate::error::fail("the email has no recipients"));
         }
@@ -225,6 +252,7 @@ impl fmt::Debug for PendingMail {
         f.debug_struct("PendingMail")
             .field("mailer", &self.mailer)
             .field("envelope", &self.envelope)
+            .field("locale", &self.locale)
             .finish()
     }
 }

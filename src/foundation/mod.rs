@@ -1078,6 +1078,7 @@ fn assemble(
         mut routing,
         views,
         translations,
+        translation_handlers,
         logging: log_layers,
         exceptions,
         head,
@@ -1088,7 +1089,8 @@ fn assemble(
     let views = views.build(&config);
     let translations =
         crate::lang::Translations::load(&config.app.base_path.join("lang"), &translations, config.app.debug)
-            .map_err(StartupError::Translations)?;
+            .map_err(StartupError::Translations)?
+            .with_handlers(translation_handlers);
 
     let encrypter = Encrypter::from_config(&config.app);
     let handler = Arc::new(ExceptionHandler::new(exceptions, &config));

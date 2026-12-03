@@ -148,6 +148,20 @@ pub(super) fn display_name(path: &str) -> String {
     }
 }
 
+/// The value of `attribute` as a message shows it: the `validation.values.{attribute}.{value}`
+/// short key's translation when a file has one, or else the value. As in Laravel Classic, the key
+/// writes `true` as `1` and `false` and `null` as nothing, and a list or object is `array`.
+pub(super) fn displayable_value(attribute: &str, value: &Value) -> String {
+    let key = match value {
+        Value::Array(_) | Value::Object(_) => return "array".to_owned(),
+        Value::Bool(true) => "1".to_owned(),
+        Value::Bool(false) | Value::Null => String::new(),
+        _ => display_value(value),
+    };
+
+    lang::find_line(&format!("validation.values.{attribute}.{key}")).unwrap_or_else(|| display_value(value))
+}
+
 pub(super) fn display_value(value: &Value) -> String {
     match value {
         Value::Null => "empty".to_owned(),

@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use super::messages::{Message, display_value};
+use super::messages::{Message, displayable_value};
 use super::{Field, blank};
 
 /// What a request submitted under a name. An uploaded file counts as a value.
@@ -65,7 +65,7 @@ fn equals_failure(field: &Field<'_>, rule: &'static str, other: &str, value: &Va
     (condition_matches(actual, value) && !valid).then(|| {
         Message::rule(rule)
             .with("other", field.other_label(other))
-            .with("value", display_value(actual))
+            .with("value", displayable_value(other, actual))
     })
 }
 
@@ -81,7 +81,7 @@ pub(super) fn unless_equals(
     (!condition_matches(actual, value) && !valid(Submitted::of(field))).then(|| {
         Message::rule(rule)
             .with("other", field.other_label(other))
-            .with(parameter, display_value(value))
+            .with(parameter, displayable_value(other, value))
     })
 }
 

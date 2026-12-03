@@ -96,7 +96,7 @@ impl Streamed {
             receiver.recv().await.map(|chunk| (chunk, receiver))
         });
         Self {
-            producer: Some(producer.boxed()),
+            producer: Some(crate::lang::inherit(producer).boxed()),
             ..Self::with_body(Body::from_stream(chunks))
         }
     }

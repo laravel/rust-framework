@@ -123,6 +123,7 @@ where
     F::Output: Send + 'static,
 {
     let context = Context::expect("laravel::task::spawn()");
+    let future = crate::lang::inherit(future);
 
     tokio::spawn(context.scope(future).instrument(tracing::Span::current()))
 }
@@ -156,8 +157,11 @@ where
 {
     let context = Context::expect("laravel::task::spawn_blocking()");
     let span = tracing::Span::current();
+    let scoped = crate::lang::scoped();
 
-    tokio::task::spawn_blocking(move || span.in_scope(|| context.sync_scope(function)))
+    tokio::task::spawn_blocking(move || {
+        span.in_scope(|| context.sync_scope(|| crate::lang::in_scope_sync(scoped, function)))
+    })
 }
 
 /// Starts best-effort async work and reports its errors and unwind panics.
@@ -239,7 +243,7 @@ pub fn run_background(
     #[cfg(feature = "database")]
     let context = context.without_database_transaction();
     let cut_off = context.cutting_off();
-    runtime.spawn(
+    runtime.spawn(crate::lang::inherit(
         context
             .clone()
             .scope(async move {
@@ -255,5 +259,5 @@ pub fn run_background(
                 }
             })
             .instrument(tracing::Span::current()),
-    );
+    ));
 }

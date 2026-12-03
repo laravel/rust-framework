@@ -27,6 +27,7 @@ impl ServiceProvider for ConsoleServiceProvider {
         crate::schedule::commands::register(commands);
         crate::queue::commands::register(commands);
         crate::workflow::commands::register(commands);
+        crate::lang::commands::register(commands);
         #[cfg(feature = "database")]
         crate::db::register_commands(commands);
         #[cfg(feature = "database")]
