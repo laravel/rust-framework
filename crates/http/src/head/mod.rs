@@ -540,12 +540,7 @@ fn document(context: &Context) -> Result<Document> {
         .map(|request| request.local::<Mutex<RequestHead>>())
         .map(|head| head.lock().unwrap_or_else(PoisonError::into_inner).clone())
         .unwrap_or_default();
-    let page = request.map(|request| {
-        (
-            laravel_core::http::url::join(request.origin(), request.path()),
-            request.query(),
-        )
-    });
+    let page = request.map(|request| (request.url(), request.query()));
     let urls = Urls {
         origin: context.origin(),
         page: page.as_ref().map(|(url, query)| Page { url, query }),

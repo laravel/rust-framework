@@ -311,6 +311,11 @@ impl RequestState {
         self.uri.query().unwrap_or_default()
     }
 
+    /// The request's URL without its query, such as `https://example.com/users`.
+    pub fn url(&self) -> String {
+        format!("{}{}", self.origin(), self.path().trim_end_matches('/'))
+    }
+
     /// The matched route pattern, such as `/users/{user}`, once routing matches a route.
     pub fn route(&self) -> Option<&str> {
         self.route.get().map(Arc::as_ref)

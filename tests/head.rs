@@ -701,6 +701,31 @@ async fn paginated_head_sets_canonical_and_neighbor_links() {
         .missing("next");
 }
 
+#[tokio::test]
+async fn current_page_links_stay_on_the_site_for_paths_that_start_with_two_slashes() {
+    let (_root, builder) = configure("double-slash", false);
+    let app = builder
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.fallback(|| async {
+                    let current = laravel::pagination::current_page();
+                    let products = laravel::pagination::Paginator::new(vec!["a", "b"], 6, 2, current);
+                    head::merge(Head::new().paginated(&products));
+
+                    page()
+                });
+            });
+        })
+        .create();
+
+    app.get("//evil.example/products")
+        .await
+        .assert_ok()
+        .assert_head()
+        .link("canonical", "http://localhost//evil.example/products")
+        .link("next", "http://localhost//evil.example/products?page=2");
+}
+
 #[cfg(feature = "database")]
 #[tokio::test]
 async fn paginated_head_supports_simple_cursor_and_custom_page_names() {

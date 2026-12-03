@@ -151,7 +151,7 @@ impl Urls {
         let context = Context::current();
         let (path, request_query) = match context.as_ref().and_then(Context::request) {
             Some(request) => (
-                laravel_core::http::url::join(request.origin(), request.path()),
+                request.url(),
                 serde_urlencoded::from_str::<Vec<(String, String)>>(request.query()).unwrap_or_default(),
             ),
             None => (context.as_ref().map_or("/", Context::origin).to_owned(), Vec::new()),
