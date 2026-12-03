@@ -1464,6 +1464,37 @@ async fn reset_links_keep_working_after_rotating_the_application_key() {
     assert_eq!(reset_error(&reset(&after, &token, &email, "new-password").await), None);
 }
 
+#[tokio::test]
+async fn sessions_stay_logged_in_once_the_previous_key_is_retired() {
+    let users = Arc::new(Users::default());
+    let with_keys = |key: String, previous_keys: Vec<String>| {
+        configure(&users)
+            .with_config(move |config, _| {
+                config.app.key = Some(key);
+                config.app.previous_keys = previous_keys;
+                config.session.driver = laravel::config::session::Driver::Cookie;
+            })
+            .create()
+    };
+    let old_key = Encrypter::generate_key(Cipher::Aes256Cbc);
+    let new_key = Encrypter::generate_key(Cipher::Aes256Cbc);
+
+    let before = with_keys(old_key.clone(), Vec::new());
+    let password = before
+        .scope(async || hash::make("secret-password").await)
+        .await
+        .unwrap();
+    users.add("taylor@example.com", Some(password));
+    let logged_in = log_in(&before, "secret-password", false).await;
+
+    let rotated = with_keys(new_key.clone(), vec![old_key]);
+    let visit = rotated.get("/dashboard").with_cookies_from(&logged_in).await;
+    visit.assert_ok();
+
+    let retired = with_keys(new_key, Vec::new());
+    retired.get("/dashboard").with_cookies_from(&visit).await.assert_ok();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_token_resets_once_when_requests_race() {
     let (app, _) = with_taylor().await;

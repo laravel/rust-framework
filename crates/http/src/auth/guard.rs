@@ -656,6 +656,16 @@ impl<U: Authenticatable> Auth<U> {
             let user = state.provider.find(&stored.id).await?;
 
             if let Some(user) = user.filter(|user| fingerprint_matches(state, user, &stored.fingerprint)) {
+                let current = fingerprint(&user, state.encrypter.key());
+                if current != stored.fingerprint {
+                    state.session.put(
+                        SESSION_KEY,
+                        Stored {
+                            id: stored.id,
+                            fingerprint: current,
+                        },
+                    );
+                }
                 return Ok(Some(user));
             }
 
