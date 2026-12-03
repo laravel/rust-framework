@@ -27,5 +27,5 @@
 pub(crate) use laravel_core::task::*;
 #[doc(inline)]
 pub use laravel_core::task::{
-    Tick, Ticks, TimedOut, background, join, map, select, sleep, spawn, spawn_blocking, timeout, try_join,
+    Tick, Ticks, TimedOut, background, join, map, select, sleep, spawn, spawn_blocking, timebox, timeout, try_join,
 };

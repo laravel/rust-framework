@@ -135,6 +135,23 @@ use laravel::task;
 task::sleep(500.milliseconds()).await;
 ```
 
+When two outcomes must not differ by how long they took, wrap the work in `task::timebox`. It runs the future, then waits until at least the given minimum has passed, so a caller can't time the cases apart. A future that takes longer than the minimum is not delayed any further, and the wait still happens when the future fails:
+
+```rust
+use laravel::prelude::*;
+use laravel::task;
+
+pub async fn forgot_password(email: &str) -> laravel::Result<()> {
+    task::timebox(200.milliseconds(), async {
+        // Look the account up and send the email, if it exists...
+        Ok(())
+    })
+    .await
+}
+```
+
+The framework's own `Passwords::send_reset_link` and `Passwords::reset` use it, so a reset request takes the same time whether or not the account or the token exists. See [password resets](passwords.md) for the built-in behavior.
+
 <a name="managed-background-work"></a>
 ## Background work
 

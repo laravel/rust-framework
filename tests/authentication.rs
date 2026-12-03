@@ -1286,6 +1286,66 @@ async fn unknown_emails_get_the_same_response_and_no_link() {
 }
 
 #[tokio::test]
+async fn reset_requests_take_as_long_whether_or_not_the_account_exists() {
+    let (app, _) = with_taylor().await;
+
+    let request = async |email: &str| {
+        let started = Instant::now();
+        app.post("/forgot-password")
+            .form(json!({ "email": email }))
+            .await
+            .assert_redirect();
+        started.elapsed()
+    };
+
+    // The fastest of several runs, so other tests' load doesn't decide the comparison...
+    let (mut missing, mut existing) = (Duration::MAX, Duration::MAX);
+    for _ in 0..3 {
+        missing = missing.min(request("nobody@example.com").await);
+        existing = existing.min(request("taylor@example.com").await);
+    }
+
+    assert!(
+        missing >= Duration::from_millis(190),
+        "a missing account was answered in {missing:?}, but every request waits at least the timebox"
+    );
+    assert!(
+        existing >= Duration::from_millis(190),
+        "an existing account was answered in {existing:?}, but every request waits at least the timebox"
+    );
+}
+
+#[tokio::test]
+async fn resetting_takes_as_long_whether_or_not_the_token_is_valid() {
+    let (app, _) = with_taylor().await;
+    let (token, email) = reset_link(&app, "taylor@example.com").await.expect("a link is sent");
+
+    let attempt = async |email: &str, token: &str| {
+        let started = Instant::now();
+        app.post("/reset-password")
+            .form(json!({ "token": token, "email": email, "password": "new-password" }))
+            .await;
+        started.elapsed()
+    };
+
+    let unknown = attempt("nobody@example.com", &token).await;
+    let wrong = attempt(&email, "wrong-token").await;
+    // The valid reset uses up the token, so it runs last.
+    let valid = attempt(&email, &token).await;
+
+    for (case, elapsed) in [
+        ("an unknown account", unknown),
+        ("a wrong token", wrong),
+        ("a valid token", valid),
+    ] {
+        assert!(
+            elapsed >= Duration::from_millis(190),
+            "{case} was answered in {elapsed:?}, but every reset waits at least the timebox"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_new_link_waits_a_minute_and_replaces_the_old_one() {
     let (app, _) = with_taylor().await;
     app.travel_to("2026-10-12T12:00:00.9Z".parse::<Timestamp>().unwrap());

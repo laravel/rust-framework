@@ -88,7 +88,7 @@ pub async fn send_reset_link(
 }
 ```
 
-When no user matches the email, `send_reset_link` sends nothing and returns the same outcome so the response never reveals whether an account exists. Keep your status message identical in both cases. If the user requests another link within 60 seconds, `send_reset_link` skips sending; otherwise, the new link replaces the previous one.
+When no user matches the email, `send_reset_link` sends nothing and returns the same outcome so the response never reveals whether an account exists. Keep your status message identical in both cases. The request also takes the same time whether or not the account exists, because `send_reset_link` waits at least 200 milliseconds before it returns, like Laravel's `Timebox`. If the user requests another link within 60 seconds, `send_reset_link` skips sending; otherwise, the new link replaces the previous one.
 
 <a name="resetting-the-password"></a>
 ## Resetting the password
@@ -143,7 +143,7 @@ pub async fn reset_password(
 
 Make the email field read-only, with `autocomplete="username"`, so a password manager saves the new password for that account.
 
-`reset` verifies the reset token, stores the new password, and returns the user. Each reset token is single-use and valid for 60 minutes. If a reset token is invalid or expired, `reset` returns a validation error on the `email` field with the message `"This password reset token is invalid."`, so display errors for that field. Like [changing a password](authentication.md#changing-a-password), a reset logs the user out on every device.
+`reset` verifies the reset token, stores the new password, and returns the user. Each reset token is single-use and valid for 60 minutes. If a reset token is invalid or expired, `reset` returns a validation error on the `email` field with the message `"This password reset token is invalid."`, so display errors for that field. Like `send_reset_link`, `reset` waits at least 200 milliseconds, so its response time doesn't reveal whether the token was valid. Like [changing a password](authentication.md#changing-a-password), a reset logs the user out on every device.
 
 <a name="logging-in-after-a-reset"></a>
 ### Logging the user in after a reset

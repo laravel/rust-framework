@@ -28,6 +28,10 @@ const LIFETIME: Duration = Duration::from_secs(60 * 60);
 /// How long after a link is sent that another request for a link does nothing.
 const RESEND_WINDOW: Duration = Duration::from_secs(60);
 
+/// The least time that [`Passwords::send_reset_link`] and [`Passwords::reset`] take, so their
+/// responses don't reveal whether an account or a token exists.
+const TIMEBOX: Duration = Duration::from_millis(200);
+
 /// The number of random bytes in a token.
 const TOKEN_BYTES: usize = 32;
 
@@ -190,36 +194,39 @@ impl<U: Authenticatable> Passwords<U> {
         F: FnOnce(U, String) -> Fut + Send,
         Fut: Future<Output = Result<()>> + Send,
     {
-        let Some(user) = self.provider.find_for_login(email).await? else {
-            return Ok(());
-        };
-        let key = self.key(&user)?;
-        let now = now();
+        crate::task::timebox(TIMEBOX, async {
+            let Some(user) = self.provider.find_for_login(email).await? else {
+                return Ok(());
+            };
+            let key = self.key(&user)?;
+            let now = now();
 
-        if let Some(entry) = self.cache.get::<Entry>(&key).await?
-            && now.saturating_sub(entry.created) < RESEND_WINDOW.as_millis()
-        {
-            return Ok(());
-        }
-
-        let token = token()?;
-        let entry = Entry {
-            hash: hmac::sign(self.encrypter.key(), [signed_value(&token, email)]),
-            created: now,
-        };
-        self.cache.put(&key, entry, LIFETIME).await?;
-
-        if let Err(error) = send(user, token).await {
-            if let Err(forget) = self.cache.forget(&key).await {
-                crate::foundation::telemetry::logging(
-                    &forget,
-                    || tracing::warn!(error = %forget, "deleting the unsent password reset token failed"),
-                );
+            if let Some(entry) = self.cache.get::<Entry>(&key).await?
+                && now.saturating_sub(entry.created) < RESEND_WINDOW.as_millis()
+            {
+                return Ok(());
             }
-            return Err(error);
-        }
 
-        Ok(())
+            let token = token()?;
+            let entry = Entry {
+                hash: hmac::sign(self.encrypter.key(), [signed_value(&token, email)]),
+                created: now,
+            };
+            self.cache.put(&key, entry, LIFETIME).await?;
+
+            if let Err(error) = send(user, token).await {
+                if let Err(forget) = self.cache.forget(&key).await {
+                    crate::foundation::telemetry::logging(
+                        &forget,
+                        || tracing::warn!(error = %forget, "deleting the unsent password reset token failed"),
+                    );
+                }
+                return Err(error);
+            }
+
+            Ok(())
+        })
+        .await
     }
 
     /// Returns the user who logs in as `email`, if `token` is their current reset token and was
@@ -266,24 +273,27 @@ impl<U: Authenticatable> Passwords<U> {
     /// fails. The token is deleted before the provider stores the hash, so if storing fails, the
     /// user needs a new link.
     pub async fn reset(&self, email: &str, token: &str, password: &Password) -> Result<U> {
-        let Some(user) = self.validate(email, token).await? else {
-            return Err(invalid());
-        };
-        let hash = hash::make(password).await?;
+        crate::task::timebox(TIMEBOX, async {
+            let Some(user) = self.validate(email, token).await? else {
+                return Err(invalid());
+            };
+            let hash = hash::make(password).await?;
 
-        // Of the requests that checked the token, only the one that deletes it goes on...
-        if !self.cache.forget(&self.key(&user)?).await? {
-            return Err(invalid());
-        }
+            // Of the requests that checked the token, only the one that deletes it goes on...
+            if !self.cache.forget(&self.key(&user)?).await? {
+                return Err(invalid());
+            }
 
-        self.provider.update_password(&user, &hash).await?;
-        let user = self.provider.find(&user.auth_id()).await?.ok_or_else(invalid)?;
+            self.provider.update_password(&user, &hash).await?;
+            let user = self.provider.find(&user.auth_id()).await?.ok_or_else(invalid)?;
 
-        if let Some(session) = &self.session {
-            session.destroy_other_sessions(serde_json::to_value(user.auth_id())?);
-        }
+            if let Some(session) = &self.session {
+                session.destroy_other_sessions(serde_json::to_value(user.auth_id())?);
+            }
 
-        Ok(user)
+            Ok(user)
+        })
+        .await
     }
 
     /// The cache key of the user's reset token.

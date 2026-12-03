@@ -312,6 +312,32 @@ async fn timeout_returns_the_output_in_time_and_a_504_after_the_limit() {
     assert_eq!(started.elapsed(), Duration::from_secs(2));
 }
 
+#[tokio::test(start_paused = true)]
+async fn timebox_waits_until_the_minimum_has_passed_and_returns_the_output() {
+    let started = tokio::time::Instant::now();
+    let output = task::timebox(200.milliseconds(), async { "done" }).await;
+    assert_eq!(output, "done");
+    assert_eq!(started.elapsed(), Duration::from_millis(200));
+
+    // A future that takes longer than the minimum isn't delayed any further...
+    let started = tokio::time::Instant::now();
+    let output = task::timebox(200.milliseconds(), async {
+        task::sleep(500.milliseconds()).await;
+        "slow"
+    })
+    .await;
+    assert_eq!(output, "slow");
+    assert_eq!(started.elapsed(), Duration::from_millis(500));
+
+    // The minimum still passes when the future fails, and the error comes back...
+    let started = tokio::time::Instant::now();
+    let error = task::timebox(200.milliseconds(), async { Err::<(), &str>("boom") })
+        .await
+        .unwrap_err();
+    assert_eq!(error, "boom");
+    assert_eq!(started.elapsed(), Duration::from_millis(200));
+}
+
 #[tokio::test]
 async fn map_limits_concurrency_preserves_order_and_avoids_head_of_line_blocking() {
     let running = AtomicUsize::new(0);
