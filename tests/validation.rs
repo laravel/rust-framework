@@ -5769,3 +5769,40 @@ mod decode_first_projection {
             .assert_see("Taylor?:POST");
     }
 }
+
+#[derive(Deserialize, Validate)]
+#[validate(anyone)]
+struct Settings {
+    settings: Value,
+}
+
+#[tokio::test]
+async fn deeply_nested_values_decode_as_fast_as_shallow_ones() {
+    let app = api_app(|route: &mut Router| {
+        route.post("/settings", |Valid(form): Valid<Settings>| async move {
+            form.settings.is_array().to_string()
+        });
+    });
+    let took = async |depth: usize| {
+        let leaves = vec!["0"; 50_000].join(",");
+        let settings = format!("{}{leaves}{}", "[".repeat(depth), "]".repeat(depth));
+        let started = std::time::Instant::now();
+        app.post("/api/settings")
+            .header("content-type", "application/json")
+            .body(format!(r#"{{"settings":{settings}}}"#))
+            .await
+            .assert_ok()
+            .assert_see("true");
+        started.elapsed()
+    };
+
+    let (mut shallow, mut deep) = (std::time::Duration::MAX, std::time::Duration::MAX);
+    for _ in 0..3 {
+        shallow = shallow.min(took(1).await);
+        deep = deep.min(took(120).await);
+    }
+    assert!(
+        deep < shallow * 3 / 2,
+        "values 120 levels deep took {deep:?}, and 1 level deep took {shallow:?}"
+    );
+}

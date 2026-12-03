@@ -1,7 +1,10 @@
 use std::cell::{Cell, RefCell};
+use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::hash::BuildHasher;
 use std::num::{Saturating, Wrapping};
+use std::rc::Rc;
 
 use indexmap::IndexMap;
 use serde::de::{self, DeserializeOwned, DeserializeSeed, Visitor};
@@ -273,6 +276,8 @@ fn read_with(
     deserialize: &mut dyn for<'a, 's> FnMut(Input<'a, 's>, bool) -> Result<(), Failure>,
 ) -> (bool, Vec<DecodeError>, HashMap<String, DecodeFailure>, Vec<Vec<String>>) {
     let mut failed: IndexMap<Vec<String>, Failed> = IndexMap::new();
+    let mut failed_hashes: HashSet<u64> = HashSet::new();
+    let hasher = RandomState::new();
     let mut password_paths: Vec<Vec<String>> = Vec::new();
     let values_read = Cell::new(0);
 
@@ -284,12 +289,14 @@ fn read_with(
             served: RefCell::new(None),
             password_paths: RefCell::new(Vec::new()),
             failed: &failed,
+            failed_hashes: &failed_hashes,
+            hasher: &hasher,
             values_read: &values_read,
         };
         let input = Input {
             slot,
-            path: Vec::new(),
-            input_path: Vec::new(),
+            path: Path::default(),
+            input_path: Path::default(),
             mismatched_ancestor: None,
             state: &state,
         };
@@ -327,6 +334,7 @@ fn read_with(
                     .iter()
                     .find(|error| error.path == path)
                     .map_or((message, kind), |error| (error.message.clone(), error.kind));
+                failed_hashes.insert(path_hash(&hasher, &path));
                 failed.insert(
                     path,
                     Failed {
@@ -387,12 +395,16 @@ struct State<'f> {
     /// Input-tree paths where `Password` was deserialized during this reading...
     password_paths: RefCell<Vec<Vec<String>>>,
     failed: &'f IndexMap<Vec<String>, Failed>,
+    /// The [`path_hash`] of each path in `failed`, so a value whose path isn't there skips building it.
+    failed_hashes: &'f HashSet<u64>,
+    hasher: &'f RandomState,
     values_read: &'f Cell<usize>,
 }
 
 impl State<'_> {
-    fn record(&self, path: &[String], message: &Message, kind: DecodeFailure) {
-        let field = key(path);
+    fn record(&self, path: &Path, message: &Message, kind: DecodeFailure) {
+        let path = path.to_vec();
+        let field = key(&path);
         self.failed_paths.borrow_mut().entry(field.clone()).or_insert(kind);
         let mut fields = self.error_fields.borrow_mut();
         if !fields.contains(&field) && fields.len() >= MAX_ERRORS {
@@ -400,7 +412,7 @@ impl State<'_> {
         }
         fields.insert(field);
         self.errors.borrow_mut().push(DecodeError {
-            path: path.to_vec(),
+            path,
             message: message.clone(),
             kind,
         });
@@ -416,8 +428,25 @@ impl State<'_> {
         }
     }
 
-    fn failed(&self, path: &[String]) -> Option<&Failed> {
-        self.failed.get(path)
+    fn failed(&self, path: &Path) -> Option<&Failed> {
+        if !self.failed_hashes.contains(&path.hash()) {
+            return None;
+        }
+        self.failed.get(&path.to_vec())
+    }
+
+    /// Like [`failed`](Self::failed) for the field `field` of the value at `parent`, without
+    /// building its path.
+    fn failed_at(&self, parent: &Path, field: &str) -> Option<&Failed> {
+        if !self
+            .failed_hashes
+            .contains(&segment_hash(self.hasher, parent.hash(), field))
+        {
+            return None;
+        }
+        let mut path = parent.to_vec();
+        path.push(field.to_owned());
+        self.failed.get(&path)
     }
 }
 
@@ -427,6 +456,64 @@ fn key(path: &[String]) -> String {
     } else {
         path.join(".")
     }
+}
+
+/// A value's path. Each value shares its parent's segments rather than copying them, so reading a
+/// value costs the same however deep it is. The full path is only built for a value that failed.
+#[derive(Clone, Default)]
+struct Path(Option<Rc<Segment>>);
+
+struct Segment {
+    name: String,
+    parent: Path,
+    len: usize,
+    hash: u64,
+}
+
+impl Path {
+    fn child(&self, name: String, hasher: &RandomState) -> Self {
+        Self(Some(Rc::new(Segment {
+            hash: segment_hash(hasher, self.hash(), &name),
+            len: self.len() + 1,
+            name,
+            parent: self.clone(),
+        })))
+    }
+
+    fn len(&self) -> usize {
+        self.0.as_ref().map_or(0, |segment| segment.len)
+    }
+
+    fn hash(&self) -> u64 {
+        self.0.as_ref().map_or(0, |segment| segment.hash)
+    }
+
+    fn to_vec(&self) -> Vec<String> {
+        self.prefix(self.len())
+    }
+
+    /// The first `len` segments.
+    fn prefix(&self, len: usize) -> Vec<String> {
+        let mut segments = Vec::with_capacity(len);
+        let mut next = self.0.as_deref();
+        while let Some(segment) = next {
+            if segment.len <= len {
+                segments.push(segment.name.clone());
+            }
+            next = segment.parent.0.as_deref();
+        }
+        segments.reverse();
+        segments
+    }
+}
+
+fn segment_hash(hasher: &RandomState, parent: u64, name: &str) -> u64 {
+    hasher.hash_one((parent, name))
+}
+
+/// The hash a [`Path`] with these segments carries.
+fn path_hash(hasher: &RandomState, path: &[String]) -> u64 {
+    path.iter().fold(0, |hash, segment| segment_hash(hasher, hash, segment))
 }
 
 #[derive(Clone, Copy)]
@@ -439,9 +526,9 @@ enum Slot<'a> {
 
 struct Input<'a, 's> {
     slot: Slot<'a>,
-    path: Vec<String>,
+    path: Path,
     /// Exact segment path inside the raw input tree (includes externally tagged enum variant keys)...
-    input_path: Vec<String>,
+    input_path: Path,
     /// Prefix length of `input_path` whose shape mismatched and fell back to placeholders...
     mismatched_ancestor: Option<usize>,
     state: &'s State<'s>,
@@ -452,14 +539,10 @@ impl<'a> Input<'a, '_> {
         self.state.values_read.set(self.state.values_read.get() + 1);
 
         let segment = segment.into();
-        let mut path = self.path.clone();
-        path.push(segment.clone());
-        let mut input_path = self.input_path.clone();
-        input_path.push(segment);
         Input {
             slot,
-            path,
-            input_path,
+            path: self.path.child(segment.clone(), self.state.hasher),
+            input_path: self.input_path.child(segment, self.state.hasher),
             mismatched_ancestor: self.mismatched_ancestor,
             state: self.state,
         }
@@ -486,7 +569,7 @@ impl<'a> Input<'a, '_> {
 
     /// Record that this placeholder offers the type one of `alternatives` values...
     fn serve(&self, alternatives: usize) {
-        *self.state.served.borrow_mut() = Some((self.path.clone(), alternatives));
+        *self.state.served.borrow_mut() = Some((self.path.to_vec(), alternatives));
     }
 
     fn at<T>(&self, result: Result<T, Failure>) -> Result<T, Failure> {
@@ -714,9 +797,9 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
     fn deserialize_option<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Failure> {
         if is_password_target::<V::Value>() {
             if let Some(ancestor) = self.mismatched_ancestor {
-                self.state.record_password(&self.input_path[..ancestor]);
+                self.state.record_password(&self.input_path.prefix(ancestor));
             } else {
-                self.state.record_password(&self.input_path);
+                self.state.record_password(&self.input_path.to_vec());
             }
         }
         if is_ulid_target::<V::Value>() {
@@ -755,9 +838,9 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
         }
         if name == crate::hash::PASSWORD_NEWTYPE {
             if let Some(ancestor) = self.mismatched_ancestor {
-                self.state.record_password(&self.input_path[..ancestor]);
+                self.state.record_password(&self.input_path.prefix(ancestor));
             } else {
-                self.state.record_password(&self.input_path);
+                self.state.record_password(&self.input_path.to_vec());
             }
             if let Slot::Value(InputValue::String(text)) = self.slot
                 && text.len() > crate::hash::MAX_PASSWORD_BYTES
@@ -1042,7 +1125,7 @@ impl<'p, 'a, 's> Fields<'p, 'a, 's> {
                 (None, Source::Placeholder) => return None,
             };
 
-            match (self.parent.state.failed(&path_of(self.parent, key)), slot) {
+            match (self.parent.state.failed_at(&self.parent.path, key), slot) {
                 (Some(failed), _) if failed.skip => return Some((key, None)),
                 (Some(failed), _) => return Some((key, Some(Slot::Placeholder(failed.attempt)))),
                 (None, Some(slot)) => return Some((key, Some(slot))),
@@ -1052,10 +1135,8 @@ impl<'p, 'a, 's> Fields<'p, 'a, 's> {
     }
 }
 
-fn path_of(parent: &Input<'_, '_>, field: &str) -> Vec<String> {
-    let mut path = parent.path.clone();
-    path.push(field.to_owned());
-    path
+fn path_of(parent: &Input<'_, '_>, field: &str) -> Path {
+    parent.path.child(field.to_owned(), parent.state.hasher)
 }
 
 impl<'a> de::MapAccess<'a> for Fields<'_, 'a, '_> {
@@ -1293,7 +1374,7 @@ impl Failure {
         Self { path: None, kind }
     }
 
-    fn at(mut self, path: &[String]) -> Self {
+    fn at(mut self, path: &Path) -> Self {
         self.path.get_or_insert_with(|| path.to_vec());
         self
     }
