@@ -111,7 +111,11 @@ async fn rebuild(
     for column in columns {
         let name: String = column.try_get("name")?;
         let hidden: i64 = column.try_get("hidden")?;
-        if hidden == 0
+        let changed = rebuild
+            .changed
+            .iter()
+            .any(|(changed, _)| changed.eq_ignore_ascii_case(&name));
+        if (hidden == 0 || changed)
             && !rebuild
                 .generated
                 .iter()

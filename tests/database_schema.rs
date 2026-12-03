@@ -1337,6 +1337,39 @@ async fn sqlite_rebuilds_tables_whose_definitions_have_comments() -> laravel::Re
     Ok(())
 }
 
+/// A generated column that a change makes a regular one keeps the values it held.
+#[tokio::test]
+async fn sqlite_rebuilds_keep_the_values_of_generated_columns_made_regular() -> laravel::Result<()> {
+    let db = sqlite();
+    db.schema()
+        .create("lines", |table| {
+            table.id();
+            table.integer("price");
+            table.integer("quantity");
+            table.integer("total").stored_as(col("price") * col("quantity"));
+            table.integer("subtotal").virtual_as(col("price") * col("quantity"));
+        })
+        .await?;
+    db.table("lines")
+        .insert([values! { price: 250, quantity: 2 }, values! { price: 100, quantity: 3 }])
+        .await?;
+
+    db.schema()
+        .alter("lines", |table| {
+            table.integer("total").nullable().change();
+            table.integer("subtotal").nullable().change();
+        })
+        .await?;
+
+    let totals: Vec<(Option<i64>, Option<i64>)> = db
+        .query("select total, subtotal from lines order by id")
+        .select_as()
+        .await?;
+    assert_eq!(totals, [(Some(500), Some(500)), (Some(300), Some(300))]);
+
+    Ok(())
+}
+
 /// Each SQLite connection caches the schema. A connection that last read it before another
 /// connection changed a table still finds the columns that change added.
 #[tokio::test]
