@@ -325,7 +325,7 @@ impl Local {
         let a = self.dir().await?;
         let b = other.dir().await?;
         #[cfg(not(unix))]
-        let same_path = self.same_root(other).await? && path == destination;
+        let (source, target) = (self.root.join(path), other.root.join(destination));
         let path = path.to_owned();
         let destination = destination.to_owned();
         crate::task::spawn_blocking(move || {
@@ -340,10 +340,11 @@ impl Local {
                 use std::os::unix::fs::MetadataExt;
                 Ok(a.dev() == b.dev() && a.ino() == b.ino())
             }
+            // Windows has no stable file ID in std, but canonical paths resolve case and nested roots to one name...
             #[cfg(not(unix))]
             {
                 let _ = (a, b);
-                Ok(same_path)
+                Ok(std::fs::canonicalize(source)? == std::fs::canonicalize(target)?)
             }
         })
         .await?

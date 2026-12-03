@@ -429,6 +429,22 @@ async fn copies_and_moves_stream_across_disks_without_promoting_the_source(_app:
     assert_eq!(destination.get("cross-disk").await.unwrap(), "promote me");
 }
 
+#[laravel::test(app = crate::storage::application)]
+async fn moving_a_file_onto_itself_through_a_nested_disk_keeps_it(_app: laravel::Application) {
+    let (root, manager) = fixture();
+    let disk = manager.disk("primary").unwrap();
+    disk.put("report.txt", "keep me").await.unwrap();
+    let parent = manager.build(LocalDisk::new(root.path())).unwrap();
+
+    assert!(
+        parent
+            .move_to_disk_as(&disk, "primary/report.txt", "report.txt")
+            .await
+            .is_err()
+    );
+    assert_eq!(disk.get("report.txt").await.unwrap(), "keep me");
+}
+
 #[cfg(unix)]
 #[laravel::test(app = crate::storage::application)]
 async fn moves_within_a_local_disk_rename_the_file(_app: laravel::Application) {
