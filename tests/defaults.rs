@@ -48,6 +48,15 @@ fn app_with(env: &[(&str, &str)], configure: impl FnOnce(&mut laravel::config::C
                         "done"
                     })
                     .middleware(Timeout::after(Duration::from_millis(50)));
+                route
+                    .get("/busy", || async {
+                        let started = std::time::Instant::now();
+                        while started.elapsed() < Duration::from_secs(5) {
+                            tokio::task::consume_budget().await;
+                        }
+                        "done"
+                    })
+                    .middleware(Timeout::after(Duration::from_millis(50)));
             });
             routing.api(|route: &mut Router| {
                 route.get("/users", || async { "users" });
@@ -543,6 +552,13 @@ async fn a_global_limit_applies_before_any_global_middleware() {
 #[tokio::test]
 async fn slow_requests_time_out() {
     let response = app(&[]).get("/slow").await;
+
+    response.assert_status(503).assert_reported::<TimedOut>();
+}
+
+#[tokio::test]
+async fn busy_requests_time_out() {
+    let response = app(&[]).get("/busy").await;
 
     response.assert_status(503).assert_reported::<TimedOut>();
 }
