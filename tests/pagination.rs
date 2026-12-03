@@ -742,6 +742,49 @@ async fn cursor_pages_follow_the_ordering_both_ways_on_mysql() -> laravel::Resul
     .await
 }
 
+async fn a_forged_cursor_leaves_later_pages_alone(connection: ConnectionConfig) -> laravel::Result<()> {
+    use base64::Engine as _;
+
+    let forged_cursors = [
+        json!({ "published_at": { "date": "2026-01-03" }, "id": 4, "_pointsToNextItems": true }),
+        json!({ "published_at": { "datetime": "2026-01-03T09:00:00" }, "id": 4, "_pointsToNextItems": true }),
+        json!({ "published_at": { "timestamp": "2026-01-03T09:00:00Z" }, "id": 4.5, "_pointsToNextItems": true }),
+    ];
+    for forged in forged_cursors {
+        let forged = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(forged.to_string());
+        let mut connection = connection.clone();
+        connection.max_connections = 1;
+        cursor_app(connection)
+            .scope(async || {
+                seed_articles().await?;
+                let first = headlines().cursor_paginate::<Headline>(2).await?;
+                headlines().cursor_paginate::<Headline>(2).cursor(forged).await?;
+                let second = headlines()
+                    .cursor_paginate::<Headline>(2)
+                    .cursor(first.next_cursor())
+                    .await?;
+                assert_eq!(titles_of(&second, title), ["C", "B"]);
+                Ok::<_, laravel::Error>(())
+            })
+            .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_forged_cursor_leaves_later_pages_alone_on_sqlite() -> laravel::Result<()> {
+    a_forged_cursor_leaves_later_pages_alone(ConnectionConfig::new("sqlite::memory:")).await
+}
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn a_forged_cursor_leaves_later_pages_alone_on_postgres() -> laravel::Result<()> {
+    let connection =
+        crate::support::fresh_database(&std::env::var("LARAVEL_TEST_POSTGRES_URL")?, "laravel_forged_cursor").await?;
+    a_forged_cursor_leaves_later_pages_alone(connection).await
+}
+
 #[tokio::test]
 async fn a_cursor_page_reads_its_cursor_from_the_request_and_ignores_rows_added_before_it() {
     let app = app();
