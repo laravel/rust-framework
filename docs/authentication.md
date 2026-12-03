@@ -182,7 +182,7 @@ use laravel::validation::ValidRequest;
 pub async fn login(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Result<Redirect> {
     let limit = Limit::per_minute(5);
 
-    let key = format!("login:{}|{}", login.email.to_lowercase(), login.request().ip());
+    let key = format!("login:{}|{}", login.email.ascii().to_lowercase(), login.request().ip());
 
     rate_limit::check(&key, limit).await??;
 
@@ -196,6 +196,8 @@ pub async fn login(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Res
     Ok(Redirect::intended(dashboard::show, ()))
 }
 ```
+
+The key transliterates and lowercases the email because MySQL and MariaDB compare text case- and accent-insensitively by default, so `tàylor@laravel.com` signs in to the same account as `Taylor@laravel.com` and must count against the same limit.
 
 <a name="remembering-users"></a>
 ### Remembering users
