@@ -46,7 +46,9 @@ async fn localized_input_validates_exact_values_and_serializes_canonical_decimal
     assert_eq!(response.json()["amount"], "1234.50");
     let response = app
         .post("/api/amounts")
-        .json(serde_json::from_str::<serde_json::Value>(r#"{"amount":1234.50,"lines":[9007199254740993]}"#).unwrap())
+        .header("content-type", "application/json")
+        .header("accept", "application/json")
+        .body(r#"{"amount":1234.50,"lines":[9007199254740993]}"#)
         .await;
     response.assert_ok();
     assert_eq!(response.json()["lines"][0], "9007199254740993");
@@ -144,10 +146,13 @@ async fn buffered_serde_input_respects_the_decimal_object_guard() {
         .scope(async || {
             let localized: LocalizedDecimal = serde_json::from_str(r#""1.234,50""#).unwrap();
             assert_eq!(localized.into_inner().to_string(), "1234.50");
-            let spoofed = laravel_core::numeric::without_private_number_map(|| {
-                serde_json::from_str::<LocalizedDecimal>(r#"{"$serde_json::private::Number":"1234.50"}"#)
-            });
-            assert!(spoofed.is_err(), "buffered object input must not impersonate a number");
+            for object in [
+                r#"{"$serde_json::private::Number":"1234.50"}"#,
+                r#"{"$serde_json::private::RawValue":"1234.50"}"#,
+            ] {
+                let spoofed = serde_json::from_str::<LocalizedDecimal>(object);
+                assert!(spoofed.is_err(), "buffered object input must not impersonate a number");
+            }
         })
         .await;
 }
@@ -175,7 +180,9 @@ async fn arabic_localized_input_accepts_latin_keyboard_digits_and_preserves_erro
     }
     let response = app
         .post("/api/amounts")
-        .json(serde_json::from_str::<serde_json::Value>(r#"{"amount":1234.50,"lines":[9007199254740993]}"#).unwrap())
+        .header("content-type", "application/json")
+        .header("accept", "application/json")
+        .body(r#"{"amount":1234.50,"lines":[9007199254740993]}"#)
         .await;
     response.assert_ok();
     assert_eq!(response.json()["amount"], "1234.50");
