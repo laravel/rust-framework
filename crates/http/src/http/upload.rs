@@ -404,6 +404,7 @@ pub async fn peek_field(body: Body, content_type: &str, name: &str) -> (Option<S
     let peeking = Arc::new(Mutex::new(Peeking {
         body,
         read: BytesMut::new(),
+        complete: None,
         length: 0,
         failed: None,
     }));
@@ -431,7 +432,10 @@ pub async fn peek_field(body: Body, content_type: &str, name: &str) -> (Option<S
     };
 
     let mut peeking = peeking.lock().unwrap_or_else(PoisonError::into_inner);
-    let read = std::mem::take(&mut peeking.read).freeze();
+    let read = peeking
+        .complete
+        .take()
+        .unwrap_or_else(|| std::mem::take(&mut peeking.read).freeze());
     let failed = peeking.failed.take();
     let rest = std::mem::take(&mut peeking.body);
 
@@ -445,6 +449,7 @@ pub async fn peek_field(body: Body, content_type: &str, name: &str) -> (Option<S
 struct Peeking {
     body: Body,
     read: BytesMut,
+    complete: Option<Bytes>,
     length: usize,
     failed: Option<axum::Error>,
 }
@@ -460,7 +465,12 @@ impl Peeking {
                 Poll::Ready(Some(Ok(frame))) => {
                     if let Ok(data) = frame.into_data() {
                         self.length += data.len();
-                        self.read.extend_from_slice(&data);
+                        if self.read.is_empty() && self.body.is_end_stream() {
+                            // An already complete body can be replayed without a second copy.
+                            self.complete = Some(data.clone());
+                        } else {
+                            self.read.extend_from_slice(&data);
+                        }
                         return Poll::Ready(Some(Ok(data)));
                     }
                 }

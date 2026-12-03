@@ -667,3 +667,174 @@ async fn query_drops_invalid_lenient_parameters_and_returns_400_for_required_one
         .assert_json_path("errors.status", serde_json::json!(["The selected status is invalid."]))
         .assert_json_path("errors.page", serde_json::json!(["The page field must be an integer."]));
 }
+
+mod body_completion {
+    use axum::body::{Body, Bytes};
+    use http_body::Frame;
+    use laravel::http::Request;
+    use std::pin::Pin;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::task::{Context, Poll};
+    use std::time::Duration;
+
+    fn request(body: Body) -> Request {
+        Request::from_http(
+            http::Request::post("/")
+                .header("content-type", "application/octet-stream")
+                .body(body)
+                .unwrap(),
+        )
+    }
+    #[tokio::test]
+    async fn complete_single_chunk_remains_shared() {
+        let bytes = Bytes::from(vec![b'x'; 65536]);
+        let mut request = request(Body::from(bytes.clone()));
+        request.load_input().await.unwrap();
+        assert_eq!(request.content().unwrap(), &bytes);
+        assert_eq!(request.content().unwrap().as_ptr(), bytes.as_ptr());
+    }
+    #[tokio::test]
+    async fn trailers_and_a_late_error_are_not_skipped() {
+        let frames = vec![
+            Ok(Frame::data(Bytes::from_static(b"abc"))),
+            Ok(Frame::trailers(http::HeaderMap::new())),
+            Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "late failure")),
+        ];
+        let body = Body::new(http_body_util::StreamBody::new(futures_util::stream::iter(frames)));
+        assert_eq!(request(body).load_input().await.unwrap_err().status(), 400);
+    }
+    struct Owner {
+        bytes: Vec<u8>,
+        released: Arc<AtomicBool>,
+    }
+    impl AsRef<[u8]> for Owner {
+        fn as_ref(&self) -> &[u8] {
+            &self.bytes
+        }
+    }
+    impl Drop for Owner {
+        fn drop(&mut self) {
+            self.released.store(true, Ordering::SeqCst);
+        }
+    }
+    struct Gated {
+        first: Option<Bytes>,
+        released: Arc<AtomicBool>,
+        done: bool,
+    }
+    impl http_body::Body for Gated {
+        type Data = Bytes;
+        type Error = std::io::Error;
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+            if let Some(first) = self.first.take() {
+                return Poll::Ready(Some(Ok(Frame::data(first))));
+            }
+            if self.done {
+                return Poll::Ready(None);
+            }
+            if !self.released.load(Ordering::SeqCst) {
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            self.done = true;
+            Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(b"tail")))))
+        }
+        fn is_end_stream(&self) -> bool {
+            self.done
+        }
+    }
+    #[tokio::test]
+    async fn a_producer_can_wait_for_the_previous_buffer_to_be_released() {
+        let released = Arc::new(AtomicBool::new(false));
+        let first = Bytes::from_owner(Owner {
+            bytes: b"first".to_vec(),
+            released: Arc::clone(&released),
+        });
+        let mut request = request(Body::new(Gated {
+            first: Some(first),
+            released,
+            done: false,
+        }));
+        tokio::time::timeout(Duration::from_millis(200), request.load_input())
+            .await
+            .expect("producer stalled on an unreleased buffer")
+            .unwrap();
+        assert_eq!(request.content().unwrap().as_ref(), b"firsttail");
+    }
+    #[tokio::test]
+    async fn streamed_bodies_without_a_length_header_still_obey_the_route_limit() {
+        use laravel::http::middleware::LimitBody;
+        use tower::ServiceExt;
+        let app = laravel::Application::configure()
+            .replace_env(laravel::config::Env::default())
+            .with_routing(|routing, _| {
+                routing.api(|route| {
+                    route
+                        .post("/small", |_request: Request| async { "ok" })
+                        .middleware(LimitBody::bytes(3));
+                });
+            })
+            .create();
+        app.boot().await.unwrap();
+        let router = app.into_router();
+        for body in [
+            Body::from(Bytes::from_static(b"abcd")),
+            Body::from_stream(futures_util::stream::iter([
+                Ok::<_, std::io::Error>(Bytes::from_static(b"abc")),
+                Ok(Bytes::from_static(b"d")),
+            ])),
+        ] {
+            let raw = http::Request::post("/api/small")
+                .header("content-type", "application/octet-stream")
+                .body(body)
+                .unwrap();
+            let response = router.clone().oneshot(raw).await.unwrap();
+            assert_eq!(response.status(), 413);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_complete_multipart_body_keeps_method_spoofing_and_replayed_fields() {
+    use tower::ServiceExt;
+    #[derive(serde::Deserialize, laravel::validation::Validate)]
+    struct Fields {
+        name: String,
+    }
+    let app = laravel::Application::configure()
+        .replace_env(laravel::config::Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route| {
+                route.put("/replay", |request: laravel::http::Request| async move {
+                    let fields: Fields = request.parse()?;
+                    Ok::<_, laravel::Error>(format!("{}:{}", request.method(), fields.name))
+                });
+            });
+        })
+        .create();
+    app.boot().await.unwrap();
+    let router = app.into_router();
+    let wire = axum::body::Bytes::from_static(b"--b\r\nContent-Disposition: form-data; name=\"_method\"\r\n\r\nPUT\r\n--b\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nTaylor\r\n--b--\r\n");
+    for body in [
+        axum::body::Body::from(wire.clone()),
+        axum::body::Body::from_stream(futures_util::stream::iter([Ok::<_, std::io::Error>(wire.clone())])),
+    ] {
+        let raw = http::Request::post("/api/replay")
+            .header("content-type", "multipart/form-data; boundary=b")
+            .header("content-length", wire.len())
+            .body(body)
+            .unwrap();
+        let response = router.clone().oneshot(raw).await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            axum::body::to_bytes(response.into_body(), 100).await.unwrap().as_ref(),
+            b"PUT:Taylor"
+        );
+    }
+}

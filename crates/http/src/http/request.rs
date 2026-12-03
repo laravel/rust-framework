@@ -882,6 +882,11 @@ async fn read_body(body: Body, limit: usize) -> std::result::Result<Bytes, axum:
     let mut bytes = bytes::BytesMut::new();
     while let Some(frame) = http_body_util::BodyExt::frame(&mut body).await {
         if let Ok(data) = frame.map_err(axum::Error::new)?.into_data() {
+            // Only retain a source chunk when no further frame can be pending. Otherwise
+            // copy and release it before polling again, preserving producer backpressure.
+            if bytes.is_empty() && http_body::Body::is_end_stream(&body) {
+                return Ok(data);
+            }
             bytes.extend_from_slice(&data);
         }
     }
