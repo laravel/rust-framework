@@ -733,7 +733,7 @@ Your application answers health checks from load balancers and uptime monitors a
 })
 ```
 
-It responds with a `200` once your application has booted, and a `503` if it couldn't (for example, when a package's boot check failed). It runs before any middleware, so probes by IP address work.
+It responds with a `200` once your application has booted, and a `503` if it couldn't (for example, when a package's boot check failed). It runs before any middleware, so probes by IP address work. `route:list` shows it first, with the handler `health check`.
 
 The health route doesn't check your database. If your application shouldn't serve requests while its database is down, query the database in a `booted` callback in `src/app.rs`. If the query fails, the application doesn't start:
 

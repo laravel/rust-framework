@@ -828,6 +828,47 @@ async fn route_listing_includes_domains_and_logical_optional_patterns() {
         .assert_output_contains("{account}.example.com");
 }
 
+#[tokio::test]
+async fn route_listing_includes_the_health_check() {
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_ENV", "testing")]))
+        .with_routing(|routing, _| {
+            routing.health("/up").routes(|route| {
+                route.get("/posts/{page?}", page);
+            });
+        })
+        .create();
+    app.get("/up").await.assert_ok();
+    assert_eq!(app.routes().len(), 2, "the health check stays out of the route table");
+
+    let result = app.command("route:list --json").await;
+    result.assert_successful();
+    let routes: serde_json::Value = serde_json::from_str(result.output()).unwrap();
+    assert_eq!(routes.as_array().unwrap().len(), 3, "with the workflow resume route");
+    assert_eq!(
+        routes[0],
+        json!({
+            "methods": ["GET", "HEAD"],
+            "uri": "/up",
+            "domain": null,
+            "handler": "health check",
+            "middleware": [],
+        })
+    );
+    app.command("route:list")
+        .await
+        .assert_successful()
+        .assert_output_contains("/up")
+        .assert_output_contains("health check");
+
+    let filtered = app.command("route:list --json --method=POST").await;
+    let routes: serde_json::Value = serde_json::from_str(filtered.output()).unwrap();
+    assert!(routes.as_array().unwrap().iter().all(|route| route["uri"] != "/up"));
+    let filtered = app.command("route:list --json --path=up").await;
+    let routes: serde_json::Value = serde_json::from_str(filtered.output()).unwrap();
+    assert_eq!(routes.as_array().unwrap().len(), 1);
+}
+
 #[test]
 fn malformed_patterns_and_optional_route_conflicts_fail_at_startup() {
     for (uri, message) in [

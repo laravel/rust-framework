@@ -94,9 +94,12 @@ struct RouteList {
 #[crate::console::command]
 impl RouteList {
     async fn handle(self, app: &Application, console: &mut Console) -> crate::Result<()> {
-        let routes: Vec<&RouteInfo> = app
-            .routes()
-            .iter()
+        let table = app.routes();
+        // The kernel answers the health check before routing, so list it first.
+        let routes: Vec<&RouteInfo> = table
+            .health_check()
+            .into_iter()
+            .chain(table.iter())
             .filter(|route| {
                 self.handler
                     .as_ref()

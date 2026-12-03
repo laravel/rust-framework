@@ -168,12 +168,20 @@ pub struct RouteTable {
     handlers: HashMap<HandlerId, Vec<usize>>,
     /// For each name that a template's `route("..")` accepts, the handlers it can mean.
     names: HashMap<&'static str, Vec<HandlerId>>,
+    health_check: Option<RouteInfo>,
 }
 
 impl RouteTable {
     /// The routes in registration order, then the fallbacks.
     pub fn iter(&self) -> impl Iterator<Item = &RouteInfo> {
         self.routes.iter()
+    }
+
+    /// The health check, as `route:list` shows it, when the application answers one. The
+    /// application answers it before routing, so [`iter`](Self::iter) doesn't include it.
+    #[must_use]
+    pub const fn health_check(&self) -> Option<&RouteInfo> {
+        self.health_check.as_ref()
     }
 
     /// The number of routes.
@@ -559,7 +567,7 @@ pub fn compile<B: BoundaryLayer>(
     public_path: &Path,
     assets: &Arc<Assets>,
 ) -> std::result::Result<(axum::Router, RouteTable), Vec<String>> {
-    let (table, domains) = partition(files, middleware);
+    let (mut table, domains) = partition(files, middleware);
 
     let mut problems = Vec::new();
     let mut hosts = Vec::new();
@@ -575,6 +583,13 @@ pub fn compile<B: BoundaryLayer>(
     if !problems.is_empty() {
         return Err(problems);
     }
+    table.health_check = health.map(|uri| RouteInfo {
+        methods: method_names(&[Method::GET]),
+        uri: uri.to_owned(),
+        domain: None,
+        handler: "health check".to_owned(),
+        middleware: Vec::new(),
+    });
 
     Ok((super::dispatch::router(hosts), table))
 }
