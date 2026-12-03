@@ -1140,6 +1140,8 @@ fn register_database(registrar: &mut Registrar, config: &Config) -> Result<(), S
     let seeders = std::mem::take(&mut registrar.seeders);
     seeders.validate().map_err(StartupError::Seeders)?;
     registrar.instance(seeders);
+    let prunable_models = std::mem::take(&mut registrar.prunable_models);
+    registrar.instance(prunable_models);
 
     Ok(())
 }

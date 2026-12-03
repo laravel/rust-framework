@@ -34,8 +34,13 @@
 //! about relations, check out the
 //! [relationships guide](https://github.com/laravel/rust-framework/blob/0.x/docs/model-relationships.md).
 
+pub(crate) mod pruning;
 mod route;
 mod users;
+
+#[doc(hidden)]
+pub use laravel_database::model::{__Prunable, select_prunable};
+pub use laravel_database::model::{MassPrunable, ModelsPruned, Prunable, PrunableModels, PruneReport};
 
 pub(crate) use laravel_database::model::*;
 #[doc(hidden)]
@@ -443,6 +448,22 @@ pub use laravel_rust_model_macros::join_row;
 ///
 /// #[listener(queued)]
 /// async fn archive(event: Event<Deleted<User>>) {}
+/// ```
+///
+/// Mark a retention policy with `#[model(prunable)]` and implement [`Prunable`], or mark bulk
+/// pruning with `#[model(mass_prunable)]` and implement [`MassPrunable`]. The attributes register
+/// the model for the application's `model:prune` command and require the corresponding trait:
+///
+/// ```compile_fail
+/// use laravel::model::model;
+/// #[model(prunable)]
+/// pub struct Expired { pub id: i64 }
+/// ```
+///
+/// ```compile_fail
+/// use laravel::model::model;
+/// #[model(mass_prunable)]
+/// pub struct Expired { pub id: i64 }
 /// ```
 pub use laravel_rust_model_macros::model;
 

@@ -89,6 +89,8 @@ pub struct Registrar {
     pub(crate) migrations: crate::db::Migrations,
     #[cfg(feature = "database")]
     pub(crate) seeders: crate::db::seeders::Seeders,
+    #[cfg(feature = "database")]
+    pub(crate) prunable_models: crate::model::PrunableModels,
     /// Runtime application parts registered by framework providers, inserted into `App::parts` during assembly.
     pub(crate) parts: TypeMap,
     /// The crates whose services have been discovered.
@@ -123,6 +125,8 @@ impl Registrar {
             migrations: crate::db::Migrations::default(),
             #[cfg(feature = "database")]
             seeders: crate::db::seeders::Seeders::default(),
+            #[cfg(feature = "database")]
+            prunable_models: crate::model::PrunableModels::default(),
             parts: TypeMap::default(),
             discovered_crates: HashSet::new(),
         }
@@ -648,7 +652,8 @@ impl Registrar {
     /// Discovers and registers a crate's [`#[singleton]`](macro@super::singleton) and
     /// [`#[bind]`](macro@super::bind) services, [`#[listener]`](crate::event::listener) functions,
     /// [command functions](macro@crate::console::command), and
-    /// [`#[schedule::tasks]`](macro@crate::schedule::tasks) functions.
+    /// [`#[schedule::tasks]`](macro@crate::schedule::tasks) functions, and opt-in prunable models
+    /// when the database feature is enabled.
     ///
     /// It leaves out the crate's [`#[seeder]`](macro@crate::db::seeder) functions. Only the
     /// application discovers seeders, with
@@ -673,6 +678,8 @@ impl Registrar {
     /// }
     /// ```
     pub fn discover(&mut self, crate_name: &str) -> &mut Self {
+        #[cfg(feature = "database")]
+        self.prunable_models.discover(crate_name);
         self.discover_services(crate_name);
         self.events.discover(crate_name);
         self.commands.discover(crate_name);

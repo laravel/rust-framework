@@ -14,6 +14,7 @@ pub mod lifecycle;
 mod loaded;
 mod many_to_many;
 mod morph;
+mod pruning;
 #[doc(hidden)]
 pub mod query;
 mod queued;
@@ -73,6 +74,9 @@ pub use self::morph::{
     IntoMorph, IntoMorphParent, JoinMorphColumns, Morph, MorphEager, MorphKey, MorphOf, MorphQuery, MorphRelation,
     MorphTo, MorphType,
 };
+#[doc(hidden)]
+pub use self::pruning::{__Prunable, select_prunable};
+pub use self::pruning::{MassPrunable, ModelsPruned, Prunable, PrunableModels, PruneReport};
 #[doc(hidden)]
 pub use self::query::{__Connection, __is, __query};
 #[doc(hidden)]

@@ -19,6 +19,7 @@ pub(crate) struct Options {
     morph: Option<LitStr>,
     /// The application implements `Hooks` for the model.
     hooks: bool,
+    pruning: Option<bool>,
     /// Deleting the model sets its `deleted_at` column instead of removing its row.
     soft_deletes: bool,
     /// The model is searchable, and the application implements `Searchable` for it.
@@ -30,6 +31,16 @@ impl Parse for Options {
         let mut options = Self::default();
         for option in Punctuated::<Meta, Token![,]>::parse_terminated(input)? {
             let option = match option {
+                Meta::Path(path) if path.is_ident("prunable") || path.is_ident("mass_prunable") => {
+                    if options.pruning.is_some() {
+                        return Err(syn::Error::new_spanned(
+                            path,
+                            "`prunable` and `mass_prunable` are mutually exclusive and cannot be repeated",
+                        ));
+                    }
+                    options.pruning = Some(path.is_ident("mass_prunable"));
+                    continue;
+                }
                 Meta::NameValue(option) => option,
                 option if option.path().is_ident("searchable") => {
                     if options.searchable.is_some() {
@@ -294,6 +305,18 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
     let created_at = stamp(&columns, "created_at");
     let updated_at = stamp(&columns, "updated_at");
     let (deleted_at, soft_deletes) = soft_deletes(options.soft_deletes, name, &item.vis, &columns)?;
+    let pruning = options.pruning.map(|mass| {
+        let constructor = if mass {
+            format_ident!("mass")
+        } else {
+            format_ident!("individual")
+        };
+        quote! {
+            ::laravel::__inventory::submit! {
+                ::laravel::model::__Prunable::#constructor::<#name>(env!("CARGO_CRATE_NAME"))
+            }
+        }
+    });
     let encrypted = columns
         .iter()
         .filter(|column| column.encrypted)
@@ -634,6 +657,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
         #search
 
         #soft_deletes
+        #pruning
 
         #(#markers)*
 
@@ -1790,6 +1814,17 @@ mod tests {
                 "`table` is given twice",
             ),
             ("hooks, hooks", "struct User { id: i64 }", "`hooks` is given twice"),
+            (
+                "prunable, mass_prunable",
+                "struct User { id: i64 }",
+                "mutually exclusive",
+            ),
+            ("prunable, prunable", "struct User { id: i64 }", "cannot be repeated"),
+            (
+                "mass_prunable, mass_prunable",
+                "struct User { id: i64 }",
+                "cannot be repeated",
+            ),
             (
                 "soft_deletes, soft_deletes",
                 "struct User { id: i64, deleted_at: Option<Timestamp> }",

@@ -39,6 +39,7 @@
     - [Soft deleting](#soft-deleting)
     - [Querying soft-deleted models](#querying-soft-deleted-models)
     - [Restoring and permanently deleting](#restoring-and-permanently-deleting)
+    - [Pruning models](#pruning-models)
 - [Serializing models](#serializing-models)
 - [Hooks](#hooks)
 - [Events](#events)
@@ -1552,6 +1553,76 @@ Post::query()
     .force_delete()
     .await?;
 ```
+
+<a name="pruning-models"></a>
+### Pruning models
+
+Declare a retention policy with `#[model(prunable)]` and implement `Prunable`. The query defines
+which rows are eligible. The optional `pruning` hook can remove associated files or other resources:
+
+```rust
+use laravel::db::Builder;
+use laravel::model::{Prunable, model};
+use laravel::time::Timestamp;
+
+#[model(prunable)]
+pub struct TemporaryUpload {
+    pub id: i64,
+    pub expires_at: Timestamp,
+}
+
+impl Prunable for TemporaryUpload {
+    fn prunable() -> Builder<Self> {
+        Self::query().filter(Self::expires_at.lt(laravel::now().timestamp()))
+    }
+
+    async fn pruning(&self) -> laravel::Result<()> {
+        // Remove external resources owned by this upload, if needed.
+        Ok(())
+    }
+}
+```
+
+Run pruning manually, or schedule it explicitly:
+
+```shell
+cargo run -- model:prune
+cargo run -- model:prune --model TemporaryUpload,ExpiredSession --chunk 500
+cargo run -- model:prune --except AuditLog --pretend
+```
+
+```rust
+schedule.command("model:prune").daily();
+```
+
+The command discovers opt-in models in the application's `app` crate. Package providers and apps
+with another crate name can use `app.discover(env!("CARGO_CRATE_NAME"))` on their registrar. Model
+selectors accept a full Rust type path or an unambiguous short name. `--model` and `--except` accept
+repeated options and comma-separated lists; they cannot be combined. All selectors are checked
+before a policy runs. An application with no discovered models succeeds without accessing a database.
+
+`Prunable` runs `pruning`, `deleting`, a physical DELETE, and `Deleted` for each row. Eligible
+soft-deleted rows are included automatically, and eligible active rows are also permanently removed.
+Other policy filters remain in effect. A hook, SQL, or model listener failure is reported and the run
+continues with later keys. `PruneReport` exposes `pruned` and `failed`; a failed `Deleted` listener
+counts as a failure while retaining the count of the row already removed. The command exits with
+status 1 if any row failed, or a fatal query or batch event failed. Invalid arguments exit with status 2.
+
+For bulk deletion, mark the model `#[model(mass_prunable)]` and implement `MassPrunable` with the
+same `fn prunable() -> Builder<Self>` method. Bulk pruning does not hydrate models, call `pruning`
+or model hooks, or dispatch model lifecycle events. The two model attributes are mutually exclusive.
+Both traits provide `prune_all(chunk_size).await`, and reject a chunk size of zero.
+
+The default chunk size is 1000. A policy's `limit` further caps each batch, rather than limiting the
+whole run. Pruning overrides policy ordering and processes distinct keys in ascending order, using
+the writer of the policy's connection. Policies cannot use offsets, grouping, `having`, unions, or
+aliased sources. There is no implicit transaction over the entire run; earlier batches remain
+committed if a later query or bulk delete fails.
+
+After each batch that removes rows, a `ModelsPruned` event carries the full model path in `model`
+and the cumulative number removed in `count`. No event is dispatched for an empty batch.
+`--pretend` counts distinct eligible keys without hydrating models, calling hooks, deleting rows,
+or dispatching pruning events.
 
 <a name="serializing-models"></a>
 ## Serializing models
