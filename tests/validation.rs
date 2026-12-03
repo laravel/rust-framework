@@ -5812,3 +5812,55 @@ async fn many_password_fields_are_hidden_in_linear_time() {
         "hiding 8,000 passwords took {large:?}, and 1,000 took {small:?}"
     );
 }
+
+#[derive(Deserialize, Validate)]
+struct AccountLogin {
+    password: laravel::hash::Password,
+}
+
+#[derive(Deserialize, Validate)]
+struct Account {
+    #[validate(confirmed)]
+    login: AccountLogin,
+}
+
+#[derive(Deserialize, Validate)]
+#[validate(anyone)]
+struct Accounts {
+    accounts: Vec<Account>,
+}
+
+#[tokio::test]
+async fn confirmed_password_fields_are_hidden_in_linear_time() {
+    let app = api_app(|route: &mut Router| {
+        route.post("/accounts", |Valid(form): Valid<Accounts>| async move {
+            form.accounts.len().to_string()
+        });
+    });
+    let accounts = |count: usize| {
+        let login = json!({ "password": "secret" });
+        let accounts: Vec<Value> = (0..count)
+            .map(|_| json!({ "login": login, "login_confirmation": login }))
+            .collect();
+        json!({ "accounts": accounts })
+    };
+    let took = async |count: usize| {
+        let started = std::time::Instant::now();
+        app.post("/api/accounts")
+            .json(accounts(count))
+            .await
+            .assert_ok()
+            .assert_see(&count.to_string());
+        started.elapsed()
+    };
+
+    let (mut small, mut large) = (std::time::Duration::MAX, std::time::Duration::MAX);
+    for _ in 0..3 {
+        small = small.min(took(250).await);
+        large = large.min(took(2_000).await);
+    }
+    assert!(
+        large < small * 24,
+        "hiding 2,000 confirmed passwords took {large:?}, and 250 took {small:?}"
+    );
+}

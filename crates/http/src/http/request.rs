@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::error::Error as StdError;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -10,6 +9,7 @@ use bytes::Bytes;
 use http::request::Parts;
 use http::{HeaderMap, Method, StatusCode, Uri, header};
 use http_body_util::LengthLimitError;
+use indexmap::IndexSet;
 use serde_json::{Map, Value};
 use sync_wrapper::SyncWrapper;
 
@@ -67,7 +67,7 @@ pub struct Request {
     input: Arc<InputObject>,
     conflicts: Vec<Vec<String>>,
     /// The exact path segments that validation found holding passwords...
-    passwords: Mutex<Vec<Vec<String>>>,
+    passwords: Mutex<IndexSet<Vec<String>>>,
     /// Lazily resolved from `Context` or extensions when `encrypter()`, `id()`, or `current_route()` is read.
     encrypter: OnceLock<Encrypter>,
     id: OnceLock<Option<http::HeaderValue>>,
@@ -161,7 +161,7 @@ pub(crate) fn has_loaded_input(extensions: &http::Extensions) -> bool {
 }
 
 #[derive(Clone)]
-struct HiddenPasswords(Vec<Vec<String>>);
+struct HiddenPasswords(IndexSet<Vec<String>>);
 
 impl Request {
     /// Wrap a request from the `http` crate. If middleware already read input from the body, that
@@ -177,7 +177,7 @@ impl Request {
         let passwords = parts
             .extensions
             .remove::<HiddenPasswords>()
-            .map_or_else(Vec::new, |hidden| hidden.0);
+            .map_or_else(IndexSet::new, |hidden| hidden.0);
 
         Self {
             parts,
@@ -229,13 +229,13 @@ impl Request {
             })
             .collect();
 
-        {
+        let added = {
             let mut guard = self.passwords.lock().unwrap_or_else(PoisonError::into_inner);
-            let mut hidden: HashSet<&Vec<String>> = guard.iter().collect();
-            let added: Vec<Vec<String>> = paths.iter().filter(|path| hidden.insert(path)).cloned().collect();
-            guard.extend(added);
+            paths.into_iter().fold(false, |added, path| guard.insert(path) | added)
+        };
+        if added {
+            self.publish_form_input();
         }
-        self.publish_form_input();
     }
 
     /// Publish the input, without its passwords, for a validation redirect to flash as old input.
