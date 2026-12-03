@@ -1,5 +1,8 @@
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use laravel::config::database::ConnectionConfig;
 use laravel::db::{self, col, values};
 use laravel::http::Json;
@@ -681,6 +684,179 @@ async fn cursor_contract(app: Application) -> laravel::Result<()> {
             .await?;
         assert_eq!((authors.total(), authors.items().len()), (2, 2));
 
+        // Seed four more authors (ids 3..=6) so joining `authors as author` on `author.id =
+        // articles.id` collides with `articles.author_id` while holding different values.
+        db::table("authors")
+            .insert([
+                values! { name: "N. K." },
+                values! { name: "Frank" },
+                values! { name: "Iain" },
+                values! { name: "Becky" },
+            ])
+            .await?;
+
+        // Ordering by `author.id` must neither overwrite `Article::author_id` nor make
+        // `ORDER BY` ambiguous when the model already has an `author_id` column.
+        let by_colliding_alias = || {
+            Article::query()
+                .join("authors as author", col("author.id").eq(Article::id))
+                .order_by(col("author.id").desc())
+                .order_by(Article::id.asc())
+        };
+        let page1 = by_colliding_alias().cursor_paginate(2).await?;
+        let page2 = by_colliding_alias()
+            .cursor_paginate(2)
+            .cursor(page1.next_cursor().unwrap())
+            .await?;
+        let page3 = by_colliding_alias()
+            .cursor_paginate(2)
+            .cursor(page2.next_cursor().unwrap())
+            .await?;
+        let back = by_colliding_alias()
+            .cursor_paginate(2)
+            .cursor(page3.previous_cursor().unwrap())
+            .await?;
+        assert_eq!(titles_of(&page1, article_title), ["F", "E"]);
+        assert_eq!(titles_of(&page2, article_title), ["D", "C"]);
+        assert_eq!(titles_of(&page3, article_title), ["B", "A"]);
+        assert_eq!(page3.next_cursor(), None);
+        assert_eq!(titles_of(&back, article_title), ["D", "C"]);
+        assert_eq!(
+            page1.items().iter().map(|article| article.author_id).collect::<Vec<_>>(),
+            [2, 1],
+            "joining `authors as author` must not overwrite `articles.author_id`"
+        );
+        assert_eq!(
+            page2.items().iter().map(|article| article.author_id).collect::<Vec<_>>(),
+            [1, 1]
+        );
+        assert_eq!(
+            page3.items().iter().map(|article| article.author_id).collect::<Vec<_>>(),
+            [1, 1]
+        );
+
+        // Ordering by a joined table's `id` alongside the model's own `id` keeps both apart and
+        // keys the cursor by the real qualified column names.
+        let by_joined_id = || {
+            Article::query()
+                .join("authors as author", col("author.id").eq(Article::id))
+                .order_by(col("author.id"))
+                .order_by(Article::id)
+        };
+        let first_id_page = by_joined_id().cursor_paginate(2).await?;
+        let second_id_page = by_joined_id()
+            .cursor_paginate(2)
+            .cursor(first_id_page.next_cursor().unwrap())
+            .await?;
+        assert_eq!(titles_of(&first_id_page, article_title), ["A", "B"]);
+        assert_eq!(titles_of(&second_id_page, article_title), ["C", "D"]);
+        let decoded: Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(first_id_page.next_cursor().unwrap()).unwrap()).unwrap();
+        let keys: BTreeSet<&str> = decoded
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            BTreeSet::from(["_pointsToNextItems", "articles.id", "author.id"])
+        );
+
+        // Ordering by both `author.id` and `Article::author_id` must not collide.
+        let by_both_author_ids = || {
+            Article::query()
+                .join("authors as author", col("author.id").eq(Article::id))
+                .order_by(col("author.id").desc())
+                .order_by(Article::author_id)
+                .order_by(Article::id)
+        };
+        let both1 = by_both_author_ids().cursor_paginate(2).await?;
+        let both2 = by_both_author_ids()
+            .cursor_paginate(2)
+            .cursor(both1.next_cursor().unwrap())
+            .await?;
+        assert_eq!(titles_of(&both1, article_title), ["F", "E"]);
+        assert_eq!(titles_of(&both2, article_title), ["D", "C"]);
+
+        // Ordering by the same joined column twice must not fail with a self-collision.
+        let duplicate_joined = || {
+            Article::query()
+                .join("authors as author", col("author.id").eq(Article::id))
+                .order_by(col("author.id").desc())
+                .order_by(col("author.id").desc())
+                .order_by(Article::id)
+        };
+        let dup1 = duplicate_joined().cursor_paginate(2).await?;
+        let dup2 = duplicate_joined()
+            .cursor_paginate(2)
+            .cursor(dup1.next_cursor().unwrap())
+            .await?;
+        assert_eq!(titles_of(&dup1, article_title), ["F", "E"]);
+        assert_eq!(titles_of(&dup2, article_title), ["D", "C"]);
+
+        // A `DISTINCT` model query ordered by a joined column keeps the column in the select list
+        // so PostgreSQL accepts `ORDER BY`, and pages through the deduplicated rows.
+        let distinct_authors = || {
+            Author::query()
+                .join("articles", col("articles.author_id").eq(Author::id))
+                .distinct()
+                .order_by(col("articles.published_at").desc())
+                .order_by(Author::id)
+        };
+        let d1 = distinct_authors().cursor_paginate(2).await?;
+        let d2 = distinct_authors()
+            .cursor_paginate(2)
+            .cursor(d1.next_cursor().unwrap())
+            .await?;
+        let d3 = distinct_authors()
+            .cursor_paginate(2)
+            .cursor(d2.next_cursor().unwrap())
+            .await?;
+        assert_eq!(
+            d1.items().iter().map(|author| author.name.as_str()).collect::<Vec<_>>(),
+            ["Octavia", "Ursula"]
+        );
+        assert_eq!(
+            d2.items().iter().map(|author| author.name.as_str()).collect::<Vec<_>>(),
+            ["Ursula", "Ursula"]
+        );
+        assert_eq!(
+            d3.items().iter().map(|author| author.name.as_str()).collect::<Vec<_>>(),
+            ["Ursula"]
+        );
+        assert_eq!(d3.next_cursor(), None);
+
+        // A grouped model query ordered by a joined column keeps the column selected so `HAVING`
+        // can compare it on page 2 across drivers.
+        let grouped_articles = || {
+            Article::query()
+                .join("authors as author", col("author.id").eq(Article::id))
+                .group_by([col("articles.id"), col("author.id")])
+                .order_by(col("author.id").desc())
+                .order_by(Article::id)
+        };
+        let g1 = grouped_articles().cursor_paginate(2).await?;
+        let g2 = grouped_articles()
+            .cursor_paginate(2)
+            .cursor(g1.next_cursor().unwrap())
+            .await?;
+        assert_eq!(titles_of(&g1, article_title), ["F", "E"]);
+        assert_eq!(titles_of(&g2, article_title), ["D", "C"]);
+
+        // A cursor encoded under the old `authors_name` key falls back cleanly to the first page.
+        let legacy_cursor = URL_SAFE_NO_PAD.encode(
+            json!({
+                "authors_name": "Ursula",
+                "articles.id": 3,
+                "_pointsToNextItems": true,
+            })
+            .to_string(),
+        );
+        let fallback = by_author().cursor_paginate(3).cursor(legacy_cursor).await?;
+        assert!(fallback.on_first_page());
+        assert_eq!(titles_of(&fallback, article_title), ["F", "E", "D"]);
+
         Ok(())
     })
     .await
@@ -908,4 +1084,101 @@ async fn a_model_cursor_ordered_by_an_option_column_fails_before_any_query() {
         error.to_string(),
         "`cursor_paginate` can't order by `pinned_at`, an `Option` column, because a cursor can't place a NULL; order by columns that can't be NULL"
     );
+}
+
+#[tokio::test]
+async fn a_model_cursor_reports_the_real_joined_column_name_for_null_and_option_errors() {
+    let mut connection = ConnectionConfig::new("sqlite::memory:");
+    connection.max_connections = 1;
+    let app = cursor_app(connection);
+
+    let (null_error, option_error) = app
+        .scope(async || {
+            seed_articles().await?;
+            // Only author 1 exists, so a LEFT JOIN on `author.id = articles.id` yields NULL for
+            // articles 2..=5.
+            let null_error = Article::query()
+                .left_join("authors as author", col("author.id").eq(Article::id))
+                .order_by(col("author.name"))
+                .order_by(Article::id)
+                .cursor_paginate(2)
+                .await
+                .unwrap_err();
+            let option_error = Article::query()
+                .join("notes", col("notes.id").eq(Article::id))
+                .order_by(Note::pinned_at.desc())
+                .order_by(Article::id)
+                .cursor_paginate(2)
+                .await
+                .unwrap_err();
+            Ok::<_, laravel::Error>((null_error.to_string(), option_error.to_string()))
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(
+        null_error,
+        "`cursor_paginate` can't order by `author.name`, which is NULL in a row; order by columns that can't be NULL"
+    );
+    assert_eq!(
+        option_error,
+        "`cursor_paginate` can't order by `pinned_at`, an `Option` column, because a cursor can't place a NULL; order by columns that can't be NULL"
+    );
+}
+
+#[model]
+pub struct CursorSlot {
+    pub id: i64,
+    pub laravel_cursor_0: i64,
+}
+
+#[tokio::test]
+async fn a_model_cursor_skips_internal_alias_names_that_match_model_columns() -> laravel::Result<()> {
+    let mut connection = ConnectionConfig::new("sqlite::memory:");
+    connection.max_connections = 1;
+    cursor_app(connection)
+        .scope(async || {
+            let connection = db::default_connection()?;
+            connection
+                .schema()
+                .create("cursor_slots", |table| {
+                    table.id();
+                    table.big_integer("laravel_cursor_0");
+                })
+                .await?;
+            db::table("cursor_slots")
+                .insert([
+                    values! { laravel_cursor_0: 100 },
+                    values! { laravel_cursor_0: 200 },
+                    values! { laravel_cursor_0: 300 },
+                ])
+                .await?;
+
+            let query = || {
+                CursorSlot::query()
+                    .join("cursor_slots as peer", col("peer.id").eq(CursorSlot::id))
+                    .order_by(col("peer.id").desc())
+                    .order_by(CursorSlot::id)
+            };
+            let first = query().cursor_paginate(2).await?;
+            let second = query().cursor_paginate(2).cursor(first.next_cursor().unwrap()).await?;
+            assert_eq!(
+                first
+                    .items()
+                    .iter()
+                    .map(|slot| (slot.id, slot.laravel_cursor_0))
+                    .collect::<Vec<_>>(),
+                [(3, 300), (2, 200)]
+            );
+            assert_eq!(
+                second
+                    .items()
+                    .iter()
+                    .map(|slot| (slot.id, slot.laravel_cursor_0))
+                    .collect::<Vec<_>>(),
+                [(1, 100)]
+            );
+            Ok(())
+        })
+        .await
 }

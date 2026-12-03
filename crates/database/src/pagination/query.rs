@@ -101,6 +101,7 @@ impl Builder {
         super::cursor_paginate(
             query,
             per_page,
+            Vec::new(),
             |page| Box::pin(page.into_query().select()),
             move |rows| Box::pin(async move { rows.iter().map(|row| read(row, connection.as_ref())).collect() }),
         )

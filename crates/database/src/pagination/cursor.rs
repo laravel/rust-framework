@@ -298,9 +298,13 @@ fn from_json(json: Json) -> Option<Value<'static>> {
 
 /// Fetch the page after or before the request's cursor: `rows` reads one row more than the page
 /// holds, and `map` turns the page's rows into items.
+///
+/// `selected` holds, per `order_by` item, an internal select alias that a model query added for a
+/// joined ordered column so the row holds it beside the model's own columns.
 pub(crate) fn cursor_paginate<M, T, R, F>(
     query: crate::db::Builder<M>,
     per_page: u64,
+    selected: Vec<Option<String>>,
     rows: R,
     map: F,
 ) -> Paginate<CursorPaginator<T>>
@@ -319,7 +323,8 @@ where
         let per_page = per_page.max(1);
         let cursor = requested.as_deref().and_then(Cursor::decode);
         Box::pin(async move {
-            let mut orders = query::orders(&query).map_err(|message| crate::error::fail(message).at(location))?;
+            let mut orders =
+                query::orders(&query, &selected).map_err(|message| crate::error::fail(message).at(location))?;
             for order in &mut orders {
                 order.position = query.page_key_position(&order.expr).await?;
             }
@@ -421,8 +426,11 @@ mod query {
         /// The name the cursor holds the column's value under: the column as the ordering names
         /// it, such as `posts.id`, so two tables' `id` columns stay apart.
         pub(super) key: String,
-        /// The name the row holds the column's value under.
+        /// The name the ordering gives the column, without table qualifiers.
         column: String,
+        /// An internal alias a model query selected this column under, when it belongs to a
+        /// joined table.
+        selected: Option<String>,
         pub(super) position: Option<usize>,
         /// What the ordering names, which may be a select alias.
         pub(super) expr: Expr,
@@ -433,9 +441,16 @@ mod query {
         missing: String,
     }
 
+    impl Ordered {
+        /// The name each returned row holds this column's value under.
+        fn row_column(&self) -> &str {
+            self.selected.as_deref().unwrap_or(&self.column)
+        }
+    }
+
     /// The query's ordering. Each item must be a column or a select alias, so each row's value can
     /// be read back for its cursor.
-    pub(super) fn orders<M>(query: &Builder<M>) -> Result<Vec<Ordered>, String> {
+    pub(super) fn orders<M>(query: &Builder<M>, selected: &[Option<String>]) -> Result<Vec<Ordered>, String> {
         if matches!(query.select.from.0, crate::db::SourceKind::Union { .. }) {
             return Err("`cursor_paginate` can't page through a `union`".to_owned());
         }
@@ -447,13 +462,17 @@ mod query {
             .select
             .order_by
             .iter()
-            .map(|order| {
+            .enumerate()
+            .map(|(index, order)| {
                 let column = Selection::from(order.expr.clone())
                     .output_name()
                     .map(str::to_owned)
                     .ok_or("`cursor_paginate` orders by columns only, such as `\"created_at\"`")?;
                 let key = qualified(&order.expr).unwrap_or_else(|| column.clone());
-                check_source(query, &order.expr, &key, &column)?;
+                let selected_alias = selected.get(index).and_then(Clone::clone);
+                if selected_alias.is_none() {
+                    check_source(query, &order.expr, &key, &column)?;
+                }
                 if order.nullable {
                     return Err(format!(
                         "`cursor_paginate` can't order by `{column}`, an `Option` column, because a cursor can't place a NULL; order by columns that can't be NULL"
@@ -461,11 +480,12 @@ mod query {
                 }
                 // `WHERE` and `HAVING` can't name a select alias, so compare the expression...
                 let compared = aliased(query, &order.expr).unwrap_or_else(|| order.expr.clone());
-                let missing = missing(query, &column);
+                let missing = missing(query, &column, selected);
 
                 Ok(Ordered {
                     key,
                     column,
+                    selected: selected_alias,
                     position: None,
                     expr: order.expr.clone(),
                     compared,
@@ -476,12 +496,15 @@ mod query {
             .collect::<Result<Vec<_>, String>>()?;
 
         for (index, order) in orders.iter().enumerate() {
-            if let Some(other) = orders[..index].iter().find(|other| other.column == order.column) {
+            if let Some(other) = orders[..index]
+                .iter()
+                .find(|other| other.row_column() == order.row_column())
+            {
                 return Err(format!(
                     "`cursor_paginate` orders by `{}` and `{}`, which each row holds as `{}`; select one with an alias, such as `\"{} as {}\"`, and order by the alias",
                     other.key,
                     order.key,
-                    order.column,
+                    order.row_column(),
                     order.key,
                     order.key.replace('.', "_"),
                 ));
@@ -541,9 +564,12 @@ mod query {
 
     /// How to put `column` in each row, when the query's rows lack it: order by the alias the
     /// query selects it under, or select it.
-    fn missing<M>(query: &Builder<M>, column: &str) -> String {
+    fn missing<M>(query: &Builder<M>, column: &str, internal: &[Option<String>]) -> String {
         let alias = query.select.columns.iter().find_map(|selection| {
             let alias = selection.alias.as_deref()?;
+            if internal.iter().any(|name| name.as_deref() == Some(alias)) {
+                return None;
+            }
             let selected = Selection::from(selection.expr.clone());
             (selected.output_name() == Some(column)).then_some(alias)
         });
@@ -650,7 +676,7 @@ mod query {
         row.value(
             order
                 .position
-                .map_or_else(|| order.column.as_str().into(), crate::db::ColumnIndex::Position),
+                .map_or_else(|| order.row_column().into(), crate::db::ColumnIndex::Position),
         )
         .map_err(|_| crate::error::fail(order.missing.clone()))
     }

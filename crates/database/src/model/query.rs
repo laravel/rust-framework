@@ -12,7 +12,7 @@ use super::Loader;
 use super::relation::load_all;
 use super::{Column, ComparableTo, Model, ModelNotFound, QueryTable, Timestamps};
 use crate::Result;
-use crate::db::{AnyRow, Builder, ColumnName, Condition, Decode, Expr, ExprKind, IntoColumn, IntoExpr, RowReader, col};
+use crate::db::{AnyRow, Builder, Condition, Decode, Expr, ExprKind, IntoColumn, IntoExpr, RowReader};
 use crate::db::{On, Source, read};
 use crate::pagination::{CursorPaginator, Paginate, Paginator, SimplePaginator};
 
@@ -134,26 +134,34 @@ async fn loaded<M>(
     Ok(models)
 }
 
-/// Selects each column of another table that `query` orders by under an alias, and orders by the
-/// alias instead.
+/// Selects each column of another table that `query` orders by under an internal alias, and
+/// returns that alias per ordering.
 ///
-/// For example, `authors.name` becomes `authors_name`. Each row then holds the column for the
-/// cursor beside the model's own columns, even when one of them has the same name.
-fn select_joined_orders<M: Model>(query: &mut Builder<M>) {
-    for order in &mut query.select.order_by {
-        let ExprKind::Column(column) = &order.expr.0 else {
-            continue;
-        };
-        let (Some(table), ColumnName::Named(name)) = (column.qualifiers.last(), &column.name) else {
-            continue;
-        };
-        if column.qualifiers.join(".") == M::META.table {
-            continue;
+/// The query still orders and filters by the joined column itself, while each row holds its value
+/// under an alias that doesn't collide with any column of `M`.
+fn select_joined_orders<M: Model>(query: &mut Builder<M>) -> Vec<Option<String>> {
+    let mut names = (0u64..).map(|n| format!("laravel_cursor_{n}")).filter(|name| {
+        !M::META
+            .columns
+            .iter()
+            .any(|column| column.name.eq_ignore_ascii_case(name))
+    });
+    let mut selected = Vec::with_capacity(query.select.order_by.len());
+    for order in &query.select.order_by {
+        let joined = matches!(
+            &order.expr.0,
+            ExprKind::Column(column)
+                if column.named().is_some()
+                    && !column.qualifiers.is_empty()
+                    && column.qualifiers.join(".") != M::META.table
+        );
+        let name = joined.then(|| names.next().expect("cursor aliases are unbounded"));
+        if let Some(name) = &name {
+            query.select.columns.push(order.expr.clone().alias(name.clone()));
         }
-        let alias = format!("{table}_{name}");
-        query.select.columns.push(order.expr.clone().alias(alias.clone()));
-        order.expr = col(alias);
+        selected.push(name);
     }
+    selected
 }
 
 /// Returns the condition that matches the row with `key`.
@@ -269,13 +277,11 @@ impl<M: Model> Builder<M> {
     /// - The query has a `union`.
     /// - The query orders by a column of an `Option` type.
     /// - The query orders by an expression that isn't a column or a select alias.
-    /// - The query orders by two columns that a row holds under one name, such as `posts.id` and
-    ///   `users.id`.
+    /// - The query orders by two columns of the model that a row holds under one name.
     ///
-    /// After the query runs, it returns an error when a row lacks an ordered column or holds NULL
-    /// in one. For example, a row lacks a joined table's column when the query doesn't select it.
-    /// It also returns an error when the connection can't be resolved, the query fails, or a row
-    /// can't be read into the model.
+    /// After the query runs, it returns an error when a row lacks an ordered column (such as an
+    /// unqualified joined column) or holds NULL in one. It also returns an error when the
+    /// connection can't be resolved, the query fails, or a row can't be read into the model.
     #[track_caller]
     pub fn cursor_paginate(&self, per_page: u64) -> Paginate<CursorPaginator<M>> {
         let location = self.call_site();
@@ -284,11 +290,12 @@ impl<M: Model> Builder<M> {
         if query.select.order_by.is_empty() {
             query.select.order_by.push(M::META.key.asc());
         }
-        select_joined_orders::<M>(&mut query);
+        let selected = select_joined_orders::<M>(&mut query);
         let connection = query.connection_name();
         crate::pagination::cursor_paginate(
             query,
             per_page,
+            selected,
             |page| Box::pin(page.model_rows().into_query().select()),
             move |rows| {
                 Box::pin(async move {
