@@ -1,187 +1,19 @@
 pub(super) fn plural(value: &str) -> String {
-    inflect(value, 2)
+    inflect(value, laravel_rust_inflect::plural)
 }
 
 pub(super) fn singular(value: &str) -> String {
-    inflect(value, 1)
+    inflect(value, laravel_rust_inflect::singular)
 }
 
-fn inflect(value: &str, count: isize) -> String {
+fn inflect(value: &str, inflect_word: fn(&str) -> String) -> String {
     let (stem, word) = value.split_at(last_word(value));
-    if word.is_empty() || is_uncountable(word, count) {
+    if word.is_empty() {
         return value.to_owned();
     }
 
-    format!("{stem}{}", pluralizer::pluralize(word, count, false))
+    format!("{stem}{}", inflect_word(word))
 }
-
-/// Whether `word` keeps its form, as Laravel's `Pluralizer` and Doctrine's English inflector leave it.
-fn is_uncountable(word: &str, count: isize) -> bool {
-    let word = word.to_lowercase();
-    let only_plural = || matches!(word.as_str(), "media" | "people" | "trivia") || is_compound(&word, "ware");
-    let only_singular = || UNCOUNTABLE_SINGULARS.binary_search(&word.as_str()).is_ok() || word.ends_with("ss");
-
-    UNCOUNTABLE.binary_search(&word.as_str()).is_ok()
-        || is_compound(&word, "media")
-        || if count == 1 { only_singular() } else { only_plural() }
-}
-
-/// Whether `word` is `suffix` after at least one more letter, such as "software" for "ware".
-fn is_compound(word: &str, suffix: &str) -> bool {
-    word.len() > suffix.len() && word.ends_with(suffix)
-}
-
-/// The words that are the same in the singular and the plural, sorted for a binary search.
-const UNCOUNTABLE: &[&str] = &[
-    "advice",
-    "aircraft",
-    "amoyese",
-    "art",
-    "audio",
-    "baggage",
-    "bison",
-    "borghese",
-    "bream",
-    "breeches",
-    "britches",
-    "buffalo",
-    "butter",
-    "cantus",
-    "carp",
-    "cattle",
-    "chassis",
-    "clippers",
-    "clothing",
-    "coal",
-    "cod",
-    "coitus",
-    "compensation",
-    "congoese",
-    "contretemps",
-    "coreopsis",
-    "corps",
-    "cotton",
-    "data",
-    "debris",
-    "deer",
-    "diabetes",
-    "djinn",
-    "education",
-    "eland",
-    "elk",
-    "emoji",
-    "equipment",
-    "evidence",
-    "faroese",
-    "feedback",
-    "fish",
-    "flounder",
-    "flour",
-    "foochowese",
-    "food",
-    "furniture",
-    "gallows",
-    "genevese",
-    "genoese",
-    "gilbertese",
-    "gold",
-    "headquarters",
-    "herpes",
-    "hijinks",
-    "homework",
-    "hottentotese",
-    "impatience",
-    "information",
-    "innings",
-    "jackanapes",
-    "jeans",
-    "jedi",
-    "kin",
-    "kiplingese",
-    "knowledge",
-    "kongoese",
-    "leather",
-    "love",
-    "lucchese",
-    "luggage",
-    "mackerel",
-    "maltese",
-    "management",
-    "metadata",
-    "mews",
-    "money",
-    "moose",
-    "mumps",
-    "music",
-    "nankingese",
-    "news",
-    "nexus",
-    "niasese",
-    "nutrition",
-    "offspring",
-    "oil",
-    "patience",
-    "pekingese",
-    "piedmontese",
-    "pincers",
-    "pistoiese",
-    "plankton",
-    "pliers",
-    "pokemon",
-    "police",
-    "polish",
-    "portuguese",
-    "proceedings",
-    "progress",
-    "rabies",
-    "rain",
-    "recommended",
-    "related",
-    "research",
-    "rhinoceros",
-    "rice",
-    "salmon",
-    "sand",
-    "sarawakese",
-    "scissors",
-    "series",
-    "shavese",
-    "shears",
-    "sheep",
-    "siemens",
-    "silk",
-    "sms",
-    "soap",
-    "spam",
-    "species",
-    "staff",
-    "sugar",
-    "swine",
-    "talent",
-    "toothpaste",
-    "traffic",
-    "travel",
-    "trousers",
-    "trout",
-    "tuna",
-    "us",
-    "vermontese",
-    "vinegar",
-    "weather",
-    "wenchowese",
-    "wheat",
-    "whiting",
-    "wildebeest",
-    "wood",
-    "wool",
-    "yengeese",
-];
-
-/// The plurals that are also their own singular.
-const UNCOUNTABLE_SINGULARS: &[&str] = &[
-    "clothes", "data", "fascia", "fuchsia", "galleria", "mafia", "militia", "pants", "petunia", "radius", "sepia",
-    "trivia", "utopia",
-];
 
 fn last_word(value: &str) -> usize {
     let start = value
@@ -300,11 +132,5 @@ mod tests {
     #[case("trousers")]
     fn singulars_that_are_already_singular_keep_their_form(#[case] value: &str) {
         assert_eq!(singular(value), value);
-    }
-
-    #[test]
-    fn the_uncountable_words_are_sorted_for_binary_search() {
-        assert!(UNCOUNTABLE.is_sorted());
-        assert!(UNCOUNTABLE_SINGULARS.is_sorted());
     }
 }

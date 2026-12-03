@@ -1,0 +1,17 @@
+[package]
+name = "laravel-rust-inflect"
+description = "Internal crate of Laravel for Rust: the English plurals that its strings and model macros share"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+readme.workspace = true
+
+[dependencies]
+pluralizer.workspace = true
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

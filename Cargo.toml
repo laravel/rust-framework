@@ -242,6 +242,7 @@ laravel_database = { package = "laravel-rust-database", path = "crates/database"
 laravel_console = { package = "laravel-rust-console", path = "crates/console", version = "=0.2.0", default-features = false }
 laravel_core = { package = "laravel-rust-core", path = "crates/core", version = "=0.2.0", default-features = false }
 laravel-rust-macro-support = { path = "macros/support", version = "=0.2.0" }
+laravel-rust-inflect = { path = "macros/inflect", version = "=0.2.0" }
 laravel-rust-macros = { path = "macros/core", version = "=0.2.0" }
 laravel-rust-database-macros = { path = "macros/database", version = "=0.2.0" }
 laravel-rust-model-macros = { path = "macros/model", version = "=0.2.0" }

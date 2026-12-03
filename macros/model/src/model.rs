@@ -1587,7 +1587,7 @@ pub(crate) fn snake_case(name: &str) -> String {
 /// The plural of a snake_case name's last word, as `laravel::str` forms it: `blog_post` as `blog_posts`.
 fn plural(snake: &str) -> String {
     let (stem, word) = snake.rsplit_once('_').map_or(("", snake), |(stem, word)| (stem, word));
-    let word = pluralizer::pluralize(word, 2, false);
+    let word = laravel_rust_inflect::plural(word);
     if stem.is_empty() {
         word
     } else {
@@ -1610,6 +1610,9 @@ mod tests {
             ("Wish", "wishes"),
             ("Key", "keys"),
             ("Person", "people"),
+            ("Feedback", "feedback"),
+            ("UserFeedback", "user_feedback"),
+            ("Species", "species"),
         ] {
             assert_eq!(plural(&snake_case(name)), table, "{name}");
         }

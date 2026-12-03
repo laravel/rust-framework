@@ -106,13 +106,17 @@ fn crates_that_define_the_same_module_depend_on_each_other() {
 /// by side.
 const GRAPH: &[(&str, &[&str])] = &[
     ("laravel-rust-macro-support", &[]),
+    ("laravel-rust-inflect", &[]),
     ("laravel-rust-macros", &["laravel-rust-macro-support"]),
     ("laravel-rust-database-macros", &["laravel-rust-macro-support"]),
     ("laravel-rust-http-macros", &["laravel-rust-macro-support"]),
-    ("laravel-rust-model-macros", &["laravel-rust-macro-support"]),
+    (
+        "laravel-rust-model-macros",
+        &["laravel-rust-inflect", "laravel-rust-macro-support"],
+    ),
     ("laravel-rust-queue-macros", &["laravel-rust-macro-support"]),
     ("laravel-rust-validation-macros", &["laravel-rust-macro-support"]),
-    ("laravel-rust-core", &["laravel-rust-macros"]),
+    ("laravel-rust-core", &["laravel-rust-inflect", "laravel-rust-macros"]),
     ("laravel-rust-redis", &["laravel-rust-core"]),
     ("laravel-rust-cache", &["laravel-rust-core", "laravel-rust-redis"]),
     ("laravel-rust-client", &["laravel-rust-core"]),

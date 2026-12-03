@@ -49,10 +49,10 @@ indexmap.workspace = true
 inventory.workspace = true
 jiff.workspace = true
 log.workspace = true
+laravel-rust-inflect.workspace = true
 laravel-rust-macros.workspace = true
 opentelemetry = { workspace = true, optional = true }
 opentelemetry_sdk = { workspace = true, optional = true }
-pluralizer.workspace = true
 regex.workspace = true
 rustls.workspace = true
 serde.workspace = true
