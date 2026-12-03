@@ -5,19 +5,17 @@
 - [Generating TypeScript](#generating-typescript)
     - [Where files are written](#where-files-are-written)
     - [Keeping files up to date](#keeping-files-up-to-date)
-- [Route functions](#route-functions)
+- [Linking to routes](#linking-to-routes)
     - [Route parameters](#route-parameters)
     - [Query strings](#query-strings)
     - [Forms](#forms)
     - [Handlers with several routes](#handlers-with-several-routes)
-    - [Which handlers are generated](#which-handlers-are-generated)
-- [Types](#types)
-    - [Models](#models)
-    - [Enums](#enums)
-    - [Request input](#request-input)
-    - [Your own types](#your-own-types)
-    - [Serde attributes](#serde-attributes)
+    - [Which handlers are included](#which-handlers-are-included)
+- [Models and enums](#models-and-enums)
+- [Form input](#form-input)
+- [Page props and other data](#page-props-and-other-data)
 - [Environment variables](#environment-variables)
+- [Matching your JSON](#matching-your-json)
 - [Leaving things out](#leaving-things-out)
 - [Renaming types](#renaming-types)
 - [Deploying](#deploying)
@@ -25,11 +23,11 @@
 <a name="introduction"></a>
 ## Introduction
 
-When your frontend talks to your backend, it usually does so through strings and hand-written types: a URL like `/posts/${post.slug}` here, a `type Post = { .. }` there. Each one is a copy of something your Rust code already knows, and nothing tells you when the two drift apart. Rename a route or drop a column, and you find out when a user does.
+Your frontend and your backend share a lot of knowledge. A page that links to a post needs to know the post's URL, and a component that shows a post needs to know which fields it has. Usually, that knowledge gets copied by hand into your TypeScript, and nothing tells you when a copy falls out of date. If you rename a route or remove a column, you find out when a user does.
 
-Wayfinder removes the copies. It reads your routes and your Rust types and generates TypeScript from them, so your frontend calls your handlers and uses your models with full type checking. It's the Laravel Rust version of [Laravel Wayfinder](https://github.com/laravel/wayfinder), and since Rust's types already describe your JSON exactly, there's nothing for you to annotate.
+Wayfinder generates that TypeScript for you. Laravel reads your routes, models, enums, and form input, and writes a function for each of your handlers and a type for each piece of data your frontend sends or receives. Wayfinder is the Laravel Rust version of [Laravel Wayfinder](https://github.com/laravel/wayfinder).
 
-For example, say `src/http/handlers/posts.rs` has a handler that shows a post:
+For example, imagine a handler in `src/http/handlers/posts.rs` that shows a post:
 
 ```rust
 use laravel::inertia::{self, Page, props};
@@ -41,7 +39,7 @@ pub async fn show(post: Post) -> Page {
 }
 ```
 
-Your React component imports the handler's route function and the `Post` model's type, and links to the post:
+A component that links to the post imports the handler's function and the `Post` model's type:
 
 ```tsx
 import { Link } from "@inertiajs/react";
@@ -53,21 +51,19 @@ export default function PostLink({ post }: { post: Post }) {
 }
 ```
 
-Now, if you change the route's URI, the URL follows. If you change the post's route key or remove its `title` column, TypeScript points you at every component you need to update.
+If you later change the route's URI, the link follows. If you change the post's route key or remove its `title` column, TypeScript shows you every component that needs updating.
 
 > [!NOTE]
-> The examples in this guide import from `@/wayfinder`, which assumes your Vite configuration maps `@` to `resources/js`, as new Laravel applications do. If yours doesn't, import from a relative path, such as `../wayfinder/models`.
+> The examples in this guide import from `@/wayfinder`, which assumes your Vite configuration maps `@` to `resources/js`, as new Laravel applications do. Otherwise, import from a relative path, such as `../wayfinder/models`.
 
 <a name="installation"></a>
 ## Installation
 
-Wayfinder is built into Laravel via the `wayfinder` Cargo feature. To get started, enable it in your `Cargo.toml`:
+Wayfinder is built into Laravel via the `wayfinder` Cargo feature. Enable it in your `Cargo.toml`:
 
 ```toml
 laravel-rust = { version = "0.1", features = ["database-postgres", "wayfinder"] }
 ```
-
-When the feature is off, the derives and attributes in this guide compile to nothing, so you may leave them in your code either way.
 
 <a name="generating-typescript"></a>
 ## Generating TypeScript
@@ -78,45 +74,44 @@ To generate your TypeScript, run the `wayfinder:generate` command:
 laravel wayfinder:generate
 ```
 
-Generating only reads your routes and types. It doesn't connect to your database or boot your application's services, so it runs in a fraction of a second, even on a machine with none of your production services available.
+The command only reads your routes and types. It doesn't connect to your database or start any of your application's services, so you may run it on any machine, including a build server.
 
 <a name="where-files-are-written"></a>
 ### Where files are written
 
-By default, the command writes to `resources/js/wayfinder`. If you'd prefer another directory, pass `--path`:
+By default, Laravel writes the files to `resources/js/wayfinder`. To write them somewhere else, pass the `--path` option:
 
 ```shell
 laravel wayfinder:generate --path=resources/js/generated
 ```
 
-The generated files mirror your crate's modules, so you import from TypeScript the same way you'd import from Rust:
+The files follow the layout of your `src` directory, so you import things from the same place in TypeScript as you would in Rust:
 
-| Rust | TypeScript |
+| In your application | Import from |
 | --- | --- |
-| The handlers in `crate::http::handlers::posts` | `@/wayfinder/http/handlers/posts` |
-| The types in `crate::models` and its submodules | `@/wayfinder/models` |
-| The types in `crate::enums` and its submodules | `@/wayfinder/enums` |
-| Types at the root of your crate | `@/wayfinder/types` |
+| The handlers in `src/http/handlers/posts.rs` | `@/wayfinder/http/handlers/posts` |
+| Your models and their enums, in `src/models` | `@/wayfinder/models` |
+| Anything else in `src/enums` | `@/wayfinder/enums` |
 
-Types are grouped by your crate's top-level module. So `crate::models::post::Post` and `crate::models::customer::Customer` both come from `@/wayfinder/models`, just as you'd `use crate::models::{Customer, Post}` in Rust. A type that lives in a handler module is written next to that module's route functions, so a handler and the types it works with stay together.
+Everything in a directory under `src` shares one file. For example, `Post` in `src/models/post.rs` and `Customer` in `src/models/customer.rs` are both imported from `@/wayfinder/models`. Types you define in a handler's file, such as a page's props, are written next to that handler's functions.
 
-Each file the command writes starts with a comment saying so. The command only replaces or removes files that have this comment, so it never touches a file of your own, even if it sits in the same directory.
+Each file Laravel writes begins with a comment saying so. Laravel only ever replaces or removes files with that comment, so your own files are safe, even in the same directory.
 
 <a name="keeping-files-up-to-date"></a>
 ### Keeping files up to date
 
-While you work locally, you won't usually need to run the command yourself. When your application has a `resources/js` directory, `serve` updates `resources/js/wayfinder` each time it starts, so `laravel dev` keeps your TypeScript current as it rebuilds your server. Files that haven't changed aren't rewritten, so Vite only reloads the page when your TypeScript actually changes.
+While you work locally, you won't usually need to run the command yourself. When your application has a `resources/js` directory, `serve` updates `resources/js/wayfinder` each time it starts, so `laravel dev` keeps your TypeScript current as you work. Laravel doesn't rewrite files that haven't changed, so Vite only reloads the page when something actually changes.
 
-You may commit the generated files, so your editor and type checker always have them. If you do, add the `--check` option to your CI. It writes nothing, lists the files that are out of date, and fails if there are any:
+You may commit the generated files, so your editor always has them. If you do, run the command with `--check` in your CI. It writes nothing, lists any files that are out of date, and fails if there are some:
 
 ```shell
 laravel wayfinder:generate --check
 ```
 
-<a name="route-functions"></a>
-## Route functions
+<a name="linking-to-routes"></a>
+## Linking to routes
 
-Wayfinder gives each of your handlers a function, with the handler's name, that returns the URL and method of its route:
+Each of your handlers gets a function with the same name, which returns the URL and method of its route:
 
 ```ts
 import { show, store } from "@/wayfinder/http/handlers/posts";
@@ -129,14 +124,14 @@ show.definition; // { methods: ["get", "head"], url: "/posts/{post}" }
 store(); // { url: "/posts", method: "post" }
 ```
 
-Inertia's `Link` component, `router.visit`, and `useForm`'s `submit` all accept a `{ url, method }` object, so you may pass a route function's result straight to them.
+Inertia's `Link` component, `router.visit`, and `useForm`'s `submit` all accept a URL and method, so you may pass these results to them directly.
 
-Each file also has a default export that holds all of its handlers, which reads nicely when you'd like to keep the module's name in view, such as `posts.show(post)`. If a handler's name is reserved in JavaScript, like `delete`, Wayfinder adds `Method` to its name, so you'd import `deleteMethod`.
+Each file's default export holds all of its functions, so you may also write `posts.show(post)`. When a handler's name is reserved in JavaScript, such as `delete`, its function is named `deleteMethod` instead.
 
 <a name="route-parameters"></a>
 ### Route parameters
 
-You may pass a route's parameters as an object, as an array in the order they appear in the URI, or, when the route has only one, as the value itself:
+You may pass a route's parameters as an object, as an array in the order they appear in the URI, or, when the route has only one parameter, as the value itself:
 
 ```ts
 import { edit } from "@/wayfinder/http/handlers/comments";
@@ -146,7 +141,7 @@ edit({ post: 1, comment: 7 });
 edit([1, 7]);
 ```
 
-When a parameter binds a [model](models.md#route-model-binding), you may simply pass the model. Wayfinder knows which field the route finds the model by, and reads it for you. For example, if `Post` is declared with `#[model(route_key = "slug")]`, these all link to the same post:
+When a parameter is a [model](models.md#route-model-binding), you may pass the model itself, and Laravel uses whichever field the route looks the model up by. For example, if `Post`'s route key is its `slug`, all of these link to the same post:
 
 ```ts
 show(post); // "/posts/hello-world"
@@ -154,21 +149,21 @@ show({ slug: "hello-world" });
 show("hello-world");
 ```
 
-The parameter has the type of that field, so passing a post's `id` to a route that expects its `slug` is a type error. If a route names another field, such as `/posts/{post:id}`, its function takes the `id` instead.
+Passing a post's `id` here is a type error, since the route expects a slug. A route that names another field, such as `/posts/{post:id}`, takes that field instead.
 
-When a handler receives its parameters with `Params<T>`, each parameter has the type of `T`'s matching field. Optional parameters, such as the `{year?}` in `/archive/{year?}`, are optional in TypeScript too.
+When a handler reads its parameters with `Params`, each parameter has the type of its field. Optional parameters, such as `{year?}` in `/archive/{year?}`, are optional in TypeScript too.
 
 <a name="query-strings"></a>
 ### Query strings
 
-Every route function accepts an `options` argument. Its `query` sets the URL's query string, while `mergeQuery` merges your values into the current page's query string:
+Every function accepts an options object as its last argument. Use `query` to set the URL's query string, or `mergeQuery` to merge values into the current page's query string:
 
 ```ts
 index({ query: { page: 2 } }); // "/posts?page=2"
 index({ mergeQuery: { page: 3 } }); // Keeps the current page's other parameters...
 ```
 
-When the handler takes a [`Query<T>`](requests.md#query-string-input), `query` has the type of `T`, so TypeScript checks the parameters you pass. For example, given this handler:
+When the handler reads its [query string](requests.md#query-string-input) with `Query`, TypeScript checks the values you pass. For example, given this handler:
 
 ```rust
 #[laravel::query]
@@ -183,7 +178,7 @@ pub async fn index(Query(filters): Query<PostFilters>) -> Page {
 }
 ```
 
-Your frontend may only pass a numeric `page` and one of the post statuses:
+Your frontend may only pass a number for `page`, and one of the post's statuses for `status`:
 
 ```ts
 index({ query: { page: 2, status: PostStatus.Published } });
@@ -192,7 +187,7 @@ index({ query: { page: 2, status: PostStatus.Published } });
 <a name="forms"></a>
 ### Forms
 
-HTML forms can only send `GET` and `POST` requests. So, when you're building a plain `<form>`, the `form` method returns its `action` and `method` attributes, and passes any other method in the `_method` field that Laravel reads:
+HTML forms can only send `GET` and `POST` requests. When you're building a plain `<form>`, the `form` function returns its `action` and `method` attributes, and sends any other method in the `_method` field that Laravel reads:
 
 ```tsx
 import { update } from "@/wayfinder/http/handlers/posts";
@@ -202,7 +197,7 @@ import { update } from "@/wayfinder/http/handlers/posts";
 </form>
 ```
 
-If a route answers several methods, `form` uses the first one. You may pick another with its name, such as `update.form.patch(post)`.
+When a route accepts several methods, `form` uses the first one. You may choose another by name, such as `update.form.patch(post)`.
 
 <a name="handlers-with-several-routes"></a>
 ### Handlers with several routes
@@ -214,7 +209,7 @@ route.get("/feed", posts::feed);
 route.get("/feed.xml", posts::feed);
 ```
 
-Wayfinder can't guess which one you mean, so the handler's export is an object of route functions, keyed by each route's URI:
+Since the function can't know which route you mean, it becomes an object with a function for each route, keyed by URI:
 
 ```ts
 import { feed } from "@/wayfinder/http/handlers/posts";
@@ -222,27 +217,22 @@ import { feed } from "@/wayfinder/http/handlers/posts";
 feed["/feed.xml"].url(); // "/feed.xml"
 ```
 
-If two of the routes share a URI and differ only by method, their keys start with the methods, such as `"post /posts"`.
+When two of the routes share a URI and only differ by method, their keys begin with the methods, such as `"post /posts"`.
 
-<a name="which-handlers-are-generated"></a>
-### Which handlers are generated
+<a name="which-handlers-are-included"></a>
+### Which handlers are included
 
-Wayfinder generates route functions for your application's handlers: the functions in your crate that your own route files register. It skips:
+Laravel writes a function for each handler that your application's route files register. It leaves out:
 
-- Routes that the framework and your packages register for themselves.
-- Closures, since your frontend has no name to import them by.
-- Routes without a handler, such as redirects and `route.view`.
-- Handlers you've marked with `#[laravel::wayfinder(ignore)]`, which we'll [cover below](#leaving-things-out).
+- Routes that Laravel and your packages register for themselves.
+- Routes that use a closure instead of a handler.
+- Routes without a handler, such as redirects and views.
+- Handlers you've marked with `#[laravel::wayfinder(ignore)]`, as described in [Leaving things out](#leaving-things-out).
 
-<a name="types"></a>
-## Types
+<a name="models-and-enums"></a>
+## Models and enums
 
-Along with your routes, Wayfinder generates a TypeScript type for every type that one of Laravel's macros defines, whether or not a route uses it. There's nothing to opt in to: if you've written a model, an enum, or a request input, your frontend already has its type.
-
-<a name="models"></a>
-### Models
-
-A model's type has each field its JSON has. Relations are optional, since the JSON only includes them once you've loaded them:
+Each of your [models](models.md) gets a type with the fields its JSON has. Relationships are optional, since a model's JSON only includes a relationship once you've loaded it:
 
 ```rust
 /// A blog post.
@@ -272,12 +262,9 @@ export type Post = {
 };
 ```
 
-Documentation comments come along too, so your editor shows them on the frontend just as it does in Rust. And since fields that hold secrets, such as a `PasswordHash`, must already be marked `#[serde(skip)]`, they never appear in your TypeScript.
+Your documentation comments are included, so your editor shows them in your frontend too. Fields that hold secrets, such as passwords, must already be hidden from your model's JSON, so they never appear here either.
 
-<a name="enums"></a>
-### Enums
-
-An enum of unit variants becomes a constant and a type with the same name, so your frontend may compare values without repeating their strings:
+Each of your [enums](models.md#enum-columns) becomes a list of its values, and a type with the same name, so your frontend can compare values without typing out strings:
 
 ```rust
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, Enum)]
@@ -307,12 +294,12 @@ if (post.status === PostStatus.InReview) {
 }
 ```
 
-Types that derive `Newtype`, `db::Json`, or `db::Embed` are generated too.
+Your [JSON columns](models.md#json-columns) and embedded values get types too.
 
-<a name="request-input"></a>
-### Request input
+<a name="form-input"></a>
+## Form input
 
-Structs marked [`#[laravel::input]`](validation.md) or [`#[laravel::query]`](requests.md#query-string-input) describe what your frontend sends. So any field the frontend may leave out, such as an `Option`, a `Sometimes`, or a field with a default, is optional:
+Your [form input](validation.md) gets a type with the fields your frontend sends. Fields that may be left out, such as optional ones and those with a default, are optional:
 
 ```rust
 #[laravel::input]
@@ -329,7 +316,7 @@ pub async fn store(Valid(input): Valid<NewPost>) -> Redirect {
 }
 ```
 
-To save you from remembering which struct each handler takes, every handler's file also names its request body and query string after the handler: `StoreRequest` for `store`'s body, or `IndexQuery` for `index`'s query string. They work nicely with Inertia's `useForm`:
+So you don't need to remember which input each handler takes, every handler's file also names its input after the handler. For example, `StoreRequest` is the input of the `store` handler, and `IndexQuery` is the query string of the `index` handler. You may pass them to Inertia's `useForm`:
 
 ```ts
 import { useForm } from "@inertiajs/react";
@@ -340,23 +327,23 @@ const form = useForm<StoreRequest>({ title: "", tags: [] });
 form.submit(store());
 ```
 
-<a name="your-own-types"></a>
-### Your own types
+<a name="page-props-and-other-data"></a>
+## Page props and other data
 
-For any other type your frontend receives, such as the props of an Inertia page, derive `Wayfinder` alongside `Serialize` or `Deserialize`:
+Your frontend often receives data that isn't a model, such as the props of an Inertia page. To give that data a type, add `Wayfinder` next to `Serialize`:
 
 ```rust
 use laravel::wayfinder::Wayfinder;
 
 #[derive(Serialize, Wayfinder)]
-pub struct DashboardStats {
+pub struct DashboardProps {
     pub posts: u64,
     pub drafts: u64,
     pub latest: Option<Post>,
 }
 ```
 
-If a field's type doesn't implement `TypeScript`, Wayfinder writes it as `unknown`, with a comment naming the Rust type, so your generated code always compiles. Of course, you may also describe a type by hand. Implement the `TypeScript` trait and return a TypeScript type:
+When a field holds something Laravel can't describe, its type is `unknown`, with a comment naming the field's Rust type, so your generated files always compile. You may also describe a type yourself by implementing the `TypeScript` trait, which returns its TypeScript type:
 
 ```rust
 use laravel::wayfinder::{TypeScript, Types};
@@ -370,28 +357,10 @@ impl TypeScript for Cents {
 }
 ```
 
-<a name="serde-attributes"></a>
-### Serde attributes
-
-Wayfinder reads the same Serde attributes that `Serialize` and `Deserialize` do, so your TypeScript always matches the JSON your application sends and receives:
-
-| Attribute | In TypeScript |
-| --- | --- |
-| `rename`, `rename_all` | The field or variant has its renamed key. |
-| `skip` | The field or variant is left out. |
-| `skip_serializing` | The field or variant is left out of the types your application sends, such as models. |
-| `skip_deserializing` | The field or variant is left out of the types your application receives, such as input. |
-| `skip_serializing_if` | The field is optional, since it may be missing. |
-| `default` | In request input, the field is optional. |
-| `flatten` | The inner type's fields are merged into the outer type. |
-| `transparent` | The type is its only field's type. |
-| `tag`, `content`, `untagged` | The enum is the union its tagging writes, such as `{ type: "linked"; href: string }`. |
-| `with`, `serialize_with`, `deserialize_with` | The field is `unknown`, since only the function knows its JSON. |
-
 <a name="environment-variables"></a>
 ## Environment variables
 
-Vite exposes the variables in your `.env` file that start with `VITE_` to your frontend on `import.meta.env`. Wayfinder declares each of them in `vite-env.d.ts`, so your editor completes their names and TypeScript knows they're strings:
+Vite gives your frontend the variables in your `.env` file that begin with `VITE_`, on `import.meta.env`. Laravel declares each of them in `vite-env.d.ts`, so your editor completes their names:
 
 ```ini
 VITE_APP_NAME="${APP_NAME}"
@@ -411,12 +380,29 @@ interface ImportMeta {
 }
 ```
 
-Wayfinder reads the names from both your `.env.example` and `.env` files, in your application's [base path](configuration.md#the-base-path). It only ever writes names, never values, so your secrets stay out of your frontend. Since it doesn't read the variables set on your machine, everyone on your team generates the same file, and a build machine without a `.env` file still has every variable your `.env.example` lists.
+Laravel reads the names from your `.env.example` and `.env` files, in your application's [base path](configuration.md#the-base-path). It only writes the names, never the values. Since it ignores the variables set on your machine, everyone on your team generates the same file, and a build server without a `.env` file still has every variable your `.env.example` lists.
+
+<a name="matching-your-json"></a>
+## Matching your JSON
+
+The types always match the JSON your application sends and receives, so when you rename or skip a field for JSON, the TypeScript changes with it:
+
+| Attribute | In TypeScript |
+| --- | --- |
+| `#[serde(rename = "..")]`, `#[serde(rename_all = "..")]` | The field or value has its new name. |
+| `#[serde(skip)]` | The field or value is left out. |
+| `#[serde(skip_serializing)]` | Left out of data your application sends, such as models. |
+| `#[serde(skip_deserializing)]` | Left out of form input. |
+| `#[serde(skip_serializing_if = "..")]` | The field is optional, since it may be missing. |
+| `#[serde(default)]` | In form input, the field is optional. |
+| `#[serde(flatten)]` | The inner value's fields are merged into the outer one. |
+| `#[serde(tag = "..")]`, `#[serde(untagged)]` | The enum has the shape its JSON has, such as `{ type: "linked"; href: string }`. |
+| `#[serde(with = "..")]` | The field is `unknown`, since only your function knows its JSON. |
 
 <a name="leaving-things-out"></a>
 ## Leaving things out
 
-Some handlers aren't meant for your frontend at all, such as a webhook that only Stripe calls. To leave a handler out of the generated files, add the `#[laravel::wayfinder(ignore)]` attribute:
+Some handlers aren't meant for your frontend, such as a webhook that only Stripe calls. To leave a handler out, add `#[laravel::wayfinder(ignore)]` to it:
 
 ```rust
 #[laravel::wayfinder(ignore)]
@@ -425,7 +411,7 @@ pub async fn stripe(request: Request) -> StatusCode {
 }
 ```
 
-Likewise, you may leave a type out by adding `#[wayfinder(ignore)]` to it. Any type that refers to it has `unknown` in its place:
+You may leave out a model, an enum, or any other type the same way, with `#[wayfinder(ignore)]`. Types that refer to it have `unknown` in its place:
 
 ```rust
 #[derive(Serialize, Wayfinder)]
@@ -435,7 +421,7 @@ pub struct QueryLog {
 }
 ```
 
-`#[wayfinder(ignore)]` also works on a single field or enum variant. Unlike `#[serde(skip)]`, it keeps the value in your JSON and only hides it from your TypeScript, which is handy for a field your frontend has no business reading:
+`#[wayfinder(ignore)]` also works on a single field or enum value. Unlike `#[serde(skip)]`, the value stays in your JSON. It's only hidden from your TypeScript:
 
 ```rust
 #[model]
@@ -448,15 +434,15 @@ pub struct User {
 ```
 
 > [!WARNING]
-> `#[wayfinder(ignore)]` doesn't stop a value from being sent to the browser. To keep a value on the server, use `#[serde(skip)]` instead, which leaves it out of both your JSON and your TypeScript.
+> `#[wayfinder(ignore)]` doesn't stop a value from reaching the browser. To keep a value on the server, use `#[serde(skip)]`, which leaves it out of both your JSON and your TypeScript.
 
 <a name="renaming-types"></a>
 ## Renaming types
 
-Since types are grouped by top-level module, two types with the same name in the same module would clash. When they do, `wayfinder:generate` fails and tells you which two types collided. To resolve it, give one of them another name with `#[wayfinder(rename = "..")]`:
+Since everything in a directory shares one file, two types with the same name there would clash. When they do, `wayfinder:generate` fails and names both of them. Give one of them another name with `#[wayfinder(rename = "..")]`:
 
 ```rust
-/// A post as a list shows it.
+/// A post, as a list shows it.
 #[derive(Serialize, Wayfinder)]
 #[wayfinder(rename = "PostSummary")]
 pub struct Post {
@@ -464,12 +450,12 @@ pub struct Post {
 }
 ```
 
-`rename` only changes the type's name in TypeScript. To rename a field or variant, use Serde's `rename`, since that changes your JSON too.
+This only changes the type's name in TypeScript. To rename a field, use `#[serde(rename = "..")]`, which changes your JSON too.
 
 <a name="deploying"></a>
 ## Deploying
 
-Your frontend imports the generated files, so they need to exist before `npm run build` runs. If you don't commit them, generate them with your release binary as part of your build:
+Your frontend imports the generated files, so they need to exist before `npm run build`. If you don't commit them, generate them with your release build before building your frontend:
 
 ```shell
 cargo build --release
@@ -477,4 +463,4 @@ cargo build --release
 npm run build
 ```
 
-Since generating never connects to your database or other services, this works on any build machine, including [Laravel Cloud](deployment.md#deploying-to-laravel-cloud)'s. If you commit the files instead, run `wayfinder:generate --check` in CI, so a stale file fails your build rather than your deploy.
+Generating doesn't connect to your database or any other service, so this works on any build server, including [Laravel Cloud](deployment.md#deploying-to-laravel-cloud)'s. If you commit the files instead, run `wayfinder:generate --check` in your CI, so a stale file fails your build rather than your deploy.
