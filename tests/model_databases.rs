@@ -5,7 +5,8 @@ use crate::support::on_each_database;
 use laravel::config::database::ConnectionConfig;
 use laravel::db::{self, Json, col};
 use laravel::model::{
-    BelongsTo, BelongsToMany, HasMany, HasOne, ModelList, Relation, create, join_row, joined, model, row, update,
+    BelongsTo, BelongsToMany, HasMany, HasManyThrough, HasOne, ModelList, MorphMany, MorphTo, MorphType, Relation,
+    create, join_row, joined, model, morph, row, update,
 };
 use laravel::numeric::Decimal;
 use laravel::str::Uuid;
@@ -102,6 +103,63 @@ pub struct Profile {
     pub id: i64,
     pub name: String,
     pub bio: Option<String>,
+}
+
+#[morph]
+pub enum MentionTarget {
+    Account(Account),
+}
+
+#[model]
+pub struct Account {
+    pub id: i64,
+    pub email: Option<String>,
+    pub external_id: Option<i64>,
+    #[has_many(foreign_key = "account_email", local_key = "email")]
+    pub entries: HasMany<Entry>,
+    #[has_many(foreign_key = "account_email", local_key = "email")]
+    pub strict_entries: HasMany<StrictEntry>,
+    #[has_one(foreign_key = "account_email", local_key = "email", latest_of_many)]
+    pub latest_entry: HasOne<Option<Entry>>,
+    #[has_many_through(Account::entries, Entry::notes)]
+    pub notes: HasManyThrough<EntryNote>,
+    #[morph_many(Mention::target, local_key = "external_id")]
+    pub mentions: MorphMany<Mention>,
+}
+
+#[model]
+pub struct StrictEntry {
+    pub id: i64,
+    pub account_email: String,
+    pub title: String,
+}
+
+#[model]
+pub struct Entry {
+    pub id: i64,
+    pub account_email: Option<String>,
+    pub title: String,
+    #[belongs_to(foreign_key = "account_email", owner_key = "email")]
+    pub account: BelongsTo<Option<Account>>,
+    #[has_many]
+    pub notes: HasMany<EntryNote>,
+}
+
+#[model]
+pub struct EntryNote {
+    pub id: i64,
+    pub entry_id: i64,
+    pub body: String,
+}
+
+#[model]
+pub struct Mention {
+    pub id: i64,
+    pub target_type: Option<MorphType<MentionTarget>>,
+    pub target_id: Option<i64>,
+    pub label: String,
+    #[morph_to]
+    pub target: MorphTo<Option<MentionTarget>>,
 }
 
 #[laravel::input(fills = Profile)]
@@ -1011,6 +1069,204 @@ async fn a_union_of_model_queries_orders_by_a_typed_column(app: Application) -> 
     .await
 }
 
+/// Relations whose parent key is NULL own no rows, never mutate orphan rows, and refuse to create
+/// unattached rows.
+async fn nullable_relation_keys_never_match_or_mutate_orphans(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        let connection = db::default_connection()?;
+        for table in ["mentions", "entry_notes", "strict_entries", "entries", "accounts"] {
+            connection.schema().drop_if_exists(table).await?;
+        }
+        connection
+            .schema()
+            .create("accounts", |table| {
+                table.id();
+                table.string("email").nullable();
+                table.big_integer("external_id").nullable();
+            })
+            .await?;
+        connection
+            .schema()
+            .create("entries", |table| {
+                table.id();
+                table.string("account_email").nullable();
+                table.string("title");
+            })
+            .await?;
+        connection
+            .schema()
+            .create("strict_entries", |table| {
+                table.id();
+                table.string("account_email");
+                table.string("title");
+            })
+            .await?;
+        connection
+            .schema()
+            .create("entry_notes", |table| {
+                table.id();
+                table.big_integer("entry_id");
+                table.string("body");
+            })
+            .await?;
+        connection
+            .schema()
+            .create("mentions", |table| {
+                table.id();
+                table.string("target_type").nullable();
+                table.big_integer("target_id").nullable();
+                table.string("label");
+            })
+            .await?;
+
+        let guest = create!(Account {
+            email: None,
+            external_id: None,
+        })
+        .await?;
+        let taylor = create!(Account {
+            email: Some("taylor@laravel.com"),
+            external_id: Some(77),
+        })
+        .await?;
+        let orphan_one = create!(Entry {
+            account_email: None,
+            title: "Orphan 1",
+        })
+        .await?;
+        let orphan_two = create!(Entry {
+            account_email: None,
+            title: "Orphan 2",
+        })
+        .await?;
+        let owned = create!(taylor.entries() { title: "Owned" }).await?;
+        create!(orphan_one.notes() { body: "Orphan note" }).await?;
+        create!(owned.notes() { body: "Owned note" }).await?;
+        db::table("mentions")
+            .insert([
+                db::values! { target_type: Some("account"), target_id: None::<i64>, label: "Orphan mention" },
+                db::values! { target_type: Some("account"), target_id: Some(77_i64), label: "Taylor mention" },
+            ])
+            .await?;
+
+        // `has_many`, `has_one` (`latest_of_many`), `has_many_through`, and `morph_many` with NULL
+        // local keys must return no rows and leave orphans untouched on writes.
+        assert!(guest.entries().get().await?.is_empty());
+        assert_eq!(guest.entries().count().await?, 0);
+        assert!(!guest.entries().exists().await?);
+        assert!(guest.latest_entry().first().await?.is_none());
+        assert!(guest.notes().get().await?.is_empty());
+        assert!(guest.mentions().get().await?.is_empty());
+
+        assert_eq!(update!(guest.entries() { title: "Hijacked" }).await?, 0);
+        assert_eq!(guest.entries().delete().await?, 0);
+        assert_eq!(guest.mentions().delete().await?, 0);
+        assert_eq!(Entry::query().count().await?, 3);
+        assert_eq!(Entry::find_or_fail(orphan_one.id).await?.title, "Orphan 1");
+        assert_eq!(Entry::find_or_fail(orphan_two.id).await?.title, "Orphan 2");
+        assert_eq!(Mention::query().count().await?, 2);
+
+        // Eager loading and `with_count` agree with the relation queries.
+        let accounts = Account::query()
+            .with((Account::entries, Account::mentions))
+            .with_count(Account::entries)
+            .order_by(Account::id)
+            .get()
+            .await?;
+        assert!(accounts[0].entries.is_empty());
+        assert_eq!(accounts[0].entries.count(), 0);
+        assert!(accounts[0].mentions.is_empty());
+        assert_eq!(accounts[1].entries.len(), 1);
+        assert_eq!(accounts[1].entries.count(), 1);
+        assert_eq!(accounts[1].mentions.len(), 1);
+
+        // Creating through a parent whose `local_key` is NULL must fail cleanly without inserting.
+        let direct_err = create!(guest.entries() { title: "Should fail" })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            direct_err.contains("Account::entries") && direct_err.contains("email"),
+            "{direct_err}"
+        );
+        let many_err = guest
+            .entries()
+            .create_many([create!(Entry { title: "Batch fail" })])
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            many_err.contains("Account::entries") && many_err.contains("email"),
+            "{many_err}"
+        );
+        let nested_err = create!(Account {
+            email: None,
+            external_id: None,
+            entries: [Entry { title: "Nested fail" }],
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(
+            nested_err.contains("Account::entries") && nested_err.contains("email"),
+            "{nested_err}"
+        );
+        let morph_err = create!(guest.mentions() { label: "Morph fail" })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            morph_err.contains("Account::mentions") && morph_err.contains("external_id"),
+            "{morph_err}"
+        );
+        // Nullable `local_key` paired with a non-nullable `foreign_key` fails with MissingKey
+        // rather than a misleading "missing column" error, and works when the parent key is set.
+        let strict_err = create!(guest.strict_entries() { title: "Strict fail" })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            strict_err.contains("Account::strict_entries") && strict_err.contains("email"),
+            "{strict_err}"
+        );
+        let strict = create!(taylor.strict_entries() { title: "Strict ok" }).await?;
+        assert_eq!(strict.account_email, "taylor@laravel.com");
+        assert_eq!(taylor.strict_entries().count().await?, 1);
+        assert!(guest.strict_entries().get().await?.is_empty());
+        assert_eq!(Account::query().count().await?, 2, "nested create rolled back");
+        assert_eq!(Entry::query().count().await?, 3);
+        assert_eq!(Mention::query().count().await?, 2);
+
+        // Non-null parent keys keep working for reads, creates, and eager loading.
+        assert_eq!(taylor.entries().get().await?.len(), 1);
+        assert_eq!(taylor.notes().get().await?.len(), 1);
+        assert_eq!(taylor.mentions().get().await?.len(), 1);
+        create!(taylor.mentions() { label: "Second mention" }).await?;
+        assert_eq!(taylor.mentions().count().await?, 2);
+
+        // `belongs_to` with a nullable `owner_key`: an orphan must not match or delete NULL-keyed
+        // accounts.
+        assert!(orphan_one.account().first().await?.is_none());
+        assert_eq!(orphan_one.account().delete().await?, 0);
+        assert_eq!(Account::query().count().await?, 2);
+        assert_eq!(
+            owned.account().first().await?.map(|account| account.id),
+            Some(taylor.id)
+        );
+
+        let loaded_entries = Entry::query().with(Entry::account).order_by(Entry::id).get().await?;
+        assert!(loaded_entries[0].account.is_none());
+        assert!(loaded_entries[1].account.is_none());
+        assert_eq!(
+            loaded_entries[2].account.as_ref().map(|account| account.id),
+            Some(taylor.id)
+        );
+
+        Ok(())
+    })
+    .await
+}
+
 on_each_database! {
     models_write_and_load_relations => "laravel_models",
     sometimes_fields_fill_only_what_the_request_sends => "laravel_model_sometimes",
@@ -1018,4 +1274,5 @@ on_each_database! {
     aggregates_and_count_filters => "laravel_model_aggregates",
     a_union_of_model_queries_orders_by_a_typed_column => "laravel_model_union_order",
     rows_that_set_different_columns_insert_and_upsert => "laravel_model_insert_columns",
+    nullable_relation_keys_never_match_or_mutate_orphans => "laravel_model_nullable_keys",
 }

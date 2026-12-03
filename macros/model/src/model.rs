@@ -117,6 +117,8 @@ const GENERATED: &[&str] = &[
 pub(crate) struct Column {
     pub(crate) ident: Ident,
     pub(crate) ty: TokenStream,
+    /// The column's non-optional key type: `T` for `Option<T>`, or the field's own type.
+    pub(crate) key_ty: TokenStream,
     pub(crate) name: LitStr,
     /// Whether the field's type is an `Option`.
     pub(crate) optional: bool,
@@ -1033,10 +1035,12 @@ impl Column {
         }
 
         let field_name = ident.unraw().to_string();
+        let inner = syntax::option_inner(&field.ty);
         Ok(Self {
             name: name.unwrap_or_else(|| LitStr::new(&field_name, ident.span())),
             ty: field.ty.to_token_stream(),
-            optional: syntax::option_inner(&field.ty).is_some(),
+            key_ty: inner.unwrap_or(&field.ty).to_token_stream(),
+            optional: inner.is_some(),
             encrypted: secret(&field.ty).is_some_and(|secret| secret == "Encrypted"),
             ident,
             is_key,

@@ -2764,6 +2764,102 @@ async fn encrypted_columns_that_no_key_decrypts_fail_the_query() -> laravel::Res
     .await
 }
 
+#[model]
+pub struct NullKeyAccount {
+    pub id: i64,
+    pub email: Option<String>,
+    #[has_many(foreign_key = "account_email", local_key = "email")]
+    pub entries: HasMany<NullKeyEntry>,
+}
+
+#[model]
+pub struct NullKeyEntry {
+    pub id: i64,
+    pub account_email: Option<String>,
+    pub slug: String,
+}
+
+#[tokio::test]
+async fn a_parent_with_a_null_local_key_owns_no_scoped_route_binding_and_skips_eager_queries() -> laravel::Result<()> {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|config, _| {
+            config.database.default = "app".into();
+            config.database.add_connection("app", connection());
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get(
+                    "/accounts/{null_key_account}/entries/{null_key_entry:slug}",
+                    |account: NullKeyAccount, entry: NullKeyEntry| async move {
+                        format!("{}: {}", account.id, entry.slug)
+                    },
+                );
+            });
+        })
+        .create();
+    app.scope(async || {
+        let connection = db::default_connection()?;
+        connection
+            .schema()
+            .create("null_key_accounts", |table| {
+                table.id();
+                table.string("email").nullable();
+            })
+            .await?;
+        connection
+            .schema()
+            .create("null_key_entries", |table| {
+                table.id();
+                table.string("account_email").nullable();
+                table.string("slug");
+            })
+            .await?;
+        create!(NullKeyAccount {
+            email: Some("taylor@laravel.com")
+        })
+        .await?;
+        let guest = create!(NullKeyAccount { email: None }).await?;
+        create!(NullKeyEntry {
+            account_email: Some("taylor@laravel.com"),
+            slug: "owned",
+        })
+        .await?;
+        create!(NullKeyEntry {
+            account_email: None,
+            slug: "orphan",
+        })
+        .await?;
+
+        // Loading relations only for parents with NULL local keys must not emit `IN (NULL)` queries.
+        let (loaded, sql) = statements(async || {
+            NullKeyAccount::query()
+                .filter(NullKeyAccount::id.eq(guest.id))
+                .with(NullKeyAccount::entries)
+                .with_count(NullKeyAccount::entries)
+                .get()
+                .await
+        })
+        .await?;
+        assert_eq!(loaded.len(), 1);
+        assert!(loaded[0].entries.is_empty());
+        assert_eq!(loaded[0].entries.count(), 0);
+        assert_eq!(sql.len(), 1, "expected only the parent select, got {sql:?}");
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+
+    app.get("/accounts/1/entries/owned")
+        .await
+        .assert_ok()
+        .assert_see("1: owned");
+    app.get("/accounts/1/entries/orphan").await.assert_not_found();
+    app.get("/accounts/2/entries/owned").await.assert_not_found();
+    app.get("/accounts/2/entries/orphan").await.assert_not_found();
+
+    Ok(())
+}
+
 mod resource_users {
     pub mod blog_posts {
         use super::super::{BlogPost, User};

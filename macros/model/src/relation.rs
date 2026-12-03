@@ -776,7 +776,6 @@ impl Relation {
         let name = self.name(model);
         let parent = snake_case(&model.to_string());
         let related_name = snake_case(&self.related_name);
-        let definition = quote!(::laravel::model::Definition::<#model, #related, _, #ty>);
         let field = quote!(|__laravel_model| &mut __laravel_model.#ident);
         let key_of = |column: &Column| {
             let ident = &column.ident;
@@ -787,11 +786,12 @@ impl Relation {
             Kind::BelongsTo => {
                 let foreign = self.foreign_key(columns)?;
                 let foreign_name = &foreign.name;
+                let foreign_ty = &foreign.key_ty;
                 let parent_key = key_of(foreign);
                 let owner = self.owner()?;
                 let foreign = &foreign.ident;
                 quote! {
-                    #definition::belongs_to(
+                    ::laravel::model::Definition::<#model, #related, #foreign_ty, #ty>::belongs_to(
                         #name,
                         #foreign_name,
                         #parent_key,
@@ -824,7 +824,7 @@ impl Relation {
                     None => Ident::new(&format!("{parent}_id"), ident.span()),
                 };
                 let local_name = &local.name;
-                let local_ty = &local.ty;
+                let local_ty = &local.key_ty;
                 let parent_key = key_of(local);
                 match &self.morph_to {
                     Some(morph_to) => {

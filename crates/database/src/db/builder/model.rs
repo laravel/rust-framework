@@ -131,7 +131,7 @@ impl<M> fmt::Debug for Entries<M> {
 }
 
 /// What a create through a query sets: the columns of the relation the query belongs to, such as
-/// its foreign key, or nothing, because the query is a through relation's, which only reads.
+/// its foreign key, or an error reason when the query can't create rows.
 pub(crate) enum Creates<M> {
     Sets(Entries<M>),
     /// The query of `relation`, a `#[has_many_through]` or `#[has_one_through]` relation, whose
@@ -140,11 +140,17 @@ pub(crate) enum Creates<M> {
         relation: &'static str,
         create_through: &'static str,
     },
+    /// The query of `relation`, whose parent model holds NULL in its `local_key` `column`.
+    MissingKey {
+        relation: &'static str,
+        parent: &'static str,
+        column: &'static str,
+    },
 }
 
 impl<M> Creates<M> {
-    /// Add what `other` sets, replacing a column these already set. A through relation's query
-    /// can't create, whatever else it sets.
+    /// Add what `other` sets, replacing a column these already set. A read-only or missing-key
+    /// relation's query can't create, whatever else it sets.
     pub(crate) fn extend(&mut self, other: Self) {
         match other {
             Self::Sets(other) => {
@@ -152,7 +158,7 @@ impl<M> Creates<M> {
                     entries.extend(other);
                 }
             }
-            read_only @ Self::ReadOnly { .. } => *self = read_only,
+            other @ (Self::ReadOnly { .. } | Self::MissingKey { .. }) => *self = other,
         }
     }
 
@@ -164,7 +170,8 @@ impl<M> Creates<M> {
     /// The columns to set.
     ///
     /// # Errors
-    /// Fails for a through relation's query, naming the relation that creates its rows.
+    /// Fails for a through relation's query, naming the relation that creates its rows, or when
+    /// the parent model's `local_key` is NULL.
     pub(crate) fn columns(self, location: &'static Location<'static>) -> crate::Result<Entries<M>> {
         match self {
             Self::Sets(entries) => Ok(entries),
@@ -173,6 +180,14 @@ impl<M> Creates<M> {
                 create_through,
             } => {
                 let message = format!("`{relation}` only reads, so it can't create; create through `{create_through}`");
+                Err(crate::error::fail(message).at(location))
+            }
+            Self::MissingKey {
+                relation,
+                parent,
+                column,
+            } => {
+                let message = format!("`{relation}` can't create because `{parent}::{column}` is NULL");
                 Err(crate::error::fail(message).at(location))
             }
         }
@@ -196,6 +211,15 @@ impl<M> Clone for Creates<M> {
                 relation,
                 create_through,
             },
+            Self::MissingKey {
+                relation,
+                parent,
+                column,
+            } => Self::MissingKey {
+                relation,
+                parent,
+                column,
+            },
         }
     }
 }
@@ -205,6 +229,11 @@ impl<M> fmt::Debug for Creates<M> {
         match self {
             Self::Sets(entries) => entries.fmt(formatter),
             Self::ReadOnly { relation, .. } => formatter.debug_tuple("ReadOnly").field(relation).finish(),
+            Self::MissingKey { relation, column, .. } => formatter
+                .debug_struct("MissingKey")
+                .field("relation", relation)
+                .field("column", column)
+                .finish(),
         }
     }
 }

@@ -1619,8 +1619,15 @@ impl<P: Model, N: Model, K, S> Definition<P, N, K, S> {
         field: fn(&mut P) -> &mut S,
     ) -> Self
     where
+        K: Decode,
         F: ForeignKey<K> + IntoExpr + Clone + Send + Sync + 'static,
     {
+        const {
+            assert!(
+                !K::NULLABLE,
+                "a relation's `local_key` field must be typed `Option<T>` directly, not through a type alias to `Option`"
+            );
+        }
         Self {
             name,
             kind: Kind::Has {
@@ -1648,10 +1655,17 @@ impl<P: Model, N: Model, K, S> Definition<P, N, K, S> {
         field: fn(&mut P) -> &mut S,
     ) -> Self
     where
+        K: Decode,
         E: 'static,
         T: ForeignKey<MorphType<E>> + IntoExpr + Clone + Send + Sync + 'static,
         F: ForeignKey<K> + IntoExpr + Clone + Send + Sync + 'static,
     {
+        const {
+            assert!(
+                !K::NULLABLE,
+                "a relation's `local_key` field must be typed `Option<T>` directly, not through a type alias to `Option`"
+            );
+        }
         Self {
             name,
             kind: Kind::Has {
@@ -1676,14 +1690,24 @@ impl<P: Model, N: Model, K, S> Definition<P, N, K, S> {
     /// `owner`, a column of the related model.
     ///
     /// `set` sets the related model on a create, like the create builder's setter.
-    pub const fn belongs_to(
+    pub const fn belongs_to<O>(
         name: &'static str,
         foreign: &'static str,
         parent_key: fn(&P) -> Option<&K>,
-        owner: Column<N, K>,
+        owner: Column<N, O>,
         field: fn(&mut P) -> &mut S,
         set: SetParent<P, N>,
-    ) -> Self {
+    ) -> Self
+    where
+        K: Decode,
+        O: OwnerKey<K>,
+    {
+        const {
+            assert!(
+                !K::NULLABLE,
+                "a relation's `foreign_key` field must be typed `Option<T>` directly, not through a type alias to `Option`"
+            );
+        }
         Self {
             name,
             kind: Kind::BelongsTo(set),
@@ -2078,6 +2102,13 @@ where
             };
         }
         let Some(key) = (self.parent_key)(parent) else {
+            if matches!(self.kind, Kind::Has { .. }) {
+                query.creates = Creates::MissingKey {
+                    relation: self.name,
+                    parent: P::META.name,
+                    column: self.parent_column,
+                };
+            }
             return query.filter(Condition::never());
         };
         let mut creates = attributes(self.condition().as_ref());
@@ -2357,6 +2388,45 @@ impl<K: Decode, N: Model, J: JoinItem<N>> FromRow for Related<K, N, J> {
 /// A foreign key field's value, read as the key it refers to.
 ///
 /// The value is a `K`, or an `Option<K>` that holds no key when it's `None`.
+///
+/// ```compile_fail,E0277
+/// use laravel::model::{BelongsTo, model};
+///
+/// #[model]
+/// pub struct User {
+///     pub id: i64,
+/// }
+///
+/// #[model]
+/// pub struct Post {
+///     pub id: i64,
+///     pub user_id: i32,
+///     #[belongs_to]
+///     pub user: BelongsTo<User>,
+/// }
+/// ```
+///
+/// A nullable `local_key` must be typed `Option<T>` directly rather than through a type alias:
+///
+/// ```compile_fail,E0080
+/// use laravel::model::{HasMany, model};
+///
+/// type MaybeEmail = Option<String>;
+///
+/// #[model]
+/// pub struct User {
+///     pub id: i64,
+///     pub email: MaybeEmail,
+///     #[has_many(foreign_key = "author_email", local_key = "email")]
+///     pub posts: HasMany<Post>,
+/// }
+///
+/// #[model]
+/// pub struct Post {
+///     pub id: i64,
+///     pub author_email: Option<String>,
+/// }
+/// ```
 #[diagnostic::on_unimplemented(
     message = "a `{Self}` field can't hold a `{K}` key",
     label = "expected a field of the key's type",
@@ -2389,3 +2459,16 @@ impl<K> ForeignKey<K> for Option<K> {
         Some(key)
     }
 }
+
+/// An owner key column's type for a `#[belongs_to]` relation whose foreign key holds `K`.
+///
+/// Matches `K` itself or `Option<K>`, with diagnostics pointing at the foreign key's type.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "the foreign key's `{K}` type doesn't match the owner key's `{Self}` type",
+    label = "expected an owner key matching `{K}`",
+    note = "give the foreign key field the owner key's type, or `Option` of it"
+)]
+pub trait OwnerKey<K> {}
+
+impl<K, O: ForeignKey<K>> OwnerKey<K> for O {}

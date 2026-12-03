@@ -129,6 +129,8 @@ If the foreign key or parent key uses a non-default column name, override them w
 pub authored_posts: HasMany<Post>,
 ```
 
+When a nullable `local_key` is `None`, the relationship matches no rows, updates or deletes through it touch nothing, and creating a related model through that parent returns an error.
+
 <a name="belongs-to"></a>
 ### Belongs to
 
@@ -160,6 +162,8 @@ If your table uses non-standard column names, specify them explicitly. `foreign_
 #[belongs_to(foreign_key = "author_email", owner_key = "email")]
 pub author: BelongsTo<User>,
 ```
+
+When a nullable `foreign_key` is `None`, the relationship matches no rows, even if the related model's `owner_key` is also nullable.
 
 <a name="belongs-to-many"></a>
 ### Belongs to many

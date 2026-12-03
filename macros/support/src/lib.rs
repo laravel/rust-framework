@@ -139,7 +139,14 @@ pub fn sometimes_inner(ty: &Type) -> Option<&Type> {
 }
 
 /// The `T` in `Wrapper<T>`, when the type's path ends in `wrapper`, such as `Vec` for `Vec<String>`.
-pub fn type_argument<'a>(ty: &'a Type, wrapper: &str) -> Option<&'a Type> {
+pub fn type_argument<'a>(mut ty: &'a Type, wrapper: &str) -> Option<&'a Type> {
+    loop {
+        match ty {
+            Type::Group(group) => ty = &group.elem,
+            Type::Paren(paren) => ty = &paren.elem,
+            _ => break,
+        }
+    }
     let Type::Path(path) = ty else {
         return None;
     };
