@@ -1302,6 +1302,60 @@ async fn sqlite_rebuilds_keep_views_sequences_and_keys() -> laravel::Result<()> 
     Ok(())
 }
 
+#[tokio::test]
+async fn sqlite_refuses_to_rebuild_a_self_referencing_table_inside_a_transaction() -> laravel::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let db = connect(&format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("tree.sqlite").display()
+    ));
+    db.schema()
+        .create("categories", |table| {
+            table.id();
+            table.string("name");
+            table
+                .foreign_id("parent_id")
+                .nullable()
+                .references("categories")
+                .cascade_on_delete();
+        })
+        .await?;
+    db.table("categories")
+        .insert([
+            values! { id: 1, name: "Books", parent_id: None::<i64> },
+            values! { id: 2, name: "Fiction", parent_id: 1 },
+            values! { id: 3, name: "Fantasy", parent_id: 2 },
+        ])
+        .await?;
+
+    let changed = db
+        .transaction(async |tx| {
+            tx.schema()
+                .alter("categories", |table| {
+                    table.string("name").length(100).change();
+                })
+                .await
+        })
+        .await;
+
+    assert_eq!(db.table("categories").count().await?, 3);
+    let refused = changed.unwrap_err().to_string();
+    assert!(
+        refused.starts_with(
+            "SQLite can't rebuild table `categories` inside a transaction while rows in `categories` reference it"
+        ),
+        "{refused}"
+    );
+
+    db.schema()
+        .alter("categories", |table| {
+            table.string("name").length(100).change();
+        })
+        .await?;
+    assert_eq!(db.table("categories").count().await?, 3);
+    Ok(())
+}
+
 /// SQLite keeps a table's definition as it was written, comments included.
 #[tokio::test]
 async fn sqlite_rebuilds_tables_whose_definitions_have_comments() -> laravel::Result<()> {

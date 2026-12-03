@@ -280,11 +280,10 @@ async fn refuse_cascades(
     let referencing: Vec<String> = tx
         .query(format!(
             "select distinct m.name from {master} m, pragma_foreign_key_list(m.name, ?) f \
-             where m.type = 'table' and m.name <> ? collate nocase and f.\"table\" = ? collate nocase order by m.name"
+             where m.type = 'table' and f.\"table\" = ? collate nocase order by m.name"
         ))
         .at(location)
         .bind(schema)
-        .bind(table)
         .bind(table)
         .select_as()
         .await?;
