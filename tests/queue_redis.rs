@@ -80,8 +80,11 @@ const NOW_MS: i64 = NOW * 1000;
 
 fn configure(block_for: Option<Duration>) -> (ApplicationBuilder, String) {
     let (url, queue) = (server(), key("jobs"));
-    let mut connection = RedisQueue::new().queue(&queue);
-    connection.block_for = block_for.map(Into::into);
+    let connection = RedisQueue {
+        connection: "default".into(),
+        queue: queue.clone(),
+        block_for: block_for.map(Into::into),
+    };
     let builder = Application::configure()
         .replace_env(Env::default())
         .with_config(move |config, _| {
@@ -425,6 +428,63 @@ async fn a_lapsed_reservation_goes_to_another_worker_and_the_first_leaves_the_jo
 
     let (first, ()) = tokio::join!(first, others);
     first.assert_successful();
+    assert_eq!(records(&app).await, ["hold ran as attempt 1", "hold ran as attempt 2"]);
+    assert_eq!(state(&app, &queue).await, empty());
+}
+
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_REDIS_URL pointing to a disposable Redis server"]
+async fn a_fixed_reservation_expires_while_its_worker_is_running() {
+    let (builder, queue) = configure(None);
+    let app = builder
+        .with_config({
+            let queue = queue.clone();
+            move |config, _| {
+                config
+                    .queue
+                    .add_connection("redis", RedisQueue::new().queue(queue).retry_after(20.seconds()));
+            }
+        })
+        .create();
+    app.travel_to(Timestamp::from_second(NOW).unwrap());
+    dispatch(&app, Hold).await;
+    let gate = app.resolve::<Gate>().await;
+    let (settled, first_finished) = tokio::sync::oneshot::channel();
+
+    let first = async {
+        work(&app, "").await.assert_successful();
+        settled.send(()).unwrap();
+    };
+    let takeover = async {
+        let initial = wait_for(&app, &queue, |state| !state.reserved.is_empty()).await;
+        assert_eq!(initial.reserved, scored([("hold", NOW_MS + 20_000)]));
+        app.travel(19.seconds());
+        tokio::time::sleep(laravel::queue::HEARTBEAT + Duration::from_millis(100)).await;
+        assert_eq!(
+            state(&app, &queue).await.reserved,
+            initial.reserved,
+            "the worker's heartbeat must not move a fixed deadline"
+        );
+        work(&app, "").await.assert_successful();
+        assert_eq!(records(&app).await, ["hold ran as attempt 1"]);
+
+        app.travel(1.seconds());
+        let finish = async {
+            let taken = wait_for(&app, &queue, |state| state.attempts.get("hold") == Some(&2)).await;
+            assert_eq!(taken.reserved, scored([("hold", NOW_MS + 40_000)]));
+            gate.0.send_replace(1);
+            first_finished.await.unwrap();
+            assert_eq!(
+                state(&app, &queue).await,
+                taken,
+                "the old worker cannot settle the new attempt"
+            );
+            gate.0.send_replace(2);
+        };
+        let (second, ()) = tokio::join!(work(&app, ""), finish);
+        second.assert_successful();
+    };
+    tokio::join!(first, takeover);
     assert_eq!(records(&app).await, ["hold ran as attempt 1", "hold ran as attempt 2"]);
     assert_eq!(state(&app, &queue).await, empty());
 }

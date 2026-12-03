@@ -118,7 +118,9 @@ end
 static RENEW: LazyLock<Script> = LazyLock::new(|| {
     owned_script(
         r"
-        redis.call('zadd', reserved, ARGV[3], ARGV[1])
+        if ARGV[3] then
+            redis.call('zadd', reserved, ARGV[3], ARGV[1])
+        end
         return 1
         ",
     )
@@ -172,13 +174,14 @@ pub(crate) struct RedisDriver {
     redis: Arc<RedisManager>,
     connection: String,
     block_for: Option<Duration>,
+    retry_after: Option<Duration>,
     /// The dedicated connection for `BLPOP`. A wait takes it out and puts it back once Redis
     /// answers, so a wait that's dropped closes its connection instead of leaving it blocked.
     blocking: Mutex<Option<MultiplexedConnection>>,
 }
 
 impl RedisDriver {
-    pub(crate) fn new(redis: Arc<RedisManager>, config: &RedisQueue) -> Self {
+    pub(crate) fn new(redis: Arc<RedisManager>, config: &RedisQueue, retry_after: Option<Duration>) -> Self {
         Self {
             redis,
             connection: config.connection.clone(),
@@ -186,6 +189,7 @@ impl RedisDriver {
                 .block_for
                 .map(Duration::from)
                 .filter(|block_for| !block_for.is_zero()),
+            retry_after,
             blocking: Mutex::new(None),
         }
     }
@@ -201,7 +205,7 @@ impl RedisDriver {
             let reserved: Option<(String, u32, String)> = RESERVE
                 .key(&keys(queue))
                 .arg(now)
-                .arg(now.saturating_add(millis(LEASE)))
+                .arg(now.saturating_add(millis(self.retry_after.unwrap_or(LEASE))))
                 .arg(pop_notify)
                 .invoke_async(&mut connection.clone())
                 .await?;
@@ -213,6 +217,7 @@ impl RedisDriver {
                     id,
                     attempts,
                     payload,
+                    renewable: self.retry_after.is_none(),
                 }));
             }
         }
@@ -337,6 +342,7 @@ pub(crate) struct RedisJob {
     id: String,
     attempts: u32,
     payload: String,
+    renewable: bool,
 }
 
 impl RedisJob {
@@ -363,8 +369,8 @@ impl ReservedJob for RedisJob {
     }
 
     async fn renew(&self) -> Result<Reservation> {
-        self.run_owned(&RENEW, Some(unix_millis().saturating_add(millis(LEASE))))
-            .await
+        let deadline = self.renewable.then(|| unix_millis().saturating_add(millis(LEASE)));
+        self.run_owned(&RENEW, deadline).await
     }
 
     async fn delete(&self) -> Result<Reservation> {
