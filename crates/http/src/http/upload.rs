@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 
 use axum::body::{Body, Bytes};
+use bytes::BytesMut;
 use futures_util::StreamExt;
 use http::StatusCode;
 use http_body::Body as _;
@@ -402,7 +403,7 @@ pub async fn peek_field(body: Body, content_type: &str, name: &str) -> (Option<S
 
     let peeking = Arc::new(Mutex::new(Peeking {
         body,
-        read: Vec::new(),
+        read: BytesMut::new(),
         length: 0,
         failed: None,
     }));
@@ -430,11 +431,11 @@ pub async fn peek_field(body: Body, content_type: &str, name: &str) -> (Option<S
     };
 
     let mut peeking = peeking.lock().unwrap_or_else(PoisonError::into_inner);
-    let read = std::mem::take(&mut peeking.read);
+    let read = std::mem::take(&mut peeking.read).freeze();
     let failed = peeking.failed.take();
     let rest = std::mem::take(&mut peeking.body);
 
-    let replayed = futures_util::stream::iter(read.into_iter().map(Ok))
+    let replayed = futures_util::stream::iter((!read.is_empty()).then_some(Ok(read)))
         .chain(futures_util::stream::iter(failed.map(Err)))
         .chain(rest.into_data_stream());
 
@@ -443,7 +444,7 @@ pub async fn peek_field(body: Body, content_type: &str, name: &str) -> (Option<S
 
 struct Peeking {
     body: Body,
-    read: Vec<Bytes>,
+    read: BytesMut,
     length: usize,
     failed: Option<axum::Error>,
 }
@@ -459,7 +460,7 @@ impl Peeking {
                 Poll::Ready(Some(Ok(frame))) => {
                     if let Ok(data) = frame.into_data() {
                         self.length += data.len();
-                        self.read.push(data.clone());
+                        self.read.extend_from_slice(&data);
                         return Poll::Ready(Some(Ok(data)));
                     }
                 }
