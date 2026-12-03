@@ -12,6 +12,7 @@ use http::{Method, StatusCode};
 use indexmap::IndexMap;
 use serde::Serialize;
 use tower::ServiceExt;
+#[cfg(not(target_arch = "wasm32"))]
 use tower_http::services::ServeDir;
 
 use super::assets::{Assets, ServeAssets};
@@ -770,6 +771,9 @@ fn compile_paths<B: BoundaryLayer>(
         fallback.fallback_service(root_fallback.unwrap_or_else(|| axum::routing::get(not_found).fallback(not_found)));
 
     let unmatched = serving.unmatched;
+    #[cfg(target_arch = "wasm32")]
+    let static_files = ServeAssets { assets, fallback };
+    #[cfg(not(target_arch = "wasm32"))]
     let static_files = ServeDir::new(public_path)
         .call_fallback_on_method_not_allowed(true)
         .fallback(ServeAssets { assets, fallback });

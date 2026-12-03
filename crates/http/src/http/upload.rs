@@ -169,6 +169,15 @@ impl UploadedFile {
     /// # Errors
     ///
     /// Fails when the file can't be read.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn bytes(&self) -> std::io::Result<Vec<u8>> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "file uploads need a Workers storage backend",
+        ))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn bytes(&self) -> std::io::Result<Vec<u8>> {
         tokio::fs::read(&self.0.path).await
     }
@@ -331,6 +340,17 @@ pub async fn read(
     Ok((input::parse_pairs(fields), files, read))
 }
 
+#[cfg(target_arch = "wasm32")]
+async fn store(
+    _field: multer::Field<'_>,
+    _first_chunk: Option<Bytes>,
+    _client_name: String,
+    _limit: usize,
+) -> Result<UploadedFile> {
+    Err(crate::error::abort(501))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 async fn store(
     mut field: multer::Field<'_>,
     first_chunk: Option<Bytes>,
@@ -586,5 +606,15 @@ mod tests {
 
         assert_eq!(method, None);
         assert_eq!(replayed(body).await, form);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl std::future::IntoFuture for PendingStore<'_> {
+    type Output = Result<String>;
+    type IntoFuture = std::future::Ready<Self::Output>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        std::future::ready(Err(crate::error::abort(501)))
     }
 }

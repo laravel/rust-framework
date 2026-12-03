@@ -215,9 +215,10 @@ impl IntoResponse for EventStream {
             None => events.boxed(),
         };
 
-        let mut response = Sse::new(events)
-            .keep_alive(KeepAlive::new().interval(self.keep_alive))
-            .into_response();
+        let response = Sse::new(events);
+        #[cfg(not(target_arch = "wasm32"))]
+        let response = response.keep_alive(KeepAlive::new().interval(self.keep_alive));
+        let mut response = response.into_response();
         response
             .headers_mut()
             .insert("x-accel-buffering", HeaderValue::from_static("no"));

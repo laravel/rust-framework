@@ -22,7 +22,6 @@ doc = false
 laravel_core.workspace = true
 clap.workspace = true
 cliclack.workspace = true
-comfy-table.workspace = true
 console.workspace = true
 futures-util.workspace = true
 hex.workspace = true
@@ -32,11 +31,18 @@ inventory.workspace = true
 log.workspace = true
 laravel-rust-macros.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
 tracing.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 signal-hook.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+comfy-table.workspace = true
+tokio.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+comfy-table = { version = "7.2", default-features = false }
+tokio = { version = "1", features = ["rt", "io-util", "macros", "sync", "time"] }
 
 [dev-dependencies]
 # The examples in this crate's docs use the whole framework, as an application does. `scripts/rustdoc` compiles them

@@ -1,13 +1,16 @@
+use std::future::Future;
+use std::pin::Pin;
 use std::time::Duration;
 
-use laravel::Application;
 use laravel::config::Env;
 use laravel::config::filesystems::LocalDisk;
 use laravel::http::client::Attachment;
 use laravel::http::{IntoResponse, Request};
 use laravel::routing::Params;
-use laravel::storage;
+use laravel::storage::{self, ByteStream, Bytes, Disk, Metadata, NotFound, ReadFile, StorageDriver, StorageManager};
+use laravel::stream;
 use laravel::testing::MakesHttpRequests;
+use laravel::{Application, Result};
 
 #[derive(serde::Deserialize, laravel::validation::Validate)]
 #[validate(anyone)]
@@ -515,4 +518,65 @@ async fn handlers_that_read_a_missing_file_or_an_invalid_path_are_server_errors(
         .unwrap_err();
     let not_found = missing.downcast_ref::<storage::NotFound>().expect("a missing file");
     assert_eq!(not_found.path(), "reports/missing.csv");
+}
+
+type DriverFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
+
+struct FixtureDisk;
+
+impl StorageDriver for FixtureDisk {
+    fn read<'a>(&'a self, path: &'a str) -> DriverFuture<'a, ReadFile> {
+        Box::pin(async move {
+            let metadata = self.metadata(path).await?;
+            let bytes = stream::iter([Ok(Bytes::from_static(b"012")), Ok(Bytes::from_static(b"345"))]);
+            Ok(ReadFile::new(metadata, Box::pin(bytes)))
+        })
+    }
+
+    fn write<'a>(&'a self, _path: &'a str, _stream: ByteStream) -> DriverFuture<'a, ()> {
+        panic!("unexpected write")
+    }
+
+    fn metadata<'a>(&'a self, path: &'a str) -> DriverFuture<'a, Metadata> {
+        Box::pin(async move {
+            match path {
+                "fixture.bin" => Ok(Metadata::new(6)),
+                _ => Err(NotFound::new(path).into_error()),
+            }
+        })
+    }
+
+    fn delete<'a>(&'a self, _path: &'a str) -> DriverFuture<'a, ()> {
+        panic!("unexpected delete")
+    }
+}
+
+#[tokio::test]
+async fn registered_disks_support_file_ranges_and_missing_files() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_services(|app| {
+            let config = app.config();
+            let storage = StorageManager::new(&config.filesystems, &config.app.base_path);
+            storage.register("fixture", Disk::from_driver(FixtureDisk)).unwrap();
+            app.instance(storage);
+        })
+        .with_routing(|routes, _| {
+            routes.api(|router| {
+                router.get("/fixture", || async {
+                    storage::disk("fixture")?.download("fixture.bin")
+                });
+                router.get("/missing", || async {
+                    storage::disk("fixture")?.download("missing.bin")
+                });
+            });
+        })
+        .create();
+
+    let range = app.get("/api/fixture").header("range", "bytes=2-4").await;
+
+    range.assert_status(206).assert_header("content-range", "bytes 2-4/6");
+    assert_eq!(range.text(), "234");
+
+    app.get("/api/missing").await.assert_status(404);
 }

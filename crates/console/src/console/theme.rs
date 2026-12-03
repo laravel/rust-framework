@@ -83,7 +83,18 @@ impl Tone {
         Style::new().fg_color(Some(color))
     }
 
+    /// Apply this tone when the platform supports terminal colors.
+    pub fn table_cell(self, value: impl ToString, colors: Colors) -> comfy_table::Cell {
+        let cell = comfy_table::Cell::new(value);
+        #[cfg(not(target_arch = "wasm32"))]
+        let cell = cell.fg(self.table(colors));
+        #[cfg(target_arch = "wasm32")]
+        let _ = (self, colors);
+        cell
+    }
+
     /// This tone as a table cell color, for listings.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn table(self, colors: Colors) -> comfy_table::Color {
         match self.code(colors) {
             Code::Rgb([r, g, b]) => comfy_table::Color::Rgb { r, g, b },

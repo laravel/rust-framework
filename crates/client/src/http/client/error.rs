@@ -111,6 +111,18 @@ pub struct ConnectionError {
 }
 
 impl ConnectionError {
+    /// A transport failure expressed without potentially sensitive request details.
+    pub fn transport_failed(url: &str) -> Self {
+        let url = Url::parse(url).map_or_else(|_| "(invalid URL)".to_owned(), |url| redact(&url));
+        Self {
+            url,
+            reason: "HTTP transport failed".to_owned(),
+            timeout: false,
+            kind: "_OTHER",
+            source: None,
+        }
+    }
+
     pub(super) fn new(url: &Url, error: reqwest::Error) -> Self {
         let mut reason: &dyn StdError = &error;
         while let Some(source) = reason.source() {
@@ -165,6 +177,7 @@ fn connection_kind(error: &reqwest::Error) -> &'static str {
     }
     let mut source: Option<&(dyn StdError + 'static)> = Some(error);
     while let Some(cause) = source {
+        #[cfg(not(target_arch = "wasm32"))]
         if cause.is::<rustls::Error>() {
             return "tls";
         }

@@ -1,4 +1,6 @@
-use std::{fmt, io};
+use std::fmt;
+#[cfg(not(target_arch = "wasm32"))]
+use std::io;
 
 use crate::Error;
 
@@ -24,6 +26,16 @@ pub struct NotFound {
 }
 
 impl NotFound {
+    /// Creates a missing-file error for a storage driver.
+    pub fn new(path: impl Into<String>) -> Self {
+        Self { path: path.into() }
+    }
+
+    /// Converts the error to the framework's storage error.
+    pub fn into_error(self) -> Error {
+        Error::new(500, self)
+    }
+
     /// The file's path on its disk.
     #[must_use]
     pub fn path(&self) -> &str {
@@ -99,9 +111,10 @@ impl fmt::Display for TooLarge {
 
 impl std::error::Error for TooLarge {}
 
+#[cfg(not(target_arch = "wasm32"))]
 #[track_caller]
 pub(crate) fn not_found(path: &str) -> Error {
-    Error::new(500, NotFound { path: path.to_owned() })
+    NotFound::new(path).into_error()
 }
 
 #[track_caller]
@@ -137,6 +150,7 @@ pub(crate) fn unsupported(operation: impl fmt::Display) -> Error {
 
 /// Converts an I/O error on a file into an error, or into [`NotFound`] when the file doesn't
 /// exist.
+#[cfg(not(target_arch = "wasm32"))]
 #[track_caller]
 pub(crate) fn io(path: &str, error: io::Error) -> Error {
     if error.kind() == io::ErrorKind::NotFound {

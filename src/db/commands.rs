@@ -347,11 +347,7 @@ impl Status {
             vec!["Migration", "Batch", "Status"],
             rows.into_iter().map(|(name, (batch, status))| {
                 let tone = if status == "ran" { Tone::Success } else { Tone::Warning };
-                vec![
-                    Cell::new(name),
-                    Cell::new(batch),
-                    Cell::new(status).fg(tone.table(colors)),
-                ]
+                vec![Cell::new(name), Cell::new(batch), tone.table_cell(status, colors)]
             }),
         );
         if let Some(squashed) = squashed {

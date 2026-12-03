@@ -37,8 +37,6 @@ async-stream.workspace = true
 aws-config = { workspace = true, optional = true }
 aws-sdk-s3 = { workspace = true, optional = true }
 aws-smithy-http-client = { workspace = true, optional = true }
-cap-std.workspace = true
-axum.workspace = true
 backtrace.workspace = true
 base64.workspace = true
 bytes.workspace = true
@@ -80,14 +78,23 @@ subtle.workspace = true
 sync_wrapper.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
 tower.workspace = true
-tower-http.workspace = true
 tracing.workspace = true
 url.workspace = true
 ulid.workspace = true
 uuid.workspace = true
 laravel-vite-rust.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+axum.workspace = true
+cap-std.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+axum = { version = "0.8", features = ["original-uri", "matched-path", "form", "json", "query"], default-features = false }
+tokio = { version = "1", features = ["rt", "io-util", "macros", "sync", "time"] }
+tower-http = { version = "0.7", features = ["cors"] }
 
 [dev-dependencies]
 # The examples in this crate's docs use the whole framework, as an application does. `scripts/rustdoc` compiles them

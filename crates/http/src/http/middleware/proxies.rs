@@ -3,6 +3,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 
+#[cfg(not(target_arch = "wasm32"))]
 use axum::extract::ConnectInfo;
 use http::HeaderName;
 use ipnet::IpNet;
@@ -95,6 +96,9 @@ impl TrustProxies {
 
     #[doc(hidden)]
     pub fn apply<B>(&self, request: &mut http::Request<B>) {
+        #[cfg(target_arch = "wasm32")]
+        let peer = None;
+        #[cfg(not(target_arch = "wasm32"))]
         let peer = request
             .extensions()
             .get::<ConnectInfo<SocketAddr>>()

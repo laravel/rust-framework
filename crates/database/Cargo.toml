@@ -17,6 +17,8 @@ name = "laravel"
 doc = false
 
 [features]
+database-d1 = ["database", "dep:sqlx-cloudflare-d1"]
+database-do = ["database", "dep:sqlx-cloudflare-do"]
 database = ["dep:async-stream", "dep:sqlx", "dep:sqlx-core", "dep:fake", "dep:regex", "dep:tempfile", "laravel_core/database"]
 database-mysql = ["database", "dep:time", "sqlx/mysql", "laravel_core/database-mysql"]
 database-postgres = ["database", "dep:time", "sqlx/postgres", "laravel_core/database-postgres"]
@@ -43,16 +45,24 @@ regex = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 serde_urlencoded.workspace = true
-sqlx = { workspace = true, optional = true }
 sqlx-core = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
 thiserror.workspace = true
 time = { workspace = true, optional = true }
-tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
 ulid.workspace = true
 uuid.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+sqlx = { workspace = true, optional = true, features = ["runtime-tokio", "tls-rustls-ring"] }
+tokio.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+sqlx-cloudflare-d1 = { version = "=0.2.1", optional = true }
+sqlx-cloudflare-do = { version = "=0.3.1", optional = true }
+sqlx = { workspace = true, optional = true }
+tokio = { version = "1", features = ["rt", "io-util", "macros", "sync", "time"] }
 
 [dev-dependencies]
 # The examples in this crate's docs use the whole framework, as an application does. `scripts/rustdoc` compiles them

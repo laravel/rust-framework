@@ -10,14 +10,26 @@ use crate::{Error, Result};
 /// `sqlx::MySql`, or `sqlx::Sqlite`, each behind its `database-*` Cargo feature.
 ///
 /// The trait is sealed, so applications can't implement it.
-pub trait Backend:
-    Database<Connection: Sync, Arguments: Clone> + sqlx::database::HasStatementCache + Sync + private::Sealed
-{
+pub trait Backend: Database<Connection: Sync, Arguments: Clone> + Sync + private::Sealed {
     /// The backend's dialect. MariaDB shares the MySQL backend, so a connection's `driver` tells the two apart.
     #[doc(hidden)]
     const DRIVER: Driver;
     #[doc(hidden)]
     const INSERT_ID_FROM_RESULT: bool = false;
+    #[doc(hidden)]
+    const USES_POOL: bool = true;
+    #[doc(hidden)]
+    const INTERACTIVE_TRANSACTION_ERROR: &str = "this database backend does not support interactive transactions";
+    #[doc(hidden)]
+    fn uncached(
+        query: sqlx::query::Query<'static, Self, Self::Arguments>,
+    ) -> sqlx::query::Query<'static, Self, Self::Arguments> {
+        query
+    }
+    #[doc(hidden)]
+    fn open_direct(_: &Source) -> Result<Self::Connection> {
+        Err(crate::error::fail("this database backend requires a connection pool"))
+    }
     #[doc(hidden)]
     fn initialize<'c>(
         connection: &'c mut Self::Connection,
@@ -153,6 +165,10 @@ mod private {
     sealed!(sqlx::MySql);
     #[cfg(feature = "database-sqlite")]
     sealed!(sqlx::Sqlite);
+    #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+    sealed!(sqlx_cloudflare_d1::D1);
+    #[cfg(all(feature = "database-do", target_arch = "wasm32"))]
+    sealed!(sqlx_cloudflare_do::Do);
 }
 
 fn has_scheme(url: &str, schemes: &[&str]) -> bool {
@@ -191,6 +207,17 @@ fn connect_options<DB: Backend>(source: &Source) -> Result<<DB::Connection as sq
 }
 
 macro_rules! connection_methods {
+    () => {
+        fn uncached(
+            query: sqlx::query::Query<'static, Self, Self::Arguments>,
+        ) -> sqlx::query::Query<'static, Self, Self::Arguments> {
+            query.persistent(false)
+        }
+        initialize_with_statements!();
+    };
+}
+
+macro_rules! initialize_with_statements {
     () => {
         fn initialize<'c>(
             connection: &'c mut Self::Connection,
@@ -379,3 +406,131 @@ fn sqlite_url_options(url: &str) -> Result<sqlx::sqlite::SqliteConnectOptions> {
 
     Ok(options)
 }
+
+#[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+mod d1 {
+    use sqlx_cloudflare_d1::{D1, D1ConnectOptions, D1Connection, D1QueryResult};
+
+    use super::{Backend, Driver, Error, Path, Result, Source, connect_options};
+
+    type Connect = dyn Fn(&str) -> Result<D1Connection> + Send + Sync;
+
+    /// Opens D1 connections supplied by the application's runtime.
+    pub struct D1Connections(Box<Connect>);
+
+    impl D1Connections {
+        /// Register a factory that resolves the binding name for each connection.
+        pub fn new(factory: impl Fn(&str) -> Result<D1Connection> + Send + Sync + 'static) -> Self {
+            Self(Box::new(factory))
+        }
+    }
+
+    impl Backend for D1 {
+        const DRIVER: Driver = Driver::Sqlite;
+        const USES_POOL: bool = false;
+        const INTERACTIVE_TRANSACTION_ERROR: &str = "Cloudflare D1 does not support interactive transactions. \
+                                                     Use execute_atomic_batch for statements you can prepare up front.";
+
+        initialize_with_statements!();
+
+        fn open_direct(source: &Source) -> Result<D1Connection> {
+            let options = connect_options::<D1>(source)?;
+            use crate::context::{Context, Internals as _};
+
+            let factories = Context::current()
+                .and_then(|context| context.services().built::<D1Connections>())
+                .ok_or_else(|| {
+                    crate::error::fail("D1 queries need a D1Connections instance in the application container")
+                })?;
+            (factories.0)(options.binding())
+        }
+
+        fn native(_: &Source) -> Option<&D1ConnectOptions> {
+            None
+        }
+
+        fn options(source: &Source, _: &Path, _: Option<&str>) -> Result<D1ConnectOptions> {
+            connect_options::<Self>(source)
+        }
+
+        fn rows_affected(result: &D1QueryResult) -> u64 {
+            result.rows_affected()
+        }
+
+        fn last_insert_id(result: &D1QueryResult) -> Result<Option<i64>> {
+            Ok(Some(result.last_insert_rowid()))
+        }
+
+        fn retryable(_: &Error) -> bool {
+            false
+        }
+    }
+}
+
+#[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+pub use d1::D1Connections;
+
+#[cfg(all(feature = "database-do", target_arch = "wasm32"))]
+mod durable {
+    use sqlx_cloudflare_do::{Do, DoConnectOptions, DoConnection, DoQueryResult};
+
+    use super::{Backend, Driver, Error, Path, Result, Source, connect_options};
+
+    type Connect = dyn Fn(&str) -> Result<DoConnection> + Send + Sync;
+
+    /// Opens Do connections supplied by the application's runtime.
+    pub struct DoConnections(Box<Connect>);
+
+    impl DoConnections {
+        /// Register a factory that resolves the binding name for each connection.
+        pub fn new(factory: impl Fn(&str) -> Result<DoConnection> + Send + Sync + 'static) -> Self {
+            Self(Box::new(factory))
+        }
+    }
+
+    impl Backend for Do {
+        const DRIVER: Driver = Driver::Sqlite;
+        const USES_POOL: bool = false;
+
+        initialize_with_statements!();
+
+        fn open_direct(source: &Source) -> Result<DoConnection> {
+            let name = match source {
+                Source::Url(url) => url.strip_prefix("do://").filter(|name| !name.is_empty()),
+                _ => None,
+            }
+            .ok_or_else(|| crate::error::fail("A Durable Object SQL connection requires do://NAME"))?;
+            use crate::context::{Context, Internals as _};
+
+            let factories = Context::current()
+                .and_then(|context| context.services().built::<DoConnections>())
+                .ok_or_else(|| {
+                    crate::error::fail("Durable Object SQL needs a DoConnections instance from the active object")
+                })?;
+            (factories.0)(name)
+        }
+
+        fn native(_: &Source) -> Option<&DoConnectOptions> {
+            None
+        }
+
+        fn options(source: &Source, _: &Path, _: Option<&str>) -> Result<DoConnectOptions> {
+            connect_options::<Self>(source)
+        }
+
+        fn rows_affected(result: &DoQueryResult) -> u64 {
+            result.rows_affected()
+        }
+
+        fn last_insert_id(result: &DoQueryResult) -> Result<Option<i64>> {
+            Ok(Some(result.last_insert_rowid()))
+        }
+
+        fn retryable(_: &Error) -> bool {
+            false
+        }
+    }
+}
+
+#[cfg(all(feature = "database-do", target_arch = "wasm32"))]
+pub use durable::DoConnections;

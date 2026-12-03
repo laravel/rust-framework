@@ -10,6 +10,10 @@ macro_rules! dispatch {
             $kind::MySql($value) => $expression,
             #[cfg(feature = "database-sqlite")]
             $kind::Sqlite($value) => $expression,
+            #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+            $kind::D1($value) => $expression,
+            #[cfg(all(feature = "database-do", target_arch = "wasm32"))]
+            $kind::Do($value) => $expression,
         }
     };
     ($receiver:expr, $kind:ident, $value:ident => $expression:expr, $error:ident => $failed:expr) => {
@@ -20,13 +24,26 @@ macro_rules! dispatch {
             $kind::MySql($value) => $expression,
             #[cfg(feature = "database-sqlite")]
             $kind::Sqlite($value) => $expression,
+            #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+            $kind::D1($value) => $expression,
+            #[cfg(all(feature = "database-do", target_arch = "wasm32"))]
+            $kind::Do($value) => $expression,
             $kind::Failed($error) => $failed,
         }
     };
 }
 
 macro_rules! native_from {
-    ($kind:ident $(<$lifetime:lifetime>)?, $postgres:ty, $mysql:ty, $sqlite:ty) => {
+    ($kind:ident, $postgres:ty, $mysql:ty, $sqlite:ty) => {
+        #[cfg(feature = "database-postgres")]
+        impl From<$postgres> for $kind { fn from(value: $postgres) -> Self { Self::Postgres(value) } }
+        #[cfg(feature = "database-mysql")]
+        impl From<$mysql> for $kind { fn from(value: $mysql) -> Self { Self::MySql(value) } }
+        #[cfg(feature = "database-sqlite")]
+        impl From<$sqlite> for $kind { fn from(value: $sqlite) -> Self { Self::Sqlite(value) } }
+    };
+
+    ($kind:ident $(<$lifetime:lifetime>)?, $postgres:ty, $mysql:ty, $sqlite:ty, $d1:ty, $do:ty) => {
         #[cfg(feature = "database-postgres")]
         impl $(<$lifetime>)? From<$postgres> for $kind $(<$lifetime>)? {
             fn from(value: $postgres) -> Self { Self::Postgres(value) }
@@ -38,6 +55,14 @@ macro_rules! native_from {
         #[cfg(feature = "database-sqlite")]
         impl $(<$lifetime>)? From<$sqlite> for $kind $(<$lifetime>)? {
             fn from(value: $sqlite) -> Self { Self::Sqlite(value) }
+        }
+        #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+        impl $(<$lifetime>)? From<$d1> for $kind $(<$lifetime>)? {
+            fn from(value: $d1) -> Self { Self::D1(value) }
+        }
+        #[cfg(all(feature = "database-do", target_arch = "wasm32"))]
+        impl $(<$lifetime>)? From<$do> for $kind $(<$lifetime>)? {
+            fn from(value: $do) -> Self { Self::Do(value) }
         }
     };
 }
@@ -139,13 +164,20 @@ pub enum AnyConnection {
     /// A managed SQLite connection.
     #[cfg(feature = "database-sqlite")]
     Sqlite(Connection<sqlx::Sqlite>),
+    /// A connection to a database provided by the runtime.
+    #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+    D1(Connection<sqlx_cloudflare_d1::D1>),
+    #[cfg(all(feature = "database-do", target_arch = "wasm32"))]
+    Do(Connection<sqlx_cloudflare_do::Do>),
 }
 
 native_from!(
     AnyConnection,
     Connection<sqlx::Postgres>,
     Connection<sqlx::MySql>,
-    Connection<sqlx::Sqlite>
+    Connection<sqlx::Sqlite>,
+    Connection<sqlx_cloudflare_d1::D1>,
+    Connection<sqlx_cloudflare_do::Do>
 );
 
 impl AnyConnection {
@@ -163,10 +195,82 @@ impl AnyConnection {
             return Connection::<sqlx::Sqlite>::new(entry).map(Into::into);
         }
 
+        #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+        if sqlx_cloudflare_d1::D1::accepts(&entry.config.source) {
+            return Connection::<sqlx_cloudflare_d1::D1>::new(entry).map(Into::into);
+        }
+        #[cfg(all(feature = "database-do", target_arch = "wasm32"))]
+        if sqlx_cloudflare_do::Do::accepts(&entry.config.source) {
+            return Connection::<sqlx_cloudflare_do::Do>::new(entry).map(Into::into);
+        }
+
         Err(crate::error::fail(format!(
             "database connection `{}` uses an unsupported or disabled driver",
             entry.name
         )))
+    }
+
+    /// Execute prepared Laravel statements atomically through a D1 or Durable Object database.
+    ///
+    /// The batch rolls back if any statement fails. Prepare all statements before calling this
+    /// method. Use ordinary transaction APIs for backends that support interactive transactions.
+    #[cfg(all(any(feature = "database-d1", feature = "database-do"), target_arch = "wasm32"))]
+    pub async fn execute_atomic_batch<'q>(&self, queries: impl IntoIterator<Item = AnyQuery<'q>>) -> Result<Vec<u64>> {
+        match self {
+            #[cfg(feature = "database-d1")]
+            Self::D1(connection) => {
+                let statements = queries
+                    .into_iter()
+                    .map(|query| match query {
+                        AnyQuery::D1(query) => query.into_batch_statement(connection),
+                        AnyQuery::Failed(error) => Err(error),
+                        #[allow(unreachable_patterns)]
+                        _ => Err(crate::error::fail("D1 batch statements require a D1 connection")),
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                if statements.is_empty() {
+                    return Ok(Vec::new());
+                }
+
+                let database = sqlx_cloudflare_d1::D1::open_direct(&connection.configuration().source)?;
+                let results = database.execute_batch(statements).await?;
+                Ok(results.iter().map(|result| result.rows_affected()).collect())
+            }
+            #[cfg(feature = "database-do")]
+            Self::Do(connection) => {
+                let statements = queries
+                    .into_iter()
+                    .map(|query| match query {
+                        AnyQuery::Do(query) => query.into_batch_statement(connection),
+                        AnyQuery::Failed(error) => Err(error),
+                        #[allow(unreachable_patterns)]
+                        _ => Err(crate::error::fail("Do batch statements require a Do connection")),
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                if statements.is_empty() {
+                    return Ok(Vec::new());
+                }
+
+                let database = sqlx_cloudflare_do::Do::open_direct(&connection.configuration().source)?;
+                let results = database.execute_batch(statements).await?;
+                Ok(results.iter().map(|result| result.rows_affected()).collect())
+            }
+            #[allow(unreachable_patterns)]
+            _ => Err(crate::error::fail(
+                "execute_atomic_batch requires a D1 or Durable Object connection",
+            )),
+        }
+    }
+
+    pub(super) const fn uses_atomic_migration_plan(&self) -> bool {
+        match self {
+            #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+            Self::D1(_) => true,
+            #[cfg(all(feature = "database-do", target_arch = "wasm32"))]
+            Self::Do(_) => true,
+            #[allow(unreachable_patterns)]
+            _ => false,
+        }
     }
 
     /// Return a handle whose queries don't join a transaction open on this connection. See

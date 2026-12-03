@@ -1,6 +1,7 @@
 //! The items behind `laravel::http`. The `laravel-rust` package re-exports them and documents the module.
 
-mod download;
+pub(crate) mod download;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod file;
 pub(crate) mod flash;
 pub(crate) mod html;
@@ -28,6 +29,7 @@ pub(crate) mod upload;
 pub use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 
 pub use self::download::Download;
+#[cfg(not(target_arch = "wasm32"))]
 pub use self::file::File;
 pub use self::into_response::IntoResponse;
 pub use self::json::Json;

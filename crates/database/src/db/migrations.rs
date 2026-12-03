@@ -31,6 +31,7 @@ pub mod database;
 #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
 mod missing_database;
 #[doc(hidden)]
+#[cfg(not(target_arch = "wasm32"))]
 pub mod refresh;
 #[doc(hidden)]
 pub mod schema_dump;
@@ -41,6 +42,8 @@ use std::pin::Pin;
 
 #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
 use self::missing_database::MissingDatabase;
+use super::schema::Blueprint;
+use super::sqlx::AssertSqlSafe;
 use super::{AnyConnection, AnyTransaction};
 use crate::Result;
 use crate::error::ErrorInternals as _;
@@ -157,12 +160,53 @@ pub enum Step {
     /// A `migrate` function that takes `&AnyConnection` runs without a transaction. The migrator
     /// writes the `migrations` row after the function succeeds.
     Connection(for<'a> fn(&'a AnyConnection) -> StepFuture<'a>),
+    /// Builds all schema statements before any of them run.
+    Plan(fn(&mut MigrationPlan<'_>) -> Result<()>),
+}
+
+/// A migration whose additive schema changes can run as one batch.
+#[derive(Debug)]
+pub struct MigrationPlan<'a> {
+    connection: &'a AnyConnection,
+    statements: Vec<String>,
+}
+
+impl MigrationPlan<'_> {
+    /// Add one trusted SQL statement to the plan, such as a trigger definition.
+    pub fn statement(&mut self, sql: &'static str) {
+        self.statements.push(sql.to_owned());
+    }
+
+    /// Add a table and its indexes using the schema builder.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the change cannot be compiled before execution.
+    pub fn create(&mut self, table: impl Into<String>, define: impl FnOnce(&mut Blueprint)) -> Result<()> {
+        self.statements
+            .extend(self.connection.schema().create(table, define).to_sql()?);
+        Ok(())
+    }
+
+    /// Add statically known changes to an existing table using the schema builder.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the change cannot be compiled before execution, such as a
+    /// SQLite table rebuild.
+    pub fn alter(&mut self, table: impl Into<String>, define: impl FnOnce(&mut Blueprint)) -> Result<()> {
+        self.statements
+            .extend(self.connection.schema().alter(table, define).to_sql()?);
+        Ok(())
+    }
 }
 
 /// A row of the `migrations` table.
 #[derive(Debug)]
 pub struct Ran {
+    /// The migration name, without the file extension.
     pub name: String,
+    /// The batch in which the migration ran.
     pub batch: i64,
 }
 
@@ -179,7 +223,22 @@ impl<'m> std::fmt::Debug for Migrator<'m> {
 }
 
 impl<'m> Migrator<'m> {
+    /// Run a set of migrations on `connection`.
+    #[must_use]
+    pub const fn new(connection: AnyConnection, migrations: &'m Migrations) -> Self {
+        Self { connection, migrations }
+    }
+
     async fn create_table(&self) -> Result<()> {
+        #[cfg(all(any(feature = "database-d1", feature = "database-do"), target_arch = "wasm32"))]
+        if self.connection.uses_atomic_migration_plan() {
+            self.connection.execute_atomic_batch([
+                self.connection.query("CREATE TABLE IF NOT EXISTS migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, migration VARCHAR NOT NULL, batch INTEGER NOT NULL)"),
+                self.connection.query("CREATE UNIQUE INDEX IF NOT EXISTS migrations_migration_unique ON migrations (migration)"),
+            ]).await?;
+            return Ok(());
+        }
+
         if self.table_exists().await? {
             return Ok(());
         }
@@ -234,11 +293,42 @@ impl<'m> Migrator<'m> {
         let ran = self.ran().await?;
         let pending = self.pending(&ran);
         let batch = ran.iter().map(|ran| ran.batch).max().unwrap_or(0) + 1;
+        let mut applied = 0;
         for migration in &pending {
             starting(migration.name);
-            self.run(migration, batch).await?;
+            applied += usize::from(self.run(migration, batch).await?);
         }
-        Ok(pending.len())
+        Ok(applied)
+    }
+
+    /// Record a planned migration that the caller has verified is already reflected in D1.
+    ///
+    /// Adoption records batch zero and runs no schema statements. Returns whether this invocation
+    /// inserted the history row.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the migration is unknown, is not a plan, or the database rejects the write.
+    #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+    pub async fn adopt(&self, name: &str) -> Result<bool> {
+        if !matches!(
+            self.migrations.by_name().get(name).map(|migration| migration.step),
+            Some(Step::Plan(_))
+        ) {
+            return Err(crate::error::fail("only a registered migration plan can be adopted"));
+        }
+        if !matches!(self.connection, AnyConnection::D1(_)) {
+            return Err(crate::error::fail("migration adoption is available for D1"));
+        }
+
+        self.create_table().await?;
+        let inserted = self
+            .connection
+            .query("INSERT INTO migrations (migration, batch) VALUES (?, 0) ON CONFLICT (migration) DO NOTHING")
+            .bind(name)
+            .insert()
+            .await?;
+        Ok(inserted.rows_affected() == 1)
     }
 
     /// Return the recorded migrations, oldest first. If there is no `migrations` table, no
@@ -275,27 +365,83 @@ impl<'m> Migrator<'m> {
     }
 
     /// Run a migration, then record it in `batch`. In a transaction step, both commit together.
-    async fn run(&self, migration: &Migration, batch: i64) -> Result<()> {
+    async fn run(&self, migration: &Migration, batch: i64) -> Result<bool> {
         let name = migration.name;
         let run = async {
+            if self.connection.uses_atomic_migration_plan() && !matches!(migration.step, Step::Plan(_)) {
+                return Err(crate::error::fail(
+                    "This database requires migrations to use a MigrationPlan",
+                ));
+            }
+
             match migration.step {
+                Step::Plan(build) => {
+                    let mut plan = MigrationPlan {
+                        connection: &self.connection,
+                        statements: Vec::new(),
+                    };
+                    build(&mut plan)?;
+                    return self.run_plan(plan.statements, name, batch).await;
+                }
                 Step::Transaction(step) => {
                     super::schema::transaction(&self.connection, async |tx| {
                         step(tx).await?;
                         record(tx, name, batch).await
                     })
-                    .await
+                    .await?;
                 }
                 Step::Connection(step) => {
                     step(&self.connection).await?;
                     self.connection
                         .transaction(async |tx| record(tx, name, batch).await)
-                        .await
+                        .await?;
                 }
             }
+            Ok(true)
         };
         run.await
             .map_err(|error| error.for_boot(format!("migration `{name}` failed")))
+    }
+
+    async fn run_plan(&self, statements: Vec<String>, name: &str, batch: i64) -> Result<bool> {
+        #[cfg(all(any(feature = "database-d1", feature = "database-do"), target_arch = "wasm32"))]
+        if self.connection.uses_atomic_migration_plan() {
+            let record = self
+                .connection
+                .query("INSERT INTO migrations (migration, batch) VALUES (?, ?)")
+                .bind(name)
+                .bind(batch);
+            let ddl = statements
+                .into_iter()
+                .map(|sql| self.connection.query(AssertSqlSafe(sql)));
+            let result = self
+                .connection
+                .execute_atomic_batch(std::iter::once(record).chain(ddl))
+                .await;
+            return match result {
+                Ok(_) => Ok(true),
+                Err(error) if super::is_unique_violation(&error) => {
+                    let already_ran = self
+                        .connection
+                        .query("SELECT 1 FROM migrations WHERE migration = ?")
+                        .bind(name)
+                        .select_one()
+                        .await?
+                        .is_some();
+                    if already_ran { Ok(false) } else { Err(error) }
+                }
+                Err(error) => Err(error),
+            };
+        }
+
+        super::schema::transaction(&self.connection, async |tx| {
+            for sql in statements {
+                tx.query(AssertSqlSafe(sql)).statement().await?;
+            }
+            record(tx, name, batch).await
+        })
+        .await?;
+        Ok(true)
     }
 }
 

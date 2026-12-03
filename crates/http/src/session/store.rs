@@ -210,11 +210,13 @@ impl Identity {
 }
 
 /// Keeps each session in a file named by its ID. This store is the `file` driver.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
 pub(super) struct FileStore {
     directory: PathBuf,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl FileStore {
     /// Keep sessions in the directory, creating it when needed.
     pub(super) fn new(directory: impl Into<PathBuf>) -> Self {
@@ -224,6 +226,7 @@ impl FileStore {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl SessionStore for FileStore {
     async fn read(&self, id: &str, lifetime: Duration) -> Result<Option<String>> {
         let path = self.directory.join(id);
