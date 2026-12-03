@@ -547,7 +547,7 @@ async fn store<M: Searchable>(ids: &[M::Key], vectors: Option<&[Vector]>) -> Res
                 .unwrap_or(0);
             write(WRITE_BYTES.min(packet / 2)).await
         };
-        if connection.in_transaction() {
+        if db::in_transaction(&connection) {
             write_on_session().await
         } else {
             connection.transaction(async |_| write_on_session().await).await

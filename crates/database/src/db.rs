@@ -67,7 +67,7 @@ pub use self::migrations::{Migration as __Migration, Step as __Step, StepFuture 
 pub use self::neutral::__decode_enum;
 pub use self::neutral::{
     AnyConnection, AnyQuery, AnyQueryResult, AnyResultSet, AnyRow, AnyTransaction, ColumnIndex, Decode, Driver,
-    EncodedJson, FromRow, JsonElement, Nullable, Value,
+    EncodedJson, FromRow, JsonElement, Nullable, Value, in_transaction,
 };
 pub(crate) use self::neutral::{RowReader, read, truncate_timestamp};
 pub use self::query::{Query, ResultSet};

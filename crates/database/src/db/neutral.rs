@@ -148,6 +148,12 @@ native_from!(
     Connection<sqlx::Sqlite>
 );
 
+/// Whether this task's queries on the given connection join an open transaction.
+#[must_use]
+pub fn in_transaction(connection: &AnyConnection) -> bool {
+    dispatch!(connection, AnyConnection, connection => connection.in_transaction())
+}
+
 impl AnyConnection {
     pub(super) fn new(entry: Arc<Entry>) -> Result<Self> {
         #[cfg(feature = "database-postgres")]
@@ -174,13 +180,6 @@ impl AnyConnection {
     #[must_use]
     pub fn outside_transaction(self) -> Self {
         dispatch!(self, AnyConnection, connection => connection.outside_transaction().into())
-    }
-
-    /// Whether this task's queries on this connection join an open transaction.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn in_transaction(&self) -> bool {
-        dispatch!(self, AnyConnection, connection => connection.in_transaction())
     }
 
     /// Where writes go: a test's own database, the writer's first URL, or the connection's source.
