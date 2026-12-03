@@ -1,6 +1,8 @@
 use std::cell::{Cell, RefCell};
+use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::hash::BuildHasher;
 use std::num::{Saturating, Wrapping};
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -14,6 +16,7 @@ use crate::http::input::{InputObject, InputValue};
 
 const MAX_ERRORS: usize = 1000;
 const MAX_READINGS: usize = 256;
+const MAX_TOTAL_READINGS: usize = MAX_READINGS * 2;
 
 /// Why a field failed typed decoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,7 +98,7 @@ pub fn deserialize_passwords<T: DeserializeOwned>(value: &InputValue) -> (Result
 }
 
 pub fn deserialize_value<T: DeserializeOwned>(value: &InputValue) -> Result<T, Message> {
-    let outcome = decode_slot::<T>(Slot::Value(value));
+    let outcome = decode_slot::<T>(Slot::Value(value), DecodeMode::SingleError);
     if outcome.errors.is_empty()
         && let Some(value) = outcome.value
     {
@@ -111,7 +114,7 @@ pub fn deserialize_value<T: DeserializeOwned>(value: &InputValue) -> Result<T, M
 pub fn deserialize_value_with_passwords<T: DeserializeOwned>(
     value: &InputValue,
 ) -> (Result<T, Message>, Vec<Vec<String>>) {
-    let outcome = decode_slot::<T>(Slot::Value(value));
+    let outcome = decode_slot::<T>(Slot::Value(value), DecodeMode::AllErrors);
     let passwords = outcome.passwords;
     if outcome.errors.is_empty()
         && let Some(value) = outcome.value
@@ -127,7 +130,7 @@ pub fn deserialize_value_with_passwords<T: DeserializeOwned>(
 }
 
 pub fn decode_for_validation<T: DeserializeOwned>(input: &InputObject) -> DecodeOutcome<T> {
-    decode_slot(Slot::Object(input))
+    decode_slot(Slot::Object(input), DecodeMode::RecoverValue)
 }
 
 pub fn deserialize_key<K: DeserializeOwned>(key: &str) -> Result<K, Failure> {
@@ -252,11 +255,21 @@ fn check_decimal_slot(slot: Slot<'_>) -> Result<(), Failure> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DecodeMode {
+    /// Stop after the first reading (callers that only report one error, such as `deserialize_value`).
+    SingleError,
+    /// Collect all decode errors and password paths, discarding `T` once any error occurs.
+    AllErrors,
+    /// Collect all decode errors and build a recovered `T` with placeholders for sibling rule checks.
+    RecoverValue,
+}
+
 fn read<T: DeserializeOwned>(
     slot: Slot<'_>,
     format: &dyn Fn(&[String], &Message) -> String,
 ) -> (Result<T, InvalidInput>, Vec<Vec<String>>) {
-    let outcome = decode_slot::<T>(slot);
+    let outcome = decode_slot::<T>(slot, DecodeMode::AllErrors);
     if outcome.errors.is_empty()
         && let Some(value) = outcome.value
     {
@@ -273,9 +286,9 @@ fn read<T: DeserializeOwned>(
     (Err(invalid), outcome.passwords)
 }
 
-fn decode_slot<T: DeserializeOwned>(slot: Slot<'_>) -> DecodeOutcome<T> {
+fn decode_slot<T: DeserializeOwned>(slot: Slot<'_>, mode: DecodeMode) -> DecodeOutcome<T> {
     let mut value = None;
-    let (completed, errors, failed_paths, passwords) = read_with(slot, &mut |input, probe| {
+    let (completed, errors, failed_paths, passwords) = read_with(slot, mode, &mut |input, probe| {
         if is_ulid_target::<T>() {
             check_ulid_slot(input.slot)?;
         }
@@ -302,25 +315,45 @@ fn decode_slot<T: DeserializeOwned>(slot: Slot<'_>) -> DecodeOutcome<T> {
 /// It names no type to read, so it compiles once for every type.
 fn read_with(
     slot: Slot<'_>,
+    mode: DecodeMode,
     deserialize: &mut dyn for<'a, 's> FnMut(Input<'a, 's>, bool) -> Result<(), Failure>,
 ) -> (bool, Vec<DecodeError>, HashMap<String, DecodeFailure>, Vec<Vec<String>>) {
     let texts = RefCell::new(HashMap::new());
     let mut failed: IndexMap<Vec<String>, Failed> = IndexMap::new();
+    let mut failed_hashes: HashSet<u64> = HashSet::new();
+    let mut hasher: Option<RandomState> = None;
     let mut password_paths: Vec<Vec<String>> = Vec::new();
     let values_read = Cell::new(0);
     let lists = RefCell::new(HashMap::new());
+    let raw_values = RefCell::new(HashMap::new());
+    let settled = RefCell::new(HashMap::new());
+    let mut unskippable: HashSet<SlotKey> = HashSet::new();
+    let mut total_readings = 0;
+    let mut final_pass = false;
 
     loop {
+        total_readings += 1;
+        let skip_settled = !final_pass && !failed.is_empty();
+        let probe = !final_pass && mode == DecodeMode::AllErrors && !failed.is_empty();
+        let record_settled = mode != DecodeMode::SingleError && !final_pass;
         let state = State {
             errors: RefCell::new(Vec::new()),
             error_fields: RefCell::new(HashSet::new()),
-            failed_paths: RefCell::new(HashMap::new()),
+            failed_paths: RefCell::new(IndexMap::new()),
             texts: &texts,
             served: RefCell::new(None),
             password_paths: RefCell::new(Vec::new()),
             failed: &failed,
+            failed_hashes: &failed_hashes,
+            hasher: hasher.as_ref(),
             values_read: &values_read,
             lists: &lists,
+            raw_values: &raw_values,
+            settled: &settled,
+            unskippable: &unskippable,
+            skipped_seqs: RefCell::new(Vec::new()),
+            skip_settled,
+            record_settled,
         };
         let input = Input {
             slot,
@@ -329,17 +362,23 @@ fn read_with(
             state: &state,
         };
 
-        let reading = deserialize(input, false);
+        let reading = deserialize(input, probe);
         record_direct_passwords(state.password_paths.into_inner(), &mut password_paths);
 
+        let skipped_seqs = state.skipped_seqs.into_inner();
         let failure = match reading {
             Ok(()) => {
-                return (
-                    true,
-                    state.errors.into_inner(),
-                    state.failed_paths.into_inner(),
-                    password_paths,
-                );
+                let errors = state.errors.into_inner();
+                let failed_paths = state.failed_paths.into_inner().into_iter().collect();
+                if !skipped_seqs.is_empty() && (mode == DecodeMode::RecoverValue || errors.is_empty()) {
+                    final_pass = true;
+                    continue;
+                }
+                if probe && errors.is_empty() {
+                    final_pass = true;
+                    continue;
+                }
+                return (!probe && skipped_seqs.is_empty(), errors, failed_paths, password_paths);
             }
             Err(failure) => failure,
         };
@@ -347,14 +386,34 @@ fn read_with(
         let served = state.served.into_inner();
         let mut errors = state.errors.into_inner();
         let error_fields = state.error_fields.into_inner();
-        let mut failed_paths = state.failed_paths.into_inner();
+        let mut failed_paths: HashMap<String, DecodeFailure> = state.failed_paths.into_inner().into_iter().collect();
         let skip_immediately = matches!(failure.kind, Kind::Duplicate);
         let (path, message, kind) = failure.resolve();
+
+        // If a custom sequence visitor rejected a shortened sequence (or a parent rejected it),
+        // retry without skipping those sequences rather than recording a bogus error.
+        if !skipped_seqs.is_empty() {
+            let mut disabled = false;
+            for (seq_key, seq_path) in &skipped_seqs {
+                if seq_path.starts_with(&path) && unskippable.insert(*seq_key) {
+                    disabled = true;
+                }
+            }
+            if disabled {
+                continue;
+            }
+        }
+
         let under_skipped = failed
             .iter()
             .any(|(failed, entry)| entry.skip && path.starts_with(failed));
-        let can_read_again =
-            !path.is_empty() && !under_skipped && failed.len() < MAX_READINGS && values_read.get() < MAX_VALUES_READ;
+        let can_read_again = mode != DecodeMode::SingleError
+            && !final_pass
+            && !path.is_empty()
+            && !under_skipped
+            && failed.len() < MAX_READINGS
+            && total_readings < MAX_TOTAL_READINGS
+            && values_read.get() < MAX_VALUES_READ;
 
         match failed.get_mut(&path) {
             None if can_read_again => {
@@ -362,6 +421,8 @@ fn read_with(
                     .iter()
                     .find(|error| error.path == path)
                     .map_or((message, kind), |error| (error.message.clone(), error.kind));
+                let hasher = hasher.get_or_insert_with(RandomState::new);
+                failed_hashes.insert(path_hash(hasher, &path));
                 failed.insert(
                     path,
                     Failed {
@@ -372,11 +433,14 @@ fn read_with(
                     },
                 );
             }
-            Some(entry) if !entry.skip => {
+            Some(entry) if !entry.skip && mode != DecodeMode::SingleError && !final_pass => {
                 let alternatives = served
                     .filter(|(at, _)| *at == path)
                     .map_or(1, |(_, alternatives)| alternatives);
-                if entry.attempt + 1 < alternatives && values_read.get() < MAX_VALUES_READ {
+                if entry.attempt + 1 < alternatives
+                    && total_readings < MAX_TOTAL_READINGS
+                    && values_read.get() < MAX_VALUES_READ
+                {
                     entry.attempt += 1;
                 } else {
                     entry.skip = true;
@@ -413,10 +477,22 @@ struct Failed {
     skip: bool,
 }
 
+type SlotKey = usize;
+
+#[derive(Default)]
+struct SettledSeq {
+    /// Number of leading elements already decoded completely in an earlier reading.
+    count: usize,
+    /// Decode errors recorded while decoding those elements, replayed when skipped.
+    errors: Vec<DecodeError>,
+    /// Failed-path entries recorded while decoding those elements, replayed when skipped.
+    failed_paths: Vec<(String, DecodeFailure)>,
+}
+
 struct State<'f> {
     errors: RefCell<Vec<DecodeError>>,
     error_fields: RefCell<HashSet<String>>,
-    failed_paths: RefCell<HashMap<String, DecodeFailure>>,
+    failed_paths: RefCell<IndexMap<String, DecodeFailure>>,
     /// The [`PLACEHOLDER_TEXT`] that first decoded each type, by its name, for every reading.
     texts: &'f RefCell<HashMap<&'static str, usize>>,
     /// The last placeholder a type read, by its path, and how many values it can offer...
@@ -424,10 +500,24 @@ struct State<'f> {
     /// Input-tree paths where `Password` was deserialized during this reading...
     password_paths: RefCell<Vec<Vec<String>>>,
     failed: &'f IndexMap<Vec<String>, Failed>,
+    /// Running hashes of paths in `failed`, so retry readings skip `Path::to_vec` on non-matches.
+    failed_hashes: &'f HashSet<u64>,
+    /// Present only on retry readings (`!failed.is_empty()`), so happy-path decodes do zero hashing.
+    hasher: Option<&'f RandomState>,
     values_read: &'f Cell<usize>,
     /// Each object's entry positions in index order, or `None` when it isn't a list, sorted once
     /// for all readings.
     lists: &'f RefCell<HashMap<*const InputObject, Option<Rc<[usize]>>>>,
+    /// Serialized JSON for each `RawValue` slot, computed once for all readings.
+    raw_values: &'f RefCell<HashMap<SlotKey, Option<Rc<str>>>>,
+    /// Leading settled elements per sequence slot, skipped on intermediate discovery passes.
+    settled: &'f RefCell<HashMap<SlotKey, SettledSeq>>,
+    /// Sequences whose visitor rejected a shortened sequence and must always be read in full.
+    unskippable: &'f HashSet<SlotKey>,
+    /// Sequences skipped in this reading, with their paths, to detect shortened-sequence rejections.
+    skipped_seqs: RefCell<Vec<(SlotKey, Vec<String>)>>,
+    skip_settled: bool,
+    record_settled: bool,
 }
 
 impl State<'_> {
@@ -436,17 +526,88 @@ impl State<'_> {
             .borrow_mut()
             .entry(std::ptr::from_ref(map))
             .or_insert_with(|| {
-                map.keys().all(|key| super::is_list_index(key)).then(|| {
-                    let mut order: Vec<(usize, usize)> = map
-                        .keys()
-                        .enumerate()
-                        .map(|(position, key)| (key.parse().unwrap_or(usize::MAX), position))
-                        .collect();
-                    order.sort_unstable();
-                    order.into_iter().map(|(_, position)| position).collect()
-                })
+                let mut order: Vec<(usize, usize)> = map
+                    .keys()
+                    .enumerate()
+                    .map(|(position, key)| super::parse_list_index(key).map(|index| (index, position)))
+                    .collect::<Option<Vec<_>>>()?;
+                order.sort_unstable();
+                Some(order.into_iter().map(|(_, position)| position).collect())
             })
             .clone()
+    }
+
+    fn raw_value(&self, slot: Slot<'_>) -> Option<Rc<str>> {
+        let Some(key) = slot_key(slot) else {
+            return Some(Rc::from("null"));
+        };
+        let raw = self
+            .raw_values
+            .borrow_mut()
+            .entry(key)
+            .or_insert_with(|| match slot {
+                Slot::Value(value) => crate::http::input::to_raw_json_string(value).map(Rc::<str>::from),
+                Slot::Object(map) => crate::http::input::object_to_raw_json_string(map).map(Rc::<str>::from),
+                Slot::Placeholder(_) => Some(Rc::from("null")),
+            })
+            .clone()?;
+        let weight = raw.len() / 64;
+        if weight > 0 {
+            self.values_read.set(self.values_read.get() + weight);
+        }
+        Some(raw)
+    }
+
+    fn skip_settled_seq(&self, seq: SlotKey, path: &Path) -> usize {
+        if !self.skip_settled || self.unskippable.contains(&seq) {
+            return 0;
+        }
+        let settled = self.settled.borrow();
+        let Some(entry) = settled.get(&seq) else {
+            return 0;
+        };
+        if entry.count == 0 {
+            return 0;
+        }
+        {
+            let mut failed_paths = self.failed_paths.borrow_mut();
+            for (field, kind) in &entry.failed_paths {
+                failed_paths.entry(field.clone()).or_insert(*kind);
+            }
+        }
+        if !entry.errors.is_empty() {
+            let mut fields = self.error_fields.borrow_mut();
+            let mut errors = self.errors.borrow_mut();
+            for error in &entry.errors {
+                let field = error.key();
+                if fields.contains(&field) || fields.len() < MAX_ERRORS {
+                    fields.insert(field);
+                    errors.push(error.clone());
+                }
+            }
+        }
+        self.skipped_seqs.borrow_mut().push((seq, path.to_vec()));
+        entry.count
+    }
+
+    fn commit_settled(
+        &self,
+        seq: SlotKey,
+        initial_count: usize,
+        count: usize,
+        errors: Vec<DecodeError>,
+        failed_paths: Vec<(String, DecodeFailure)>,
+    ) {
+        if count <= initial_count {
+            return;
+        }
+        let mut settled = self.settled.borrow_mut();
+        let entry = settled.entry(seq).or_default();
+        if entry.count == initial_count {
+            entry.count = count;
+            entry.errors.extend(errors);
+            entry.failed_paths.extend(failed_paths);
+        }
     }
 
     fn record(&self, path: &[String], message: &Message, kind: DecodeFailure) {
@@ -478,17 +639,21 @@ impl State<'_> {
         self.failed.get(path)
     }
 
-    /// The earlier failure at `path`, without building its segments when nothing failed.
+    /// The earlier failure at `path`, without building its segments unless its running hash matches.
     fn failed_path(&self, path: &Path) -> Option<&Failed> {
-        if self.failed.is_empty() {
+        if self.failed.is_empty() || !self.failed_hashes.contains(&path.hash()) {
             return None;
         }
         self.failed(&path.to_vec())
     }
 
-    /// The earlier failure of `parent`'s `field`, without building its path when nothing failed.
+    /// The earlier failure of `parent`'s `field`, without building its path unless its hash matches.
     fn failed_field(&self, parent: &Input<'_, '_>, field: &str) -> Option<&Failed> {
-        if self.failed.is_empty() {
+        let hasher = self.hasher?;
+        if !self
+            .failed_hashes
+            .contains(&segment_hash(hasher, parent.path.hash(), field))
+        {
             return None;
         }
         self.failed(&path_of(parent, field))
@@ -501,6 +666,23 @@ impl State<'_> {
             0 => self.texts.borrow().get(target).copied().unwrap_or(0),
             attempt => attempt.min(PLACEHOLDER_TEXT.len() - 1),
         }
+    }
+}
+
+fn segment_hash(hasher: &RandomState, parent: u64, segment: &str) -> u64 {
+    hasher.hash_one((parent, segment))
+}
+
+fn path_hash(hasher: &RandomState, path: &[String]) -> u64 {
+    path.iter()
+        .fold(0, |parent, segment| segment_hash(hasher, parent, segment))
+}
+
+fn slot_key(slot: Slot<'_>) -> Option<SlotKey> {
+    match slot {
+        Slot::Value(value) => Some(std::ptr::from_ref(value) as usize),
+        Slot::Object(map) => Some(std::ptr::from_ref(map) as usize),
+        Slot::Placeholder(_) => None,
     }
 }
 
@@ -528,19 +710,26 @@ struct Segment {
     parent: Path,
     name: String,
     len: usize,
+    hash: u64,
 }
 
 impl Path {
-    fn child(&self, name: String) -> Self {
+    fn child(&self, name: String, hasher: Option<&RandomState>) -> Self {
+        let hash = hasher.map_or(0, |hasher| segment_hash(hasher, self.hash(), &name));
         Self(Some(Rc::new(Segment {
             parent: self.clone(),
             name,
             len: self.len() + 1,
+            hash,
         })))
     }
 
     fn len(&self) -> usize {
         self.0.as_ref().map_or(0, |segment| segment.len)
+    }
+
+    fn hash(&self) -> u64 {
+        self.0.as_ref().map_or(0, |segment| segment.hash)
     }
 
     fn to_vec(&self) -> Vec<String> {
@@ -569,20 +758,24 @@ impl<'a> Input<'a, '_> {
 
         Input {
             slot,
-            path: self.path.child(segment.into()),
+            path: self.path.child(segment.into(), self.state.hasher),
             mismatched_ancestor: self.mismatched_ancestor,
             state: self.state,
         }
     }
 
-    /// How many entries an object that holds a list has, and the entries in index order, since
-    /// form fields may number entries in any order.
-    fn list_entries(&self) -> Option<(usize, impl Iterator<Item = (String, &'a InputValue)> + use<'a>)> {
+    /// How many entries an object that holds a list has, and the entries in index order from
+    /// `start`, since form fields may number entries in any order.
+    fn list_entries_from(
+        &self,
+        start: usize,
+    ) -> Option<(usize, impl Iterator<Item = (String, &'a InputValue)> + use<'a>)> {
         let (Slot::Value(InputValue::Object(map)) | Slot::Object(map)) = self.slot else {
             return None;
         };
         let order = self.state.list_order(map)?;
-        let entries = (0..order.len())
+        let start = start.min(order.len());
+        let entries = (start..order.len())
             .filter_map(move |at| map.get_index(order[at]))
             .map(|(key, item)| (key.clone(), item));
         Some((map.len(), entries))
@@ -896,26 +1089,46 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
             return visitor.visit_newtype_struct(self);
         }
         if name == "$serde_json::private::RawValue" {
-            let raw = match self.slot {
-                Slot::Placeholder(_) => "null".to_owned(),
-                Slot::Value(value) => crate::http::input::to_raw_json_string(value)
-                    .ok_or_else(|| Failure::new(Kind::Invalid).at_path(&self.path))?,
-                Slot::Object(map) => crate::http::input::object_to_raw_json_string(map)
-                    .ok_or_else(|| Failure::new(Kind::Invalid).at_path(&self.path))?,
-            };
+            let raw = self
+                .state
+                .raw_value(self.slot)
+                .ok_or_else(|| Failure::new(Kind::Invalid).at_path(&self.path))?;
             return self.at(visitor.visit_map(RawValueEntry(Some(raw))));
         }
         visitor.visit_newtype_struct(self)
     }
 
     fn deserialize_seq<V: Visitor<'a>>(self, visitor: V) -> Result<V::Value, Failure> {
-        if let Some((_, entries)) = self.list_entries() {
-            return self.at(visitor.visit_seq(Items::new(&self, entries)));
+        if let Slot::Value(InputValue::Object(map)) | Slot::Object(map) = self.slot
+            && let Some(order) = self.state.list_order(map)
+        {
+            let seq_key = slot_key(self.slot);
+            let start = seq_key.map_or(0, |key| self.state.skip_settled_seq(key, &self.path));
+            let start = start.min(order.len());
+            let entries = (start..order.len())
+                .filter_map(move |at| map.get_index(order[at]))
+                .map(|(key, item)| (key.clone(), item));
+            let items = match seq_key {
+                Some(key) if self.state.record_settled => Items::tracked(&self, entries, key, start),
+                _ => Items::new(&self, entries),
+            };
+            return self.at(visitor.visit_seq(items));
         }
         match self.slot {
             Slot::Value(InputValue::Array(items)) => {
-                let items = items.iter().enumerate().map(|(index, item)| (index.to_string(), item));
-                self.at(visitor.visit_seq(Items::new(&self, items)))
+                let seq_key = slot_key(self.slot);
+                let start = seq_key.map_or(0, |key| self.state.skip_settled_seq(key, &self.path));
+                let entries = items
+                    .get(start..)
+                    .unwrap_or(&[])
+                    .iter()
+                    .enumerate()
+                    .map(move |(offset, item)| ((start + offset).to_string(), item));
+                let items = match seq_key {
+                    Some(key) if self.state.record_settled => Items::tracked(&self, entries, key, start),
+                    _ => Items::new(&self, entries),
+                };
+                self.at(visitor.visit_seq(items))
             }
             Slot::Placeholder(_) => self.at(visitor.visit_seq(Items::new(&self, std::iter::empty()))),
             Slot::Value(_) | Slot::Object(_) => {
@@ -927,7 +1140,7 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
     }
 
     fn deserialize_tuple<V: Visitor<'a>>(self, len: usize, visitor: V) -> Result<V::Value, Failure> {
-        if let Some((count, entries)) = self.list_entries() {
+        if let Some((count, entries)) = self.list_entries_from(0) {
             if count > len {
                 self.mismatch(Message::rule("invalid"));
             }
@@ -1024,14 +1237,71 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
     }
 }
 
+struct SeqTracker {
+    key: SlotKey,
+    initial_count: usize,
+    count: usize,
+    errors: Vec<DecodeError>,
+    failed_paths: Vec<(String, DecodeFailure)>,
+}
+
+impl SeqTracker {
+    fn record_element(&mut self, state: &State<'_>, err_start: usize, fp_start: usize) {
+        let errors = state.errors.borrow();
+        if err_start < errors.len() {
+            self.errors.extend_from_slice(&errors[err_start..]);
+        }
+        let failed_paths = state.failed_paths.borrow();
+        for index in fp_start..failed_paths.len() {
+            if let Some((field, kind)) = failed_paths.get_index(index) {
+                self.failed_paths.push((field.clone(), *kind));
+            }
+        }
+        self.count += 1;
+    }
+}
+
 struct Items<'p, 'a, 's, I> {
     parent: &'p Input<'a, 's>,
     items: I,
+    tracker: Option<SeqTracker>,
 }
 
 impl<'p, 'a, 's, I> Items<'p, 'a, 's, I> {
     const fn new(parent: &'p Input<'a, 's>, items: I) -> Self {
-        Self { parent, items }
+        Self {
+            parent,
+            items,
+            tracker: None,
+        }
+    }
+
+    const fn tracked(parent: &'p Input<'a, 's>, items: I, key: SlotKey, start: usize) -> Self {
+        Self {
+            parent,
+            items,
+            tracker: Some(SeqTracker {
+                key,
+                initial_count: start,
+                count: start,
+                errors: Vec::new(),
+                failed_paths: Vec::new(),
+            }),
+        }
+    }
+}
+
+impl<I> Drop for Items<'_, '_, '_, I> {
+    fn drop(&mut self) {
+        if let Some(tracker) = self.tracker.take() {
+            self.parent.state.commit_settled(
+                tracker.key,
+                tracker.initial_count,
+                tracker.count,
+                tracker.errors,
+                tracker.failed_paths,
+            );
+        }
     }
 }
 
@@ -1043,6 +1313,14 @@ impl<'a, I: Iterator<Item = (String, &'a InputValue)>> de::SeqAccess<'a> for Ite
             let Some((index, item)) = self.items.next() else {
                 return Ok(None);
             };
+            let (err_start, fp_start) = if self.tracker.is_some() {
+                (
+                    self.parent.state.errors.borrow().len(),
+                    self.parent.state.failed_paths.borrow().len(),
+                )
+            } else {
+                (0, 0)
+            };
 
             let child = self.parent.child(&index, Slot::Value(item));
             let child = match self.parent.state.failed_path(&child.path) {
@@ -1051,6 +1329,9 @@ impl<'a, I: Iterator<Item = (String, &'a InputValue)>> de::SeqAccess<'a> for Ite
                         .state
                         .record(&child.path.to_vec(), &failed.message, failed.kind);
                     if failed.skip {
+                        if let Some(tracker) = self.tracker.as_mut() {
+                            tracker.record_element(self.parent.state, err_start, fp_start);
+                        }
                         continue;
                     }
                     Input {
@@ -1067,10 +1348,11 @@ impl<'a, I: Iterator<Item = (String, &'a InputValue)>> de::SeqAccess<'a> for Ite
             if is_decimal_target::<T>() {
                 check_decimal_slot(child.slot).map_err(|failure| failure.at_path(&path))?;
             }
-            return seed
-                .deserialize(child)
-                .map(Some)
-                .map_err(|failure| failure.at_path(&path));
+            let value = seed.deserialize(child).map_err(|failure| failure.at_path(&path))?;
+            if let Some(tracker) = self.tracker.as_mut() {
+                tracker.record_element(self.parent.state, err_start, fp_start);
+            }
+            return Ok(Some(value));
         }
     }
 }
@@ -1345,7 +1627,7 @@ impl<'a> de::Deserializer<'a> for Key<'a> {
     }
 }
 
-struct RawValueEntry(Option<String>);
+struct RawValueEntry(Option<Rc<str>>);
 
 impl<'a> de::MapAccess<'a> for RawValueEntry {
     type Error = Failure;
@@ -1363,7 +1645,7 @@ impl<'a> de::MapAccess<'a> for RawValueEntry {
 
     fn next_value_seed<V: DeserializeSeed<'a>>(&mut self, seed: V) -> Result<V::Value, Failure> {
         let raw = self.0.take().expect("next_value_seed called after next_key_seed");
-        seed.deserialize(de::value::StringDeserializer::<Failure>::new(raw))
+        seed.deserialize(de::value::StrDeserializer::<Failure>::new(&raw))
     }
 }
 
@@ -1559,7 +1841,7 @@ mod tests {
     }
 
     #[test]
-    fn reading_large_input_again_is_bounded() {
+    fn settled_list_items_are_not_reread_after_later_failures() {
         #[derive(Debug, Deserialize)]
         #[expect(dead_code, reason = "only deserialized")]
         struct Line {
@@ -1567,14 +1849,256 @@ mod tests {
             quantity: u32,
         }
 
+        #[derive(Debug, Deserialize)]
+        struct Order {
+            lines: Vec<Line>,
+        }
+
         let lines = (0..10_000).map(|_| json!({ "sku": "A", "quantity": 1 }));
         let lines: Vec<InputValue> = lines.chain((0..10).map(|_| json!({}))).map(InputValue::from).collect();
 
-        let invalid = deserialize::<Vec<Line>>(&InputValue::Array(lines)).unwrap_err();
+        let mut input = InputObject::new();
+        input.insert("lines".to_owned(), InputValue::Array(lines));
 
-        let errors = errors(&invalid);
-        assert_eq!(errors[0], ("10000.sku", "The 10000.sku field is required."));
-        assert!(errors.len() < 20, "only some missing fields are read again: {errors:?}");
+        let invalid = deserialize_input::<Order>(&input).unwrap_err();
+        let found = errors(&invalid);
+        assert_eq!(found.len(), 20);
+        assert_eq!(found[0], ("lines.10000.sku", "The lines.10000.sku field is required."));
+        assert_eq!(
+            found[19],
+            ("lines.10009.quantity", "The lines.10009.quantity field is required.")
+        );
+
+        let outcome = decode_for_validation::<Order>(&input);
+        assert_eq!(outcome.errors.len(), 20);
+        assert_eq!(outcome.value.expect("recovered order").lines.len(), 10_010);
+    }
+
+    #[test]
+    fn reading_large_input_again_is_bounded() {
+        #[derive(Debug, Deserialize)]
+        #[expect(dead_code, reason = "only deserialized")]
+        struct LargePrefixOrder {
+            metadata: HashMap<String, u32>,
+            items: Vec<OrderLine>,
+        }
+
+        let metadata: InputObject = (0..50_000)
+            .map(|index| (format!("k{index}"), InputValue::from(json!(index))))
+            .collect();
+        let mut input = InputObject::new();
+        input.insert("metadata".to_owned(), InputValue::Object(metadata));
+        input.insert(
+            "items".to_owned(),
+            InputValue::Array(vec![InputValue::from(json!({})); 20]),
+        );
+
+        let invalid = deserialize_input::<LargePrefixOrder>(&input).unwrap_err();
+        let found = errors(&invalid);
+        assert_eq!(found[0], ("items.0.name", "The items.0.name field is required."));
+        assert!(found.len() < 20, "only some missing fields are read again: {found:?}");
+    }
+
+    #[test]
+    fn settled_items_preserve_inline_mismatches_and_passwords_across_retries() {
+        #[derive(Debug, Deserialize)]
+        struct Entry {
+            name: String,
+            qty: u32,
+            #[expect(dead_code, reason = "only password path collection is under test")]
+            secret: crate::hash::Password,
+        }
+
+        #[derive(Debug, Deserialize)]
+        struct Batch {
+            entries: Vec<Entry>,
+        }
+
+        let payload = json!({
+            "entries": [
+                { "name": "first", "qty": "bad", "secret": "p0" },
+                { "qty": "also-bad", "secret": "p1" },
+                { "name": "third", "qty": 7, "secret": "p2" },
+                { "secret": "p3" }
+            ]
+        });
+        let input = crate::http::input::from_json_map(payload.as_object().unwrap().clone());
+
+        let (result, passwords) = deserialize_input_passwords::<Batch>(&input);
+        let invalid = result.unwrap_err();
+        assert_eq!(
+            errors(&invalid),
+            [
+                ("entries.0.qty", "The entries.0.qty field must be an integer."),
+                ("entries.1.name", "The entries.1.name field is required."),
+                ("entries.1.qty", "The entries.1.qty field must be an integer."),
+                ("entries.3.name", "The entries.3.name field is required."),
+                ("entries.3.qty", "The entries.3.qty field is required."),
+            ]
+        );
+        assert_eq!(
+            passwords,
+            vec![
+                vec!["entries", "0", "secret"],
+                vec!["entries", "1", "secret"],
+                vec!["entries", "2", "secret"],
+                vec!["entries", "3", "secret"],
+            ]
+        );
+
+        let outcome = decode_for_validation::<Batch>(&input);
+        assert_eq!(
+            outcome.errors.iter().map(DecodeError::key).collect::<Vec<_>>(),
+            [
+                "entries.0.qty",
+                "entries.1.name",
+                "entries.1.qty",
+                "entries.3.name",
+                "entries.3.qty"
+            ]
+        );
+        assert_eq!(outcome.passwords, passwords);
+        let recovered = outcome.value.expect("recovered batch");
+        assert_eq!(recovered.entries.len(), 4);
+        assert_eq!(recovered.entries[0].name, "first");
+        assert_eq!(recovered.entries[2].name, "third");
+        assert_eq!(recovered.entries[2].qty, 7);
+    }
+
+    #[test]
+    fn custom_length_checking_sequence_falls_back_to_full_reading() {
+        #[derive(Debug)]
+        struct AtLeastTwo<T>(Vec<T>);
+
+        impl<'de, T: Deserialize<'de>> Deserialize<'de> for AtLeastTwo<T> {
+            fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let items = Vec::<T>::deserialize(deserializer)?;
+                if items.len() < 2 {
+                    return Err(de::Error::custom("expected at least two items"));
+                }
+                Ok(Self(items))
+            }
+        }
+
+        #[derive(Debug, Deserialize)]
+        struct Envelope {
+            items: AtLeastTwo<OrderLine>,
+        }
+
+        let payload = json!({ "items": [{ "name": "ok" }, {}] });
+        let input = crate::http::input::from_json_map(payload.as_object().unwrap().clone());
+
+        let invalid = deserialize_input::<Envelope>(&input).unwrap_err();
+        assert_eq!(
+            errors(&invalid),
+            [("items.1.name", "The items.1.name field is required.")]
+        );
+
+        let outcome = decode_for_validation::<Envelope>(&input);
+        assert_eq!(
+            outcome.errors.iter().map(DecodeError::key).collect::<Vec<_>>(),
+            ["items.1.name"]
+        );
+        assert_eq!(outcome.value.expect("recovered envelope").items.0.len(), 2);
+    }
+
+    #[test]
+    fn deserialize_value_stops_after_one_reading() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+
+        #[derive(Debug)]
+        struct CountingPair;
+
+        impl<'de> Deserialize<'de> for CountingPair {
+            fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                #[derive(Deserialize)]
+                struct Inner {
+                    _first: String,
+                    _second: String,
+                }
+                CALLS.fetch_add(1, Ordering::Relaxed);
+                let _ = Inner::deserialize(deserializer)?;
+                Ok(Self)
+            }
+        }
+
+        CALLS.store(0, Ordering::Relaxed);
+        let value = InputValue::from(json!({}));
+        let err = deserialize_value::<CountingPair>(&value).unwrap_err();
+        assert_eq!(err.default_message("first"), "The first field is required.");
+        assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn large_raw_value_before_failing_list_is_cached_and_bounded() {
+        #[derive(Debug, Deserialize)]
+        struct WithRaw {
+            payload: Box<serde_json::value::RawValue>,
+            items: Vec<OrderLine>,
+        }
+
+        let mut input = InputObject::new();
+        input.insert("payload".to_owned(), InputValue::String("x".repeat(500_000)));
+        input.insert(
+            "items".to_owned(),
+            InputValue::Array(vec![InputValue::from(json!({})); MAX_READINGS]),
+        );
+
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let invalid = deserialize_input::<WithRaw>(&input).unwrap_err();
+            let _ = done.send(invalid.errors().len());
+        });
+
+        let count = finished
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("large RawValue is cached and bounded across retries");
+        assert!(count < MAX_READINGS, "RawValue weight bounds retries: {count}");
+
+        // Small RawValue + a couple of missing fields still recovers the complete payload.
+        let small = json!({ "payload": { "a": 1 }, "items": [{}] });
+        let small = crate::http::input::from_json_map(small.as_object().unwrap().clone());
+        let outcome = decode_for_validation::<WithRaw>(&small);
+        assert_eq!(
+            outcome.errors.iter().map(DecodeError::key).collect::<Vec<_>>(),
+            ["items.0.name"]
+        );
+        let recovered = outcome.value.expect("recovered WithRaw");
+        assert_eq!(recovered.payload.get(), r#"{"a":1}"#);
+        assert_eq!(recovered.items.len(), 1);
+    }
+
+    #[test]
+    fn deeply_nested_input_with_an_earlier_failure_stays_fast() {
+        #[derive(Debug, Deserialize)]
+        #[expect(dead_code, reason = "only decoding is under test")]
+        struct Deep {
+            missing: String,
+            settings: Value,
+        }
+
+        let mut leaf = InputValue::Array(vec![InputValue::from(json!(1)); 5_000]);
+        for _ in 0..100 {
+            let mut wrapper = InputObject::new();
+            wrapper.insert("nested".to_owned(), leaf);
+            leaf = InputValue::Object(wrapper);
+        }
+        let mut input = InputObject::new();
+        input.insert("settings".to_owned(), leaf);
+
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let outcome = decode_for_validation::<Deep>(&input);
+            let _ = done.send((outcome.errors.len(), outcome.value.is_some()));
+        });
+
+        let (error_count, has_value) = finished
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("retry reading hashes deep paths in O(1) per value");
+        assert_eq!(error_count, 1);
+        assert!(has_value);
     }
 
     #[test]

@@ -2927,13 +2927,18 @@ pub(super) fn child_path(prefix: &str, name: &str) -> String {
     }
 }
 
+/// Parses a canonical base-10 non-negative list index (no leading zeros or signs).
+pub(super) fn parse_list_index(key: &str) -> Option<usize> {
+    match key.as_bytes() {
+        [b'0'] => Some(0),
+        [b'1'..=b'9', rest @ ..] if rest.iter().all(u8::is_ascii_digit) => key.parse::<usize>().ok(),
+        _ => None,
+    }
+}
+
 /// Whether `key` is a canonical base-10 non-negative list index (no leading zeros or signs).
 pub(super) fn is_list_index(key: &str) -> bool {
-    match key.as_bytes() {
-        [b'0'] => true,
-        [b'1'..=b'9', rest @ ..] if rest.iter().all(u8::is_ascii_digit) => key.parse::<usize>().is_ok(),
-        _ => false,
-    }
+    parse_list_index(key).is_some()
 }
 
 /// Resolves the `index`-th decoded element of a list, matching `typed::deserialize_seq`'s
