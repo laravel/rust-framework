@@ -634,7 +634,13 @@ fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mo
         .into_iter()
         .map(|(source, host)| {
             let options = DB::options(&source, &entry.base_path, host)?;
-            let statements = Arc::new(config.init_sql.clone());
+            let statements: Arc<Vec<SqlStr>> = Arc::new(
+                DB::SESSION_SQL
+                    .iter()
+                    .map(|sql| SqlStr::from_static(sql))
+                    .chain(config.init_sql.iter().cloned())
+                    .collect(),
+            );
             let pool = match mode {
                 Mode::Configured => PoolOptions::<DB>::new()
                     .max_connections(config.max_connections)

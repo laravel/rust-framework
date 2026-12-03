@@ -178,6 +178,13 @@ fn database(env: &Env) -> Database {
 
 `ConnectionConfig::mysql`, `ConnectionConfig::mariadb`, and `ConnectionConfig::sqlite` accept the same builder options. When replacing the default connection with driver options, chain `max_connections` or `time_precision` directly on the `ConnectionConfig` if you need a custom pool size or time precision.
 
+Like Laravel's `strict` connections, MySQL and MariaDB connections use strict mode, whatever `sql_mode` the server starts sessions with, so a write whose value doesn't fit its column fails instead of being truncated or zeroed. SQL you pass to `initialize` runs afterwards, so it may set a different `sql_mode`:
+
+```rust
+ConnectionConfig::new("mysql://app@10.0.0.5/legacy")
+    .initialize("SET SESSION sql_mode = 'NO_ENGINE_SUBSTITUTION'");
+```
+
 <a name="raw-queries"></a>
 ## Running queries
 

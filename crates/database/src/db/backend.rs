@@ -18,6 +18,9 @@ pub trait Backend:
     const DRIVER: Driver;
     #[doc(hidden)]
     const INSERT_ID_FROM_RESULT: bool = false;
+    /// Statements that every new connection runs before the connection's own `init_sql`.
+    #[doc(hidden)]
+    const SESSION_SQL: &'static [&'static str] = &[];
     #[doc(hidden)]
     fn initialize<'c>(
         connection: &'c mut Self::Connection,
@@ -250,6 +253,9 @@ impl Backend for sqlx::Postgres {
 impl Backend for sqlx::MySql {
     const DRIVER: Driver = Driver::MySql;
     const INSERT_ID_FROM_RESULT: bool = true;
+    const SESSION_SQL: &'static [&'static str] = &[
+        "SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION,PIPES_AS_CONCAT'",
+    ];
 
     connection_methods!();
 

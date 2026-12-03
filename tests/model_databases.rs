@@ -345,6 +345,68 @@ async fn times_keep_the_connections_precision_on_mysql() -> laravel::Result<()> 
     Ok(())
 }
 
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable MySQL or MariaDB database"]
+async fn mysql_writes_reject_values_that_dont_fit_their_columns() -> laravel::Result<()> {
+    let mut urls = vec![crate::support::mysql_or_mariadb_url().await?];
+    urls.extend(std::env::var("LARAVEL_TEST_MARIADB_URL").ok());
+
+    for url in urls {
+        let connection = crate::support::fresh_database(&url, "laravel_strict_writes").await?;
+        strict_writes_contract(app(connection)).await?;
+    }
+
+    Ok(())
+}
+
+#[cfg(feature = "database-mysql")]
+async fn strict_writes_contract(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        create_tables().await?;
+        db::default_connection()?
+            .schema()
+            .create("readings", |table| {
+                table.id();
+                table.string("code").length(5);
+                table.tiny_integer("level");
+                table.decimal("amount", 5, 2);
+                table.date("day");
+            })
+            .await?;
+
+        let created = create!(Profile {
+            name: "x".repeat(300),
+            bio: None
+        })
+        .await;
+        let mut inserted = Vec::new();
+        for row in [
+            db::values! { code: "ABCDEFGH", level: 1, amount: "1.00".parse::<Decimal>()?, day: "2024-02-29" },
+            db::values! { code: "A", level: 1000, amount: "1.00".parse::<Decimal>()?, day: "2024-02-29" },
+            db::values! { code: "A", level: 1, amount: "123456.78".parse::<Decimal>()?, day: "2024-02-29" },
+            db::values! { code: "A", level: 1, amount: "1.00".parse::<Decimal>()?, day: "2024-02-30" },
+            db::values! { code: "A", level: 1, amount: "1.00".parse::<Decimal>()?, day: "0000-00-00" },
+        ] {
+            inserted.push(db::table("readings").insert(row).await.is_ok());
+        }
+        let stored: Vec<(String, i64, String, String)> =
+            db::query!("SELECT code, level, CAST(amount AS CHAR), CAST(day AS CHAR) FROM readings ORDER BY id")
+                .select_as()
+                .await?;
+
+        assert!(
+            created.is_err(),
+            "a 300-character name was stored as {:?} characters",
+            created.map(|profile| profile.name.len())
+        );
+        assert_eq!((inserted, stored), (vec![false; 5], vec![]));
+
+        Ok(())
+    })
+    .await
+}
+
 fn names<'a>(models: impl IntoIterator<Item = &'a Member>) -> Vec<&'a str> {
     models.into_iter().map(|member| member.name.as_str()).collect()
 }
