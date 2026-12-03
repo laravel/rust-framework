@@ -175,6 +175,22 @@ pub async fn index(request: Request) -> laravel::Result<Response> {
 }
 ```
 
+The `expects_json` method answers a broader question: should this request get JSON rather than a page? Laravel asks it when choosing how to answer an [error](errors.md#error-pages), a [validation failure](validation.md#validation-responses), or a guest that [`Authenticate`](authentication.md#redirecting-guests) turns away.
+
+It returns `true` when the request is for a route in the `api` group or when `wants_json` does. It also returns `true` for an `XMLHttpRequest` (one with an `X-Requested-With: XMLHttpRequest` header) that doesn't prefer any type, such as with `Accept: */*`, unless it carries Inertia's `X-Inertia` header.
+
+Use it when your own response should match Laravel's, such as in a middleware that turns some users away:
+
+```rust
+if request.expects_json() {
+    return Ok(Json(json!({ "message": "Your account is suspended." })).into_response());
+}
+
+Ok(Redirect::to("/account/suspended").into_response())
+```
+
+Global middleware run before the request is routed, so there `expects_json` can't see the route's group, and answers only from the request's headers.
+
 Browsers and some frontend libraries, including Inertia, can load a page before the user clicks a link to it, so the page appears instantly when they do. These requests carry a `Sec-Purpose: prefetch` or `Purpose: prefetch` header, and `prefetch` returns `true` for them. The user may never see a prefetched page, so skip side effects such as counting a page view:
 
 ```rust

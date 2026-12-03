@@ -327,7 +327,7 @@ If a handler panics, Laravel catches the panic, [logs](logging.md#errors-and-pan
 <a name="error-pages"></a>
 ## Error pages
 
-Requests that [want JSON](requests.md#content-negotiation), along with every request to a route in the `api` group, receive errors as JSON, such as `{ "message": "Not Found" }`. All other requests receive an HTML error page.
+Requests that [expect JSON](requests.md#content-negotiation), which includes every request to a route in the `api` group, receive errors as JSON, such as `{ "message": "Not Found" }`. All other requests receive an HTML error page.
 
 In JSON responses, `"message"` comes from the error that set the status code, whether passed to `abort!` or `abort_with`, or defined with `#[error("...")]` on an error type that [derives `Status`](#errors-with-their-own-status):
 
@@ -417,7 +417,7 @@ Ignored errors still render responses as usual.
 
 To render a specific error type your own way, register a renderer with `render`. Your closure receives the error, the request, and the error's status code, and returns `Option<Response>`. Returning `None` falls back to Laravel's default rendering.
 
-Laravel sends whatever response your renderer returns, so include the status code or the response will be `200 OK`. Check `request.wants_json()` when your renderer serves both API clients and browsers. For example, this renderer returns the decline reason as JSON for API clients and renders an [Inertia page](inertia.md#rendering-an-error-as-a-page) for browsers:
+Laravel sends whatever response your renderer returns, so include the status code or the response will be `200 OK`. Check `request.expects_json()` when your renderer serves both API clients and browsers, so it answers with JSON for the same requests as Laravel's own rendering. For example, this renderer returns the decline reason as JSON for API clients and renders an [Inertia page](inertia.md#rendering-an-error-as-a-page) for browsers:
 
 ```rust
 use laravel::inertia::props;
@@ -428,7 +428,7 @@ errors.render(|error: &PaymentError, request, status| {
         return None;
     };
 
-    if request.wants_json() {
+    if request.expects_json() {
         let body = json!({
             "message": error.to_string(),
             "reason": reason,
