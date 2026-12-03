@@ -1011,6 +1011,146 @@ async fn a_union_of_model_queries_orders_by_a_typed_column(app: Application) -> 
     .await
 }
 
+async fn grouped_and_union_model_writes_are_rejected_while_distinct_limits_still_work(
+    app: Application,
+) -> laravel::Result<()> {
+    app.scope(async || {
+        create_tables().await?;
+        let red = create!(Team {
+            name: "Red",
+            members: [
+                Member {
+                    name: "Ann",
+                    points: 10
+                },
+                Member {
+                    name: "Bob",
+                    points: 20
+                },
+            ],
+        })
+        .await?;
+        create!(Team {
+            name: "Blue",
+            members: [
+                Member { name: "Cy", points: 30 },
+                Member {
+                    name: "Dee",
+                    points: 40
+                },
+            ],
+        })
+        .await?;
+        let members = Member::query().order_by(Member::id).get().await?;
+        let amount = |amount: &str| amount.parse::<Decimal>().unwrap();
+        // Give Ann two charges and Bob one so joining `charges` produces duplicate `members.id` rows...
+        create!(members[0].charges() { amount: amount("1.00") }).await?;
+        create!(members[0].charges() { amount: amount("2.00") }).await?;
+        create!(members[1].charges() { amount: amount("3.00") }).await?;
+
+        let grouped = || Member::query().group_by([Member::team_uuid]);
+
+        let err = grouped().delete().await.unwrap_err().to_string();
+        assert!(err.contains("`delete` can't use `group_by`"), "{err}");
+
+        let err = grouped().update().points(99).await.unwrap_err().to_string();
+        assert!(err.contains("`update` can't use `group_by`"), "{err}");
+
+        let err = grouped().increment(Member::points, 1).await.unwrap_err().to_string();
+        assert!(err.contains("`update` can't use `group_by`"), "{err}");
+
+        let err = grouped()
+            .update_values(db::values! { points: 99 })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`update` can't use `group_by`"), "{err}");
+
+        let err = grouped().truncate().await.unwrap_err().to_string();
+        assert!(
+            err.contains("`truncate` deletes every row, so it can't use `group_by`"),
+            "{err}"
+        );
+
+        let err = grouped()
+            .latest(Member::id)
+            .limit(2)
+            .delete()
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`delete` can't use `group_by`"), "{err}");
+
+        let err = grouped()
+            .having(Member::id.count().ge(1_i64))
+            .limit(2)
+            .delete()
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`delete` can't use `having`"), "{err}");
+
+        let err = Member::query()
+            .join("teams", col("teams.uuid").eq(Member::team_uuid))
+            .group_by([Member::team_uuid])
+            .having(Member::id.count().ge(1_i64))
+            .delete()
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("`delete` can't use `having`"), "{err}");
+
+        let low = Member::query().filter(Member::points.le(20));
+        let high = Member::query().filter(Member::points.ge(30));
+        for err in [
+            db::union([low.clone(), high.clone()])
+                .delete()
+                .await
+                .unwrap_err()
+                .to_string(),
+            db::union([low.clone(), high.clone()])
+                .limit(1)
+                .delete()
+                .await
+                .unwrap_err()
+                .to_string(),
+            db::union([low, high])
+                .order_by(Member::id)
+                .update()
+                .points(99)
+                .await
+                .unwrap_err()
+                .to_string(),
+        ] {
+            assert!(
+                err.contains("needs a table, not a subquery, a union, or raw SQL"),
+                "{err}"
+            );
+        }
+
+        // None of the refused writes changed or removed any row...
+        let after = Member::query().order_by(Member::id).get().await?;
+        let points: Vec<i64> = after.iter().map(|member| member.points).collect();
+        assert_eq!(points, [10, 20, 30, 40]);
+
+        // A joined, `distinct`, limited model delete still deletes N distinct rows...
+        let deleted = red
+            .members()
+            .join("charges", col("charges.member_id").eq(Member::id))
+            .distinct()
+            .order_by(Member::id)
+            .limit(2)
+            .delete()
+            .await?;
+        assert_eq!(deleted, 2);
+        let remaining = Member::query().order_by(Member::id).get().await?;
+        assert_eq!(names(&remaining), ["Cy", "Dee"]);
+
+        Ok(())
+    })
+    .await
+}
+
 on_each_database! {
     models_write_and_load_relations => "laravel_models",
     sometimes_fields_fill_only_what_the_request_sends => "laravel_model_sometimes",
@@ -1018,4 +1158,5 @@ on_each_database! {
     aggregates_and_count_filters => "laravel_model_aggregates",
     a_union_of_model_queries_orders_by_a_typed_column => "laravel_model_union_order",
     rows_that_set_different_columns_insert_and_upsert => "laravel_model_insert_columns",
+    grouped_and_union_model_writes_are_rejected_while_distinct_limits_still_work => "laravel_model_grouped_writes",
 }

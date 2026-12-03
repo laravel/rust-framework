@@ -9,7 +9,7 @@ use futures_util::TryStreamExt as _;
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 
-use super::compile::{Conflict, Returning, Sql, Statement, compile, whole_table};
+use super::compile::{Conflict, Returning, Sql, Statement, compile, single_table, whole_table};
 use super::expr::{
     Aggregate, ColumnName, ColumnRef, Direction, Expr, ExprKind, IntoColumn, IntoExpr, Order, Selection, Source,
     SourceKind, Values, col,
@@ -884,6 +884,7 @@ impl Builder {
         row.merge(&values);
         async move {
             let execution = execution?;
+            single_table("update_or_insert", &matching).map_err(|error| error.at(execution.location))?;
             let exists = execution
                 .query(Statement::Exists(&matching))
                 .use_write_connection()
@@ -975,9 +976,9 @@ impl<M> Builder<M> {
     /// `truncate` deletes the rows and resets the counter in a transaction or savepoint.
     ///
     /// # Errors
-    /// Fails when the query's source isn't a table, when the query has a filter, a join, `having`,
-    /// an order, a limit, or an offset, or when the query fails. On SQLite, also fails when the
-    /// transaction cannot start or a transaction guard rejects it.
+    /// Fails when the query's source isn't a table, when the query has a filter, a join, `group_by`,
+    /// `having`, an order, a limit, or an offset, or when the query fails. On SQLite, also fails
+    /// when the transaction cannot start or a transaction guard rejects it.
     #[track_caller]
     pub fn truncate(&self) -> impl Future<Output = Result<()>> + use<M> {
         let execution = self.execution();
@@ -1362,8 +1363,8 @@ impl Builder {
     /// ```
     ///
     /// # Errors
-    /// Fails when `values` is empty, when the query has joins, a `having`, a union, an ordering, a
-    /// limit, or an offset, or when the query fails.
+    /// Fails when `values` is empty, when the query has joins, `group_by`, a `having`, a union, an
+    /// ordering, a limit, or an offset, or when the query fails.
     #[track_caller]
     pub fn update(&self, values: Values) -> impl Future<Output = Result<u64>> + use<> {
         self.update_rows(values)
@@ -1390,8 +1391,8 @@ impl Builder {
     /// Delete the matching rows and return how many rows were deleted.
     ///
     /// # Errors
-    /// Fails when the query has joins, a `having`, a union, an ordering, a limit, or an offset, or
-    /// when the query fails.
+    /// Fails when the query has joins, `group_by`, a `having`, a union, an ordering, a limit, or an
+    /// offset, or when the query fails.
     #[track_caller]
     pub fn delete(&self) -> impl Future<Output = Result<u64>> + use<> {
         self.delete_rows()

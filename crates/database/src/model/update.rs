@@ -13,7 +13,7 @@ use super::query::{key_is, query_of};
 use super::write::{Assignments, FillValue, key_of};
 use super::{Column, ColumnsOf, Fill, ForeignKey, Model};
 use crate::Result;
-use crate::db::{Builder, Condition, Expr, IntoExpr, Value, Values, col};
+use crate::db::{Builder, Condition, Expr, IntoExpr, SourceKind, Value, Values, col};
 use futures_util::future::BoxFuture;
 
 /// The builder that the setters of `#[model]`'s update builders write into.
@@ -422,23 +422,26 @@ impl<M: Model> std::fmt::Debug for MassUpdateBuilder<M> {
 
 /// Returns a query that an update or a delete can run against one table.
 ///
-/// A plain `query` comes back unchanged. When it joins other tables, filters with a subquery,
-/// orders, or limits, the result instead matches the rows whose keys `query` selects. An update
-/// changes the filtered rows of one table, so a join, such as to the join table of a
-/// `#[belongs_to_many]` relation's query, an ordering, a limit, and an offset move into the
-/// subquery.
+/// A plain `query` comes back unchanged. Queries that group rows, have a `having`, or read from a
+/// non-table source such as a union also stay unwrapped so the write rejects them. When it joins
+/// other tables, filters with a subquery, orders, or limits, the result instead matches the rows
+/// whose keys `query` selects. An update changes the filtered rows of one table, so a join, such as
+/// to the join table of a `#[belongs_to_many]` relation's query, an ordering, a limit, and an
+/// offset move into the subquery.
 ///
 /// The subquery reads the keys through a derived table. MySQL can't update a table that a
 /// subquery reads directly, as a self-relation's `has` does, and it rejects a `LIMIT` directly
 /// inside `IN`.
 fn single_table<M: Model>(query: Builder<M>) -> Builder<M> {
     let select = &query.select;
+    let refused =
+        !matches!(select.from.0, SourceKind::Table { .. }) || !select.group_by.is_empty() || !select.having.is_empty();
     let filters_its_table = select.joins.is_empty()
         && !select.filter.iter().any(Condition::has_subquery)
         && select.order_by.is_empty()
         && select.limit.is_none()
         && select.offset.is_none();
-    if filters_its_table {
+    if refused || filters_its_table {
         return query;
     }
     let key = format!("{}.{}", M::META.table, M::META.key.name());
@@ -563,9 +566,9 @@ impl<M: Model> Builder<M> {
     ///
     /// # Errors
     ///
-    /// Returns an error when the query has a `having` or a union, or when the query fails. A
-    /// setter's value fails the same way it does in a model's update, such as a password that
-    /// can't be hashed.
+    /// Returns an error when the query groups its rows, has a `having`, or is a union, or when the
+    /// query fails. A setter's value fails the same way it does in a model's update, such as a
+    /// password that can't be hashed.
     #[track_caller]
     pub fn update(&self) -> M::MassUpdate {
         MassUpdateBuilder::new(self.clone().called_at(self.call_site())).into()
@@ -628,7 +631,8 @@ impl<M: Model> Builder<M> {
     ///
     /// # Errors
     ///
-    /// Returns an error when the query has a `having` or a union, or when the query fails.
+    /// Returns an error when the query groups its rows, has a `having`, or is a union, or when the
+    /// query fails.
     #[track_caller]
     pub fn delete(&self) -> impl Future<Output = Result<u64>> + use<M> {
         single_table(self.clone().called_at(self.call_site())).delete_rows()

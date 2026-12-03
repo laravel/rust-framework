@@ -874,7 +874,7 @@ db::table("users")
 
 Because `update_or_insert` checks for a matching row before writing, two concurrent requests may both insert. Prefer [`upsert`](#upserts) when you need atomic conflict handling.
 
-Table-level updates and deletes cannot include joins, `having`, unions, ordering, or limits. If you need to constrain a write using those clauses, filter by a subquery such as `col("id").is_in(db::table(..))` instead. [Model queries](models.md#deleting-models) wrap the query in a subquery for you automatically, so they support joins, ordering, and limits directly.
+Table-level updates and deletes cannot include joins, grouping, `having`, unions, ordering, or limits. If you need to constrain a write using those clauses, filter by a subquery such as `col("id").is_in(db::table(..))` instead. [Model queries](models.md#deleting-models) wrap the query in a subquery for you automatically, so they support joins, ordering, and limits directly, though not grouping, `having`, or unions.
 
 <a name="deletes"></a>
 ## Deletes
@@ -887,7 +887,7 @@ db::table("users").filter(col("votes").lt(10)).delete().await?;
 db::table("sessions").truncate().await?;
 ```
 
-`truncate` always empties the whole table, so calling it on a query with a filter, join, `having`, order, limit, or offset returns an error instead of running. Use `delete` to remove only the rows a query matches.
+`truncate` always empties the whole table, so calling it on a query with a filter, join, grouping, `having`, order, limit, or offset returns an error instead of running. Use `delete` to remove only the rows a query matches.
 
 On PostgreSQL, `truncate` also truncates tables with foreign keys that reference the target table. On SQLite, Laravel deletes the rows and resets the counter in one transaction, so any guards registered with `before_starting_transaction` apply.
 

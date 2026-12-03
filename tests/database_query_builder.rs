@@ -847,12 +847,63 @@ async fn invalid_writes_fail_before_running() {
         "`delete` can't use `having`; filter with a subquery instead"
     );
     assert_eq!(
+        error(users.clone().group_by(["team_id"]).delete().await),
+        "`delete` can't use `group_by`; filter with a subquery instead"
+    );
+    assert_eq!(
+        error(users.clone().group_by(["team_id"]).update(values! { name: "b" }).await),
+        "`update` can't use `group_by`; filter with a subquery instead"
+    );
+    assert_eq!(
+        error(users.clone().group_by(["team_id"]).limit(1).delete().await),
+        "`delete` can't use `group_by`; filter with a subquery instead"
+    );
+    assert_eq!(
         error(
             db::union([users.clone(), db::table("admins")])
                 .update(values! { name: "b" })
                 .await
         ),
         "`update` needs a table, not a subquery, a union, or raw SQL"
+    );
+    assert_eq!(
+        error(db::union([users.clone(), db::table("admins")]).limit(1).delete().await),
+        "`delete` needs a table, not a subquery, a union, or raw SQL"
+    );
+    let unit_error = |result: laravel::Result<()>| {
+        let error = result.unwrap_err();
+        assert_eq!(error.location().map(|location| location.file()), Some(file!()));
+        error.to_string()
+    };
+    assert_eq!(
+        unit_error(
+            users
+                .clone()
+                .limit(1)
+                .update_or_insert(values! { email: "a" }, values! { name: "b" })
+                .await
+        ),
+        "`update_or_insert` can't use `limit`; filter with a subquery instead"
+    );
+    assert_eq!(
+        unit_error(
+            users
+                .clone()
+                .group_by(["team_id"])
+                .update_or_insert(values! { email: "a" }, values! { name: "b" })
+                .await
+        ),
+        "`update_or_insert` can't use `group_by`; filter with a subquery instead"
+    );
+    assert_eq!(
+        unit_error(
+            users
+                .clone()
+                .join("posts", col("posts.user_id").eq(col("users.id")))
+                .update_or_insert(values! { email: "a" }, values! { name: "b" })
+                .await
+        ),
+        "`update_or_insert` can't use a join; filter with a subquery instead"
     );
     assert_eq!(
         error(users.insert_using([db::raw!("upper(name)")], db::table("people")).await),
@@ -1930,6 +1981,7 @@ async fn truncation_refuses_a_query_that_chooses_rows() -> laravel::Result<()> {
             visits().group_by(["page"]).having(col("*").count().gt(1_i64)),
             "`having`",
         ),
+        (visits().group_by(["page"]), "`group_by`"),
         (visits().order_by("id"), "`order_by`"),
         (visits().limit(1), "`limit`"),
         (visits().offset(1), "`offset`"),
@@ -1949,6 +2001,42 @@ async fn truncation_refuses_a_query_that_chooses_rows() -> laravel::Result<()> {
 
     visits().truncate().await?;
     assert_eq!(visits().count().await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn grouped_and_invalid_table_writes_leave_rows_untouched() -> laravel::Result<()> {
+    let db = sqlite();
+    db.schema()
+        .create("posts", |table| {
+            table.id();
+            table.integer("user_id");
+            table.integer("votes");
+        })
+        .await?;
+    db.table("posts")
+        .insert([
+            values! { user_id: 1, votes: 10 },
+            values! { user_id: 1, votes: 20 },
+            values! { user_id: 2, votes: 30 },
+        ])
+        .await?;
+
+    let grouped = || db.table("posts").group_by(["user_id"]);
+    assert!(grouped().delete().await.is_err());
+    assert!(grouped().update(values! { votes: 0 }).await.is_err());
+    assert!(grouped().increment("votes", 1).await.is_err());
+    assert!(grouped().decrement("votes", 1).await.is_err());
+    assert!(
+        db.table("posts")
+            .limit(1)
+            .update_or_insert(values! { user_id: 99 }, values! { votes: 1 })
+            .await
+            .is_err()
+    );
+
+    assert_eq!(db.table("posts").count().await?, 3);
+    assert_eq!(db.table("posts").sum::<i64>("votes").await?, Some(60));
     Ok(())
 }
 

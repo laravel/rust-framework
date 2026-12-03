@@ -1415,9 +1415,7 @@ impl Compiler<'_> {
             alias: table_alias,
         } = &source.0
         else {
-            return Err(crate::error::fail(format!(
-                "`{statement}` needs a table, not a subquery, a union, or raw SQL"
-            )));
+            return Err(not_a_table(statement));
         };
         self.sql.push_str(&name.quoted(self.driver));
         if let Some(table_alias) = table_alias.as_ref().filter(|_| alias) {
@@ -1586,12 +1584,22 @@ fn search_mode_error(mode: &str, driver: &str) -> crate::Error {
     crate::error::fail(format!("`{mode}` full-text search runs only on {driver}"))
 }
 
+fn not_a_table(statement: &str) -> crate::Error {
+    crate::error::fail(format!(
+        "`{statement}` needs a table, not a subquery, a union, or raw SQL"
+    ))
+}
+
 /// Updates and deletes change one table's filtered rows, so they reject every clause that would
 /// choose other rows.
-fn single_table(statement: &str, query: &Select) -> Result<()> {
+pub(super) fn single_table(statement: &str, query: &Select) -> Result<()> {
+    if !matches!(query.from.0, SourceKind::Table { .. }) {
+        return Err(not_a_table(statement));
+    }
     let clause = [
-        (!query.joins.is_empty(), "a join"),
         (!query.having.is_empty(), "`having`"),
+        (!query.group_by.is_empty(), "`group_by`"),
+        (!query.joins.is_empty(), "a join"),
         (!query.order_by.is_empty(), "`order_by`"),
         (query.limit.is_some(), "`limit`"),
         (query.offset.is_some(), "`offset`"),
@@ -1608,10 +1616,14 @@ fn single_table(statement: &str, query: &Select) -> Result<()> {
 
 /// `truncate` deletes every row of a table, so it rejects every clause that would choose rows.
 pub(super) fn whole_table(query: &Select) -> Result<()> {
+    if !matches!(query.from.0, SourceKind::Table { .. }) {
+        return Err(not_a_table("truncate"));
+    }
     let clause = [
         (!query.filter.is_empty(), "a filter"),
         (!query.joins.is_empty(), "a join"),
         (!query.having.is_empty(), "`having`"),
+        (!query.group_by.is_empty(), "`group_by`"),
         (!query.order_by.is_empty(), "`order_by`"),
         (query.limit.is_some(), "`limit`"),
         (query.offset.is_some(), "`offset`"),

@@ -1436,6 +1436,8 @@ Model query deletes also support `order_by` and `limit`, making it easy to prune
 let deleted = Post::query().oldest(Post::created_at).limit(1000).delete().await?;
 ```
 
+Grouped queries, `having`, and unions aren't supported for bulk updates or deletes; to constrain a write by related-row counts, filter with a relation count such as `filter(Post::comments.count().ge(5))` instead.
+
 [Bulk updates](#updating-many-rows) support `order_by` and `limit` as well. For example, this query publishes the ten oldest drafts:
 
 ```rust
