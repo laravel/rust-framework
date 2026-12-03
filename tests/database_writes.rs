@@ -1,7 +1,15 @@
 use crate::support::on_each_database;
 use laravel::config::database::ConnectionConfig;
 use laravel::db::{self, col, values};
+use laravel::model::model;
 use laravel::testing::prelude::*;
+
+#[model]
+pub struct Contact {
+    pub id: i64,
+    pub email: String,
+    pub name: String,
+}
 
 fn app(connection: ConnectionConfig) -> Application {
     Application::configure()
@@ -327,8 +335,73 @@ async fn a_locked_aggregate_locks_the_rows_it_reads(app: Application) -> laravel
     .await
 }
 
+/// Qualified conflict and update columns lose their table qualifier in `upsert`, so typed model
+/// columns such as `Contact::email` and strings such as `"contacts.email"` work on every driver.
+async fn upserts_accept_qualified_columns(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        let connection = db::default_connection()?;
+        connection.schema().drop_if_exists("contacts").await?;
+        connection
+            .schema()
+            .create("contacts", |table| {
+                table.id();
+                table.string("email").unique();
+                table.string("name");
+            })
+            .await?;
+
+        db::table("contacts")
+            .upsert(
+                [
+                    values! { email: "abigail@example.com", name: "Abigail" },
+                    values! { email: "taylor@example.com", name: "Taylor" },
+                ],
+                [Contact::email],
+                ["name"],
+            )
+            .await?;
+
+        db::table("contacts")
+            .upsert(
+                [
+                    values! { email: "abigail@example.com", name: "Abigail Otwell" },
+                    values! { email: "jess@example.com", name: "Jess" },
+                ],
+                ["contacts.email"],
+                ["contacts.name"],
+            )
+            .await?;
+
+        db::table("contacts")
+            .upsert(
+                values! { email: "taylor@example.com", name: "Taylor Otwell" },
+                [col("contacts.email")],
+                ["name"],
+            )
+            .await?;
+
+        let rows: Vec<(String, String)> = db::table("contacts")
+            .select(["email", "name"])
+            .order_by("email")
+            .get()
+            .await?;
+        assert_eq!(
+            rows,
+            [
+                ("abigail@example.com".to_owned(), "Abigail Otwell".to_owned()),
+                ("jess@example.com".to_owned(), "Jess".to_owned()),
+                ("taylor@example.com".to_owned(), "Taylor Otwell".to_owned()),
+            ]
+        );
+
+        Ok(())
+    })
+    .await
+}
+
 on_each_database! {
     a_locked_aggregate_keeps_the_lock_on_derived_queries => "laravel_writes_locked_aggregate",
     upserts_read_the_tables_alias => "laravel_writes_upsert_alias",
+    upserts_accept_qualified_columns => "laravel_writes_upsert_qualified",
     a_locked_aggregate_locks_the_rows_it_reads => "laravel_writes_locked_aggregate_rows",
 }

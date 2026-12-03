@@ -783,6 +783,71 @@ async fn mariadb_upserts_read_the_new_values_with_values() {
 }
 
 #[tokio::test]
+async fn upserts_strip_table_qualifiers_from_conflict_and_update_columns() {
+    let qualified = async |connection: &AnyConnection| {
+        connection
+            .table("users")
+            .upsert(
+                values! { email: "a@example.com", name: "A" },
+                ["users.email"],
+                ["users.name"],
+            )
+            .await
+    };
+
+    assert_eq!(
+        written_sql(&sqlite(), qualified).await,
+        [
+            "insert into `users` (`email`, `name`) values (?, ?) on conflict (`email`) do update set `name` = `excluded`.`name`"
+        ]
+    );
+    #[cfg(feature = "database-postgres")]
+    assert_eq!(
+        written_sql(&postgres(), qualified).await,
+        [
+            r#"insert into "users" ("email", "name") values ($1, $2) on conflict ("email") do update set "name" = "excluded"."name""#
+        ]
+    );
+    #[cfg(feature = "database-mysql")]
+    assert_eq!(
+        written_sql(&mysql(), qualified).await,
+        [
+            "insert into `users` (`email`, `name`) values (?, ?) as `excluded` on duplicate key update `name` = `excluded`.`name`"
+        ]
+    );
+    #[cfg(feature = "database-mysql")]
+    assert_eq!(
+        written_sql(&mariadb(), qualified).await,
+        ["insert into `users` (`email`, `name`) values (?, ?) on duplicate key update `name` = values(`name`)"]
+    );
+
+    let expression = async |connection: &AnyConnection| {
+        connection
+            .table("users")
+            .upsert(
+                values! { email: "a@example.com", name: "A" },
+                [db::raw!("lower(email)")],
+                ["name"],
+            )
+            .await
+    };
+
+    assert_eq!(
+        written_sql(&sqlite(), expression).await,
+        [
+            "insert into `users` (`email`, `name`) values (?, ?) on conflict (lower(email)) do update set `name` = `excluded`.`name`"
+        ]
+    );
+    #[cfg(feature = "database-postgres")]
+    assert_eq!(
+        written_sql(&postgres(), expression).await,
+        [
+            r#"insert into "users" ("email", "name") values ($1, $2) on conflict (lower(email)) do update set "name" = "excluded"."name""#
+        ]
+    );
+}
+
+#[tokio::test]
 async fn reads_that_need_one_query_shape_fail_before_running() {
     assert_eq!(
         sqlite()

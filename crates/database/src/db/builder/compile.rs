@@ -1321,7 +1321,7 @@ impl Compiler<'_> {
                 match self.driver {
                     Driver::Postgres | Driver::Sqlite => {
                         self.sql.push_str(" on conflict ");
-                        self.parenthesized(|compiler| compiler.list(unique_by))?;
+                        self.parenthesized(|compiler| compiler.conflict_targets(unique_by))?;
                         self.sql.push_str(" do update set ");
                     }
                     Driver::MySql => self.sql.push_str(" as `excluded` on duplicate key update "),
@@ -1437,6 +1437,24 @@ impl Compiler<'_> {
             match part {
                 RawPart::Sql(sql) => self.sql.push_str(sql.as_str()),
                 RawPart::Value(value) => self.bind(value.clone()),
+            }
+        }
+
+        Ok(())
+    }
+
+    /// `on conflict` takes unqualified column names on PostgreSQL, so a qualified column such as a
+    /// model's `"users"."email"` loses its table there. Other expressions, such as `db::raw!`, pass
+    /// through unchanged for expression indexes.
+    fn conflict_targets(&mut self, columns: &[Expr]) -> Result<()> {
+        for (index, column) in columns.iter().enumerate() {
+            self.separator(index, ", ");
+            match &column.0 {
+                ExprKind::Column(ColumnRef {
+                    name: ColumnName::Named(name),
+                    ..
+                }) => self.identifier(name),
+                _ => self.expr(column)?,
             }
         }
 

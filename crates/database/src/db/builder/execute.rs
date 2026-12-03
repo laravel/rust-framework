@@ -12,7 +12,7 @@ use futures_util::stream::BoxStream;
 use super::compile::{Conflict, Returning, Sql, Statement, compile, whole_table};
 use super::expr::{
     Aggregate, ColumnName, ColumnRef, Direction, Expr, ExprKind, IntoColumn, IntoExpr, Order, Selection, Source,
-    SourceKind, Values, col,
+    SourceKind, Target, Values, col,
 };
 use super::{Builder, Select};
 use crate::Result;
@@ -1330,7 +1330,15 @@ impl<const N: usize> IntoUpdates for [&str; N] {
 impl IntoUpdates for Vec<&str> {
     fn into_updates(self) -> Values {
         self.into_iter().fold(Values::new(), |values, column| {
-            values.set(column, super::excluded(column))
+            let column = match Target::parse(column) {
+                Target::Column(ColumnRef {
+                    name: ColumnName::Named(name),
+                    ..
+                }) => name,
+                _ => column.to_owned(),
+            };
+            let incoming = super::excluded(column.as_str());
+            values.set(column, incoming)
         })
     }
 }
