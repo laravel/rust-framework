@@ -111,6 +111,43 @@ impl PasswordRule {
         super::Rule::from(self).message(message)
     }
 
+    /// The rule as a [`passwordrules`](https://developer.apple.com/password-rules/) attribute for
+    /// a password input, so a password manager suggests a password that passes. It lists the
+    /// requirements as Laravel Classic's `toPasswordRulesString` does. The attribute has no class
+    /// for any letter, so requiring letters asks for a lowercase one.
+    ///
+    /// ```
+    /// use laravel::validation::PasswordRule;
+    ///
+    /// let rule = PasswordRule::min(12).mixed_case().numbers().symbols();
+    ///
+    /// assert_eq!(
+    ///     rule.to_password_rules_string(),
+    ///     "minlength: 12; required: lower; required: upper; required: digit; required: special;"
+    /// );
+    /// ```
+    #[must_use]
+    pub fn to_password_rules_string(self) -> String {
+        let mut rules = vec![format!("minlength: {}", self.min)];
+        // Laravel Classic leaves out a maximum of 0, which it treats as no maximum...
+        if let Some(max) = self.max.filter(|max| *max > 0) {
+            rules.push(format!("maxlength: {max}"));
+        }
+        if self.mixed_case {
+            rules.extend(["required: lower".to_owned(), "required: upper".to_owned()]);
+        } else if self.letters {
+            rules.push("required: lower".to_owned());
+        }
+        if self.numbers {
+            rules.push("required: digit".to_owned());
+        }
+        if self.symbols {
+            rules.push("required: special".to_owned());
+        }
+
+        format!("{};", rules.join("; "))
+    }
+
     /// The message of each requirement the field's value misses, in Laravel Classic's order.
     pub(super) fn failures(&self, field: &Field<'_>) -> Vec<Message> {
         // Laravel Classic's patterns, where `.` stops at a line break...
@@ -156,4 +193,27 @@ pub(super) async fn strength(field: &Field<'_>, rule: Option<PasswordRule>) -> c
         None => *crate::resolve::<PasswordRule>().await?,
     };
     Ok(rule.failures(field))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PasswordRule;
+
+    #[test]
+    fn password_rules_strings_list_each_requirement_as_laravel_classic_does() {
+        assert_eq!(PasswordRule::default().to_password_rules_string(), "minlength: 8;");
+        assert_eq!(
+            PasswordRule::min(10).max(64).letters().to_password_rules_string(),
+            "minlength: 10; maxlength: 64; required: lower;"
+        );
+        assert_eq!(
+            PasswordRule::min(8).letters().mixed_case().to_password_rules_string(),
+            "minlength: 8; required: lower; required: upper;"
+        );
+        assert_eq!(
+            PasswordRule::min(0).numbers().symbols().to_password_rules_string(),
+            "minlength: 1; required: digit; required: special;"
+        );
+        assert_eq!(PasswordRule::min(8).max(0).to_password_rules_string(), "minlength: 8;");
+    }
 }
