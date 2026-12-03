@@ -13,6 +13,7 @@ use indexmap::IndexMap;
 use serde::Serialize;
 use tower::ServiceExt;
 use tower_http::services::ServeDir;
+use tower_http::services::fs::{Backend, TokioBackend};
 
 use super::assets::{Assets, ServeAssets};
 use super::dispatch::DomainParams;
@@ -770,7 +771,7 @@ fn compile_paths<B: BoundaryLayer>(
         fallback.fallback_service(root_fallback.unwrap_or_else(|| axum::routing::get(not_found).fallback(not_found)));
 
     let unmatched = serving.unmatched;
-    let static_files = ServeDir::new(public_path)
+    let static_files = ServeDir::with_backend(public_path, PublicFiles)
         .call_fallback_on_method_not_allowed(true)
         .fallback(ServeAssets { assets, fallback });
 
@@ -800,6 +801,40 @@ fn compile_paths<B: BoundaryLayer>(
 
 async fn not_found() -> Error {
     abort(404)
+}
+
+/// The `public` directory, where a path the file system can't name, such as one longer than
+/// `PATH_MAX`, is a missing file rather than an empty `500`.
+#[derive(Clone)]
+struct PublicFiles;
+
+impl Backend for PublicFiles {
+    type File = <TokioBackend as Backend>::File;
+    type Metadata = <TokioBackend as Backend>::Metadata;
+    type OpenFuture = BoxFuture<'static, std::io::Result<Self::File>>;
+    type MetadataFuture = BoxFuture<'static, std::io::Result<Self::Metadata>>;
+
+    fn open(&self, path: std::path::PathBuf) -> Self::OpenFuture {
+        Box::pin(futures_util::TryFutureExt::map_err(
+            TokioBackend.open(path),
+            unnameable_is_missing,
+        ))
+    }
+
+    fn metadata(&self, path: std::path::PathBuf) -> Self::MetadataFuture {
+        Box::pin(futures_util::TryFutureExt::map_err(
+            TokioBackend.metadata(path),
+            unnameable_is_missing,
+        ))
+    }
+}
+
+fn unnameable_is_missing(error: std::io::Error) -> std::io::Error {
+    if error.kind() == std::io::ErrorKind::InvalidFilename {
+        std::io::ErrorKind::NotFound.into()
+    } else {
+        error
+    }
 }
 
 fn compile_route<B: BoundaryLayer>(route: &Route, middleware: &MiddlewareConfig, serving: &Serving<B>) -> MethodRouter {

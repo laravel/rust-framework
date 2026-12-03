@@ -469,6 +469,24 @@ async fn encoded_traversal_cannot_escape_a_public_mount() {
 }
 
 #[tokio::test]
+async fn mount_paths_the_file_system_cant_name_are_not_found() {
+    let root = tempfile::tempdir().unwrap();
+    let app = app(root.path());
+    app.scope(async || {
+        storage::disk("public")
+            .unwrap()
+            .put("hello.txt", "public")
+            .await
+            .unwrap();
+    })
+    .await;
+
+    app.get("/media/hello.txt").await.assert_ok();
+    app.get("/media/hello.txt/missing").await.assert_not_found();
+    app.get(format!("/media/{}", "a".repeat(256))).await.assert_not_found();
+}
+
+#[tokio::test]
 async fn on_demand_local_disks_cannot_issue_urls_for_another_root() {
     let root = tempfile::tempdir().unwrap();
     let app = app(root.path());

@@ -68,8 +68,19 @@ impl FileResponse {
 
     pub(crate) async fn serve(&self, method: &Method, headers: &HeaderMap) -> crate::Result<Response> {
         // A file response names what the client asked for, so a missing file is the client's 404...
+        let unnameable = |error: &crate::Error| {
+            error
+                .chain()
+                .filter_map(<dyn std::error::Error>::downcast_ref::<std::io::Error>)
+                .any(|error| {
+                    matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotADirectory | std::io::ErrorKind::InvalidFilename
+                    )
+                })
+        };
         let map_not_found = |error: crate::Error| {
-            if error.is::<super::NotFound>() {
+            if error.is::<super::NotFound>() || unnameable(&error) {
                 crate::abort(404)
             } else {
                 error

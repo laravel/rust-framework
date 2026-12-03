@@ -691,6 +691,26 @@ async fn domain_fallbacks_are_scoped_and_do_not_hide_generic_routes_or_files() {
 }
 
 #[tokio::test]
+async fn paths_the_file_system_cant_name_are_not_found() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::create_dir(directory.path().join("public")).unwrap();
+    std::fs::write(directory.path().join("public/robots.txt"), "User-agent: *").unwrap();
+    let base = directory.path().to_owned();
+    let app = configure(|route| {
+        route.get("/", || async { "home" });
+    })
+    .with_config(move |config, _| {
+        config.app.base_path = base;
+    })
+    .create();
+
+    app.get("/robots.txt").await.assert_ok();
+    app.get("/robots.txt/missing").await.assert_not_found();
+    app.get(format!("/{}", "a".repeat(256))).await.assert_not_found();
+    app.get("/abcdefgh".repeat(600)).await.assert_not_found();
+}
+
+#[tokio::test]
 async fn methods_and_limits_survive_domain_dispatch() {
     let app = configure(|route| {
         route.domain("admin.example.com").group(|route| {
