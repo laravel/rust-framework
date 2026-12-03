@@ -91,6 +91,7 @@ impl Outgoing {
         Ok(Self::Multipart { fields, parts })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) async fn apply(
         &self,
         head: &Request,
@@ -190,6 +191,7 @@ pub(super) fn encode(fields: &[(String, String)]) -> String {
     encoded.finish()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn open(path: &Path) -> Result<(tokio::fs::File, u64), Error> {
     let file = tokio::fs::File::open(path)
         .await
@@ -199,11 +201,20 @@ async fn open(path: &Path) -> Result<(tokio::fs::File, u64), Error> {
     Ok((file, length))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) async fn read(path: &Path) -> Result<Bytes, Error> {
     tokio::fs::read(path)
         .await
         .map(Bytes::from)
         .map_err(|error| unreadable(path, error))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) async fn read(path: &Path) -> Result<Bytes, Error> {
+    Err(Error::Invalid(InvalidRequest::new(format!(
+        "cannot read attachment `{}` from a Worker filesystem",
+        path.display()
+    ))))
 }
 
 fn unreadable(path: &Path, error: std::io::Error) -> Error {

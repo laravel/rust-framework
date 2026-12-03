@@ -89,6 +89,25 @@ fn status_line(output: &str, name: &str) -> String {
 }
 
 #[tokio::test]
+async fn migrate_runs_a_schema_plan_through_the_normal_sqlite_command() -> laravel::Result<()> {
+    let plans = db::migrations!("tests/fixtures/migrations/planned");
+    let app = application("local", [plans]);
+
+    app.command("migrate").await.assert_successful();
+    app.command("migrate").await.assert_successful();
+
+    assert_eq!(
+        schema(&app, "primary").await?,
+        ["labels", "labels_name_unique", "migrations"]
+    );
+    assert_eq!(
+        recorded(&app, "primary").await?,
+        ran(&[("2026_01_01_000000_create_labels_table", 1)])
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn make_migration_creates_a_timestamped_migration_without_replacing_one() -> laravel::Result<()> {
     let root = TempDir::new("make-migration");
     let app = Application::configure()

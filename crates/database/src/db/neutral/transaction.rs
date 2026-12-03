@@ -47,13 +47,17 @@ pub enum AnyTransaction<'c> {
     /// A managed SQLite transaction.
     #[cfg(feature = "database-sqlite")]
     Sqlite(Transaction<'c, sqlx::Sqlite>),
+    /// The D1 backend rejects starting a transaction.
+    #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+    D1(Transaction<'c, sqlx_cloudflare_d1::D1>),
 }
 
 native_from!(
     AnyTransaction<'c>,
     Transaction<'c, sqlx::Postgres>,
     Transaction<'c, sqlx::MySql>,
-    Transaction<'c, sqlx::Sqlite>
+    Transaction<'c, sqlx::Sqlite>,
+    Transaction<'c, sqlx_cloudflare_d1::D1>
 );
 
 impl AnyTransaction<'_> {

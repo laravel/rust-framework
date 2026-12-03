@@ -201,6 +201,7 @@ pub async fn run(
 ///
 /// Fails without [`refresh_database`](crate::foundation::ApplicationBuilder::refresh_database), so a
 /// test never seeds a development database, or when the seeder fails.
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn seed_test(manager: &DatabaseManager, seeder: BoxFuture<'static, Result<()>>) -> Result<()> {
     let Some(seeded) = manager.seeded() else {
         return Err(crate::error::fail(

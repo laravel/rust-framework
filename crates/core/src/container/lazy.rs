@@ -55,7 +55,17 @@ impl<T: Clone + Send + Sync + 'static> Lazy<T> {
                 State::Built(value) => return Ok(value.clone()),
                 State::Building(building) => building.clone(),
                 State::Idle => {
-                    let task = tokio::spawn(publish(Arc::downgrade(&self.0), build()).in_current_span());
+                    let publish = publish(Arc::downgrade(&self.0), build()).in_current_span();
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let task = tokio::spawn(publish);
+                    #[cfg(target_arch = "wasm32")]
+                    let task = {
+                        let (completion, result) = tokio::sync::oneshot::channel();
+                        wasm_bindgen_futures::spawn_local(async move {
+                            let _receiver_dropped = completion.send(publish.await);
+                        });
+                        result
+                    };
                     let lazy = Arc::downgrade(&self.0);
                     let building = async move {
                         task.await.unwrap_or_else(|cancelled| {

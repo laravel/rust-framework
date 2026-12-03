@@ -57,6 +57,9 @@ macro_rules! bind_vector {
 }
 
 macro_rules! bind_decimal {
+    ($query:expr, $method:ident, $value:expr, D1 $(, $sql:expr)?) => {
+        bind_decimal!($query, $method, $value, Sqlite $(, $sql)?)
+    };
     ($query:expr, $method:ident, $value:expr, Sqlite $(, $sql:expr)?) => {
         $query.$method($($sql,)? $value.map(|value| value.to_string()))
     };
@@ -71,12 +74,45 @@ macro_rules! bind_decimal {
 /// Binds `$text` on SQLite, which stores dates and times as text that Laravel formats itself, and
 /// `$native` elsewhere.
 macro_rules! bind_temporal {
+    ($query:expr, $method:ident, D1, $native:expr, $text:expr $(, $sql:expr)?) => {
+        bind_temporal!($query, $method, Sqlite, $native, $text $(, $sql)?)
+    };
     ($query:expr, $method:ident, Sqlite, $native:expr, $text:expr $(, $sql:expr)?) => {
         $query.$method($($sql,)? $text)
     };
     ($query:expr, $method:ident, $driver:ident, $native:expr, $text:expr $(, $sql:expr)?) => {
         $query.$method($($sql,)? $native)
     };
+}
+
+macro_rules! bind_json {
+    ($query:expr, $method:ident, $value:expr, D1 $(, $sql:expr)?) => {
+        $query.$method($($sql,)? $value.map(D1Json))
+    };
+    ($query:expr, $method:ident, $value:expr, $driver:ident $(, $sql:expr)?) => {
+        $query.$method($($sql,)? $value.map(sqlx::types::Json))
+    };
+}
+
+#[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+#[derive(Debug)]
+struct D1Json(super::EncodedJson);
+
+#[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+impl sqlx::Type<sqlx_cloudflare_d1::D1> for D1Json {
+    fn type_info() -> sqlx_cloudflare_d1::D1TypeInfo {
+        <String as sqlx::Type<sqlx_cloudflare_d1::D1>>::type_info()
+    }
+}
+
+#[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+impl sqlx::Encode<'_, sqlx_cloudflare_d1::D1> for D1Json {
+    fn encode_by_ref(
+        &self,
+        output: &mut Vec<sqlx_cloudflare_d1::D1ArgumentValue>,
+    ) -> std::result::Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
+        <String as sqlx::Encode<sqlx_cloudflare_d1::D1>>::encode(serde_json::to_string(&self.0)?, output)
+    }
 }
 
 macro_rules! bind_value {
@@ -117,7 +153,7 @@ macro_rules! bind_value {
                 $(, $sql)?
             ),
             Value::Decimal(value) => bind_decimal!($query, $method, value, $driver $(, $sql)?),
-            Value::Json(value) => $query.$method($($sql,)? value.map(sqlx::types::Json)),
+            Value::Json(value) => bind_json!($query, $method, value, $driver $(, $sql)?),
             Value::Uuid(value) => bind_uuid!($query, $method, value, $driver $(, $sql)?),
             Value::Ulid(value) => $query.$method($($sql,)? value.map(|value| value.to_string())),
             // A query builder writes vectors with each database's vector syntax, so only raw SQL
@@ -136,6 +172,8 @@ macro_rules! bind_query {
             AnyQuery::MySql(query) => bind_value!(query, $method, $value, MySql $(, $sql)?).into(),
             #[cfg(feature = "database-sqlite")]
             AnyQuery::Sqlite(query) => bind_value!(query, $method, $value, Sqlite $(, $sql)?).into(),
+            #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+            AnyQuery::D1(query) => bind_value!(query, $method, $value, D1 $(, $sql)?).into(),
             AnyQuery::Failed(error) => AnyQuery::Failed(error),
         }
     };
@@ -161,6 +199,9 @@ pub enum AnyQuery<'c> {
     /// A managed SQLite query.
     #[cfg(feature = "database-sqlite")]
     Sqlite(Query<'c, sqlx::Sqlite>),
+    /// A query using a D1 binding.
+    #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+    D1(Query<'c, sqlx_cloudflare_d1::D1>),
     /// A query without a connection, such as `db::query!` on an undefined default connection.
     /// Running it returns the error.
     #[doc(hidden)]
@@ -171,7 +212,8 @@ native_from!(
     AnyQuery<'c>,
     Query<'c, sqlx::Postgres>,
     Query<'c, sqlx::MySql>,
-    Query<'c, sqlx::Sqlite>
+    Query<'c, sqlx::Sqlite>,
+    Query<'c, sqlx_cloudflare_d1::D1>
 );
 
 impl<'c> AnyQuery<'c> {
@@ -635,13 +677,17 @@ pub enum AnyQueryResult {
     /// SQLite completion metadata.
     #[cfg(feature = "database-sqlite")]
     Sqlite(sqlx::sqlite::SqliteQueryResult),
+    /// D1 completion metadata.
+    #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+    D1(sqlx_cloudflare_d1::D1QueryResult),
 }
 
 native_from!(
     AnyQueryResult,
     sqlx::postgres::PgQueryResult,
     sqlx::mysql::MySqlQueryResult,
-    sqlx::sqlite::SqliteQueryResult
+    sqlx::sqlite::SqliteQueryResult,
+    sqlx_cloudflare_d1::D1QueryResult
 );
 
 impl AnyQueryResult {
@@ -668,6 +714,8 @@ impl AnyQueryResult {
             Self::MySql(result) => <sqlx::MySql as super::super::Backend>::last_insert_id(result),
             #[cfg(feature = "database-sqlite")]
             Self::Sqlite(result) => <sqlx::Sqlite as super::super::Backend>::last_insert_id(result),
+            #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+            Self::D1(result) => <sqlx_cloudflare_d1::D1 as super::super::Backend>::last_insert_id(result),
         }
     }
 }

@@ -57,6 +57,7 @@
 //! | `inertia` (default) | [Inertia](https://inertiajs.com) pages, in `laravel::inertia` |
 //! | `minijinja` (default) | `.html` views in Jinja's syntax, rendered by MiniJinja |
 //! | `database-sqlite`, `database-postgres`, `database-mysql` | Database connections for each driver, in `laravel::db`, and models in `laravel::model` |
+//! | `database-d1` | D1 connections on JavaScript Wasm, configured with a binding factory |
 //! | `redis` | Redis connections, in `laravel::redis`, and the `redis` cache store, session driver, and queue driver |
 //! | `s3` | S3-compatible file storage |
 //! | `sqs` | The `sqs` and `cloud` queue drivers |
@@ -75,12 +76,15 @@ extern crate self as laravel;
 #[cfg(all(
     feature = "database",
     not(any(
+        all(feature = "database-d1", target_arch = "wasm32"),
         feature = "database-sqlite",
         feature = "database-postgres",
         feature = "database-mysql"
     ))
 ))]
-compile_error!("enable a database driver feature: `database-sqlite`, `database-postgres` or `database-mysql`");
+compile_error!(
+    "enable a database driver feature: `database-sqlite`, `database-postgres` `database-mysql`, or `database-d1` on Wasm"
+);
 
 pub mod auth;
 pub mod broadcast;
@@ -111,6 +115,7 @@ pub mod notification;
 pub mod numeric;
 pub mod pagination;
 pub mod prelude;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod process;
 pub mod queue;
 pub mod rate_limit;
@@ -127,7 +132,12 @@ pub mod storage;
 pub mod str;
 pub mod stream;
 pub mod task;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod testing;
+#[cfg(target_arch = "wasm32")]
+mod testing {
+    pub(crate) use laravel_core::testing::fake_stack::{FakeGuard, FakeStack};
+}
 pub mod time;
 pub mod url;
 pub mod validation;

@@ -10,6 +10,8 @@ macro_rules! dispatch {
             $kind::MySql($value) => $expression,
             #[cfg(feature = "database-sqlite")]
             $kind::Sqlite($value) => $expression,
+            #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+            $kind::D1($value) => $expression,
         }
     };
     ($receiver:expr, $kind:ident, $value:ident => $expression:expr, $error:ident => $failed:expr) => {
@@ -20,13 +22,15 @@ macro_rules! dispatch {
             $kind::MySql($value) => $expression,
             #[cfg(feature = "database-sqlite")]
             $kind::Sqlite($value) => $expression,
+            #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+            $kind::D1($value) => $expression,
             $kind::Failed($error) => $failed,
         }
     };
 }
 
 macro_rules! native_from {
-    ($kind:ident $(<$lifetime:lifetime>)?, $postgres:ty, $mysql:ty, $sqlite:ty) => {
+    ($kind:ident $(<$lifetime:lifetime>)?, $postgres:ty, $mysql:ty, $sqlite:ty, $d1:ty) => {
         #[cfg(feature = "database-postgres")]
         impl $(<$lifetime>)? From<$postgres> for $kind $(<$lifetime>)? {
             fn from(value: $postgres) -> Self { Self::Postgres(value) }
@@ -38,6 +42,10 @@ macro_rules! native_from {
         #[cfg(feature = "database-sqlite")]
         impl $(<$lifetime>)? From<$sqlite> for $kind $(<$lifetime>)? {
             fn from(value: $sqlite) -> Self { Self::Sqlite(value) }
+        }
+        #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+        impl $(<$lifetime>)? From<$d1> for $kind $(<$lifetime>)? {
+            fn from(value: $d1) -> Self { Self::D1(value) }
         }
     };
 }
@@ -139,13 +147,17 @@ pub enum AnyConnection {
     /// A managed SQLite connection.
     #[cfg(feature = "database-sqlite")]
     Sqlite(Connection<sqlx::Sqlite>),
+    /// A connection to a database provided by the runtime.
+    #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+    D1(Connection<sqlx_cloudflare_d1::D1>),
 }
 
 native_from!(
     AnyConnection,
     Connection<sqlx::Postgres>,
     Connection<sqlx::MySql>,
-    Connection<sqlx::Sqlite>
+    Connection<sqlx::Sqlite>,
+    Connection<sqlx_cloudflare_d1::D1>
 );
 
 impl AnyConnection {
@@ -161,6 +173,11 @@ impl AnyConnection {
         #[cfg(feature = "database-sqlite")]
         if sqlx::Sqlite::accepts(&entry.config.source) {
             return Connection::<sqlx::Sqlite>::new(entry).map(Into::into);
+        }
+
+        #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+        if sqlx_cloudflare_d1::D1::accepts(&entry.config.source) {
+            return Connection::<sqlx_cloudflare_d1::D1>::new(entry).map(Into::into);
         }
 
         Err(crate::error::fail(format!(

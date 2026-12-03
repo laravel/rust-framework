@@ -1,21 +1,30 @@
 //! `laravel::storage`, which the `laravel-rust` package documents.
 
+#[cfg(not(target_arch = "wasm32"))]
 mod bucket;
 mod disk;
 mod error;
+#[cfg(not(target_arch = "wasm32"))]
 mod laravel_cloud;
+#[cfg(not(target_arch = "wasm32"))]
 mod local;
-#[cfg(feature = "s3")]
+#[cfg(all(feature = "s3", not(target_arch = "wasm32")))]
 mod s3;
+#[cfg(not(target_arch = "wasm32"))]
 mod testing;
+#[cfg(not(target_arch = "wasm32"))]
 mod upload;
 #[doc(hidden)]
 pub mod web;
 
-use self::disk::{Backend, Store};
-pub use self::disk::{ByteStream, Contents, Disk, EntryStream, Metadata, ReadFile};
+use self::disk::Backend;
+#[cfg(not(target_arch = "wasm32"))]
+use self::disk::Store;
+pub use self::disk::{ByteStream, Contents, Disk, EntryStream, Metadata, ReadFile, StorageDriver};
 pub use self::error::{InvalidPath, NotFound, TooLarge};
+#[cfg(not(target_arch = "wasm32"))]
 use self::local::{Fake, Local};
+#[cfg(not(target_arch = "wasm32"))]
 pub use self::testing::{FakeDisk, fake};
 pub use self::web::{FileResponse, SignedRequest};
 use crate::{
@@ -30,9 +39,12 @@ pub use bytes::Bytes;
 use std::{
     collections::BTreeMap,
     panic::Location,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Mutex, PoisonError},
 };
+
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::PathBuf;
 
 /// The application's disks, by name. Looking up a disk checks its configuration but opens no
 /// connection.
@@ -41,6 +53,7 @@ use std::{
 #[derive(Debug)]
 pub struct StorageManager {
     config: Filesystems,
+    #[cfg(not(target_arch = "wasm32"))]
     base_path: PathBuf,
     registry: Mutex<Registry>,
 }
@@ -54,10 +67,11 @@ struct Registry {
 impl StorageManager {
     /// Creates a manager for the disks in `config`. A local disk's relative root resolves against
     /// `base_path`.
-    pub fn new(config: &Filesystems, base_path: &Path) -> Self {
+    pub fn new(config: &Filesystems, _base_path: &Path) -> Self {
         Self {
             config: config.clone(),
-            base_path: base_path.into(),
+            #[cfg(not(target_arch = "wasm32"))]
+            base_path: _base_path.into(),
             registry: Mutex::new(Registry::default()),
         }
     }
@@ -98,6 +112,20 @@ impl StorageManager {
         Ok(disk)
     }
 
+    /// Registers a named disk before any disk is resolved. Names must be unique.
+    pub fn register(&self, name: impl Into<String>, disk: Disk) -> Result<()> {
+        let name = name.into();
+        let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
+        if registry.resolved {
+            return Err(error::unsupported("register disks before resolving them"));
+        }
+        if name.is_empty() || registry.disks.contains_key(&name) || self.config.disks.contains_key(&name) {
+            return Err(error::config(format!("cannot register disk `{name}`")));
+        }
+        registry.disks.insert(name, disk);
+        Ok(())
+    }
+
     /// Returns the default disk, which `config.filesystems.default` names.
     ///
     /// # Errors
@@ -108,6 +136,7 @@ impl StorageManager {
         self.disk(&self.config.default)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn owns_mount(&self, store: &Store, path: &str) -> bool {
         let Some((name, _)) = web::mounted_disk(&self.config, path) else {
             return false;
@@ -138,6 +167,9 @@ impl StorageManager {
 
     fn open(&self, config: &DiskConfig, mut named: impl FnMut(&str) -> Result<Disk>) -> Result<Disk> {
         let backend = match config {
+            #[cfg(target_arch = "wasm32")]
+            DiskConfig::Local(_) => return Err(error::unsupported("local disks need a filesystem")),
+            #[cfg(not(target_arch = "wasm32"))]
             DiskConfig::Local(config) => {
                 if config.root.as_os_str().is_empty() {
                     return Err(error::config("the local disk's root is empty"));
@@ -152,15 +184,18 @@ impl StorageManager {
                     return Err(error::config("S3 disks need a bucket and a region"));
                 }
                 require_http_urls("S3", [&config.endpoint, &config.public_url].into_iter().flatten())?;
-                #[cfg(feature = "s3")]
+                #[cfg(all(feature = "s3", not(target_arch = "wasm32")))]
                 {
                     Backend::Store(Store::S3(s3::S3::new(config.clone())))
                 }
-                #[cfg(not(feature = "s3"))]
+                #[cfg(not(all(feature = "s3", not(target_arch = "wasm32"))))]
                 {
                     return Err(error::unsupported("enable the `s3` feature to use S3 disks"));
                 }
             }
+            #[cfg(target_arch = "wasm32")]
+            DiskConfig::LaravelCloud(_) => return Err(error::unsupported("Laravel Cloud disks need native HTTP")),
+            #[cfg(not(target_arch = "wasm32"))]
             DiskConfig::LaravelCloud(config) => {
                 if config.bucket.is_empty() {
                     return Err(error::config("Laravel Cloud disks need a bucket"));
@@ -192,6 +227,7 @@ impl StorageManager {
     ///
     /// Fails when any disk has been resolved, when no disk has the name, or when the temporary
     /// directory can't be created.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn fake(&self, name: &str) -> Result<FakeDisk> {
         let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
         if registry.resolved {

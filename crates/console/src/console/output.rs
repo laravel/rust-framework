@@ -238,18 +238,24 @@ impl ConsoleInternals for Console {
     }
 
     fn listing(&mut self, headers: Vec<&str>, rows: impl IntoIterator<Item = Vec<Cell>>) {
-        let muted = Tone::Muted.table(self.stdout_colors());
         let mut table = Table::new();
-        table
-            .load_preset(NOTHING)
-            .force_no_tty()
-            .set_header(headers.into_iter().map(|header| Cell::new(header).fg(muted)));
+        table.load_preset(NOTHING);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let muted = Tone::Muted.table(self.stdout_colors());
+            table
+                .force_no_tty()
+                .set_header(headers.into_iter().map(|header| Cell::new(header).fg(muted)));
+        }
+        #[cfg(target_arch = "wasm32")]
+        table.set_header(headers);
 
         if self.stdout_is_terminal() {
             table
                 .set_content_arrangement(ContentArrangement::Dynamic)
                 .set_width(console::Term::stdout().size().1);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if self.stdout_colors() != Colors::Plain {
             table.enforce_styling();
         }

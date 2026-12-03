@@ -5,8 +5,10 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::FileStore;
 use super::middleware::Backend;
-use super::{FileStore, MemoryStore, SessionStore};
+use super::{MemoryStore, SessionStore};
 use crate::config::session::Driver;
 use crate::container::{Bindings, Container};
 use crate::error::Result;
@@ -85,6 +87,11 @@ impl Drivers {
         }
 
         match &config.session.driver {
+            #[cfg(target_arch = "wasm32")]
+            Driver::File => {
+                return Err(crate::Error::msg("file sessions are unavailable in Workers"));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             Driver::File => {
                 let directory = config.app.base_path.join(&config.session.files);
                 app.instance(Backend::Store(Box::new(FileStore::new(directory))));

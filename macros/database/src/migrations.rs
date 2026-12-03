@@ -125,7 +125,9 @@ fn migrate<'a>(name: &str, items: &'a [Item]) -> Result<Migrate<'a>, String> {
         return Ok(Migrate::Macro);
     }
 
-    Err(format!("migration `{name}` has no top-level `pub async fn migrate`"))
+    Err(format!(
+        "migration `{name}` has no top-level `pub fn migrate` or `pub async fn migrate`"
+    ))
 }
 
 fn function<'a>(items: &'a [Item], name: &str) -> Option<&'a ItemFn> {
@@ -143,29 +145,31 @@ fn step(name: &str, function: &ItemFn, module: &Ident) -> syn::Result<(TokenStre
         (1, Some(FnArg::Typed(parameter))) => Some(&*parameter.ty),
         _ => None,
     };
-    let transaction = match parameter {
-        Some(ty) if is_mut_reference_to(ty, "AnyTransaction") => true,
-        Some(ty) if is_reference_to(ty, "AnyConnection") => false,
-        _ => {
-            return Err(syn::Error::new(
-                Span::call_site(),
-                format!("`{ident}` in migration `{name}` must take `&mut AnyTransaction<'_>` or `&AnyConnection`"),
-            ));
-        }
-    };
-
-    Ok(if transaction {
-        transaction_step(module, ident)
-    } else {
-        (
+    match parameter {
+        Some(ty) if is_mut_reference_to(ty, "AnyTransaction") => Ok(transaction_step(module, ident)),
+        Some(ty) if is_reference_to(ty, "AnyConnection") => Ok((
             quote! { ::laravel::db::__Step::Connection(#module::#ident) },
             quote! {
                 pub fn #ident(db: &::laravel::db::AnyConnection) -> ::laravel::db::__StepFuture<'_> {
                     ::std::boxed::Box::pin(source::#ident(db))
                 }
             },
-        )
-    })
+        )),
+        Some(ty) if is_mut_reference_to(ty, "MigrationPlan") => Ok((
+            quote! { ::laravel::db::__Step::Plan(#module::#ident) },
+            quote! {
+                pub fn #ident(plan: &mut ::laravel::db::MigrationPlan<'_>) -> ::laravel::Result<()> {
+                    source::#ident(plan)
+                }
+            },
+        )),
+        _ => Err(syn::Error::new(
+            Span::call_site(),
+            format!(
+                "`{ident}` in migration `{name}` must take `&mut AnyTransaction<'_>`, `&AnyConnection`, or `&mut MigrationPlan<'_>`"
+            ),
+        )),
+    }
 }
 
 /// The step and wrapper for a `migrate` that takes `&mut AnyTransaction<'_>`.

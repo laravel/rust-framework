@@ -132,9 +132,14 @@ pub fn timeout<F: IntoFuture>(
     future: F,
 ) -> impl Future<Output = Result<F::Output>> {
     let limit = crate::clock::exact_duration(limit);
+    #[cfg(not(target_arch = "wasm32"))]
     let limited = tokio::time::timeout(limit, future);
+    #[cfg(not(target_arch = "wasm32"))]
+    let completed = async move { limited.await.ok() };
+    #[cfg(target_arch = "wasm32")]
+    let completed = timeout_duration(limit, future.into_future());
 
-    async move { limited.await.map_err(|_| Error::new(504, TimedOut { limit })) }
+    async move { completed.await.ok_or_else(|| Error::new(504, TimedOut { limit })) }
 }
 
 /// Waits for `span`, such as `500.milliseconds()`, without blocking the thread.
@@ -151,7 +156,31 @@ pub fn timeout<F: IntoFuture>(
 /// # }
 /// ```
 pub fn sleep(span: impl Into<ZonedDateTimeArithmetic>) -> impl Future<Output = ()> + Send + Sync + 'static {
-    tokio::time::sleep(crate::clock::exact_duration(span))
+    let duration = crate::clock::exact_duration(span);
+    #[cfg(not(target_arch = "wasm32"))]
+    return tokio::time::sleep(duration);
+
+    #[cfg(target_arch = "wasm32")]
+    worker_delay(duration)
+}
+
+#[doc(hidden)]
+pub async fn timeout_duration<F: Future>(duration: Duration, future: F) -> Option<F::Output> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return tokio::time::timeout(duration, future).await.ok();
+
+    #[cfg(target_arch = "wasm32")]
+    tokio::select! {
+        biased;
+        value = future => Some(value),
+        () = worker_delay(duration) => None,
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn worker_delay(duration: Duration) -> worker::send::SendFuture<worker::Delay> {
+    let duration = duration.min(Duration::from_millis(i32::MAX as u64));
+    worker::send::SendFuture::new(worker::Delay::from(duration))
 }
 
 /// The error for an operation that didn't finish within the limit that [`timeout`] gave it.

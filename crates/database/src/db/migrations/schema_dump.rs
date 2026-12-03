@@ -3,16 +3,22 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
 use std::process::Stdio;
 
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::io::AsyncWriteExt as _;
 
 use crate::Result;
+use crate::db::AnyConnection;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::db::sqlx::{self, ConnectOptions as _};
-use crate::db::{AnyConnection, Backend as _, Driver};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::db::{Backend as _, Driver};
 
 /// The schema dumps compiled into the application, one per connection, built by
 /// [`schema!`](crate::db::schema!).
@@ -121,6 +127,26 @@ impl SchemaFile {
     }
 }
 
+/// Report that schema dump clients are unavailable on Wasm.
+///
+/// # Errors
+///
+/// This always returns an unsupported runtime error.
+#[cfg(target_arch = "wasm32")]
+pub async fn dump(_: &AnyConnection, _: &Path, _: bool) -> Result<()> {
+    Err(crate::error::fail("schema dump clients require a native runtime"))
+}
+
+/// Report that loading a schema dump through a database client requires a native runtime.
+///
+/// # Errors
+///
+/// This always returns an unsupported runtime error.
+#[cfg(target_arch = "wasm32")]
+pub async fn load(_: &AnyConnection, _: &SchemaFile) -> Result<()> {
+    Err(crate::error::fail("schema dump clients require a native runtime"))
+}
+
 /// Write the connection's schema to `path`, followed by the `migrations` table's rows unless
 /// `migration_data` is false or there's no such table.
 ///
@@ -128,6 +154,7 @@ impl SchemaFile {
 ///
 /// Returns an error when the database's client isn't installed or fails, or the file can't be
 /// written.
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn dump(connection: &AnyConnection, path: &Path, migration_data: bool) -> Result<()> {
     let migration_data = migration_data && connection.schema().has_table("migrations").await?;
     let dumped = match connection.driver() {
@@ -251,6 +278,7 @@ async fn dump_sqlite(connection: &AnyConnection, migration_data: bool) -> Result
 ///
 /// Returns an error when the database's client isn't installed or fails, or a statement in the
 /// dump fails.
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn load(connection: &AnyConnection, dump: &SchemaFile) -> Result<()> {
     match connection.driver() {
         #[cfg(feature = "database-postgres")]
@@ -311,6 +339,7 @@ fn temporary(contents: &[u8]) -> Result<tempfile::NamedTempFile> {
 
 /// How to run the database's command-line clients against the connection's writer: the
 /// arguments that connect, which come before a command's own, and the environment.
+#[cfg(not(target_arch = "wasm32"))]
 struct Client {
     /// Arguments before the command's own, such as `--host=127.0.0.1`.
     connect: Vec<OsString>,
@@ -327,6 +356,7 @@ struct Client {
     in_memory: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Client {
     fn new(connect: Vec<OsString>, env: Vec<(&'static str, OsString)>) -> Self {
         Self {
@@ -522,17 +552,20 @@ impl Client {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 enum Failure {
     /// The client ran and failed, with what it wrote to standard error.
     Rejected(String),
     Error(crate::Error),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn failed(program: &str, stderr: &str) -> crate::Error {
     crate::error::fail(format!("`{program}` failed: {stderr}"))
 }
 
 /// The client a program belongs to, and a package that installs it.
+#[cfg(not(target_arch = "wasm32"))]
 fn package(program: &str) -> (&'static str, &'static str) {
     match program {
         "pg_dump" | "psql" | "pg_restore" => ("PostgreSQL's client", "postgresql-client"),

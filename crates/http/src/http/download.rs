@@ -5,9 +5,9 @@ use http::{HeaderValue, header};
 
 use crate::error::Error;
 
-use super::file::content_disposition;
 use super::response_headers::PendingHeaders;
 use super::streamed::failed;
+use std::fmt::Write as _;
 
 /// A download of content that the application generates, such as an export, a PDF, or a zip of a
 /// user's files. The content type comes from the download's file name unless you set one with
@@ -110,4 +110,38 @@ impl std::fmt::Debug for Download {
             .field("name", &self.name)
             .finish_non_exhaustive()
     }
+}
+
+/// A `Content-Disposition` value with an ASCII `filename` for every browser, plus an exact
+/// `filename*` when the ASCII name differs from the original, as RFC 6266 defines.
+///
+/// The ASCII name is transliterated, so "Résumé" becomes "Resume". It never contains `%`, because
+/// some browsers decode it. Control characters, quotes, and path separators become `_`.
+pub fn content_disposition(kind: &str, name: &str) -> HeaderValue {
+    let fallback: String = deunicode::deunicode(name)
+        .chars()
+        .filter(|&c| c != '%')
+        .map(|c| {
+            if c.is_ascii_control() || matches!(c, '"' | '\\' | '/') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+
+    let mut value = format!("{kind}; filename=\"{fallback}\"");
+
+    if fallback != name {
+        value.push_str("; filename*=UTF-8''");
+        for byte in name.bytes() {
+            if byte.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&byte) {
+                value.push(byte as char);
+            } else {
+                let _ = write!(value, "%{byte:02X}");
+            }
+        }
+    }
+
+    HeaderValue::try_from(value).expect("the disposition is visible ASCII")
 }
