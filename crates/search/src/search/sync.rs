@@ -21,7 +21,7 @@ use super::engine::{self, ErasedEngine};
 use super::index::{Document, EMBEDDING_COLUMN, Index, key_json, vector_json};
 use super::semantic;
 use crate::Result;
-use crate::db::{Builder, Values, Vector, col};
+use crate::db::{self, Builder, Driver, ExprInternals as _, Values, Vector, col, expr};
 use crate::error::ErrorContext as _;
 use crate::event::{Dispatcher, Event};
 use crate::model::{Created, Deleted, Model, Updated};
@@ -30,6 +30,12 @@ use crate::time::ExactDuration;
 
 /// How many rows a bulk sync or an import reads and writes at a time.
 const CHUNK: usize = 500;
+
+/// Maximum number of model keys in an embedding update.
+const WRITE_ROWS: usize = 100;
+
+/// Maximum payload budget for an embedding update, including vectors and model keys.
+const WRITE_BYTES: usize = 8 * 1024 * 1024;
 
 /// How long a failed sync waits before each retry, so it outlasts an engine that fails for a
 /// moment. The last delay repeats.
@@ -450,6 +456,7 @@ async fn embed_rows<M: Searchable>(
     }
     let mut texts = Vec::new();
     let mut embedded = Vec::new();
+    let mut blank = Vec::new();
     for (position, (model, document)) in models.iter().zip(documents.iter()).enumerate() {
         let text = model
             .embedding_input()
@@ -458,18 +465,25 @@ async fn embed_rows<M: Searchable>(
             texts.push(text);
             embedded.push(position);
         } else if in_table {
-            store(model, None).await?;
+            blank.push(M::META.key.get(model).clone());
         }
+    }
+    if !blank.is_empty() {
+        store::<M>(&blank, None).await?;
     }
     if texts.is_empty() {
         return Ok(());
     }
 
     let vectors = semantic::embed(index, M::META.name, "sync", texts).await?;
-    for (position, vector) in embedded.into_iter().zip(vectors) {
-        if in_table {
-            store(&models[position], Some(vector)).await?;
-        } else {
+    if in_table {
+        let keys: Vec<_> = embedded
+            .into_iter()
+            .map(|i| M::META.key.get(&models[i]).clone())
+            .collect();
+        store::<M>(&keys, Some(&vectors)).await?;
+    } else {
+        for (position, vector) in embedded.into_iter().zip(vectors) {
             documents[position]
                 .fields
                 .insert(EMBEDDING_COLUMN.to_owned(), vector_json(&vector));
@@ -479,21 +493,68 @@ async fn embed_rows<M: Searchable>(
     Ok(())
 }
 
-/// Write `vector`, or NULL, to `model`'s embedding column with a query on the model's connection,
-/// which dispatches no model events and leaves `updated_at` alone.
-async fn store<M: Searchable>(model: &M, vector: Option<Vector>) -> Result<()> {
-    let key = M::META.key.get(model);
-    let mut table = crate::db::table(M::META.table);
-    if let Some(connection) = M::META.connection {
-        table = table.connection(connection);
+/// Update the embedding column on existing rows, without firing model events or touching `updated_at`.
+async fn store<M: Searchable>(ids: &[M::Key], vectors: Option<&[Vector]>) -> Result<()> {
+    let connection = M::META.connection.map_or_else(db::default_connection, db::connection)?;
+    let keys: Vec<_> = ids.iter().cloned().map(expr).collect();
+    let write = async |bytes: usize| {
+        let rows = if keys.len() <= 1 {
+            1
+        } else {
+            // Budget for the key and placeholder overhead. A vector update binds each key twice.
+            // An arbitrary SQL expression has no known size, so write that batch one row at a time.
+            let key_bytes = keys
+                .iter()
+                .map(|key| key.key_binding_bytes().unwrap_or(WRITE_BYTES))
+                .max()
+                .unwrap_or(0);
+            let mut row_bytes = key_bytes + 32;
+            if let Some(vector) = vectors.and_then(|vectors| vectors.first()) {
+                // A signed decimal f32 and its delimiter fit in 50 bytes, including subnormal values.
+                row_bytes = (row_bytes + key_bytes).saturating_add(vector.len().saturating_mul(50));
+            }
+            (bytes / row_bytes).clamp(1, WRITE_ROWS)
+        };
+        for (batch, keys) in keys.chunks(rows).enumerate() {
+            let first = batch * rows;
+            let value = match vectors.map(|all| &all[first..first + keys.len()]) {
+                None => expr(None::<Vector>),
+                Some([vector]) => expr(vector),
+                // An indexed query can return a key twice. Its last embedding wins.
+                Some(vectors) => col(M::META.key.name()).case_values(keys.iter().cloned().zip(vectors).rev()),
+            };
+            connection
+                .table(M::META.table)
+                .filter(col(M::META.key.name()).is_in(keys.iter().cloned()))
+                .update(Values::new().set(EMBEDDING_COLUMN, value))
+                .await
+                .with_context(|| match keys {
+                    [_] => format!("storing the embedding of `{}` {}", M::META.name, ids[first]),
+                    _ => format!("storing the embeddings of {} `{}` rows", keys.len(), M::META.name),
+                })?;
+        }
+        Ok(())
+    };
+    if keys.len() > 1 && connection.driver() == Driver::MariaDb {
+        // The packet limit belongs to a physical session. The updates join this transaction
+        // so that they use the same writer that reported its limit.
+        let write_on_session = async || {
+            let packet = connection
+                .query("SELECT @@max_allowed_packet")
+                .use_write_connection()
+                .scalar::<usize>()
+                .await?
+                .unwrap_or(0);
+            write(WRITE_BYTES.min(packet / 2)).await
+        };
+        if connection.in_transaction() {
+            write_on_session().await
+        } else {
+            connection.transaction(async |_| write_on_session().await).await
+        }
+    } else {
+        write(WRITE_BYTES).await
     }
-    table
-        .filter(col(M::META.key.name()).eq(key.clone()))
-        .update(Values::new().set(EMBEDDING_COLUMN, vector))
-        .await
-        .with_context(|| format!("storing the embedding of `{}` {key}", M::META.name))?;
-
-    Ok(())
 }
 
 /// What `search:import` did.

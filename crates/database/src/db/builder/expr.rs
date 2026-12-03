@@ -493,6 +493,13 @@ impl Requalify<'_> {
                 partition.iter_mut().for_each(|expr| self.expr(expr));
                 order.iter_mut().for_each(|order| self.expr(&mut order.expr));
             }
+            ExprKind::CaseValues(key, pairs) => {
+                self.expr(key);
+                for (when, then) in pairs {
+                    self.expr(when);
+                    self.expr(then);
+                }
+            }
             ExprKind::Sequence(matches) => matches.iter_mut().for_each(|condition| self.condition(condition)),
             ExprKind::Value(_)
             | ExprKind::Excluded(_)
@@ -592,6 +599,7 @@ pub(crate) enum ExprKind {
     /// `case when matches[0] then 0 when .. else matches.len() end`, the position of the first
     /// condition a row meets.
     Sequence(Vec<Condition>),
+    CaseValues(Box<Expr>, Vec<(Expr, Expr)>),
     /// `row_number() over (partition by .. order by ..)`.
     RowNumber(Vec<Expr>, Vec<Order>),
     Raw(Raw),
@@ -672,6 +680,12 @@ impl Expr {
             }
             ExprKind::Condition(condition) => condition.has_subquery(),
             ExprKind::Sequence(conditions) => conditions.iter().any(Condition::has_subquery),
+            ExprKind::CaseValues(key, pairs) => {
+                key.has_subquery()
+                    || pairs
+                        .iter()
+                        .any(|(when, then)| when.has_subquery() || then.has_subquery())
+            }
             ExprKind::Column(_)
             | ExprKind::Json(_)
             | ExprKind::Value(_)

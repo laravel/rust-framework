@@ -177,7 +177,9 @@ impl AnyConnection {
     }
 
     /// Whether this task's queries on this connection join an open transaction.
-    pub(crate) fn in_transaction(&self) -> bool {
+    #[doc(hidden)]
+    #[must_use]
+    pub fn in_transaction(&self) -> bool {
         dispatch!(self, AnyConnection, connection => connection.in_transaction())
     }
 

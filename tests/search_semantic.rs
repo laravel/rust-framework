@@ -1,12 +1,14 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use laravel::config::database::ConnectionConfig;
 use laravel::config::search::{EngineConfig, Search as SearchConfig};
 use laravel::db::{self, Driver, Vector, col, values};
 use laravel::http::{Json, Request};
-use laravel::model::{create, model, update};
+use laravel::model::{Updated, create, model, update};
 use laravel::search::{self, Searchable};
 use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
 
 use crate::search::SearchTerms;
 
@@ -54,6 +56,26 @@ pub struct Plain {
 
 impl Searchable for Plain {}
 
+#[model(searchable(embedding(dimensions = 4)))]
+pub struct Passage {
+    #[key]
+    pub slug: String,
+    #[search]
+    pub text: String,
+    pub updated_at: Timestamp,
+}
+
+impl Searchable for Passage {}
+
+#[model(searchable(embedding(dimensions = 16000)))]
+pub struct WidePassage {
+    pub id: i64,
+    #[search]
+    pub text: String,
+}
+
+impl Searchable for WidePassage {}
+
 /// The texts of each call to the embedder, in order.
 type Batches = Arc<Mutex<Vec<Vec<String>>>>;
 
@@ -80,11 +102,15 @@ pub(crate) fn keywords(text: &str) -> Vector {
     vector.into()
 }
 
-fn app(connection: ConnectionConfig, embedder: bool) -> (Application, Batches) {
+fn app(connection: ConnectionConfig, embedder: Option<fn(&str) -> Vector>) -> (Application, Batches) {
     app_on(connection, embedder, EngineConfig::Database)
 }
 
-fn app_on(connection: ConnectionConfig, embedder: bool, engine: EngineConfig) -> (Application, Batches) {
+fn app_on(
+    connection: ConnectionConfig,
+    embedder: Option<fn(&str) -> Vector>,
+    engine: EngineConfig,
+) -> (Application, Batches) {
     let batches = Batches::default();
     let recorded = Arc::clone(&batches);
     let app = Application::configure()
@@ -98,12 +124,12 @@ fn app_on(connection: ConnectionConfig, embedder: bool, engine: EngineConfig) ->
             });
         })
         .with_services(move |app| {
-            if embedder {
+            if let Some(embed) = embedder {
                 let recorded = Arc::clone(&recorded);
                 app.search().embed_with(move |texts: Vec<String>| {
                     let recorded = Arc::clone(&recorded);
                     async move {
-                        let vectors = texts.iter().map(|text| keywords(text)).collect();
+                        let vectors = texts.iter().map(|text| embed(text)).collect();
                         recorded.lock().unwrap_or_else(PoisonError::into_inner).push(texts);
                         Ok(vectors)
                     }
@@ -385,8 +411,146 @@ async fn semantic_and_hybrid_searches_rank_by_meaning(app: Application, batches:
     .await
 }
 
+fn count_updates(connection: &db::AnyConnection) -> Arc<AtomicUsize> {
+    let updates = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&updates);
+    connection.listen(move |query| {
+        if query.sql.starts_with("update ") {
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    updates
+}
+
+async fn imports_write_embeddings_in_batches(app: Application, batches: Batches) -> laravel::Result<()> {
+    let original: Timestamp = "2020-01-01T00:00:00Z".parse()?;
+    let (updates, full_batches) = app
+        .scope(async || {
+            let connection = db::default_connection()?;
+            if connection.driver() == Driver::Postgres {
+                connection.schema().ensure_vector_extension().await?;
+            }
+            connection
+                .schema()
+                .create("passages", |table| {
+                    table.string("slug").primary();
+                    table.text("text");
+                    table.timestamp("updated_at");
+                    table.vector("embedding", 4).nullable();
+                })
+                .await?;
+            let rows: Vec<_> = (0..500)
+                .map(|i| {
+                    values! {
+                        slug: format!("passage'{i:03}"),
+                        text: [" ", "pasta", "cake", "travel", "pasta cake"][i % 5],
+                        updated_at: original,
+                        embedding: keywords("stale"),
+                    }
+                })
+                .collect();
+            for chunk in rows.chunks(5) {
+                db::table("passages").insert(chunk.to_vec()).await?;
+            }
+            let full_batches = connection.driver() != Driver::MariaDb
+                || connection
+                    .query("SELECT @@max_allowed_packet")
+                    .scalar::<usize>()
+                    .await?
+                    .unwrap_or(0)
+                    >= 64 * 1024;
+            Ok::<_, laravel::Error>((count_updates(&connection), full_batches))
+        })
+        .await?;
+
+    let events = app
+        .scope(async || laravel::event::fake().only::<Updated<Passage>>())
+        .await;
+    app.command("search:import Passage")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("500 `Passage` rows embedded.");
+    events.assert_not_dispatched::<Updated<Passage>>();
+    assert_eq!(sizes(&batches), [100; 4]);
+    let count = updates.load(Ordering::Relaxed);
+    if full_batches {
+        assert_eq!(count, 5, "one blank batch and four vector batches");
+    } else {
+        assert!((5..500).contains(&count), "small packets used {count} updates");
+    }
+
+    app.scope(async || {
+        let rows: Vec<(String, Option<Vector>, Timestamp)> = db::table("passages")
+            .select(["text", "embedding", "updated_at"])
+            .get()
+            .await?;
+        assert_eq!(rows.len(), 500);
+        for (text, vector, updated_at) in rows {
+            assert_eq!(vector, (!text.trim().is_empty()).then(|| keywords(&text)));
+            assert_eq!(updated_at, original);
+        }
+        Ok(())
+    })
+    .await
+}
+
+fn wide_embedding(_text: &str) -> Vector {
+    vec![0.012345678; 16000].into()
+}
+
+async fn large_vectors_fit_in_database_writes(app: Application, batches: Batches) -> laravel::Result<()> {
+    app.scope(async || {
+        let connection = db::default_connection()?;
+        if connection.driver() == Driver::Postgres {
+            connection.schema().ensure_vector_extension().await?;
+        }
+        if connection.driver() == Driver::MariaDb
+            && connection
+                .query("SELECT @@max_allowed_packet")
+                .scalar::<usize>()
+                .await?
+                .unwrap_or(0)
+                < 192 * 1024
+        {
+            // One fixture vector needs 192,001 bytes of decimal text, even when written alone.
+            return Ok(());
+        }
+        connection
+            .schema()
+            .create("wide_passages", |table| {
+                table.id();
+                table.text("text");
+                table.vector("embedding", 16000).nullable();
+            })
+            .await?;
+        let rows: Vec<_> = (0..100).map(|_| values! { text: "nonblank" }).collect();
+        db::table("wide_passages").insert(rows).await?;
+
+        // The provider returns one batch whose vectors take over 16 MiB as decimal text.
+        let updates = count_updates(&connection);
+        connection
+            .transaction(async |_| {
+                connection
+                    .before_starting_transaction(|_, _| panic!("an embedding update must reuse the open transaction"));
+                search::sync(WidePassage::query()).await
+            })
+            .await?;
+        assert!(updates.load(Ordering::Relaxed) > 1);
+        assert_eq!(sizes(&batches), [100]);
+        assert_eq!(
+            db::table("wide_passages")
+                .filter(col("embedding").is_not_null())
+                .count()
+                .await?,
+            100
+        );
+        Ok(())
+    })
+    .await
+}
+
 macro_rules! on_vector_databases {
-    ($($scenario:ident => $database:literal,)*) => {
+    ($($scenario:ident => ($database:literal, $embedder:ident),)*) => {
         #[cfg(feature = "database-postgres")]
         mod postgres {
             $(
@@ -394,7 +558,7 @@ macro_rules! on_vector_databases {
                 #[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database with the pgvector extension available"]
                 async fn $scenario() -> laravel::Result<()> {
                     let url = std::env::var("LARAVEL_TEST_POSTGRES_URL")?;
-                    let (app, batches) = super::app(crate::support::fresh_database(&url, $database).await?, true);
+                    let (app, batches) = super::app(crate::support::fresh_database(&url, $database).await?, Some(super::$embedder));
                     super::$scenario(app, batches).await
                 }
             )*
@@ -407,7 +571,7 @@ macro_rules! on_vector_databases {
                 #[ignore = "requires LARAVEL_TEST_MARIADB_URL pointing to a disposable MariaDB 11.7 or later database"]
                 async fn $scenario() -> laravel::Result<()> {
                     let url = std::env::var("LARAVEL_TEST_MARIADB_URL")?;
-                    let (app, batches) = super::app(crate::support::fresh_database(&url, $database).await?, true);
+                    let (app, batches) = super::app(crate::support::fresh_database(&url, $database).await?, Some(super::$embedder));
                     super::$scenario(app, batches).await
                 }
             )*
@@ -422,12 +586,14 @@ fn sqlite() -> ConnectionConfig {
 }
 
 on_vector_databases! {
-    semantic_and_hybrid_searches_rank_by_meaning => "laravel_search_semantic",
+    semantic_and_hybrid_searches_rank_by_meaning => ("laravel_search_semantic", keywords),
+    imports_write_embeddings_in_batches => ("laravel_search_embedding_writes", keywords),
+    large_vectors_fit_in_database_writes => ("laravel_search_wide_embeddings", wide_embedding),
 }
 
 #[tokio::test]
 async fn semantic_searches_name_what_stops_them() -> laravel::Result<()> {
-    let (app, _batches) = app(sqlite(), true);
+    let (app, _batches) = app(sqlite(), Some(keywords));
     app.scope(async || {
         create_tables().await?;
         let error = async |result: laravel::Result<Vec<Memo>>| result.unwrap_err().to_string();
@@ -491,7 +657,7 @@ async fn semantic_searches_name_what_stops_them() -> laravel::Result<()> {
 /// provider.
 #[tokio::test]
 async fn the_discard_engine_never_calls_the_embedder() -> laravel::Result<()> {
-    let (app, batches) = app_on(sqlite(), true, EngineConfig::Discard);
+    let (app, batches) = app_on(sqlite(), Some(keywords), EngineConfig::Discard);
     app.scope(async || {
         let mut memo = seed().await?.remove(0);
         update!(memo {
@@ -515,24 +681,31 @@ async fn the_discard_engine_never_calls_the_embedder() -> laravel::Result<()> {
 
 #[tokio::test]
 async fn embedding_needs_an_embedder() -> laravel::Result<()> {
-    let (app, _batches) = app(sqlite(), false);
+    let (app, _batches) = app(sqlite(), None);
     app.scope(async || {
         create_tables().await?;
-        let note = search::without_syncing(async || {
-            create!(Memo {
-                title: "Pasta",
-                body: "",
-                category: "dinner",
-                views: 0,
-            })
-            .await
-        })
-        .await?;
+        db::table("memos")
+            .insert(["Pasta", " "].map(|title| {
+                values! {
+                    title: title,
+                    body: "",
+                    category: "dinner",
+                    embedding: "stale",
+                }
+            }))
+            .await?;
 
         assert_eq!(
-            search::sync(&note).await.unwrap_err().to_string(),
+            search::sync(Memo::query()).await.unwrap_err().to_string(),
             "a sync of `Memo` needs embeddings, and the application has no embedder; register one with \
              `app.search().embed_with(..)` that calls your embedding provider"
+        );
+        assert_eq!(
+            db::table("memos")
+                .order_by("id")
+                .pluck::<Option<String>>("embedding")
+                .await?,
+            [Some("stale".to_owned()), None]
         );
 
         Ok(())
