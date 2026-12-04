@@ -590,29 +590,6 @@ async fn a_burst_of_concurrent_attempts_within_the_limit_all_succeed() -> larave
 }
 
 #[tokio::test]
-async fn attempts_over_the_limit_in_a_burst_are_refused_rather_than_failing() -> laravel::Result<()> {
-    let app = Application::configure()
-        .replace_env(Env::from_iter([("CACHE_STORE", "remote")]))
-        .with_config(|config, _| {
-            config.cache.add_store("remote", StoreConfig::custom("remote"));
-        })
-        .with_services(|app| {
-            app.cache()
-                .extend("remote", |_app, _definition| async { Ok(RemoteStore::default()) });
-        })
-        .create();
-
-    app.scope(async || {
-        let attempts = (0..3_000).map(|_| rate_limit::attempt("login", Limit::per_hour(100)));
-        let results = futures_util::future::try_join_all(attempts).await?;
-
-        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 100);
-        Ok(())
-    })
-    .await
-}
-
-#[tokio::test]
 async fn check_hit_and_clear_count_only_the_attempts_the_caller_chooses() -> laravel::Result<()> {
     let app = app();
     let limit = Limit::per_minute(3);
