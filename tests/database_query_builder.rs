@@ -6,7 +6,7 @@ use laravel::Application;
 use laravel::config::Env;
 use laravel::config::database::{ConnectionConfig, Database};
 use laravel::db::sqlx::AssertSqlSafe;
-use laravel::db::{self, AnyConnection, Builder, DatabaseManager, Direction, Driver, Value, col, values};
+use laravel::db::{self, AnyConnection, Builder, DatabaseManager, Direction, Driver, IntoExpr, Value, col, values};
 use laravel::numeric::Decimal;
 use serde_json::json;
 
@@ -299,6 +299,54 @@ fn in_lists_handle_empty_negated_and_borrowed_lists() {
         &[value(true)],
     );
     assert_eq!(ids, [3, 7]);
+}
+
+#[test]
+fn row_values_compare_column_by_column() {
+    let tags = || sqlite().table("tags");
+    let key = || (col("post_id"), col("tag_id")).into_expr();
+
+    assert_sql(
+        &tags().filter(key().eq((1_i64, 2_i64))),
+        r#"select * from `tags` where (`post_id`, `tag_id`) = (?, ?)"#,
+        &[value(1_i64), value(2_i64)],
+    );
+    assert_sql(
+        &tags().filter(key().is_in([(1_i64, 2_i64), (3, 4)])),
+        r#"select * from `tags` where (`post_id`, `tag_id`) in ((?, ?), (?, ?))"#,
+        &[value(1_i64), value(2_i64), value(3_i64), value(4_i64)],
+    );
+    assert_sql(
+        &tags().filter(
+            !(col("post_id"), col("tag_id"), col("kind"))
+                .into_expr()
+                .is_in([(1_i64, 2_i64, "a")]),
+        ),
+        r#"select * from `tags` where (`post_id`, `tag_id`, `kind`) not in ((?, ?, ?))"#,
+        &[value(1_i64), value(2_i64), text("a")],
+    );
+    let none: [(i64, i64); 0] = [];
+    assert_sql(
+        &tags().filter(key().is_in(none)),
+        r#"select * from `tags` where 0 = 1"#,
+        &[],
+    );
+}
+
+#[cfg(feature = "database-postgres")]
+#[test]
+fn row_values_number_postgres_placeholders_in_order() {
+    let query = postgres().table("tags").filter(
+        (col("post_id"), col("tag_id"))
+            .into_expr()
+            .is_in([(1_i64, 2_i64), (3, 4)]),
+    );
+
+    assert_sql(
+        &query,
+        r#"select * from "tags" where ("post_id", "tag_id") in (($1, $2), ($3, $4))"#,
+        &[value(1_i64), value(2_i64), value(3_i64), value(4_i64)],
+    );
 }
 
 #[test]
@@ -906,6 +954,7 @@ async fn execution_contract(definition: ConnectionConfig) -> laravel::Result<()>
         writes_and_retrieval().await?;
         inserts_from_queries().await?;
         rows_as_tuples().await?;
+        row_values().await?;
         null_safe_comparisons().await?;
         case_sensitive_matches().await?;
         dates_against_the_clock(&app).await?;
@@ -1357,6 +1406,32 @@ async fn null_safe_comparisons() -> laravel::Result<()> {
     assert_eq!(ids(col("b").is_distinct_from(2_i64)).await?, [1, 3, 4]);
     assert_eq!(ids(col("b").ne(2_i64)).await?, [1]);
     assert_eq!(ids(!col("b").is_distinct_from(None::<i64>)).await?, [3, 4]);
+
+    Ok(())
+}
+
+/// Row values match a row by several columns at once, as a composite key does.
+async fn row_values() -> laravel::Result<()> {
+    let names = || db::table("qb_names");
+    let pair = || (col("name"), col("votes")).into_expr();
+
+    assert_eq!(names().filter(pair().eq(("Nuno", 1_i64))).count().await?, 1);
+    assert_eq!(names().filter(pair().eq(("Nuno", 2_i64))).count().await?, 0);
+    assert_eq!(
+        names()
+            .filter(pair().is_in([("Abigail", 30_i64), ("Nuno", 1), ("Nuno", 30)]))
+            .order_by("name")
+            .pluck::<String>("name")
+            .await?,
+        ["Abigail", "Nuno"]
+    );
+    assert_eq!(
+        names()
+            .filter(!pair().is_in([("Abigail", 30_i64), ("Nuno", 1)]))
+            .count()
+            .await?,
+        2
+    );
 
     Ok(())
 }
