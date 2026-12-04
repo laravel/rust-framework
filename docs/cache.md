@@ -245,7 +245,9 @@ let titles: Vec<String> = cache::remember("posts:titles", 1.hour(), async || {
 
 Because the closure returns a `laravel::Result`, you may use `?` inside it. If the closure returns an error, `remember` propagates the error without caching anything.
 
-If several concurrent requests miss the cache at the same time, each runs the closure. When the work should only run once at a time, coordinate it with an [atomic lock](#atomic-locks).
+When several requests miss the same key at once, only the first runs the closure. The others wait for it and receive the value it stored, so a burst of traffic on an expired key runs your query once rather than once per request. If the closure returns an error, every waiting request receives that error and nothing is cached. If the first request stops before its closure finishes, such as when it times out or its client disconnects, one of the waiting requests runs its own closure instead. A request inside a [database transaction](database.md#transactions) always runs its own closure, since the closure may read rows the transaction hasn't committed.
+
+Requests only wait for each other within a single process, so each process running your application, such as one per server, still runs the closure once for itself. When the work must only run once across all of your servers, coordinate it with an [atomic lock](#atomic-locks).
 
 <a name="stale-while-revalidate"></a>
 ### Stale while revalidate
