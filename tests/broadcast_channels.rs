@@ -1,11 +1,13 @@
 use hmac::{Hmac, KeyInit, Mac};
 use laravel::Application;
+use laravel::auth::{Authenticatable, RememberToken, RequestGuard};
 use laravel::broadcast::{Channels, Member};
 use laravel::config::broadcasting::Reverb;
 use laravel::config::{Env, Section};
 use laravel::container::Inject;
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::foundation::ApplicationBuilder;
+use laravel::hash::PasswordHash;
 use laravel::http::{Json, Middleware, Next, Request, Response};
 use laravel::routing::Params;
 use laravel::testing::MakesHttpRequests;
@@ -27,6 +29,9 @@ fn configure() -> ApplicationBuilder {
                 .broadcasting
                 .add_connection("secondary", Reverb::new("other-app", "other-key", "other-secret"));
         })
+        .with_services(|services| {
+            services.instance(SignedIn);
+        })
 }
 
 fn application(channels: Channels) -> Application {
@@ -39,10 +44,48 @@ fn application(channels: Channels) -> Application {
         })
         .with_routing(move |routing, _| {
             routing.routes(move |routes| {
+                routes
+                    .post("/broadcasting/auth", channels)
+                    .middleware(laravel::auth::Authenticate::via::<SignedIn>());
+            });
+        })
+        .create()
+}
+
+fn guest_application(channels: Channels) -> Application {
+    configure()
+        .with_routing(move |routing, _| {
+            routing.routes(move |routes| {
                 routes.post("/broadcasting/auth", channels);
             });
         })
         .create()
+}
+
+#[derive(Clone, Authenticatable)]
+struct Subscriber {
+    id: u64,
+    password: Option<PasswordHash>,
+    remember_token: Option<RememberToken>,
+}
+
+fn subscriber() -> Subscriber {
+    Subscriber {
+        id: 7,
+        password: None,
+        remember_token: None,
+    }
+}
+
+/// Signs every request in, since private and presence channels deny guests.
+struct SignedIn;
+
+impl RequestGuard for SignedIn {
+    type User = Subscriber;
+
+    async fn user(&self, _: &Request) -> laravel::Result<Option<Subscriber>> {
+        Ok(Some(subscriber()))
+    }
 }
 
 fn signature(key: &str, secret: &str, message: &str) -> String {
@@ -231,7 +274,10 @@ async fn presence_uses_trusted_identity_and_preserves_body_extensions_and_sessio
     let app = configure()
         .with_routing(move |routing, _| {
             routing.web(move |routes| {
-                routes.post("/broadcasting/auth", channels).middleware(Authenticate);
+                routes
+                    .post("/broadcasting/auth", channels)
+                    .middleware(laravel::auth::Authenticate::via::<SignedIn>())
+                    .middleware(Authenticate);
             });
         })
         .create();
@@ -443,6 +489,7 @@ async fn convenience_route_keeps_web_sessions_and_csrf_protection() {
     let flashed = app.get("/flash").with_cookies_from(&page).await;
     let grant = app
         .post("/broadcasting/auth")
+        .acting_as(&subscriber())
         .with_cookies_from(&flashed)
         .header("sec-fetch-site", "cross-site")
         .header("x-csrf-token", &token)
@@ -469,7 +516,7 @@ mod models {
     use laravel::testing::MakesHttpRequests;
     use serde_json::json;
 
-    use super::{configure, signature};
+    use super::{SignedIn, configure, signature, subscriber};
 
     #[model(route_key = "slug")]
     pub struct Team {
@@ -509,7 +556,9 @@ mod models {
             })
             .with_routing(move |routing, _| {
                 routing.routes(move |routes| {
-                    routes.post("/broadcasting/auth", channels);
+                    routes
+                        .post("/broadcasting/auth", channels)
+                        .middleware(laravel::auth::Authenticate::via::<SignedIn>());
                 });
             })
             .create()
@@ -657,6 +706,7 @@ mod models {
         .await?;
 
         app.post("/broadcasting/auth")
+            .acting_as(&subscriber())
             .json(json!({"socket_id": "3.97", "channel_name": "private-teams.laravel.orders.42"}))
             .await
             .assert_ok();
@@ -664,6 +714,7 @@ mod models {
 
         // Order 43 belongs to `other`, so scoped binding must reject it before the callback runs...
         app.post("/broadcasting/auth")
+            .acting_as(&subscriber())
             .json(json!({"socket_id": "3.97", "channel_name": "private-teams.laravel.orders.43"}))
             .await
             .assert_forbidden();
@@ -773,4 +824,116 @@ async fn channels_with_authenticated_user_deny_guests_with_403_even_with_a_login
         .form([("socket_id", "3.97"), ("channel_name", "presence-rooms.7")])
         .await
         .assert_ok();
+}
+
+#[tokio::test]
+async fn private_and_presence_channels_deny_guests_before_running_their_callbacks() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut channels = Channels::default();
+    channels.private("example-channel", {
+        let calls = Arc::clone(&calls);
+        move || {
+            let calls = Arc::clone(&calls);
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                true
+            }
+        }
+    });
+    channels.private("orders.{order}", |Params(order): Params<u64>| async move { order > 0 });
+    channels.private("closed", || async { false });
+    channels.presence("rooms.{room}", {
+        let calls = Arc::clone(&calls);
+        move || {
+            let calls = Arc::clone(&calls);
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Some(Member::new("7", json!({"name": "Taylor"})).unwrap())
+            }
+        }
+    });
+    let app = guest_application(channels);
+
+    // Guests are denied before any callback runs, even one that returns `true`...
+    for channel in [
+        "private-example-channel",
+        "private-orders.42",
+        "private-closed",
+        "private-missing",
+        "presence-rooms.9",
+    ] {
+        app.post("/broadcasting/auth")
+            .json(json!({"socket_id": "3.97", "channel_name": channel}))
+            .await
+            .assert_forbidden();
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    // A signed-in user reaches the callbacks, which still decide...
+    for wire in ["private-example-channel", "private-orders.42"] {
+        app.post("/broadcasting/auth")
+            .acting_as(&subscriber())
+            .json(json!({"socket_id": "3.97", "channel_name": wire}))
+            .await
+            .assert_ok()
+            .assert_exact_json(json!({"auth": signature("key", "secret", &format!("3.97:{wire}"))}));
+    }
+    let response = app
+        .post("/broadcasting/auth")
+        .acting_as(&subscriber())
+        .json(json!({"socket_id": "3.97", "channel_name": "presence-rooms.9"}))
+        .await;
+    response.assert_ok();
+    let body = response.json();
+    let data = body["channel_data"].as_str().unwrap();
+    response.assert_exact_json(json!({
+        "channel_data": data,
+        "auth": signature("key", "secret", &format!("3.97:presence-rooms.9:{data}"))
+    }));
+
+    // A denial or an unregistered channel still forbids a signed-in user...
+    for channel in ["private-closed", "private-orders.0", "private-missing"] {
+        app.post("/broadcasting/auth")
+            .acting_as(&subscriber())
+            .json(json!({"socket_id": "3.97", "channel_name": channel}))
+            .await
+            .assert_forbidden();
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn allow_guests_lets_guests_reach_only_that_channels_callback() {
+    let mut channels = Channels::default();
+    channels
+        .private(
+            "support.{ticket}",
+            |Params(ticket): Params<u64>| async move { ticket > 0 },
+        )
+        .allow_guests();
+    channels.private("orders.{order}", || async { true });
+    channels
+        .presence("lobby", || async { Some(Member::new("guest", json!({})).unwrap()) })
+        .allow_guests();
+    channels.presence("rooms.{room}", || async { Some(Member::new("7", json!({})).unwrap()) });
+    let app = guest_application(channels);
+
+    // Channels that allow guests run their callbacks for them...
+    for wire in ["private-support.7", "presence-lobby"] {
+        app.post("/broadcasting/auth")
+            .json(json!({"socket_id": "3.97", "channel_name": wire}))
+            .await
+            .assert_ok();
+    }
+
+    // The callback still decides for guests, and the other channels still deny them...
+    for channel in ["private-support.0", "private-orders.7", "presence-rooms.7"] {
+        app.post("/broadcasting/auth")
+            .json(json!({"socket_id": "3.97", "channel_name": channel}))
+            .await
+            .assert_forbidden();
+    }
 }

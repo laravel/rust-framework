@@ -6,6 +6,35 @@ When upgrading across multiple versions, apply each version section between your
 
 ---
 
+<a name="unreleased"></a>
+## Unreleased
+
+### Breaking API changes
+
+#### Private and presence channels deny guests before running their callbacks
+
+`POST /broadcasting/auth` now answers a guest's request to join a `private-` or `presence-` channel with a `403` without calling the channel's callback. Previously, a callback that didn't extract `Authenticated<User>`, such as `async || true` or one that only reads `Params`, allowed guests to subscribe. A user signed in through the session or a request guard reaches the callback as before.
+
+**What to search for:** `.private(` and `.presence(` calls on `Channels`, usually in `src/routes/channels.rs`, whose callbacks should accept guests. Channels whose callbacks extract `Authenticated<User>` need no change. Also check channels that rely on your own middleware to identify users instead of the session guard or a request guard: that middleware doesn't sign the user in, so those requests now count as guests.
+
+To keep letting guests subscribe to a channel, chain `allow_guests` onto its registration:
+
+```rust
+// Before (src/routes/channels.rs)
+channel.private("support.{ticket}", async |Params(ticket): Params<u64>| ticket > 0);
+```
+
+```rust
+// After (src/routes/channels.rs)
+channel
+    .private("support.{ticket}", async |Params(ticket): Params<u64>| ticket > 0)
+    .allow_guests();
+```
+
+`Channels::private` and `Channels::presence` now return a `ChannelRoute` instead of `&mut Channels`. Code that chained another registration directly onto one, such as `channel.private(..).private(..)`, should register each channel in its own statement.
+
+---
+
 <a name="v0-2-0"></a>
 ## v0.2.0
 

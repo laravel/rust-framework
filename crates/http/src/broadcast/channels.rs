@@ -71,16 +71,19 @@ struct Route {
     pattern: String,
     segments: Vec<Segment>,
     authorize: Authorize,
+    guests: bool,
 }
 
 /// The handlers that decide who may subscribe to private and presence channels.
 ///
 /// Register them with [`Routing::channels`](crate::routing::Routing::channels), which adds
 /// `POST /broadcasting/auth` to the `web` group with scoped model bindings, where sessions and CSRF
-/// protection apply. Your handlers check the user and decide whether they may subscribe. To use
-/// another path, other middleware, or another broadcast connection, route a `Channels` as an
-/// ordinary `POST` handler instead (chain [`scope_bindings`](crate::routing::Route::scope_bindings)
-/// on that route if your channels use nested model bindings).
+/// protection apply. The endpoint denies guests with a `403` before any handler runs, unless the
+/// channel [allows guests](ChannelRoute::allow_guests), so a handler sees a signed-in user and
+/// decides whether that user may subscribe. To use another path, other middleware, or another
+/// broadcast connection, route a `Channels` as an ordinary `POST` handler instead (chain
+/// [`scope_bindings`](crate::routing::Route::scope_bindings) on that route if your channels use
+/// nested model bindings).
 ///
 /// Patterns leave out the `private-` or `presence-` prefix. A pattern must match the whole channel
 /// name, and matching is case-sensitive. A `{parameter}` matches one nonempty segment between
@@ -125,6 +128,10 @@ impl Channels {
     /// `orders.{order}`. The handler returns `bool` or `laravel::Result<bool>`, and `true` allows
     /// the subscription.
     ///
+    /// Guests get a `403` without the handler running, so `true` allows any signed-in user, as
+    /// the session or a request guard signs them in. Chain
+    /// [`allow_guests`](ChannelRoute::allow_guests) to let the handler decide for guests too.
+    ///
     /// Handlers take the same extractors that route handlers take, such as `Params`, `Inject`,
     /// config sections, and `Request`. An extractor that reads the body must come last. The first
     /// pattern that matches decides, so a denial doesn't fall through to a later pattern.
@@ -133,7 +140,7 @@ impl Channels {
     ///
     /// Panics for an invalid pattern or a duplicate pattern of the same channel kind.
     #[track_caller]
-    pub fn private<H, T>(&mut self, pattern: &str, handler: H) -> &mut Self
+    pub fn private<H, T>(&mut self, pattern: &str, handler: H) -> ChannelRoute<'_>
     where
         H: ChannelHandler<T, bool>,
         T: 'static,
@@ -157,13 +164,14 @@ impl Channels {
     /// Authorizes subscriptions to presence channels that match `pattern`. The handler returns
     /// `Option<Member>` or `laravel::Result<Option<Member>>`. Return the [`Member`] that joins, or
     /// `None` to deny the subscription. Reverb tracks who is subscribed. Handlers take the same
-    /// extractors as [`private`](Self::private) handlers.
+    /// extractors as [`private`](Self::private) handlers, and guests get a `403` without the
+    /// handler running unless the channel [allows guests](ChannelRoute::allow_guests).
     ///
     /// # Panics
     ///
     /// Panics for an invalid pattern or a duplicate pattern of the same channel kind.
     #[track_caller]
-    pub fn presence<H, T>(&mut self, pattern: &str, handler: H) -> &mut Self
+    pub fn presence<H, T>(&mut self, pattern: &str, handler: H) -> ChannelRoute<'_>
     where
         H: ChannelHandler<T, Option<Member>>,
         T: 'static,
@@ -192,7 +200,7 @@ impl Channels {
     }
 
     #[track_caller]
-    fn register(&mut self, kind: Kind, pattern: &str, authorize: Authorize) -> &mut Self {
+    fn register(&mut self, kind: Kind, pattern: &str, authorize: Authorize) -> ChannelRoute<'_> {
         assert!(
             !self
                 .routes
@@ -226,8 +234,9 @@ impl Channels {
             pattern: pattern.to_owned(),
             segments,
             authorize,
+            guests: false,
         });
-        self
+        ChannelRoute { channels: self }
     }
 
     async fn authorize(self, raw: axum::extract::Request) -> Result<Response> {
@@ -251,6 +260,9 @@ impl Channels {
             .filter(|route| route.kind == kind)
             .find_map(|route| route.captures(logical).map(|captures| (route, captures)))
             .ok_or_else(|| crate::abort(403))?;
+        if !route.guests && !request.authenticated().await? {
+            return Err(crate::abort(403));
+        }
         let config = crate::config();
         let connection = self.connection.as_ref().unwrap_or(&config.broadcasting.default);
         let settings = match config
@@ -285,6 +297,33 @@ impl Channels {
             .transpose()?;
         let response = super::grant(settings, &socket, &wire, channel_data);
         Ok(axum::Json(response).into_response())
+    }
+}
+
+/// A channel that [`Channels::private`] or [`Channels::presence`] just registered.
+#[derive(Debug)]
+pub struct ChannelRoute<'a> {
+    channels: &'a mut Channels,
+}
+
+impl<'a> ChannelRoute<'a> {
+    /// Runs the channel's handler for guests too, instead of denying them with a `403`. The
+    /// handler then decides for guests, so only allow guests on a channel that anyone may read.
+    ///
+    /// ```
+    /// use laravel::{broadcast::Channels, routing::Params};
+    ///
+    /// fn channels(channel: &mut Channels) {
+    ///     channel
+    ///         .private("support.{ticket}", async |Params(ticket): Params<u64>| ticket > 0)
+    ///         .allow_guests();
+    /// }
+    /// ```
+    pub fn allow_guests(self) -> &'a mut Channels {
+        if let Some(route) = self.channels.routes.last_mut() {
+            route.guests = true;
+        }
+        self.channels
     }
 }
 

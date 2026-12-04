@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::Result;
 
-pub use channels::{ChannelHandler, Channels, Member};
+pub use channels::{ChannelHandler, ChannelRoute, Channels, Member};
 
 #[doc(hidden)]
 pub use serde_json as __serde_json;
