@@ -20,6 +20,9 @@ use crate::search::index::{Document, EMBEDDING_COLUMN, Field, Index, Kind};
 /// The most results Typesense returns from one request.
 const MAX_PER_PAGE: u64 = 250;
 
+/// The longest query string Typesense accepts, counting the `?`.
+const MAX_QUERY_STRING: usize = 4000;
+
 /// How many nearest neighbors a semantic or hybrid search asks for at least, so it counts up to
 /// that many matches.
 const NEIGHBORS: u64 = 1000;
@@ -328,10 +331,11 @@ impl Typesense {
 
     /// One page of the search with `parameters`, or `None` when the collection is missing. A
     /// search with a vector query goes through `multi_search` in a JSON body, because an embedding
-    /// overflows a query string.
+    /// overflows a query string, and so does a search whose query string passes Typesense's limit.
     async fn page(&self, index: &Index, parameters: Map<String, Json>, vector: bool) -> Result<Option<Json>> {
         if !vector {
             let query: Vec<(String, String)> = parameters
+                .clone()
                 .into_iter()
                 .map(|(name, value)| match value {
                     Json::String(value) => (name, value),
@@ -339,10 +343,12 @@ impl Typesense {
                 })
                 .collect();
             let request = client::get(self.collection(&index.name, "/documents/search")).query(query);
-            return match found(self.request(request).send().await)? {
-                Some(response) => Ok(Some(response.json()?)),
-                None => Ok(None),
-            };
+            if request.url()?.query().map_or(0, str::len) < MAX_QUERY_STRING {
+                return match found(self.request(request).send().await)? {
+                    Some(response) => Ok(Some(response.json()?)),
+                    None => Ok(None),
+                };
+            }
         }
         let request =
             client::post(self.url("/multi_search")).json(json!({ "searches": [searched(index, parameters)] }));
