@@ -28,6 +28,7 @@
 - [History encryption](#history-encryption)
 - [Asset versioning](#asset-versioning)
 - [Server-side rendering](#server-side-rendering)
+    - [Rendering with V8](#rendering-with-v8)
 - [Testing pages](#testing-pages)
     - [Scoping assertions](#scoping-assertions)
     - [Testing partial reloads](#testing-partial-reloads)
@@ -947,6 +948,49 @@ If the SSR server is unreachable or a page fails to render, Laravel falls back t
 
 > [!NOTE]
 > If you deploy to [Laravel Cloud](https://laravel.com/cloud), Cloud can build and run your Inertia SSR server for you automatically with no extra server management.
+
+<a name="rendering-with-v8"></a>
+### Rendering with V8
+
+If you'd rather not run Node in production, Laravel can render your pages with [V8](https://v8.dev), the JavaScript engine inside Node, running in your application's own process. First, enable Laravel's `inertia-v8` feature in `Cargo.toml`:
+
+```toml
+laravel-rust = { version = "0.1", features = ["inertia-v8"] }
+```
+
+The first build with the feature downloads a prebuilt V8 library, and V8 makes your binary considerably larger. Then choose the `v8` engine in `.env`:
+
+```ini
+INERTIA_SSR=true
+INERTIA_SSR_ENGINE=v8
+```
+
+V8 runs the same `bootstrap/ssr/app.js` that Node runs. Unlike Node, it can't load packages from `node_modules`, so the bundle must include every package your pages use. Tell Vite to bundle them in `vite.config.ts`:
+
+```ts
+export default defineConfig({
+    // ...
+    ssr: {
+        noExternal: true,
+        target: 'webworker',
+        resolve: { conditions: ['worker', 'browser'] },
+    },
+});
+```
+
+Then build the bundle with `npm run build:ssr`, as you would for Node. Node runs this bundle too, so you can switch engines without building again. The bundle is larger, because it includes your packages, but nothing else changes for your pages. During local development, Vite keeps rendering your pages, and in debug mode Laravel loads the bundle again whenever you rebuild it.
+
+Laravel renders your pages in V8 isolates, which start when the first page renders. A page that throws an error, takes too long, or uses too much memory renders on the client instead, and Laravel logs why. Laravel logs the lines your pages write to the console too. You may tune the isolates with these environment variables:
+
+| Variable | Description | Default |
+| --- | --- | --- |
+| `INERTIA_SSR_WORKERS` | How many pages render at once, each in its own isolate. `0` starts one isolate per CPU | `1` |
+| `INERTIA_SSR_TIMEOUT` | How many seconds a page may take to render, counting the wait for a free isolate | `5` |
+| `INERTIA_SSR_HEAP_LIMIT` | How many megabytes of memory each isolate may use for JavaScript | `128` |
+
+By default, one isolate renders pages one at a time. If your server renders many pages at once, raise `INERTIA_SSR_WORKERS`. Each isolate loads its own copy of your bundle, so every isolate adds to your application's memory.
+
+V8 provides the web APIs that Inertia's React, Vue, and Svelte adapters use while they render, such as `URL`, `TextEncoder`, and timers. It doesn't provide `fetch` or Node's own modules, so render your pages from their props, as Inertia expects. A page that needs a missing API renders on the client, and the log names the API.
 
 <a name="testing-pages"></a>
 ## Testing pages

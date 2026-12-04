@@ -1,5 +1,8 @@
 //! `laravel::inertia`, which the `laravel-rust` package documents.
 
+#[cfg(feature = "inertia-v8")]
+mod v8;
+
 use std::any::{TypeId, type_name};
 use std::convert::Infallible;
 use std::fmt;
@@ -679,21 +682,30 @@ pub struct Adapter<M>(M);
 impl<M: Middleware> IntoMiddleware for Adapter<M> {
     fn into_group(self) -> MiddlewareGroup {
         MiddlewareGroup::of(
-            Handle(Arc::new(self.0)),
+            Handle {
+                middleware: Arc::new(self.0),
+                #[cfg(feature = "inertia-v8")]
+                v8: Arc::default(),
+            },
             [TypeId::of::<M>(), TypeId::of::<Self>()],
             type_name::<M>(),
         )
     }
 }
 
-struct Handle<M>(Arc<M>);
+struct Handle<M> {
+    middleware: Arc<M>,
+    /// The isolates that render pages with the `v8` engine.
+    #[cfg(feature = "inertia-v8")]
+    v8: Arc<v8::Renderer>,
+}
 
 impl<M: Middleware> crate::http::Middleware for Handle<M> {
     async fn handle(&self, request: Request, next: Next) -> Result<crate::http::Response> {
-        let middleware = &self.0;
+        let middleware = &self.middleware;
         let failure = Arc::default();
 
-        let layer = InertiaLayer::new(middleware.configure(config(middleware, &failure, &request)))
+        let layer = InertiaLayer::new(middleware.configure(config(self, &failure, &request)))
             .session(|parts| parts.extensions.get::<crate::session::Session>().cloned());
         let shared = middleware.share(&request).await?;
         let error_page = middleware.error_page().map(str::to_owned);
@@ -964,7 +976,8 @@ fn error_pages(inertia: ::inertia::Inertia, component: String) -> ErrorPages {
     }))
 }
 
-fn config<T: Middleware>(middleware: &Arc<T>, failure: &Arc<Mutex<Option<Error>>>, request: &Request) -> Config {
+fn config<T: Middleware>(handle: &Handle<T>, failure: &Arc<Mutex<Option<Error>>>, request: &Request) -> Config {
+    let middleware = &handle.middleware;
     let settings = request.shared_config();
     let vite = crate::view::assets(&settings);
 
@@ -978,16 +991,21 @@ fn config<T: Middleware>(middleware: &Arc<T>, failure: &Arc<Mutex<Option<Error>>
         None => config.version_with(move || vite.manifest_hash().unwrap_or_default()),
     };
 
-    if settings.inertia.ssr {
-        config.ssr(
-            HttpGateway::new()
-                .hot_file(settings.app.public_path("hot"))
-                .bundle(settings.app.base_path.join("bootstrap/ssr/app.js"))
-                .watch(settings.app.debug),
-        )
-    } else {
-        config
+    if !settings.inertia.ssr {
+        return config;
     }
+
+    #[cfg(feature = "inertia-v8")]
+    if settings.inertia.ssr_engine == crate::config::inertia::SsrEngine::V8 {
+        return config.ssr(handle.v8.gateway(&settings));
+    }
+
+    config.ssr(
+        HttpGateway::new()
+            .hot_file(settings.app.public_path("hot"))
+            .bundle(settings.app.base_path.join("bootstrap/ssr/app.js"))
+            .watch(settings.app.debug),
+    )
 }
 
 /// Inertia keeps its flash data and validation errors in the request's [`Session`](crate::session::Session).
