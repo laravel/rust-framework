@@ -559,7 +559,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 #field => (&#route_field::Field(Self::#ident)).param(#field, self),
             }
         });
-    // A composite key without a `route_key` has no route model binding: a route parameter holds one value.
+    // A route parameter holds one value, so a composite key binds only through `route_key`.
     let route_impls = match route_key {
         Some(route_key) => {
             let route_key_ident = &route_key.ident;
@@ -1122,7 +1122,6 @@ impl Column {
             && self.ident != "updated_at"
     }
 
-    /// Whether the column is one of the model's key columns.
     fn is_key_of(&self, keys: &[&Self]) -> bool {
         keys.iter().any(|key| key.ident == self.ident)
     }
@@ -1132,7 +1131,7 @@ impl Column {
 /// and a `#[belongs_to]` relation's. `None` for a model with `hooks`, whose `creating` hook can set
 /// columns, and the key unless it's a `String`, which the database or Rust doesn't generate.
 fn required(columns: &[Column], embeds: &[Embed], relations: &[Relation], keys: &[&Column]) -> TokenStream {
-    // A composite key's columns are always given, as a `String` key is.
+    // Neither a composite key nor a `String` key is generated.
     let given_key = |column: &Column| column.is_key_of(keys) && (keys.len() > 1 || column.ty.to_string() == "String");
     let required = columns
         .iter()

@@ -866,7 +866,7 @@ async fn insert_row(
             }
         }
         (None, [name]) => rows.insert_get_id(values, name).await?.into_expr(),
-        // A composite key's columns are required, so a create without one fails before inserting.
+        // No column of a composite key is generated.
         (None, _) => return Err(crate::error::fail(format!("a new `{model}` needs every key column")).at(location)),
     };
     rows.use_write_connection()
