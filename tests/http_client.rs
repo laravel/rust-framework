@@ -1560,3 +1560,23 @@ async fn streams_retry_before_their_body() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn server_sent_events_with_a_byte_order_mark_keep_the_first_event() {
+    let app = application();
+    app.scope(async || {
+        let http = client::fake().with("*", client::response().body("\u{feff}data: first\n\ndata: second\n\n"));
+        let mut events = client::get("https://example.com/events")
+            .stream()
+            .await
+            .unwrap()
+            .events();
+        let mut data = Vec::new();
+        while let Some(event) = events.next().await {
+            data.push(event.unwrap().data().to_owned());
+        }
+        assert_eq!(data, ["first", "second"]);
+        http.assert_sent_count(1);
+    })
+    .await;
+}

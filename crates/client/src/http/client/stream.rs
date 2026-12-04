@@ -306,6 +306,7 @@ impl ServerSentEvent {
 struct EventParser {
     line: Vec<u8>,
     after_carriage_return: bool,
+    bom_checked: bool,
     name: Option<String>,
     data: String,
     id: Option<String>,
@@ -333,6 +334,13 @@ impl EventParser {
     }
 
     fn process(&mut self, line: &[u8]) -> Option<ServerSentEvent> {
+        // The first complete line contains the whole BOM even when chunks split its bytes.
+        let line = if self.bom_checked {
+            line
+        } else {
+            self.bom_checked = true;
+            line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(line)
+        };
         if line.is_empty() {
             return self.dispatch();
         }
@@ -413,6 +421,45 @@ mod tests {
                 event(Some("added"), "first\nsecond", Some("7")),
                 event(None, "", Some("7")),
             ]
+        );
+    }
+
+    #[test]
+    fn a_leading_byte_order_mark_is_ignored_across_chunk_boundaries() {
+        let body = b"\xEF\xBB\xBFdata: first\r\n\r\ndata: second\r\n\r\n";
+        let expected = [event(None, "first", None), event(None, "second", None)];
+        for width in 1..=body.len() {
+            let mut parser = EventParser::default();
+            let events: Vec<_> = body.chunks(width).flat_map(|chunk| parser.feed(chunk)).collect();
+            assert_eq!(events, expected, "chunk width {width}");
+        }
+    }
+
+    #[test]
+    fn a_leading_byte_order_mark_does_not_hide_event_names() {
+        assert_eq!(
+            parse(&["\u{feff}event: update\ndata: first\n\n"]),
+            [event(Some("update"), "first", None)]
+        );
+    }
+
+    #[test]
+    fn a_leading_byte_order_mark_does_not_hide_event_ids() {
+        assert_eq!(
+            parse(&["\u{feff}id: 7\ndata: first\n\ndata: second\n\n"]),
+            [event(None, "first", Some("7")), event(None, "second", Some("7"))]
+        );
+    }
+
+    #[test]
+    fn byte_order_marks_elsewhere_in_the_stream_are_preserved() {
+        assert_eq!(
+            parse(&["data: first\n\n\u{feff}data: ignored\n\ndata: \u{feff}kept\n\n"]),
+            [event(None, "first", None), event(None, "\u{feff}kept", None)]
+        );
+        assert_eq!(
+            parse(&["\u{feff}\u{feff}data: ignored\n\ndata: next\n\n"]),
+            [event(None, "next", None)]
         );
     }
 
