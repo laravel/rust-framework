@@ -452,3 +452,100 @@ async fn map_fields_check_the_rules_of_every_entry() {
         .assert_ok()
         .assert_see("abc 1 passport=passport.png");
 }
+
+/// Fields whose type is a `db::Json` tuple struct or enum, such as a type that a package wraps from
+/// another crate, so it can't be a `#[laravel::input]` struct.
+#[cfg(feature = "database")]
+mod json_fields {
+    use laravel::db;
+    use laravel::http::Json;
+    use laravel::routing::Router;
+    use laravel::testing::MakesHttpRequests;
+    use laravel::validation::Valid;
+    use serde::{Deserialize, Serialize};
+    use serde_json::json;
+
+    mod other_crate {
+        #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+        pub struct Payload {
+            pub id: String,
+            pub signature: String,
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, db::Json)]
+    #[serde(transparent)]
+    pub struct SignedPayload(other_crate::Payload);
+
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, db::Json)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    pub enum Shape {
+        Circle { radius: f64 },
+        Square { side: f64 },
+    }
+
+    #[laravel::input]
+    #[validate(anyone)]
+    #[derive(Serialize)]
+    pub struct Confirm {
+        #[validate(required)]
+        payload: SignedPayload,
+        shape: Option<Shape>,
+    }
+
+    fn app() -> laravel::Application {
+        laravel::Application::configure()
+            .replace_env(laravel::config::Env::default())
+            .with_routing(|routing, _| {
+                routing.api(|route: &mut Router| {
+                    route.post("/confirm", |Valid(input): Valid<Confirm>| async { Json(input) });
+                });
+            })
+            .create()
+    }
+
+    #[tokio::test]
+    async fn json_fields_decode_with_their_own_type_from_json_and_forms() {
+        let app = app();
+        let payload = json!({"id": "a", "signature": "b"});
+
+        app.post("/api/confirm")
+            .json(json!({"payload": payload, "shape": {"kind": "circle", "radius": 2.0}}))
+            .await
+            .assert_ok()
+            .assert_json(json!({"payload": payload, "shape": {"kind": "circle", "radius": 2.0}}));
+        app.post("/api/confirm")
+            .form([("payload[id]", "a"), ("payload[signature]", "b")])
+            .await
+            .assert_ok()
+            .assert_json(json!({"payload": payload, "shape": null}));
+    }
+
+    #[tokio::test]
+    async fn json_fields_take_field_rules_and_report_their_shape_under_nested_keys() {
+        let app = app();
+
+        for body in [json!({}), json!({"payload": null})] {
+            app.post("/api/confirm")
+                .json(body)
+                .await
+                .assert_status(422)
+                .assert_json(json!({"errors": {"payload": ["The payload field is required."]}}));
+        }
+        app.post("/api/confirm")
+            .json(json!({"payload": "text"}))
+            .await
+            .assert_status(422)
+            .assert_json(json!({"errors": {"payload": ["The payload field must be an array."]}}));
+        app.post("/api/confirm")
+            .json(json!({"payload": {"id": "a"}}))
+            .await
+            .assert_status(422)
+            .assert_json(json!({"errors": {"payload.signature": ["The payload.signature field is required."]}}));
+        app.post("/api/confirm")
+            .json(json!({"payload": {"id": "a", "signature": "b"}, "shape": {"kind": "triangle"}}))
+            .await
+            .assert_status(422)
+            .assert_json(json!({"errors": {"shape.kind": ["The selected shape.kind is invalid."]}}));
+    }
+}
