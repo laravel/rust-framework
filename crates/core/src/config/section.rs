@@ -128,13 +128,50 @@ pub trait __Builtin {
     fn __assign(self, config: &mut Config);
 }
 
-/// Sets a derived section from the environment, and keeps the problems recorded while reading it
-/// with the section, so replacing the section with [`Config::set`] drops them.
-#[doc(hidden)]
-pub fn __configure<T: Send + Sync + 'static>(config: &mut Config, env: &Env, from_env: fn(&Env) -> T) {
-    let (section, problems) = env.read_apart(from_env);
-    config.set(section);
-    config.section_problems.insert(TypeId::of::<T>(), problems);
+/// A config section that reads itself from the environment.
+///
+/// [`#[derive(Section)]`](derive@super::Section) implements `FromEnv` by calling the section's
+/// own `from_env`. Bound a type parameter by `FromEnv` when code is generic over a section, such
+/// as a package that takes a section type from the application, and read the section with
+/// [`Config::set_from_env`]:
+///
+/// ```
+/// use std::marker::PhantomData;
+///
+/// use laravel::config::{Config, Env, FromEnv};
+/// use laravel::foundation::ServiceProvider;
+///
+/// pub struct PluginServiceProvider<C>(PhantomData<fn() -> C>);
+///
+/// impl<C: FromEnv> ServiceProvider for PluginServiceProvider<C> {
+///     fn config(&self, config: &mut Config, env: &Env) {
+///         config.set_from_env::<C>(env);
+///     }
+/// }
+/// ```
+pub trait FromEnv: Sized + Send + Sync + 'static {
+    /// Read the section from the environment, starting from its defaults.
+    ///
+    /// Invalid values and missing required values are recorded in `env`. Those problems stop the
+    /// application from starting.
+    fn from_env(env: &Env) -> Self;
+}
+
+impl Config {
+    /// Reads the section of type `T` from the environment and sets it, as
+    /// [`discover`](Config::discover) does for each [derived](derive@super::Section) section of a
+    /// crate.
+    ///
+    /// The invalid and missing variables recorded while reading the section stay with it, so they
+    /// stop the application from starting unless a config file replaces the section with
+    /// [`set`](Config::set).
+    pub fn set_from_env<T: FromEnv>(&mut self, env: &Env) -> &mut Self {
+        let (section, problems) = env.read_apart(T::from_env);
+        self.set(section);
+        self.section_problems.insert(TypeId::of::<T>(), problems);
+
+        self
+    }
 }
 
 pub(super) fn discover(config: &mut Config, env: &Env, crate_name: &str) {

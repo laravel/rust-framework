@@ -196,6 +196,23 @@ impl ServiceProvider for InspireServiceProvider {
 
 If you need to construct a configuration section in Rust rather than deriving `Section`, you may register it directly with `config.set(..)` inside your package provider's `config` method instead.
 
+When your package is generic over a section type, such as a provider that loads plugins and takes each plugin's configuration as a type parameter, bound the type by `FromEnv` and read it with `config.set_from_env::<T>(env)`. Every `#[derive(Section)]` struct implements `FromEnv`, and `set_from_env` reads the section the way `discover` does, so a missing required variable still stops the application from starting unless the application's config replaces the section:
+
+```rust
+use std::marker::PhantomData;
+
+use laravel::config::{Config, Env, FromEnv};
+use laravel::foundation::ServiceProvider;
+
+pub struct PluginServiceProvider<C>(PhantomData<fn() -> C>);
+
+impl<C: FromEnv> ServiceProvider for PluginServiceProvider<C> {
+    fn config(&self, config: &mut Config, env: &Env) {
+        config.set_from_env::<C>(env);
+    }
+}
+```
+
 Because every package provider's `config` method runs before the application's own `with_config` callback, an application that installs your package can override individual fields in `src/app.rs` while keeping the rest of your package's defaults intact. Derive `Clone` on your section struct so consuming applications can mutate it with `section_mut`:
 
 ```rust
