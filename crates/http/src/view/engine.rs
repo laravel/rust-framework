@@ -47,6 +47,7 @@ use crate::session::Session;
 /// [`vite`](super::vite),
 /// [`vite_react_refresh`](super::vite_react_refresh), [`js`](super::js),
 /// [`url::to`](crate::url::to),
+/// [`url::route_named`](crate::url::route_named),
 /// [`url::vendor_asset`](crate::url::vendor_asset),
 /// [`session::csrf_token`](crate::session::csrf_token),
 /// [`csrf_field`](crate::session::csrf_field), the session's values from

@@ -1,9 +1,7 @@
 use minijinja::value::{Kwargs, Rest, ValueKind};
 use minijinja::{Error, ErrorKind, Value};
 
-use crate::context::{Context, Internals};
-use crate::routing::url::{Param, Params};
-use crate::url::RouteParam;
+use crate::url::{Params, RouteParam};
 
 /// The URL of the route whose handler's path ends with `name`, as in
 /// `route("posts::show", post)`. Positional arguments fill the route's
@@ -14,26 +12,20 @@ use crate::url::RouteParam;
     reason = "MiniJinja passes functions their arguments by value"
 )]
 pub(super) fn route(name: &str, parameters: Rest<Value>, named: Kwargs) -> Result<String, Error> {
-    let mut params = Params {
-        positional: parameters.iter().map(param).collect::<Result<_, _>>()?,
-        named: Vec::new(),
-    };
+    let mut params = Params::new();
+    for value in parameters.iter() {
+        params.push(param(value)?);
+    }
     for key in named.args() {
-        params.named.push((key.to_owned(), param(&named.get::<Value>(key)?)?));
+        params.push_named(key, param(&named.get::<Value>(key)?)?);
     }
 
-    let context = Context::expect("route()");
-    let destination = context
-        .part::<crate::routing::RouteTable>()
-        .destination_named(name, params, context.origin())
-        .map_err(|error| Error::new(ErrorKind::InvalidOperation, error.to_string()))?;
-
-    Ok(destination.url())
+    crate::url::route_named(name, params).map_err(|error| Error::new(ErrorKind::InvalidOperation, error.to_string()))
 }
 
-fn param(value: &Value) -> Result<Param<'static>, Error> {
+fn param(value: &Value) -> Result<TemplateParam, Error> {
     match value.kind() {
-        ValueKind::String | ValueKind::Number | ValueKind::Map => Ok(Box::new(TemplateParam(value.clone()))),
+        ValueKind::String | ValueKind::Number | ValueKind::Map => Ok(TemplateParam(value.clone())),
         kind => Err(Error::new(
             ErrorKind::InvalidOperation,
             format!("a route parameter must be a string, a number or a map with an `id`, not {kind}"),

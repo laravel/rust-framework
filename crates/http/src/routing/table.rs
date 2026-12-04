@@ -166,7 +166,8 @@ pub struct RouteInfo {
 pub struct RouteTable {
     routes: Vec<RouteInfo>,
     handlers: HashMap<HandlerId, Vec<usize>>,
-    /// For each name that a template's `route("..")` accepts, the handlers it can mean.
+    /// For each name that `url::route_named` and a template's `route("..")` accept, the handlers
+    /// it can mean.
     names: HashMap<&'static str, Vec<HandlerId>>,
 }
 
@@ -230,7 +231,6 @@ impl RouteTable {
         self.routes.push(info);
     }
 
-    #[cfg(feature = "minijinja")]
     pub(crate) fn destination_named(&self, name: &str, params: Params<'_>, origin: &str) -> Result<Destination> {
         if let Some([handler]) = self.names.get(name).map(Vec::as_slice) {
             return self.destination(*handler, params, origin);
@@ -352,8 +352,9 @@ impl RouteTable {
     }
 }
 
-/// The names a template can give a handler in `route("..")`: the handler's whole path, and each end
-/// of it that starts right after a `::`, such as `users::show` and `show` for `app::users::show`.
+/// The names `url::route_named` and a template's `route("..")` accept for a handler: its whole
+/// path, and each end of it that starts right after a `::`, such as `users::show` and `show` for
+/// `app::users::show`.
 fn names(handler: &'static str) -> impl Iterator<Item = &'static str> {
     let starts = (2..=handler.len()).filter(move |&start| handler.as_bytes()[..start].ends_with(b"::"));
     std::iter::once(handler).chain(starts.map(move |start| &handler[start..]))

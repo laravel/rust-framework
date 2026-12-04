@@ -5,7 +5,7 @@ pub use crate::__route as route;
 pub use crate::routing::signed::{InvalidSignature, signed_route, temporary_signed_route};
 #[doc(hidden)]
 pub use crate::routing::url::__private;
-pub use crate::routing::url::{RouteParam, RouteParams, route, to, vendor_asset};
+pub use crate::routing::url::{Params, RouteParam, RouteParams, route, route_named, to, vendor_asset};
 
 /// Build the absolute URL of a route from its handler and optional parameters.
 ///
