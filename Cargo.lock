@@ -2649,6 +2649,7 @@ dependencies = [
  "tracing-opentelemetry",
  "tracing-subscriber",
  "ulid",
+ "unicode-segmentation",
  "url",
  "uuid",
  "zeroize",

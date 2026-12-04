@@ -342,6 +342,7 @@ tracing-log = "0.2"
 tracing-opentelemetry = { version = "0.34", default-features = false }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 ulid = { version = "1", default-features = false, features = ["std", "serde"] }
+unicode-segmentation = "1"
 url = "2"
 uuid = { version = "1", default-features = false, features = ["std", "serde"] }
 zeroize = { version = "1.9", default-features = false, features = ["alloc"] }

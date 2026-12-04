@@ -64,6 +64,7 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-opentelemetry = { workspace = true, optional = true }
 tracing-subscriber.workspace = true
+unicode-segmentation.workspace = true
 url.workspace = true
 ulid.workspace = true
 uuid.workspace = true

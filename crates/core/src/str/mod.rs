@@ -565,6 +565,12 @@ mod tests {
     #[case("  Hello,   World!  ", "-", "hello-world")]
     #[case("My App!", "_", "my_app")]
     #[case("Laravel's App", "_", "laravels_app")]
+    #[case("ร้านทอง ออนไลน์", "-", "ร้านทอง-ออนไลน์")]
+    #[case("น้ำแข็ง", "-", "น้ำแข็ง")]
+    #[case("नमस्ते दुनिया", "-", "नमस्ते-दुनिया")]
+    #[case("سَلَام", "-", "سَلَام")]
+    #[case("Cafe\u{301} de\u{301}ja\u{300} vu", "-", "cafe\u{301}-de\u{301}ja\u{300}-vu")]
+    #[case("\u{301}stray mark", "-", "stray-mark")]
     fn slugs_keep_letters_and_digits_in_separated_words(
         #[case] value: &str,
         #[case] separator: &str,

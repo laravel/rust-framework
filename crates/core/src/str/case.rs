@@ -1,3 +1,5 @@
+use unicode_segmentation::UnicodeSegmentation as _;
+
 pub(super) fn delimited(value: &str, delimiter: char) -> String {
     if !value.is_empty() && value.chars().all(|c| c.is_ascii_lowercase()) {
         return value.to_owned();
@@ -46,12 +48,17 @@ pub(super) fn slug(value: &str, separator: &str) -> String {
 
     let mut slug = String::with_capacity(value.len());
     let mut separates = false;
-    for c in value.chars() {
+    // A grapheme keeps its combining marks with the letter they sit on: Thai tone marks, Devanagari
+    // viramas and decomposed accents aren't alphanumeric on their own.
+    for grapheme in value.graphemes(true) {
+        let Some(c) = grapheme.chars().next() else {
+            continue;
+        };
         if c.is_alphanumeric() {
             if separates && !slug.is_empty() {
                 slug.push_str(separator);
             }
-            slug.push(c);
+            slug.push_str(grapheme);
             separates = false;
         } else if c == flip || c.is_whitespace() || separator.contains(c) {
             separates = true;
@@ -64,12 +71,17 @@ pub(super) fn slug(value: &str, separator: &str) -> String {
 pub(super) fn title(value: &str) -> String {
     let mut title = String::with_capacity(value.len());
     let mut word_starts = true;
-    for c in value.chars() {
+    for grapheme in value.graphemes(true) {
+        let mut chars = grapheme.chars();
+        let Some(c) = chars.next() else {
+            continue;
+        };
         if word_starts {
             title.extend(c.to_uppercase());
         } else {
             title.extend(c.to_lowercase());
         }
+        title.extend(chars.flat_map(char::to_lowercase));
         word_starts = !c.is_alphanumeric() && !matches!(c, '\'' | '’');
     }
 
@@ -125,6 +137,7 @@ mod tests {
     #[case("it's a 1st-class o'neil", "It's A 1st-Class O'neil")]
     #[case("don’t stop", "Don’t Stop")]
     #[case("öffentliche überraschungen", "Öffentliche Überraschungen")]
+    #[case("re\u{301}sume\u{301} writer", "Re\u{301}sume\u{301} Writer")]
     #[case("", "")]
     fn titles_capitalize_each_word(#[case] value: &str, #[case] expected: &str) {
         assert_eq!(title(value), expected);
