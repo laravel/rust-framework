@@ -49,18 +49,16 @@ pub(super) fn slug(value: &str, separator: &str) -> String {
     let mut slug = String::with_capacity(value.len());
     let mut separates = false;
     // A grapheme keeps its combining marks with the letter they sit on: Thai tone marks, Devanagari
-    // viramas and decomposed accents aren't alphanumeric on their own.
+    // viramas and decomposed accents aren't alphanumeric on their own. A grapheme can also start with
+    // a prepended sign, such as U+06DD before a verse number, so it is kept from its first letter or digit.
     for grapheme in value.graphemes(true) {
-        let Some(c) = grapheme.chars().next() else {
-            continue;
-        };
-        if c.is_alphanumeric() {
+        if let Some(start) = grapheme.find(char::is_alphanumeric) {
             if separates && !slug.is_empty() {
                 slug.push_str(separator);
             }
-            slug.push_str(grapheme);
+            slug.push_str(&grapheme[start..]);
             separates = false;
-        } else if c == flip || c.is_whitespace() || separator.contains(c) {
+        } else if grapheme.starts_with(|c: char| c == flip || c.is_whitespace() || separator.contains(c)) {
             separates = true;
         }
     }

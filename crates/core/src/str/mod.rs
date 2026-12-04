@@ -571,6 +571,7 @@ mod tests {
     #[case("سَلَام", "-", "سَلَام")]
     #[case("Cafe\u{301} de\u{301}ja\u{300} vu", "-", "cafe\u{301}-de\u{301}ja\u{300}-vu")]
     #[case("\u{301}stray mark", "-", "stray-mark")]
+    #[case("Ayah \u{6DD}12", "-", "ayah-12")]
     fn slugs_keep_letters_and_digits_in_separated_words(
         #[case] value: &str,
         #[case] separator: &str,
