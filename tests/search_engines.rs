@@ -768,6 +768,31 @@ async fn typesense_creates_the_collection_on_the_first_write_and_reads_text_keys
             "Typesense can't compare the text of `author` with `lt`, `le`, `gt`, or `ge`; filter `author` with \
              `eq` or `is_in`, or search with another engine"
         );
+        for condition in [
+            col("rank").is_null(),
+            col("rank").is_not_null(),
+            col("rank").is_in([Some(1), None::<i64>]),
+            col("rank").is_not_in([Some(1), None::<i64>]),
+        ] {
+            let error = Article::search("rust").filter(condition).get().await.unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "Typesense can't filter `rank` for `null`, because its index omits null values; put null conditions \
+                 in `indexed`, or search with another engine"
+            );
+        }
+        let error = Note::search("release").filter(col("author").is_null()).get().await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Typesense can't filter `author` for `null`, because its index omits null values; put null conditions \
+             in `indexed`, or search with another engine"
+        );
+        let error = Ticket::search("broken").filter(col("id").is_null()).get().await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Typesense can't filter `id` for `null`, because its index omits null values; put null conditions \
+             in `indexed`, or search with another engine"
+        );
         let error = Article::search("rust").order_by(Article::id.desc()).get().await.unwrap_err();
         assert_eq!(
             error.to_string(),

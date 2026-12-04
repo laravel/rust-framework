@@ -475,7 +475,9 @@ fn filter(index: &Index, filter: &Filter) -> Result<String> {
     let name = if field == index.key { "id" } else { field };
     // The key is each document's text `id`, which Typesense compares only for equality.
     let value = |value: &Json| {
-        if field == index.key {
+        if value.is_null() {
+            Err(null_filter(field))
+        } else if field == index.key {
             quote(&key_text(value))
         } else {
             self::value(value)
@@ -535,5 +537,13 @@ fn text_range(field: &str) -> crate::Error {
     crate::error::fail(format!(
         "Typesense can't compare the text of `{field}` with `lt`, `le`, `gt`, or `ge`; filter `{field}` with \
          `eq` or `is_in`, or search with another engine"
+    ))
+}
+
+/// The error of a `null` filter, which Typesense can't run because its index omits null values.
+fn null_filter(field: &str) -> crate::Error {
+    crate::error::fail(format!(
+        "Typesense can't filter `{field}` for `null`, because its index omits null values; put null conditions \
+         in `indexed`, or search with another engine"
     ))
 }
