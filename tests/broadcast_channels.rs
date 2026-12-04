@@ -836,8 +836,11 @@ async fn private_and_presence_channels_deny_guests_before_running_their_callback
     channels.private("example-channel", {
         let calls = Arc::clone(&calls);
         move || {
-            calls.fetch_add(1, Ordering::SeqCst);
-            async { true }
+            let calls = Arc::clone(&calls);
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                true
+            }
         }
     });
     channels.private("orders.{order}", |Params(order): Params<u64>| async move { order > 0 });
@@ -845,12 +848,16 @@ async fn private_and_presence_channels_deny_guests_before_running_their_callback
     channels.presence("rooms.{room}", {
         let calls = Arc::clone(&calls);
         move || {
-            calls.fetch_add(1, Ordering::SeqCst);
-            async { Some(Member::new("7", json!({"name": "Taylor"})).unwrap()) }
+            let calls = Arc::clone(&calls);
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Some(Member::new("7", json!({"name": "Taylor"})).unwrap())
+            }
         }
     });
     let app = guest_application(channels);
 
+    // Guests are denied before any callback runs, even one that returns `true`...
     for channel in [
         "private-example-channel",
         "private-orders.42",
@@ -865,6 +872,7 @@ async fn private_and_presence_channels_deny_guests_before_running_their_callback
     }
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
+    // A signed-in user reaches the callbacks, which still decide...
     for wire in ["private-example-channel", "private-orders.42"] {
         app.post("/broadcasting/auth")
             .acting_as(&subscriber())
@@ -885,6 +893,8 @@ async fn private_and_presence_channels_deny_guests_before_running_their_callback
         "channel_data": data,
         "auth": signature("key", "secret", &format!("3.97:presence-rooms.9:{data}"))
     }));
+
+    // A denial or an unregistered channel still forbids a signed-in user...
     for channel in ["private-closed", "private-orders.0", "private-missing"] {
         app.post("/broadcasting/auth")
             .acting_as(&subscriber())
@@ -911,12 +921,15 @@ async fn allow_guests_lets_guests_reach_only_that_channels_callback() {
     channels.presence("rooms.{room}", || async { Some(Member::new("7", json!({})).unwrap()) });
     let app = guest_application(channels);
 
+    // Channels that allow guests run their callbacks for them...
     for wire in ["private-support.7", "presence-lobby"] {
         app.post("/broadcasting/auth")
             .json(json!({"socket_id": "3.97", "channel_name": wire}))
             .await
             .assert_ok();
     }
+
+    // The callback still decides for guests, and the other channels still deny them...
     for channel in ["private-support.0", "private-orders.7", "presence-rooms.7"] {
         app.post("/broadcasting/auth")
             .json(json!({"socket_id": "3.97", "channel_name": channel}))
