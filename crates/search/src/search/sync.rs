@@ -145,7 +145,7 @@ pub trait IntoSync<M: Searchable> {
 fn keys_of<'a, M: Searchable>(models: impl IntoIterator<Item = &'a M>) -> BoxFuture<'static, Result<Vec<Json>>> {
     let keys = models
         .into_iter()
-        .map(|model| key_json::<M>(M::META.key.get(model)))
+        .map(|model| key_json::<M>(&M::META.key.get(model)))
         .collect::<Result<Vec<_>>>();
     Box::pin(async move { keys })
 }
@@ -182,7 +182,7 @@ impl<M: Searchable> IntoSync<M> for &Vec<M> {
 
 impl<M: Searchable> IntoSync<M> for Builder<M> {
     fn __keys(self) -> BoxFuture<'static, Result<Vec<Json>>> {
-        let keys = self.pluck(M::META.key);
+        let keys = self.pluck(M::META.key.column());
         Box::pin(async move { keys.await?.iter().map(key_json::<M>).collect::<Result<Vec<_>>>() })
     }
 }
@@ -316,7 +316,7 @@ async fn changed<M: Searchable>(model: &M) -> Result<()> {
     if muted() {
         return Ok(());
     }
-    let key = key_json::<M>(M::META.key.get(model))?;
+    let key = key_json::<M>(&M::META.key.get(model))?;
     crate::db::after_commit(move || async move {
         if let Err(error) = sync_written::<M>(key.clone()).await {
             let model = M::META.name;
@@ -402,7 +402,7 @@ async fn write<M: Searchable>(target: Option<&Arc<dyn ErasedEngine>>, keys: Vec<
         .await?;
     let found = models
         .iter()
-        .map(|model| Ok(key_json::<M>(M::META.key.get(model))?.to_string()))
+        .map(|model| Ok(key_json::<M>(&M::META.key.get(model))?.to_string()))
         .collect::<Result<HashSet<String>>>()?;
     let missing: Vec<Json> = keys
         .into_iter()
@@ -544,7 +544,7 @@ fn import<M: Searchable>(fresh: bool) -> BoxFuture<'static, Result<Imported>> {
             if queued {
                 let keys = models
                     .iter()
-                    .map(|model| key_json::<M>(M::META.key.get(model)))
+                    .map(|model| key_json::<M>(&M::META.key.get(model)))
                     .collect::<Result<Vec<_>>>()?;
                 dispatch_chunk::<M>(keys).await?;
             } else {

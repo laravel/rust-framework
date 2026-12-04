@@ -373,8 +373,8 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
                 .query
                 .clone()
                 .called_at(location)
-                .order_by(N::META.key)
-                .pluck(N::META.key),
+                .order_by(N::META.key.column())
+                .pluck(N::META.key.column()),
             None => self
                 .table(location)
                 .order_by(self.table.related_column)

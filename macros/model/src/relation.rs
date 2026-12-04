@@ -756,7 +756,7 @@ impl Relation {
         let related = &self.related;
         let column = match column {
             Some(column) => column.to_token_stream(),
-            None => quote!(<#related as ::laravel::model::Model>::META.key),
+            None => quote!(<#related as ::laravel::model::Model>::META.key.column()),
         };
         let aggregate = if *max { quote!(max) } else { quote!(min) };
         let of_many = quote_spanned!(column.span()=> ::laravel::model::OfMany::#aggregate::<#related, _>(#column));
@@ -1026,7 +1026,7 @@ impl Relation {
                 let owner = syntax::field_ident(owner)?;
                 quote!(#related::#owner)
             }
-            None => quote!(<#related as ::laravel::model::Model>::META.key),
+            None => quote!(<#related as ::laravel::model::Model>::META.key.column()),
         })
     }
 

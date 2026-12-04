@@ -1165,7 +1165,7 @@ pub(super) fn columns<K: MorphField>(value: &K::Enum) -> (K::Type, K::Id) {
 /// Returns the key of `model`, for a `#[morph]` enum's `key`.
 #[doc(hidden)]
 pub fn __key<M: Model>(model: &M) -> &M::Key {
-    M::META.key.get(model)
+    M::META.key.column().get(model)
 }
 
 /// Fails to compile when two of a `#[morph]` enum's models share a morph name, because the type

@@ -268,7 +268,7 @@ pub struct Document {
 impl Document {
     pub(crate) fn of<M: Searchable>(model: &M) -> Result<Self> {
         Ok(Self {
-            key: key_json::<M>(M::META.key.get(model))?,
+            key: key_json::<M>(&M::META.key.get(model))?,
             fields: model.__fields(),
         })
     }

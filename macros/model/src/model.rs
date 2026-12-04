@@ -240,6 +240,13 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
     };
 
     let key_ident = &key.ident;
+    let key_name = &key.name;
+    let key_meta = quote!(::laravel::model::Key::__single(
+        #table,
+        &[#key_name],
+        |__laravel_model: &Self| ::core::clone::Clone::clone(&__laravel_model.#key_ident),
+        Self::#key_ident,
+    ));
     let key_ty = &key.ty;
     let route_key_ident = &route_key.ident;
     let route_key_name = &route_key.name;
@@ -580,7 +587,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 table: #table,
                 morph: #morph,
                 connection: #connection,
-                key: Self::#key_ident,
+                key: #key_meta,
                 route_key: #route_key_name,
                 columns: #fields_meta,
                 created_at: #created_at,

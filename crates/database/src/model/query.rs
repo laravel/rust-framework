@@ -282,7 +282,7 @@ impl<M: Model> Builder<M> {
         let loaders = self.eager.clone();
         let mut query = self.clone().called_at(location);
         if query.select.order_by.is_empty() {
-            query.select.order_by.push(M::META.key.asc());
+            query.select.order_by.extend(M::META.key.asc());
         }
         select_joined_orders::<M>(&mut query);
         let connection = query.connection_name();
