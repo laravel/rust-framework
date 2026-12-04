@@ -40,7 +40,7 @@ mod seed;
 pub(crate) use laravel_database::db::*;
 #[doc(hidden)]
 pub use laravel_database::db::{
-    __DeserializeOwned, __Migration, __Seeder, __Serialize, __Step, __StepFuture, __decode_enum,
+    __DeserializeOwned, __Migration, __Seeder, __Serialize, __Step, __StepFuture, __decode_cast, __decode_enum,
     __query_default_connection, __seed, Seeders, values,
 };
 #[doc(inline)]

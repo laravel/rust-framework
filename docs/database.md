@@ -402,6 +402,8 @@ impl Decode for UserTimeZone {
 }
 ```
 
+When you also need to write the type to a column, or use it as a model field, derive `Cast` instead and convert with `TryFrom` and `From`, as described in [custom column types](models.md#custom-column-types).
+
 <a name="typed-and-bulk-returning-writes"></a>
 ### Returning inserted IDs and rows
 

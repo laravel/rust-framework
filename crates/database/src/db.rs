@@ -72,9 +72,9 @@ pub use self::migrations::schema_dump::SchemaDumps;
 pub use self::migrations::{Migration as __Migration, Step as __Step, StepFuture as __StepFuture};
 pub(crate) use self::query::RowReader;
 pub use self::query::{Query, QueryResult, ResultSet};
-#[doc(hidden)]
-pub use self::row::__decode_enum;
 pub(crate) use self::row::read;
+#[doc(hidden)]
+pub use self::row::{__decode_cast, __decode_enum};
 pub use self::row::{ColumnIndex, Decode, FromRow, Row};
 #[doc(hidden)]
 pub use self::seeders::{__Seeder, __seed, Seeders};

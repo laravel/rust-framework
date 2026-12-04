@@ -39,6 +39,11 @@ pub fn newtype(input: TokenStream) -> TokenStream {
     expand(input, binding::expand_newtype)
 }
 
+#[proc_macro_derive(Cast, attributes(cast))]
+pub fn cast(input: TokenStream) -> TokenStream {
+    expand(input, binding::expand_cast)
+}
+
 #[proc_macro_derive(Embed)]
 pub fn embeddable(input: TokenStream) -> TokenStream {
     expand(input, embeddable::expand)

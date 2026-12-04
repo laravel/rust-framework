@@ -345,6 +345,84 @@ pub use laravel_rust_database_macros::Enum;
 /// ```
 pub use laravel_rust_database_macros::Newtype;
 
+/// Derive support for a type stored as another column type, such as an enum stored as an integer
+/// code or a struct stored as text.
+///
+/// Name the stored type with `#[cast(..)]`, and convert between the two with the standard library's
+/// traits: `TryFrom<Stored>` for your type reads a value, and `From<&YourType>` for the stored
+/// type writes one. The stored type can be any type the database binds and decodes, such as
+/// `String`, `i64`, or `Vec<u8>`. With the `database` feature, your type then binds and decodes as
+/// its stored type, so it works in queries, as a `FromRow` field, and as a model column in
+/// `create!`, `update!`, and the typed filters of its column. Wrap it in `Option` for a nullable
+/// column.
+///
+/// The database only sees stored values, so what a model column supports beyond equality follows
+/// the stored type:
+///
+/// - Comparisons such as `lt`, `gt`, and `between`, and ordering by the column, compare the
+///   stored values.
+/// - A type stored as a `String` works with the `like`, `starts_with`, `ends_with`, and
+///   `contains` filters of a model's typed column, which match against the stored text.
+/// - A type stored as numbers, text, dates, or times that implements `Serialize` and
+///   `Deserialize` works with `with_max` and `with_min`.
+///
+/// ```no_run
+/// # async fn example() -> laravel::Result<()> {
+/// use laravel::db;
+///
+/// #[derive(Debug, PartialEq, laravel::Cast)]
+/// #[cast(i32)]
+/// enum Priority { Low, Normal, Urgent }
+///
+/// impl TryFrom<i32> for Priority {
+///     type Error = laravel::Error;
+///
+///     fn try_from(code: i32) -> laravel::Result<Self> {
+///         match code {
+///             1 => Ok(Self::Low),
+///             2 => Ok(Self::Normal),
+///             3 => Ok(Self::Urgent),
+///             _ => Err(laravel::Error::msg(format!("{code} is not a priority"))),
+///         }
+///     }
+/// }
+///
+/// impl From<&Priority> for i32 {
+///     fn from(priority: &Priority) -> Self {
+///         match priority {
+///             Priority::Low => 1,
+///             Priority::Normal => 2,
+///             Priority::Urgent => 3,
+///         }
+///     }
+/// }
+///
+/// let priority = Priority::Urgent;
+/// db::query!("INSERT INTO tasks (priority) VALUES ({priority})").insert().await?;
+///
+/// let task = db::query!("SELECT priority FROM tasks LIMIT 1").select_one().await?;
+/// if let Some(task) = task {
+///     let priority: Priority = task.try_get("priority")?;
+/// }
+/// # Ok(()) }
+/// ```
+///
+/// Unlike [`Newtype`], decoding runs `TryFrom` on every value the database returns, so a stored
+/// value it rejects fails the read with the conversion's error instead of building a wrong value.
+/// The error type of `TryFrom` must convert into [`Error`], as `Error` itself and any
+/// `std::error::Error + Send + Sync + 'static` type do.
+///
+/// A `Cast` type can't be a model's key, and it doesn't support `sum`, `+=` in `update!`, form
+/// fields, or route parameters. Derive [`Newtype`] for a single-field struct that needs them.
+///
+/// A type without `#[cast(..)]` is a compile error, as is a generic type:
+///
+/// ```compile_fail
+/// #[derive(laravel::Cast)]
+/// enum Priority { Low, Normal, Urgent }
+/// ```
+pub use laravel_rust_database_macros::Cast;
+
 /// Expands to its input when the `database` feature is on, and to nothing otherwise, so derives
 /// such as [`Enum`] emit their database impls only in applications that have a database.
 #[cfg(feature = "database")]
