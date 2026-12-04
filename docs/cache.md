@@ -84,7 +84,7 @@ Run your migrations before using the `database` store:
 laravel migrate
 ```
 
-By default, the `database` store uses your default database connection. You may point it at another connection or table using `DB_CACHE_CONNECTION` and `DB_CACHE_TABLE`, and customize locks independently with `DB_CACHE_LOCK_CONNECTION` and `DB_CACHE_LOCK_TABLE`. If you rename a table, replace the macro with the migration it stands for and change the table names to match:
+By default, the `database` store uses your default database connection. You may point it at another connection or table using `DB_CACHE_CONNECTION` and `DB_CACHE_TABLE`, and customize locks independently with `DB_CACHE_LOCK_CONNECTION` and `DB_CACHE_LOCK_TABLE`. When the connection has [read replicas](database.md#read-and-write-connections), the store reads from the write connection, so a value one request writes is there for the next, as with the other stores. If you rename a table, replace the macro with the migration it stands for and change the table names to match:
 
 ```rust
 // database/migrations/0001_01_01_000001_create_cache_table.rs

@@ -81,12 +81,19 @@ impl DatabaseStore {
         })
     }
 
+    /// The cache table. Reads go to the write connection, as a read replica can lag behind a
+    /// value that another request or process has just written, which the Redis and memory stores
+    /// would return.
     fn values(&self) -> Result<Builder> {
-        Ok(self.connection()?.table(self.table.as_str()))
+        Ok(self.connection()?.table(self.table.as_str()).use_write_connection())
     }
 
+    /// The lock table, read from the write connection like [`Self::values`].
     fn locks(&self) -> Result<Builder> {
-        Ok(self.lock_connection()?.table(self.lock_table.as_str()))
+        Ok(self
+            .lock_connection()?
+            .table(self.lock_table.as_str())
+            .use_write_connection())
     }
 
     /// When a value written now with `ttl` expires.
@@ -378,7 +385,6 @@ impl Store for DatabaseStore {
     async fn lock_owner(&self, name: &str) -> Result<Option<String>> {
         self.locks()?
             .filter(col("key").eq(name) & col("expiration").gt(now()))
-            .use_write_connection()
             .value("owner")
             .await
     }

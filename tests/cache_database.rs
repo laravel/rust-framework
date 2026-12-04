@@ -4,7 +4,7 @@ use laravel::Application;
 use laravel::cache::{self, CacheManager, Repository};
 use laravel::config::Env;
 use laravel::config::cache::DatabaseStore;
-use laravel::config::database::ConnectionConfig;
+use laravel::config::database::{ConnectionConfig, Endpoint};
 use laravel::db::{self, AnyConnection, DatabaseManager, Driver};
 use laravel::testing::MakesConsoleRequests;
 
@@ -186,6 +186,54 @@ async fn prune_contract(app: &Application, cache: &Repository) -> laravel::Resul
     assert_eq!(count_expired(app, "laravel_cache_locks").await?, 0);
     assert_eq!(cache.get::<bool>("kept").await?, Some(true));
     Ok(())
+}
+
+/// A connection with a read replica that never catches up: the store reads what it wrote from
+/// the writer, even outside a request that wrote it, as the Redis and memory stores do.
+#[tokio::test]
+async fn reads_skip_a_lagging_read_replica() -> laravel::Result<()> {
+    let directory = TempDir::new("cache-replica");
+    let mut connection = ConnectionConfig::new("sqlite://unused/never.sqlite");
+    connection.write = Some(Endpoint::new(format!(
+        "sqlite://{}?mode=rwc",
+        directory.join("writer.sqlite").display()
+    )));
+    let reader = format!("sqlite://{}?mode=rwc", directory.join("reader.sqlite").display());
+    connection.read = Some(Endpoint::new(reader.clone()));
+    connection.sticky = false;
+    let app = application(connection, DatabaseStore::new().without_pruning()).await?;
+    let replica = app
+        .resolve::<DatabaseManager>()
+        .await
+        .connect(ConnectionConfig::new(reader))?;
+    recreate_tables(
+        &replica,
+        &["laravel_cache", "laravel_report_cache", "laravel_cache_locks"],
+    )
+    .await?;
+
+    app.scope(async || {
+        let cache = store(&app, "database").await?;
+        cache.put("token", "fresh", MINUTE).await?;
+        assert_eq!(cache.get::<String>("token").await?.as_deref(), Some("fresh"));
+        assert!(cache.has("token").await?);
+        assert_eq!(
+            cache.many::<String>(&["token", "missing"]).await?,
+            [Some("fresh".to_owned()), None]
+        );
+
+        cache.put("visits", 1, MINUTE).await?;
+        cache.increment("visits", 2).await?;
+        assert_eq!(cache.get::<i64>("visits").await?, Some(3));
+
+        let lock = cache.lock("report", MINUTE);
+        assert!(lock.acquire().await?);
+        assert!(lock.is_owned().await?);
+        assert!(cache.lock("report", MINUTE).is_locked().await?);
+        assert!(lock.release().await?);
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
