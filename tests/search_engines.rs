@@ -802,6 +802,66 @@ async fn typesense_creates_the_collection_on_the_first_write_and_reads_text_keys
     assert_eq!(query(&sent[0]), BTreeMap::from([("truncate".into(), "true".into())]));
 }
 
+/// Typesense refuses a GET search whose query string passes 4000 bytes, counting the `?`, so a
+/// search that long goes through `multi_search`.
+#[tokio::test]
+async fn typesense_posts_a_search_too_long_for_a_query_string() {
+    let directory = crate::support::TempDir::new("search-typesense-long-search");
+    let app = app(&directory, typesense()).await;
+    app.scope(async || {
+        let ids: Vec<Uuid> = (0..120).map(|_| laravel::str::uuid()).collect();
+        let hit = |id: Uuid| json!({ "hits": [{ "document": { "id": id.to_string() } }], "found": 1 });
+        let http = client::fake()
+            .with("typesense.test:8108/collections/tickets/documents/search*", hit(ids[0]))
+            .with("typesense.test:8108/multi_search", json!({ "results": [hit(ids[1])] }))
+            .prevent_stray_requests();
+
+        let found = Ticket::search("broken")
+            .filter(Ticket::id.is_in(ids.clone()))
+            .keys()
+            .await?;
+        assert_eq!(found, [ids[1]]);
+        let sent = http.sent();
+        assert_eq!(sent.iter().map(path).collect::<Vec<_>>(), ["POST /multi_search"]);
+        let quoted: Vec<String> = ids.iter().map(|id| format!("`{id}`")).collect();
+        assert_eq!(
+            sent[0].json::<Value>()?["searches"],
+            json!([{
+                "collection": "tickets",
+                "q": "broken",
+                "query_by": "title",
+                "filter_by": format!("id:=[{}]", quoted.join(",")),
+                "include_fields": "id",
+                "page": "1",
+                "per_page": "250",
+            }])
+        );
+
+        // A filter one byte longer each time crosses the limit, so the longest GET is 3999 bytes.
+        for length in 3800..4000 {
+            let filter = format!("id:!=[`{}`]", "a".repeat(length));
+            assert_eq!(
+                Ticket::search("broken")
+                    .options(json!({ "filter_by": filter }))
+                    .keys()
+                    .await?
+                    .len(),
+                1
+            );
+        }
+        let gets: Vec<usize> = http.sent()[1..]
+            .iter()
+            .filter(|request| path(request) == "GET /collections/tickets/documents/search")
+            .map(|request| url::Url::parse(request.url()).unwrap().query().unwrap().len())
+            .collect();
+        assert_eq!(gets.iter().max(), Some(&3999));
+        assert_eq!(path(http.sent().last().unwrap()), "POST /multi_search");
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn turbopuffer_ranks_by_weighted_bm25_and_orders_only_a_search_without_terms() {
     let directory = crate::support::TempDir::new("search-turbopuffer");
