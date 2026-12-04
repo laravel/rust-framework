@@ -7,8 +7,7 @@ pub(super) fn singular(value: &str) -> String {
 }
 
 pub(super) fn pluralize(value: &str, count: usize) -> String {
-    // every count above one picks the plural, so capping a huge count keeps its meaning
-    inflect(value, isize::try_from(count).unwrap_or(isize::MAX))
+    if count == 1 { singular(value) } else { plural(value) }
 }
 
 fn inflect(value: &str, count: isize) -> String {
