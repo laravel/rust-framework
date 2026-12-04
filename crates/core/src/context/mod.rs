@@ -590,6 +590,13 @@ pub trait Internals: Sized {
     /// Panics when the application wasn't built with a `T`, which is a bug in the framework.
     fn part<T: Send + Sync + 'static>(&self) -> &T;
 
+    /// The same part as [`part`](Internals::part), shared, for a caller that keeps it.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the application wasn't built with a `T`, which is a bug in the framework.
+    fn shared_part<T: Send + Sync + 'static>(&self) -> Arc<T>;
+
     /// Reports `error` to the application's reporter, and records it for the request's test response.
     fn report(&self, error: crate::Error);
 
@@ -716,6 +723,10 @@ impl Internals for Context {
 
     fn part<T: Send + Sync + 'static>(&self) -> &T {
         self.state.app.part()
+    }
+
+    fn shared_part<T: Send + Sync + 'static>(&self) -> Arc<T> {
+        self.state.app.parts.shared().unwrap_or_else(|| App::missing::<T>())
     }
 
     fn report(&self, error: crate::Error) {
