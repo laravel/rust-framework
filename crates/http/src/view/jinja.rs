@@ -203,7 +203,10 @@ impl MiniJinja {
 
 /// `__("Welcome back, :name!", name=user.name)`: the text in the current language, with its
 /// placeholders filled in from the keyword arguments.
-#[expect(clippy::needless_pass_by_value, reason = "MiniJinja passes keyword arguments by value")]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "MiniJinja passes keyword arguments by value"
+)]
 fn translate(text: &str, replacements: Kwargs) -> Result<String, minijinja::Error> {
     let replacements = replacements
         .args()
