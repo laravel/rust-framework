@@ -28,8 +28,11 @@ pub(crate) const NAMES: [&str; 9] = [
     "max_wait",
 ];
 
+/// The options a job and a queued listener share that take no value.
+pub(crate) const FLAGS: [&str; 2] = ["fail_when_missing_models", "fail_on_timeout"];
+
 const OPTIONS: &str = "`name`, `queue`, `tries`, `max_errors`, `backoff`, `timeout`, `retry_for`, `debounce_for`, \
-     `max_wait` or `fail_when_missing_models`";
+     `max_wait`, `fail_when_missing_models` or `fail_on_timeout`";
 
 impl Parse for Options {
     fn parse(input: ParseStream) -> syn::Result<Self> {
@@ -38,16 +41,14 @@ impl Parse for Options {
         let mut max_wait = None;
         for option in Punctuated::<Meta, Token![,]>::parse_terminated(input)? {
             if let Meta::Path(path) = &option
-                && path.is_ident("fail_when_missing_models")
+                && let Some(flag) = path.get_ident().filter(|ident| FLAGS.iter().any(|flag| ident == flag))
             {
-                if seen.iter().any(|key| key == "fail_when_missing_models") {
-                    return Err(syn::Error::new_spanned(
-                        path,
-                        "`fail_when_missing_models` is given twice",
-                    ));
+                let key = flag.to_string();
+                if seen.contains(&key) {
+                    return Err(syn::Error::new_spanned(path, format!("`{key}` is given twice")));
                 }
-                options.setters.push(quote!(.fail_when_missing_models()));
-                seen.push("fail_when_missing_models".to_owned());
+                options.setters.push(quote!(.#flag()));
+                seen.push(key);
                 continue;
             }
             let Meta::NameValue(option) = option else {
@@ -369,6 +370,16 @@ mod tests {
                 "tries = 1, tries = 2",
                 "impl Example { async fn handle(self) {} }",
                 "given twice",
+            ),
+            (
+                "fail_on_timeout, fail_on_timeout",
+                "impl Example { async fn handle(self) {} }",
+                "`fail_on_timeout` is given twice",
+            ),
+            (
+                "fail_on_timeout = true",
+                "impl Example { async fn handle(self) {} }",
+                "unknown job option",
             ),
             (
                 "",

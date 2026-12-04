@@ -121,6 +121,7 @@ pub mod __queueable {
 /// | `debounce_for = 30.seconds()` | How long each dispatch waits. Only the latest dispatch with the same debounce ID runs |
 /// | `max_wait = 2.minutes()` | How long later dispatches may keep replacing earlier ones before one runs. Requires `debounce_for` |
 /// | `fail_when_missing_models` | Fail the job for good, rather than delete it, when one of its models' rows is gone |
+/// | `fail_on_timeout` | Fail the job for good, rather than retry it, when an attempt runs past its `timeout` |
 ///
 /// Each duration is a span such as `30.seconds()`, or any other value that converts into
 /// `jiff::ZonedDateTimeArithmetic`. The attribute imports [`ToSpan`](crate::time::ToSpan) so that
