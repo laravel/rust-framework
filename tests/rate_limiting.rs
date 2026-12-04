@@ -517,7 +517,7 @@ async fn of_many_attempts_exactly_the_limit_succeed() -> laravel::Result<()> {
 /// A memory store whose reads arrive a moment after it reads, as a store's across the network do, so
 /// concurrent attempts read a bucket that another attempt is about to swap.
 #[derive(Clone, Default)]
-struct RemoteStore(MemoryStore);
+struct RemoteStore(MemoryStore, std::sync::Arc<AtomicUsize>);
 
 impl Store for RemoteStore {
     async fn get(&self, key: &str) -> laravel::Result<Option<String>> {
@@ -547,12 +547,50 @@ impl Store for RemoteStore {
         new: String,
         ttl: Duration,
     ) -> laravel::Result<bool> {
-        self.0.compare_and_swap(key, current, new, ttl).await
+        let swapped = self.0.compare_and_swap(key, current, new, ttl).await?;
+        if !swapped {
+            self.1.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(swapped)
     }
 }
 
 #[tokio::test]
 async fn a_burst_of_concurrent_attempts_within_the_limit_all_succeed() -> laravel::Result<()> {
+    let store = RemoteStore::default();
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("CACHE_STORE", "remote")]))
+        .with_config(|config, _| {
+            config.cache.add_store("remote", StoreConfig::custom("remote"));
+        })
+        .with_services({
+            let store = store.clone();
+            move |app| {
+                app.cache().extend("remote", move |_app, _definition| {
+                    let store = store.clone();
+                    async move { Ok(store) }
+                });
+            }
+        })
+        .create();
+
+    app.scope(async || {
+        let attempts = (0..3_000).map(|_| rate_limit::attempt("imports", Limit::per_minute(10_000)));
+        let results = futures_util::future::try_join_all(attempts).await?;
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 3_000);
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+    assert_eq!(
+        store.1.load(Ordering::SeqCst),
+        0,
+        "attempts in one process take turns at a bucket, so none loses a swap"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn attempts_over_the_limit_in_a_burst_are_refused_rather_than_failing() -> laravel::Result<()> {
     let app = Application::configure()
         .replace_env(Env::from_iter([("CACHE_STORE", "remote")]))
         .with_config(|config, _| {
@@ -565,10 +603,10 @@ async fn a_burst_of_concurrent_attempts_within_the_limit_all_succeed() -> larave
         .create();
 
     app.scope(async || {
-        let attempts = (0..300).map(|_| rate_limit::attempt("imports", Limit::per_minute(1_000)));
+        let attempts = (0..3_000).map(|_| rate_limit::attempt("login", Limit::per_hour(100)));
         let results = futures_util::future::try_join_all(attempts).await?;
 
-        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 300);
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 100);
         Ok(())
     })
     .await

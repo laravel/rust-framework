@@ -1,10 +1,13 @@
 //! The implementation of `laravel::rate_limit`. The `laravel-rust` package documents this module.
 
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
 
 use http::{HeaderMap, HeaderValue};
 use jiff::ZonedDateTimeArithmetic;
 use sha2::{Digest, Sha256};
+use tokio::sync::OwnedMutexGuard;
 
 use crate::Result;
 use crate::cache;
@@ -186,7 +189,8 @@ impl TooManyAttempts {
 /// # Errors
 ///
 /// Fails when the cache store can't be read or written, when it can't compare and swap, or with
-/// a `500` when other attempts for the key keep changing the count after 100 tries.
+/// a `500` when attempts for the key from other processes keep changing the count after 100
+/// tries.
 ///
 /// # Panics
 ///
@@ -216,7 +220,8 @@ pub async fn check(key: &str, limit: Limit) -> Result<Result<Quota, TooManyAttem
 /// # Errors
 ///
 /// Fails when the cache store can't be read or written, when it can't compare and swap, or with
-/// a `500` when other attempts for the key keep changing the count after 100 tries.
+/// a `500` when attempts for the key from other processes keep changing the count after 100
+/// tries.
 ///
 /// # Panics
 ///
@@ -248,7 +253,8 @@ fn cache_key(key: &str) -> String {
     format!("rate_limit:{}", hex::encode(&Sha256::digest(key.as_bytes())[..16]))
 }
 
-/// How many times to read and swap a bucket before giving up, when other attempts keep changing it.
+/// How many times to read and swap a bucket before giving up, when other processes keep changing
+/// it.
 const TRIES: u32 = 100;
 
 /// A key's bucket for a limit, which holds up to `max` attempts and gets one back every
@@ -285,8 +291,8 @@ impl Bucket {
     ///
     /// # Errors
     ///
-    /// Fails when the default cache store is unavailable, or when other attempts keep changing the
-    /// bucket after 100 tries.
+    /// Fails when the default cache store is unavailable, or when attempts from other processes
+    /// keep changing the bucket after 100 tries.
     pub async fn attempt(self) -> Result<Result<(Quota, Self), TooManyAttempts>> {
         Ok(self.take(Take::IfAllowed).await?.map(|quota| (quota, self)))
     }
@@ -313,8 +319,8 @@ impl Bucket {
     ///
     /// # Errors
     ///
-    /// Fails when the default cache store is unavailable, or when other attempts keep changing the
-    /// bucket after 100 tries.
+    /// Fails when the default cache store is unavailable, or when attempts from other processes
+    /// keep changing the bucket after 100 tries.
     pub async fn give_back(&self) -> Result<()> {
         self.update(|stored, now| {
             let full_at = stored.map(|stored| stored.saturating_sub(self.rate.interval).max(now));
@@ -328,6 +334,8 @@ impl Bucket {
     /// `None`. Reads and swaps again when another attempt changed the bucket in between...
     async fn update<T>(&self, mut change: impl FnMut(Option<u64>, u64) -> (Option<u64>, T)) -> Result<T> {
         let cache = cache::manager().default_store()?;
+        // Only other processes race the swap, so a burst here can't use up the tries...
+        let _turn = Turn::take(cache.store_id(), &self.key).await;
 
         for lost in 0..TRIES {
             let now = now();
@@ -419,6 +427,49 @@ fn now() -> u64 {
         .unwrap_or_default();
 
     u64::try_from(since_epoch.as_nanos()).unwrap_or(u64::MAX)
+}
+
+type TurnKey = (u64, String);
+
+/// The attempts in this process waiting for or holding a turn at a bucket of a store.
+static TURNS: LazyLock<Mutex<HashMap<TurnKey, Arc<tokio::sync::Mutex<()>>>>> = LazyLock::new(Mutex::default);
+
+/// An attempt's turn at reading and swapping a bucket, which forgets the bucket's lock once no
+/// other attempt in the process waits for it, whether or not the turn came.
+struct Turn {
+    key: TurnKey,
+    lock: Arc<tokio::sync::Mutex<()>>,
+    held: Option<OwnedMutexGuard<()>>,
+}
+
+impl Turn {
+    async fn take(store: u64, bucket: &str) -> Self {
+        let key = (store, bucket.to_owned());
+        let lock = Arc::clone(
+            TURNS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(key.clone())
+                .or_default(),
+        );
+        let mut turn = Self {
+            key,
+            lock: Arc::clone(&lock),
+            held: None,
+        };
+        turn.held = Some(lock.lock_owned().await);
+        turn
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.held = None;
+        let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
+        if Arc::strong_count(&self.lock) == 2 {
+            turns.remove(&self.key);
+        }
+    }
 }
 
 /// Wait a random time before reading a bucket again after losing a swap, of up to a limit that

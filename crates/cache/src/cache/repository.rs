@@ -72,6 +72,11 @@ impl Repository {
         }
     }
 
+    /// Identifies the store instance, which outlives repositories made from it.
+    pub(crate) const fn store_id(&self) -> u64 {
+        self.id
+    }
+
     /// The store's name, as configured.
     #[must_use]
     pub fn name(&self) -> &str {
