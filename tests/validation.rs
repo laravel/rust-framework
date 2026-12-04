@@ -4,6 +4,7 @@ use laravel::config::session::Driver;
 use laravel::crypt::{Cipher, Encrypter};
 #[cfg(feature = "minijinja")]
 use laravel::http::StatusCode;
+use laravel::http::client;
 use laravel::http::{Json, Redirect, Request};
 use laravel::routing::{Router, Routing};
 use laravel::testing::MakesHttpRequests;
@@ -1614,6 +1615,176 @@ async fn passwords_meet_the_applications_defaults_or_the_fields_own_requirements
         errors.errors()["password"],
         ["The password field must be at least 8 characters."]
     );
+}
+
+#[derive(Debug, Deserialize, Validate)]
+#[validate(anyone)]
+struct BreachCheckedPassword {
+    #[validate(required, password)]
+    password: laravel::hash::Password,
+}
+
+#[derive(Debug, Deserialize, Validate)]
+#[validate(anyone)]
+struct ThresholdPassword {
+    #[validate(password(min = 4, uncompromised = 5))]
+    password: laravel::hash::Password,
+}
+
+#[derive(Debug, Deserialize, Validate)]
+#[validate(anyone)]
+struct PasswordWithBreachMessage {
+    #[validate(password(min = 4, uncompromised).message("Choose another :attribute."))]
+    password: laravel::hash::Password,
+}
+
+fn compromised_password_app(defaults: laravel::validation::PasswordRule) -> Application {
+    Application::configure()
+        .replace_env(Env::default())
+        .with_services(move |app| {
+            app.instance(defaults);
+        })
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/defaults", |Valid(_): Valid<BreachCheckedPassword>| async { "ok" });
+                route.post("/threshold", |Valid(_): Valid<ThresholdPassword>| async { "ok" });
+                route.post("/message", |Valid(_): Valid<PasswordWithBreachMessage>| async { "ok" });
+            });
+        })
+        .create()
+}
+
+const PASSWORD_SUFFIX: &str = "1E4C9B93F3F0682250B6CF8331B7EE68FD8";
+const PADDED_SUFFIX: &str = "00000000000000000000000000000000000";
+
+#[tokio::test]
+async fn uncompromised_passwords_use_padded_range_queries_and_laravel_thresholds() {
+    use laravel::validation::PasswordRule;
+
+    let app = compromised_password_app(PasswordRule::min(4).uncompromised());
+    app.scope(async || {
+        let http = client::fake()
+            .with(
+                "api.pwnedpasswords.com/range/5BAA6",
+                client::sequence()
+                    .push(format!("{PASSWORD_SUFFIX}:5\r\n{PADDED_SUFFIX}:0"))
+                    .push(format!("{PASSWORD_SUFFIX}:5\r\n{PADDED_SUFFIX}:0"))
+                    .push(format!("{PADDED_SUFFIX}:0")),
+            )
+            .prevent_stray_requests();
+
+        app.post("/api/defaults")
+            .json(json!({ "password": "password" }))
+            .await
+            .assert_invalid_messages(&[(
+                "password",
+                "The given password has appeared in a data leak. Please choose a different password.",
+            )]);
+        app.post("/api/threshold")
+            .json(json!({ "password": "password" }))
+            .await
+            .assert_ok();
+        app.post("/api/defaults")
+            .json(json!({ "password": "password" }))
+            .await
+            .assert_ok();
+
+        http.assert_sent_count(3).assert_sent(|request| {
+            request.url().ends_with("/range/5BAA6")
+                && request.has_header("add-padding", "true")
+                && !request.url().contains(PASSWORD_SUFFIX)
+        });
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn uncompromised_threshold_rejects_only_counts_greater_than_it_and_honors_message_overrides() {
+    use laravel::validation::PasswordRule;
+
+    let app = compromised_password_app(PasswordRule::min(4));
+    app.scope(async || {
+        let http = client::fake().with(
+            "api.pwnedpasswords.com/range/5BAA6",
+            client::sequence()
+                .push(format!("{PASSWORD_SUFFIX}:5\n{PADDED_SUFFIX}:0"))
+                .push(format!("{PASSWORD_SUFFIX}:6\n{PADDED_SUFFIX}:0"))
+                .push(format!("{PASSWORD_SUFFIX}:1\n{PADDED_SUFFIX}:0")),
+        );
+
+        app.post("/api/threshold")
+            .json(json!({ "password": "password" }))
+            .await
+            .assert_ok();
+        app.post("/api/threshold")
+            .json(json!({ "password": "password" }))
+            .await
+            .assert_invalid(&["password"]);
+        app.post("/api/message")
+            .json(json!({ "password": "password" }))
+            .await
+            .assert_invalid_messages(&[("password", "Choose another password.")]);
+        http.assert_sent_count(3);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn password_validation_does_not_call_the_breach_service_unless_enabled_and_locally_valid() {
+    use laravel::validation::PasswordRule;
+
+    let app = compromised_password_app(PasswordRule::min(12).uncompromised());
+    app.scope(async || {
+        let http = client::fake().prevent_stray_requests();
+        app.post("/api/defaults")
+            .json(json!({ "password": "short" }))
+            .await
+            .assert_invalid(&["password"]);
+        http.assert_nothing_sent();
+    })
+    .await;
+
+    let app = compromised_password_app(PasswordRule::min(4));
+    app.scope(async || {
+        let http = client::fake().prevent_stray_requests();
+        app.post("/api/defaults")
+            .json(json!({ "password": "password" }))
+            .await
+            .assert_ok();
+        http.assert_nothing_sent();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn invalid_or_unavailable_breach_responses_are_service_errors_not_successful_verification() {
+    use laravel::validation::PasswordRule;
+
+    let app = compromised_password_app(PasswordRule::min(4).uncompromised());
+    app.scope(async || {
+        for response in [
+            client::FakeHandler::from(""),
+            client::FakeHandler::from("not a range response"),
+            client::FakeHandler::from("0000000000000000000000000000000000:0"),
+            client::FakeHandler::from("GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG:0"),
+            client::FakeHandler::from(format!("{PASSWORD_SUFFIX}:")),
+            client::FakeHandler::from(format!("{PASSWORD_SUFFIX}:+1")),
+            client::FakeHandler::from(format!("{PASSWORD_SUFFIX}:1:2")),
+            client::FakeHandler::from(format!("{PASSWORD_SUFFIX}:many")),
+            client::FakeHandler::from(client::response().body(vec![0xff])),
+            client::FakeHandler::from(client::response().status(503)),
+            client::failed_connection(),
+            client::timed_out_connection(),
+            client::FakeHandler::from("x".repeat(128 * 1024 + 1)),
+        ] {
+            let _http = client::fake().with("api.pwnedpasswords.com/range/*", response);
+            app.post("/api/defaults")
+                .json(json!({ "password": "password" }))
+                .await
+                .assert_status(500);
+        }
+    })
+    .await;
 }
 
 #[tokio::test]

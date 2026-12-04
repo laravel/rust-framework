@@ -1137,6 +1137,7 @@ async fn fakes_give_sequences_callbacks_and_failed_connections() {
             )
             .with("example.com/fallback", client::sequence().push(201).when_empty(204))
             .with("example.com/down", client::failed_connection())
+            .with("example.com/timeout", client::timed_out_connection())
             .with("example.com/echo", |request: &Request| {
                 request.data()["reply"].as_str().unwrap_or("none").to_owned()
             });
@@ -1163,6 +1164,12 @@ async fn fakes_give_sequences_callbacks_and_failed_connections() {
             matches!(&error, Error::Connection(connection) if !connection.is_timeout()),
             "{error}"
         );
+        assert!(
+            client::get("https://example.com/timeout")
+                .await
+                .unwrap_err()
+                .is_timeout()
+        );
 
         let reply = client::post("https://example.com/echo")
             .json(json!({ "reply": "pong" }))
@@ -1170,10 +1177,43 @@ async fn fakes_give_sequences_callbacks_and_failed_connections() {
             .unwrap();
         assert_eq!(reply.text(), "pong");
 
-        http.assert_sent_count(9);
+        http.assert_sent_count(10);
         assert_eq!(http.recorded().len(), 7, "failed connections are sent, not recorded");
     })
     .await;
+}
+
+#[tokio::test]
+async fn sensitive_urls_remain_visible_to_fakes_but_not_diagnostics() {
+    let (lines, _guard) = crate::support::Lines::capture();
+    let app = application();
+    app.scope(async || {
+        const SECRET_PATH: &str = "password-derived-prefix";
+        let http = client::fake().with("example.com/private/*", client::timed_out_connection());
+        let request = client::get(format!("https://example.com/private/{SECRET_PATH}?token=secret")).sensitive_url();
+        let invalid = client::get(format!("https://example.com:{SECRET_PATH}/private")).sensitive_url();
+
+        assert!(!format!("{request:?}").contains(SECRET_PATH));
+        assert!(!invalid.url().unwrap_err().to_string().contains(SECRET_PATH));
+        let error = request.await.unwrap_err();
+        assert!(error.is_timeout());
+        assert_eq!(
+            error.to_string(),
+            "the HTTP request to https://example.com/[redacted] failed: operation timed out"
+        );
+        assert!(!format!("{error:?}").contains(SECRET_PATH));
+        assert_eq!(
+            http.sent()[0].url(),
+            format!("https://example.com/private/{SECRET_PATH}?token=secret")
+        );
+        assert!(!format!("{:?}", http.sent()[0]).contains(SECRET_PATH));
+    })
+    .await;
+
+    let diagnostics = serde_json::to_string(&lines.json()).unwrap();
+    assert!(diagnostics.contains("https://example.com/[redacted]"), "{diagnostics}");
+    assert!(!diagnostics.contains("password-derived-prefix"), "{diagnostics}");
+    assert!(!diagnostics.contains("token=secret"), "{diagnostics}");
 }
 
 #[tokio::test]

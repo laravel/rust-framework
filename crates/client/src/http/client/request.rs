@@ -5,15 +5,30 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use url::Url;
 
+use super::error::diagnostic_url;
+
 /// A request as it was sent, with its final URL, headers, body, and files.
 ///
 /// Fakes receive it, and they record it for assertions.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Request {
     pub(super) method: Method,
     pub(super) url: Url,
+    pub(super) diagnostic_url: String,
+    pub(super) sensitive_url: bool,
     pub(super) headers: HeaderMap,
     pub(super) body: SentBody,
+}
+
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Request")
+            .field("method", &self.method)
+            .field("url", &self.diagnostic_url)
+            .field("headers", &self.headers)
+            .field("body", &self.body)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -26,6 +41,10 @@ pub(super) enum SentBody {
 }
 
 impl Request {
+    pub(super) fn response_diagnostic_url(&self, url: &Url) -> String {
+        diagnostic_url(url, self.sensitive_url)
+    }
+
     /// The request's method.
     pub fn method(&self) -> &Method {
         &self.method

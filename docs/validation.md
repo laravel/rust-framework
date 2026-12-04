@@ -1395,6 +1395,8 @@ Application::configure()
 | `mixed_case()` | At least one uppercase and one lowercase letter |
 | `numbers()` | At least one number |
 | `symbols()` | At least one symbol, such as punctuation or a space |
+| `uncompromised()` | Has not appeared in a public data leak |
+| `uncompromised_with_threshold(5)` | Has appeared no more than 5 times in public data leaks |
 
 If a specific form needs different requirements than your application defaults, for example an admin password requiring 12 characters and a symbol, pass those options directly to the `password` rule:
 
@@ -1402,6 +1404,28 @@ If a specific form needs different requirements than your application defaults, 
 #[validate(required, password(min = 12, symbols), confirmed)]
 password: Password,
 ```
+
+Add `uncompromised` to reject passwords found by the [Have I Been Pwned Pwned
+Passwords](https://haveibeenpwned.com/Passwords) service:
+
+```rust
+PasswordRule::min(12).uncompromised()
+
+// Or for one field, allowing up to five appearances:
+#[validate(required, password(min = 12, uncompromised = 5), confirmed)]
+password: Password,
+```
+
+Laravel hashes the password locally with SHA-1 only for compatibility with the Pwned Passwords
+protocol. It sends only the first five hexadecimal characters, asks the service to pad its response,
+and compares the returned suffixes locally. The plain-text password and complete hash never leave
+the application. A breach count rejects the password only when it is greater than the threshold;
+the default threshold of zero rejects any appearance.
+
+The check makes one request with a 10-second timeout, follows no redirects, retries none, and limits
+the response to 128 KiB. If the service is unavailable, times out, returns an unexpected status, or
+returns invalid data, validation stops with a service error rather than treating the password as
+verified. Applications that do not enable `uncompromised` make no Pwned Passwords requests.
 
 <a name="current-password"></a>
 ### Current password

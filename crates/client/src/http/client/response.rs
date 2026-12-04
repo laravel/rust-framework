@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use url::Url;
 
 use super::Error;
-use super::error::{DecodeError, redact, summarize};
+use super::error::{DecodeError, summarize};
 
 /// A response to an outgoing request, with its body already read.
 ///
@@ -31,15 +31,17 @@ pub struct Response {
     pub(super) headers: HeaderMap,
     pub(super) body: Bytes,
     pub(super) url: Url,
+    pub(super) diagnostic_url: String,
 }
 
 impl Response {
-    pub(super) fn new(status: StatusCode, headers: HeaderMap, body: Bytes, url: Url) -> Self {
+    pub(super) fn new(status: StatusCode, headers: HeaderMap, body: Bytes, url: Url, diagnostic_url: String) -> Self {
         Self {
             status,
             headers,
             body,
             url,
+            diagnostic_url,
         }
     }
 
@@ -112,7 +114,7 @@ impl Response {
     pub fn json<T: DeserializeOwned>(&self) -> Result<T, Error> {
         serde_json::from_slice(&self.body).map_err(|error| {
             Error::Decode(DecodeError {
-                url: redact(&self.url),
+                url: self.diagnostic_url.clone(),
                 status: self.status,
                 type_name: type_name::<T>(),
                 source: Arc::new(error),
@@ -136,7 +138,7 @@ impl Response {
     }
 
     pub(super) fn redacted_url(&self) -> String {
-        redact(&self.url)
+        self.diagnostic_url.clone()
     }
 }
 

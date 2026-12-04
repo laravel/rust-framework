@@ -111,14 +111,14 @@ pub struct ConnectionError {
 }
 
 impl ConnectionError {
-    pub(super) fn new(url: &Url, error: reqwest::Error) -> Self {
+    pub(super) fn new(url: &str, error: reqwest::Error) -> Self {
         let mut reason: &dyn StdError = &error;
         while let Some(source) = reason.source() {
             reason = source;
         }
 
         Self {
-            url: redact(url),
+            url: url.to_owned(),
             reason: reason.to_string(),
             timeout: error.is_timeout(),
             kind: connection_kind(&error),
@@ -127,9 +127,9 @@ impl ConnectionError {
         }
     }
 
-    pub(super) fn faked(url: &Url) -> Self {
+    pub(super) fn faked(url: &str) -> Self {
         Self {
-            url: redact(url),
+            url: url.to_owned(),
             reason: "the connection failed (faked)".to_owned(),
             timeout: false,
             kind: "_OTHER",
@@ -137,9 +137,9 @@ impl ConnectionError {
         }
     }
 
-    pub(super) fn timed_out(url: &Url) -> Self {
+    pub(super) fn timed_out(url: &str) -> Self {
         Self {
-            url: redact(url),
+            url: url.to_owned(),
             reason: "operation timed out".to_owned(),
             timeout: true,
             kind: "timeout",
@@ -338,6 +338,21 @@ pub(super) fn redact(url: impl AsRef<str>) -> String {
         Some(at) => format!("{scheme}://{}", &rest[at + 1..]),
         None => url.to_owned(),
     }
+}
+
+/// A URL safe for diagnostics. Sensitive paths are hidden together with queries and fragments.
+pub(super) fn diagnostic_url(url: &Url, sensitive: bool) -> String {
+    if !sensitive {
+        return redact(url);
+    }
+
+    let mut hidden = url.clone();
+    hidden.set_path("/[redacted]");
+    hidden.set_query(None);
+    hidden.set_fragment(None);
+    let _ = hidden.set_username("");
+    let _ = hidden.set_password(None);
+    hidden.into()
 }
 
 /// The URL for a span's `url.full`: without credentials or a fragment, and with each query value

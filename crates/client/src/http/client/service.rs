@@ -10,6 +10,7 @@ use http::header::{self, HeaderValue};
 use jiff::ZonedDateTimeArithmetic;
 
 use super::body::Outgoing;
+use super::error::diagnostic_url;
 use super::request::SentBody;
 use super::sending::Prepared;
 use super::stream::StreamedResponse;
@@ -295,6 +296,8 @@ impl Client {
         Ok(Prepared {
             head: Request {
                 method: pending.method,
+                diagnostic_url: diagnostic_url(&url, pending.sensitive_url),
+                sensitive_url: pending.sensitive_url,
                 url,
                 headers,
                 body: SentBody::Bytes(Bytes::new()),

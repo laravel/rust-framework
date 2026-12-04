@@ -6,7 +6,7 @@ use http::StatusCode;
 use tracing::Instrument as _;
 
 use super::body::Outgoing;
-use super::error::{full_url, redact};
+use super::error::full_url;
 use super::fake::{Answer, Fakes, Recording};
 use super::retry::{Retry, RetryWhen, retry_after};
 use super::service::ConfigureTransport;
@@ -109,12 +109,13 @@ impl Prepared {
         attempt: u32,
     ) -> (Result<StreamedResponse, Error>, bool) {
         let (method, url) = (&self.head.method, &self.head.url);
+        let diagnostic_url = &self.head.diagnostic_url;
         let otel_method = crate::foundation::telemetry::http_method(method.as_str());
         let span = tracing::info_span!(
             target: "laravel::http::client",
             "http_client",
             method = %method,
-            url = %redact(url),
+            url = %diagnostic_url,
             status = tracing::field::Empty,
             otel.name = otel_method.name,
             otel.kind = "client",
@@ -123,7 +124,7 @@ impl Prepared {
             http.request.method_original = otel_method.original,
             http.response.status_code = tracing::field::Empty,
             http.request.resend_count = (attempt > 1).then(|| i64::from(attempt - 1)),
-            url.full = %full_url(url),
+            url.full = %if self.head.sensitive_url { diagnostic_url.clone() } else { full_url(url) },
             server.address = url.host_str(),
             server.port = url.port_or_known_default().map(i64::from),
         );
@@ -226,9 +227,10 @@ impl Prepared {
         let builder = self.body.apply(head, builder).await?;
 
         // A stream's body is handed over unread, and its timeout limits each wait for more...
-        within(limit, url, async {
+        within(limit, &head.diagnostic_url, async {
             let response = builder.send().await?;
             let (status, headers, url) = (response.status(), response.headers().clone(), response.url().clone());
+            let diagnostic_url = head.response_diagnostic_url(&url);
             let body = if self.streaming {
                 Body::Network(response, timeout, tracing::Span::none())
             } else {
@@ -239,6 +241,7 @@ impl Prepared {
                 status,
                 headers,
                 url,
+                diagnostic_url,
                 body,
             })
         })
@@ -260,7 +263,7 @@ async fn diagnostic(mut response: StreamedResponse) -> StreamedResponse {
         Body::Network(mut network, idle, _span) => {
             let mut body = BytesMut::new();
             // A diagnostic body mustn't hide a known status, or grow without a bound...
-            let _ = within(idle, &response.url, async {
+            let _ = within(idle, &response.diagnostic_url, async {
                 while body.len() < ERROR_BODY_LIMIT {
                     let Some(chunk) = network.chunk().await? else {
                         break;
@@ -281,7 +284,7 @@ async fn diagnostic(mut response: StreamedResponse) -> StreamedResponse {
 fn log(request: &Request, outcome: Result<StatusCode, &Error>, started: Instant) {
     let elapsed = started.elapsed();
     let duration_ms = crate::foundation::telemetry::duration_ms(elapsed);
-    let (method, url) = (&request.method, redact(&request.url));
+    let (method, url) = (&request.method, &request.diagnostic_url);
 
     match outcome {
         Ok(status) => {

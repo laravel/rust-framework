@@ -9,7 +9,6 @@ use serde::de::DeserializeOwned;
 use tracing::Instrument;
 use url::Url;
 
-use super::error::redact;
 use super::{ConnectionError, Error, Response};
 
 /// A response whose body you read as it arrives, from
@@ -43,6 +42,7 @@ pub struct StreamedResponse {
     pub(super) status: StatusCode,
     pub(super) headers: HeaderMap,
     pub(super) url: Url,
+    pub(super) diagnostic_url: String,
     pub(super) body: Body,
 }
 
@@ -115,7 +115,7 @@ impl StreamedResponse {
         match self.body {
             Body::Read(body) => stream::iter(lines(&body).into_iter().map(Ok)).boxed(),
             Body::Network(response, idle, span) => stream::try_unfold((response, span), move |(mut response, span)| {
-                let url = self.url.clone();
+                let url = self.diagnostic_url.clone();
                 async move {
                     match within(idle, &url, response.chunk()).instrument(span.clone()).await {
                         Ok(Some(chunk)) => Ok(Some((chunk, (response, span)))),
@@ -188,7 +188,10 @@ impl StreamedResponse {
             Body::Network(mut response, idle, span) => {
                 let mut body = BytesMut::new();
                 loop {
-                    match within(idle, &self.url, response.chunk()).instrument(span.clone()).await {
+                    match within(idle, &self.diagnostic_url, response.chunk())
+                        .instrument(span.clone())
+                        .await
+                    {
                         Ok(Some(chunk)) => body.extend_from_slice(&chunk),
                         Ok(None) => break,
                         Err(error) => {
@@ -201,7 +204,13 @@ impl StreamedResponse {
             }
         };
 
-        Ok(Response::new(self.status, self.headers, body, self.url))
+        Ok(Response::new(
+            self.status,
+            self.headers,
+            body,
+            self.url,
+            self.diagnostic_url,
+        ))
     }
 
     /// The response as far as it's been read: without its body while that's still on the network.
@@ -211,7 +220,13 @@ impl StreamedResponse {
             Body::Network(..) => Bytes::new(),
         };
 
-        Response::new(self.status, self.headers.clone(), body, self.url.clone())
+        Response::new(
+            self.status,
+            self.headers.clone(),
+            body,
+            self.url.clone(),
+            self.diagnostic_url.clone(),
+        )
     }
 }
 
@@ -221,6 +236,7 @@ impl From<Response> for StreamedResponse {
             status: response.status,
             headers: response.headers,
             url: response.url,
+            diagnostic_url: response.diagnostic_url,
             body: Body::Read(response.body),
         }
     }
@@ -230,7 +246,7 @@ impl fmt::Debug for StreamedResponse {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StreamedResponse")
             .field("status", &self.status)
-            .field("url", &redact(&self.url))
+            .field("url", &self.diagnostic_url)
             .field("headers", &self.headers)
             .finish_non_exhaustive()
     }
@@ -238,7 +254,7 @@ impl fmt::Debug for StreamedResponse {
 
 pub(super) async fn within<T>(
     limit: Duration,
-    url: &Url,
+    url: &str,
     operation: impl Future<Output = reqwest::Result<T>>,
 ) -> Result<T, Error> {
     let outcome = if limit.is_zero() {

@@ -53,6 +53,7 @@ pub struct PendingRequest {
     pub(super) retry: Option<Retry>,
     pub(super) retry_when: Option<RetryWhen>,
     pub(super) ensure_successful: bool,
+    pub(super) sensitive_url: bool,
     pub(super) invalid: Option<InvalidRequest>,
 }
 
@@ -75,6 +76,7 @@ impl PendingRequest {
             retry: None,
             retry_when: None,
             ensure_successful: false,
+            sensitive_url: false,
             invalid: None,
         }
     }
@@ -115,8 +117,13 @@ impl PendingRequest {
         };
         let expanded = template::expand(&joined, self.url_parameters.as_deref())
             .map_err(|message| Error::Invalid(InvalidRequest::new(message)))?;
+        let diagnostic_url = if self.sensitive_url {
+            "[redacted]".to_owned()
+        } else {
+            redact(&expanded)
+        };
         let invalid =
-            |problem: &str| InvalidRequest::new(format!("the HTTP request's URL `{}` {problem}", redact(&expanded)));
+            |problem: &str| InvalidRequest::new(format!("the HTTP request's URL `{diagnostic_url}` {problem}"));
         let mut url = match Url::parse(&expanded) {
             Ok(url) if matches!(url.scheme(), "http" | "https") => Ok(url),
             Err(url::ParseError::RelativeUrlWithoutBase) if self.base_url.is_none() => {
@@ -307,6 +314,15 @@ impl PendingRequest {
     /// Send this `User-Agent` header instead of the [client's](Client::user_agent).
     pub fn user_agent(self, user_agent: impl AsRef<str>) -> Self {
         self.header(header::USER_AGENT.as_str(), user_agent)
+    }
+
+    /// Hide the URL's path from logs, traces, errors, and debug output.
+    ///
+    /// Use this when a provider puts a secret or sensitive derived value in the path. The request
+    /// still sends its full URL, and HTTP fakes may inspect it with [`Request::url`](super::Request::url).
+    pub const fn sensitive_url(mut self) -> Self {
+        self.sensitive_url = true;
+        self
     }
 
     /// Add query parameters after any that the URL already has.
@@ -695,12 +711,15 @@ impl IntoFuture for PendingRequest {
 
 impl fmt::Debug for PendingRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let query = self
-            .query
-            .iter()
-            .flat_map(|pairs| pairs.split('&'))
-            .map(|pair| pair.split_once('=').map_or(pair, |(name, _)| name))
-            .collect::<Vec<_>>();
+        let query = if self.sensitive_url {
+            Vec::new()
+        } else {
+            self.query
+                .iter()
+                .flat_map(|pairs| pairs.split('&'))
+                .map(|pair| pair.split_once('=').map_or(pair, |(name, _)| name))
+                .collect::<Vec<_>>()
+        };
         let url_parameters = self
             .url_parameters
             .as_ref()
@@ -708,8 +727,26 @@ impl fmt::Debug for PendingRequest {
 
         f.debug_struct("PendingRequest")
             .field("method", &self.method)
-            .field("base_url", &self.base_url.as_ref().map(redact))
-            .field("url", &self.url.as_ref().map(redact))
+            .field(
+                "base_url",
+                &self.base_url.as_ref().map(|url| {
+                    if self.sensitive_url {
+                        "[redacted]".to_owned()
+                    } else {
+                        redact(url)
+                    }
+                }),
+            )
+            .field(
+                "url",
+                &self.url.as_ref().map(|url| {
+                    if self.sensitive_url {
+                        "[redacted]".to_owned()
+                    } else {
+                        redact(url)
+                    }
+                }),
+            )
             .field("query", &query)
             .field("url_parameters", &url_parameters)
             .field("headers", &self.headers)

@@ -98,6 +98,11 @@ pub fn failed_connection() -> FakeHandler {
     FakeHandler(Kind::FailedConnection)
 }
 
+/// A fake that times out, for [`HttpFake::with`].
+pub fn timed_out_connection() -> FakeHandler {
+    FakeHandler(Kind::TimedOutConnection)
+}
+
 /// An active HTTP fake, with its patterns and the requests it answered.
 ///
 /// The handle can't be cloned, because its lifetime decides when the fake is active.
@@ -254,7 +259,7 @@ fn describe(requests: &[Request]) -> String {
 
     requests
         .iter()
-        .map(|request| format!("{} {}", request.method(), request.url()))
+        .map(|request| format!("{} {}", request.method(), request.diagnostic_url))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -313,7 +318,13 @@ impl FakeResponse {
     }
 
     fn into_response(self, request: &Request) -> Response {
-        Response::new(self.status, self.headers, self.body, request.url.clone())
+        Response::new(
+            self.status,
+            self.headers,
+            self.body,
+            request.url.clone(),
+            request.diagnostic_url.clone(),
+        )
     }
 }
 
@@ -364,6 +375,7 @@ enum Kind {
     Response(FakeResponse),
     Sequence(Arc<Mutex<Sequence>>),
     FailedConnection,
+    TimedOutConnection,
     Callback(Respond),
 }
 
@@ -373,7 +385,8 @@ impl FakeHandler {
     fn respond(self, request: &Request) -> Result<Response, Error> {
         match self.0 {
             Kind::Response(response) => Ok(response.into_response(request)),
-            Kind::FailedConnection => Err(Error::Connection(ConnectionError::faked(&request.url))),
+            Kind::FailedConnection => Err(Error::Connection(ConnectionError::faked(&request.diagnostic_url))),
+            Kind::TimedOutConnection => Err(Error::Connection(ConnectionError::timed_out(&request.diagnostic_url))),
             Kind::Callback(respond) => respond(request).respond(request),
             Kind::Sequence(sequence) => match next(&sequence) {
                 Some(handler) => handler.respond(request),
@@ -381,7 +394,7 @@ impl FakeHandler {
                     "the fake response sequence for {} {} has no responses left: add more, or one \
                      to give `when_empty`",
                     request.method(),
-                    request.url()
+                    request.diagnostic_url
                 )))),
             },
         }
@@ -394,6 +407,7 @@ impl fmt::Debug for FakeHandler {
             Kind::Response(response) => f.debug_tuple("FakeHandler").field(response).finish(),
             Kind::Sequence(_) => f.write_str("FakeHandler(Sequence)"),
             Kind::FailedConnection => f.write_str("FakeHandler(FailedConnection)"),
+            Kind::TimedOutConnection => f.write_str("FakeHandler(TimedOutConnection)"),
             Kind::Callback(_) => f.write_str("FakeHandler(Callback)"),
         }
     }
@@ -511,7 +525,7 @@ impl Recording {
                 "no fake matches the request {} {}, and stray requests are prevented: fake it with \
                  `with`, or allow it to reach the network with `allow_stray_requests`",
                 request.method(),
-                request.url()
+                request.diagnostic_url
             )))),
             None => Answer::Faked(Ok(response().into_response(request))),
         }

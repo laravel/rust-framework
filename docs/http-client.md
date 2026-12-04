@@ -718,7 +718,7 @@ Even when requests are sent through a dedicated `Client`, `client::fake()` still
 <a name="logging"></a>
 ## Logging
 
-The HTTP client emits a `debug` log entry on the `laravel::http::client` target for every outgoing request, recording the method, URL, status, and `duration_ms` (or failure reason). Enable it with `LOG_LEVEL=info,laravel::http::client=debug`. Credentials and query strings are automatically stripped from logged URLs and error messages so API keys are never leaked.
+The HTTP client emits a `debug` log entry on the `laravel::http::client` target for every outgoing request, recording the method, URL, status, and `duration_ms` (or failure reason). Enable it with `LOG_LEVEL=info,laravel::http::client=debug`. Credentials and query strings are automatically stripped from logged URLs and error messages so API keys are never leaked. If a provider puts a secret or sensitive derived value in the URL path, call `sensitive_url()` on the request to replace its path with `[redacted]` in logs, traces, errors, and debug output. The request and HTTP fakes still receive the real URL.
 
 When [distributed tracing](tracing.md#traces-across-services) is enabled, each attempt of a request creates a span of its own and sends its own W3C `traceparent` header, so a retried request shows one span per attempt.
 
@@ -771,6 +771,8 @@ Simulate network failures with `client::failed_connection()`, which returns `Err
 ```rust
 let http = client::fake().with("api.github.com/*", client::failed_connection());
 ```
+
+Use `client::timed_out_connection()` when the connection should fail specifically as a timeout.
 
 Faked requests still execute client hooks and retry logic, without sleeping between retries.
 

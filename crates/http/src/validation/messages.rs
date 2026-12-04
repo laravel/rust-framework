@@ -314,6 +314,9 @@ fn default(rule: &str) -> &'static str {
         "password_mixed_case" => "The :attribute field must contain at least one uppercase and one lowercase letter.",
         "password_numbers" => "The :attribute field must contain at least one number.",
         "password_symbols" => "The :attribute field must contain at least one symbol.",
+        "password_uncompromised" => {
+            "The given :attribute has appeared in a data leak. Please choose a different :attribute."
+        }
         "unique" => "The :attribute has already been taken.",
         "exists" => "The selected :attribute is invalid.",
         "array" => "The :attribute field must be an array.",

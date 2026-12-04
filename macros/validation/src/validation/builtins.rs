@@ -186,7 +186,9 @@ impl Arguments {
             Self::Bounds => format!("expected `{name}(1, 10)`"),
             Self::Places => format!("expected `{name}(2)` or `{name}(2, 4)`"),
             Self::PasswordOptions => {
-                format!("expected `{name}` or `{name}(min = 8, max = 64, letters, mixed_case, numbers, symbols)`")
+                format!(
+                    "expected `{name}` or `{name}(min = 8, max = 64, letters, mixed_case, numbers, symbols, uncompromised = 5)`"
+                )
             }
             Self::Lookup => format!(
                 "expected `{name}(Model::column)`, `{name}(\"table\")`, or `{name}(\"table\", \"column\")`, and optionally `filter = col(\"active\").eq(true)`"
@@ -435,6 +437,15 @@ impl Arguments {
                             }
                         }
                         "letters" | "mixed_case" | "numbers" | "symbols" => calls.push(quote!(.#option())),
+                        "uncompromised" => {
+                            if content.parse::<Option<Token![=]>>()?.is_some() {
+                                let threshold: LitInt = content.parse().map_err(fix)?;
+                                let threshold: u64 = threshold.base10_parse().map_err(fix)?;
+                                calls.push(quote!(.uncompromised_with_threshold(#threshold)));
+                            } else {
+                                calls.push(quote!(.uncompromised()));
+                            }
+                        }
                         _ => return Err(usage(option.span())),
                     }
                     seen.push(name);
