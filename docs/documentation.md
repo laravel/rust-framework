@@ -29,6 +29,7 @@
     - [Views](views.md)
     - [Templates](templates.md)
     - [Head Metadata](head.md)
+    - [Precognition](precognition.md)
 - ## Digging Deeper
     - [Broadcasting](broadcasting.md)
     - [Cache](cache.md)

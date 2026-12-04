@@ -4,6 +4,7 @@ use axum::extract::{FromRequest, FromRequestParts};
 use axum::routing::{MethodFilter, MethodRouter};
 
 use crate::http::IntoResponse;
+use crate::http::middleware::precognition::{self, Precognitive};
 
 /// A function that identifies the routes it handles, such as `users::show`, so you can link to
 /// those routes with [`url::route`](crate::url::route).
@@ -82,7 +83,13 @@ where
     Fut: Future<Output: IntoResponse> + Send,
 {
     fn into_method_router(self, filter: MethodFilter) -> MethodRouter {
-        axum::routing::on(filter, move || async move { self().await.into_response().into_http() })
+        axum::routing::on(filter, move |last: Last<()>| async move {
+            if last.precognitive {
+                return precognition::succeeded();
+            }
+
+            self().await.into_response().into_http()
+        })
     }
 }
 
@@ -97,12 +104,39 @@ macro_rules! handler {
             M: 'static,
         {
             fn into_method_router(self, filter: MethodFilter) -> MethodRouter {
-                axum::routing::on(filter, move |$($part: $Part,)* $last: $Last| async move {
-                    self($($part,)* $last).await.into_response().into_http()
+                axum::routing::on(filter, move |$($part: $Part,)* $last: Last<$Last>| async move {
+                    if $last.precognitive {
+                        return precognition::succeeded();
+                    }
+
+                    self($($part,)* $last.value).await.into_response().into_http()
                 })
             }
         }
     };
+}
+
+/// A handler's last argument, and whether the request is precognitive. A precognitive request
+/// resolves the handler's arguments, so validation and the arguments' other checks still respond,
+/// but the handler doesn't run. The last argument resolves after the others, so once it does, every
+/// argument has passed.
+struct Last<T> {
+    value: T,
+    precognitive: bool,
+}
+
+impl<T, M> FromRequest<(), M> for Last<T>
+where
+    T: FromRequest<(), M>,
+{
+    type Rejection = T::Rejection;
+
+    async fn from_request(request: axum::extract::Request, state: &()) -> Result<Self, Self::Rejection> {
+        let precognitive = request.extensions().get::<Precognitive>().is_some();
+        let value = T::from_request(request, state).await?;
+
+        Ok(Self { value, precognitive })
+    }
 }
 
 handler!(; a1: A1);

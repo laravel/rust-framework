@@ -123,6 +123,16 @@ impl InvalidInput {
         self.errors.len() >= MAX_FAILED_FIELDS || self.bytes >= MAX_ERROR_BYTES
     }
 
+    /// Keeps the messages of the fields that `keep` returns `true` for.
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        self.errors.retain(|field, _| keep(field));
+        self.bytes = self
+            .errors
+            .iter()
+            .map(|(field, messages)| field.len() + messages.iter().map(String::len).sum::<usize>())
+            .sum();
+    }
+
     /// Names the form the errors belong to, for a page with several forms.
     ///
     /// Views read a named form's errors with `error("email", form="login")`. An explicit name

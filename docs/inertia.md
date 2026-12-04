@@ -552,6 +552,8 @@ pub async fn store(
 
 If validation fails, Laravel redirects back automatically and populates `errors` on the page so `<Form>` and `useForm` display each field's error right away while keeping the user's input intact.
 
+To show each field's error while the user is still filling in the form, before they submit it, attach the `HandlePrecognitiveRequests` middleware to the route and pass the form's method and URL to `useForm`. To learn more, check out the [Precognition documentation](precognition.md#using-inertia).
+
 > [!NOTE]
 > To learn more about file uploads, resetting fields, dirty state, and other client-side form options, check out the [Inertia forms documentation](https://inertiajs.com/docs/v3/the-basics/forms).
 

@@ -423,6 +423,27 @@ impl TestRequest {
         self.header("referer", url)
     }
 
+    /// Send the request as Laravel Precognition's JavaScript libraries do, with a
+    /// `Precognition: true` header, so a route with
+    /// [`HandlePrecognitiveRequests`](crate::http::middleware::HandlePrecognitiveRequests) runs its
+    /// middleware and validation but not its handler. To validate only some fields, also send a
+    /// `Precognition-Validate-Only` header:
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test(app: laravel::Application) {
+    /// app.post("/users")
+    ///     .with_precognition()
+    ///     .header("precognition-validate-only", "email")
+    ///     .json(serde_json::json!({ "email": "taylor@example.com" }))
+    ///     .await
+    ///     .assert_successful_precognition();
+    /// # }
+    /// ```
+    pub fn with_precognition(self) -> Self {
+        self.header("precognition", "true")
+    }
+
     /// Send the request from an IP address other than `127.0.0.1`.
     ///
     /// Use a load balancer's address to test
