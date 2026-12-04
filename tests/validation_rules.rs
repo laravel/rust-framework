@@ -342,6 +342,48 @@ async fn nested_custom_rules_receive_original_paths_and_complete_input() {
     );
 }
 
+struct MatchesRequestLocale;
+
+impl ValidationRule for MatchesRequestLocale {
+    async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+        let request = field.request("matches_request_locale")?;
+        match (field.value.and_then(InputValue::as_str), request.header("x-locale")) {
+            (Some(value), Some(locale)) if value == locale => Ok(()),
+            _ => Err(field.reject("The :attribute must match the request locale.")),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Validate)]
+#[validate(anyone)]
+struct LocaleInput {
+    #[validate(MatchesRequestLocale)]
+    locale: String,
+}
+
+#[tokio::test]
+async fn custom_rule_can_read_the_request() {
+    let mut request = Request::from_http(
+        http::Request::post("/")
+            .header("content-type", "application/json")
+            .header("x-locale", "en")
+            .body(laravel::axum::body::Body::from(r#"{"locale":"en"}"#))
+            .unwrap(),
+    );
+    request.load_input().await.unwrap();
+
+    let input = request.validate::<LocaleInput>().await.unwrap();
+    assert_eq!(input.locale, "en");
+    let ValidationError::Failed(error) = input.validate().await.unwrap_err() else {
+        panic!("expected a missing request error");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("the `matches_request_locale` rule needs the request")
+    );
+}
+
 #[tokio::test]
 async fn custom_rule_execution_and_list_paths_match_classic_fixtures() {
     let fixtures: Vec<Value> = serde_json::from_str(include_str!("fixtures/validation-rules.json")).unwrap();

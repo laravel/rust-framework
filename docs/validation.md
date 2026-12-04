@@ -1807,6 +1807,28 @@ slug: String,
 
 Like most built-in rules, a custom rule skips missing fields, blank strings, and `null` on nullable fields. To check those values too, return `true` from the rule's `implicit` method.
 
+### Reading the request
+
+A custom rule can call `field.request("rule_name")?` to read the session, client IP, or logged-in user. This works for rules declared in `#[validate(...)]` when you validate through `Valid` or `request.validate()`.
+
+```rust
+use laravel::validation::{Field, InputValue, RuleError, ValidationRule};
+
+pub struct MatchesRequestLocale;
+
+impl ValidationRule for MatchesRequestLocale {
+    async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
+        let request = field.request("matches_request_locale")?;
+        match (field.value.and_then(InputValue::as_str), request.header("x-locale")) {
+            (Some(value), Some(locale)) if value == locale => Ok(()),
+            _ => Err(field.reject("The :attribute must match the request locale.")),
+        }
+    }
+}
+```
+
+Standalone validation, such as `Rules::validate()`, has no request. Propagating the error from `field.request(...)` with `?` stops validation with `ValidationError::Failed`. The error names the rule that needs the request.
+
 <a name="async-rules"></a>
 ### Asynchronous checks
 
