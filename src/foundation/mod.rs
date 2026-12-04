@@ -21,6 +21,8 @@ pub(crate) mod logging;
 pub(crate) mod opentelemetry;
 mod provider;
 mod providers;
+#[cfg(unix)]
+mod reload;
 
 use std::future::Future;
 use std::path::Path;

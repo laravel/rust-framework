@@ -340,7 +340,7 @@ laravel cache:clear
 laravel cache:clear reports
 ```
 
-Each running process keeps a separate `memory` store, so `cache:clear` cannot clear the in-memory cache of a running web server. Restart the server to clear a `memory` store instead.
+Each running process keeps a separate `memory` store, so `cache:clear` cannot clear the in-memory cache of a running web server. Restart or [reload](deployment.md#reloading-the-server) the server to clear a `memory` store instead.
 
 > [!WARNING]
 > Flushing ignores `CACHE_PREFIX`. Flushing a `database` store empties the entire cache table, including entries written by other applications sharing that table.

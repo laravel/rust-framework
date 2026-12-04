@@ -20,6 +20,7 @@ impl ServiceProvider for ConsoleServiceProvider {
 
         let commands = app.commands();
         commands.add::<Serve>();
+        commands.add::<Reload>();
         commands.add::<RouteList>();
         commands.add::<KeyGenerate>();
         commands.add::<List>();
@@ -66,6 +67,83 @@ impl Serve {
 
         Ok(0)
     }
+}
+
+/// Reload the server, queue workers, and scheduler.
+#[derive(clap::Parser)]
+#[command(name = "reload")]
+struct Reload {
+    /// The services to leave as they are, such as `--except=queue,schedule`.
+    #[arg(long, short, value_name = "SERVICES", value_delimiter = ',')]
+    except: Vec<String>,
+}
+
+/// The services besides the server that `reload` reloads, with the command that reloads each one.
+const RELOADS: [(&str, &str, &str); 2] = [
+    ("queue", "queue:restart", "Restarting the queue workers..."),
+    ("schedule", "schedule:interrupt", "Interrupting the scheduler..."),
+];
+
+#[crate::console::command]
+impl Reload {
+    async fn handle(self, app: &Application, console: &mut Console) -> crate::Result<u8> {
+        let except: Vec<&str> = self.except.iter().map(|service| service.trim()).collect();
+        let skips = |service: &str, command: &str| except.iter().any(|name| *name == service || *name == command);
+        let known = |name: &str| {
+            name == "server"
+                || RELOADS
+                    .iter()
+                    .any(|(service, command, _)| name == *service || name == *command)
+        };
+        if let Some(unknown) = except.iter().find(|name| !known(name)) {
+            return Ok(console.usage_error(
+                "reload",
+                format!("unknown service `{unknown}`; the services are `server`, `queue`, and `schedule`"),
+            ));
+        }
+
+        let mut failed = false;
+        if !except.contains(&"server") {
+            console.step("Reloading the server...");
+            if let Err(error) = reload_server(app, console) {
+                console.error(clean(&format!("{error:#}")));
+                failed = true;
+            }
+        }
+        for (service, command, step) in RELOADS {
+            if skips(service, command) {
+                continue;
+            }
+            console.step(step);
+            failed |= app.run_command("app".into(), vec![command.into()], console).await != 0;
+        }
+
+        Ok(u8::from(failed))
+    }
+}
+
+/// Ask the server that's running from this application's directory to reload.
+#[cfg(unix)]
+fn reload_server(app: &Application, console: &mut Console) -> crate::Result<()> {
+    use crate::ErrorContext as _;
+
+    let path = app.config().app.storage_path(super::reload::PID_FILE);
+    let Some(id) =
+        super::reload::PidFile::read(&path).with_context(|| format!("failed to read `{}`", path.display()))?
+    else {
+        console.warn("The server isn't running.");
+        return Ok(());
+    };
+
+    super::reload::signal(id).with_context(|| format!("failed to signal the server, process {id}"))?;
+    console.success(format!("Reload signal sent to process {id}."));
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn reload_server(_: &Application, console: &mut Console) -> crate::Result<()> {
+    console.warn("Reloading the server requires Unix, so restart it instead.");
+    Ok(())
 }
 
 /// List registered routes.

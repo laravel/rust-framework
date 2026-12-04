@@ -6,6 +6,7 @@
 - [Environment configuration](#environment-configuration)
 - [Running the server](#running-the-server)
     - [Stopping gracefully](#stopping-gracefully)
+    - [Reloading the server](#reloading-the-server)
     - [Behind a load balancer](#behind-a-load-balancer)
     - [Health checks](#health-checks)
     - [Limiting connections](#limiting-connections)
@@ -81,7 +82,7 @@ SERVER_HOST=0.0.0.0
 SERVER_PORT=8000
 ```
 
-Run the server under a process manager, such as systemd or your container platform, so it starts with the machine and restarts if it stops. To deploy a new version, replace the binary and restart the process.
+Run the server under a process manager, such as systemd, Supervisor, or your container platform, so it starts with the machine and restarts if it stops. To deploy a new version, replace the binary and restart the process, or [reload the server](#reloading-the-server) so no connection is refused while the new version boots.
 
 <a name="stopping-gracefully"></a>
 ### Stopping gracefully
@@ -89,6 +90,71 @@ Run the server under a process manager, such as systemd or your container platfo
 When your process manager stops the previous server with `SIGTERM` (or when you press Ctrl+C), Laravel stops accepting new connections and gives in-flight requests time to finish. `SERVER_SHUTDOWN_TIMEOUT` controls how long the server waits, defaulting to 20 seconds. Any request still running when the timeout expires receives a `503` response. Keep this value shorter than your process manager's kill grace period so the server exits cleanly before being terminated.
 
 During shutdown, [event streams](responses.md#event-streams) close immediately so browsers reconnect to the new instance. [Ticks](tasks.md#ticks) stop scheduling new runs, and any tick marked `run_on_shutdown` executes one final time after active requests and [background work](tasks.md#managed-background-work) finish.
+
+<a name="reloading-the-server"></a>
+### Reloading the server
+
+A restart refuses connections while the new version boots. On Linux and macOS, you may reload the server instead, once the new binary is in place:
+
+```shell
+./example-app reload
+```
+
+The running server starts the binary again, with the same arguments, and passes it the socket it listens on. Once the new server has booted, it starts accepting connections, and the previous server stops accepting them. The previous server answers each request on its open connections with `Connection: close`, so clients open their next connection to the new server, and then stops as it does on `SIGTERM`, letting the requests in progress finish. Connections that arrive in the meantime wait in the socket's queue until one of the servers accepts them, so none is refused or dropped.
+
+If the new server can't boot, because of a bad configuration or a provider that fails, for example, the previous server keeps serving, and its log says why:
+
+```text
+The reload failed: process 4821 exited with status 1. The previous server keeps serving.
+```
+
+Like Laravel's `reload` command, `reload` also [restarts your queue workers](queues.md#restarting-workers) and [interrupts the scheduler](scheduling.md#interrupting-sub-minute-tasks). To leave some of them alone, list them with `--except`:
+
+```shell
+./example-app reload --except=queue,schedule
+```
+
+The process that your process manager started keeps running through every reload, with the same process ID, so your process manager keeps watching it. It holds the socket for the next reload, and when your process manager stops it, it stops the current server too, and exits once that server has finished. It writes its process ID to `storage/logs/server.pid`, which is how `reload` finds it. Sending it `SIGUSR2`, yourself or through your process manager, reloads the server the same way.
+
+With Supervisor, which also runs the daemons of Laravel Forge and Ploi, start the binary from your application's directory, and give it longer to stop than `SERVER_SHUTDOWN_TIMEOUT`. With `stopasgroup`, Supervisor signals the current server along with the process it started, so neither outlives a stop that runs out of time:
+
+```ini
+[program:example-app]
+directory=/home/forge/example.com
+command=/home/forge/example.com/example-app
+autostart=true
+autorestart=true
+stopwaitsecs=30
+stopasgroup=true
+```
+
+Then, in your deploy script, rename the new binary into place, run your migrations, and reload:
+
+```shell
+cd /home/forge/example.com
+mv example-app.new example-app
+./example-app migrate --force
+./example-app reload
+```
+
+With systemd, add `ExecReload` to your service, and `systemctl reload example-app` reloads the server:
+
+```ini
+[Service]
+WorkingDirectory=/srv/example-app
+ExecStart=/srv/example-app/example-app
+ExecReload=/bin/kill -USR2 $MAINPID
+Restart=always
+TimeoutStopSec=30
+```
+
+A few things to keep in mind when reloading:
+
+- Replace the binary with a rename, such as `mv`, rather than copying over it. A rename leaves the running server's file as it is, while Linux refuses to write to a binary that's running.
+- The new server reads `.env` again, but it keeps the environment variables your process manager set and the address the server listens on. Restart the server to change those.
+- If each deploy goes to a new directory and a `current` symlink points to the latest one, start the server through the symlink and set `PWD` to the symlink's path, such as `environment=PWD=/home/forge/example.com/current` for Supervisor or `Environment=PWD=/srv/example-app/current` for systemd. Each new server then starts in the release that the symlink points to at the time of the reload. Keep `storage/` in a directory that every release shares, so `reload` finds the server's process ID.
+- While the previous server finishes its requests, both servers run, so the server needs memory for both for a moment. After the first reload, the process that your process manager started stays alive next to the current server, and keeps the memory it used while it served.
+- Windows has no reload, so restart the server there instead.
 
 <a name="behind-a-load-balancer"></a>
 ### Behind a load balancer
@@ -150,7 +216,7 @@ If your application dispatches [queued jobs](queues.md), run at least one queue 
 ./example-app queue:work
 ```
 
-A worker runs the code it was compiled with, so restart your workers on every deploy, just as you restart the server.
+A worker runs the code it was compiled with, so restart your workers on every deploy. [`reload`](#reloading-the-server) does that for you, along with reloading the server, by running `queue:restart`.
 
 If your application has [scheduled tasks](scheduling.md), add one cron entry that runs the scheduler every minute:
 
@@ -158,7 +224,7 @@ If your application has [scheduled tasks](scheduling.md), add one cron entry tha
 * * * * * cd /path/to/example-app && ./example-app schedule:run >> /dev/null 2>&1
 ```
 
-If your schedule has [sub-minute tasks](scheduling.md#sub-minute-tasks), run `schedule:interrupt` once the new build is in place, so a `schedule:run` that's already repeating them stops instead of running your previous build until the end of the minute:
+If your schedule has [sub-minute tasks](scheduling.md#sub-minute-tasks), run `schedule:interrupt` once the new build is in place, so a `schedule:run` that's already repeating them stops instead of running your previous build until the end of the minute. [`reload`](#reloading-the-server) runs it for you too:
 
 ```shell
 ./example-app schedule:interrupt

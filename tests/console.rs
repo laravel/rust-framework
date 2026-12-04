@@ -391,6 +391,7 @@ async fn builtins_and_custom_commands_share_help_and_listings() {
         "schedule:clear-cache",
         "schedule:interrupt",
         "serve",
+        "reload",
         "list",
         "help",
     ] {
@@ -445,6 +446,7 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
         "help",
         "list",
         "migrate",
+        "reload",
         "serve",
         "zebra",
         "cache",

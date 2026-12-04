@@ -23,6 +23,8 @@ mod resources;
 mod root_views;
 mod routing;
 mod server;
+#[cfg(unix)]
+mod server_reload;
 #[cfg(feature = "database-sqlite")]
 mod session_database;
 #[cfg(feature = "redis")]
