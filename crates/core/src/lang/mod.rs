@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::context::{Context, Internals};
 use crate::embed::{Embedded, EmbeddedInternals};
@@ -55,7 +55,7 @@ pub fn __translate(
 ) -> String {
     let context = Context::expect_for("lang::get!", caller);
 
-    replace(&find(&context, text.as_ref()), replacements)
+    replace(find(&context, text.as_ref()), replacements)
 }
 
 /// Returns the current language, such as `en`: the one [`set_locale`] chose, or `APP_LOCALE`.
@@ -87,23 +87,14 @@ pub fn set_locale(locale: impl Into<String>) {
 /// Sets the language of `context`, as a queued job does with the language it was queued in.
 #[doc(hidden)]
 pub fn choose(context: &Context, locale: String) {
-    *context
-        .local::<Chosen>()
-        .0
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(locale.into());
+    *context.local::<Chosen>().lock() = Some(locale.into());
 }
 
 /// The language [`set_locale`] chose for this context, if it chose one.
 #[doc(hidden)]
 #[must_use]
 pub fn chosen(context: &Context) -> Option<Arc<str>> {
-    context
-        .local::<Chosen>()
-        .0
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    context.local::<Chosen>().lock().clone()
 }
 
 /// The languages the application has translation files for, and its default language.
@@ -147,50 +138,57 @@ pub fn negotiate(context: &Context, preferred: &[String]) -> String {
 #[doc(hidden)]
 #[must_use]
 pub fn translate(text: &str) -> Cow<'_, str> {
-    Context::current().map_or(Cow::Borrowed(text), |context| match find(&context, text) {
-        Cow::Owned(translated) => Cow::Owned(translated),
-        Cow::Borrowed(_) => Cow::Borrowed(text),
-    })
+    Context::current()
+        .and_then(|context| {
+            let found = find(&context, text);
+            (!std::ptr::eq(found, text)).then(|| found.to_owned())
+        })
+        .map_or(Cow::Borrowed(text), Cow::Owned)
 }
 
-fn find<'a>(context: &Context, text: &'a str) -> Cow<'a, str> {
+/// The translation of `text` in the current language's candidates, or `text` itself. The
+/// translation is borrowed from the loaded files, so a lookup allocates nothing.
+fn find<'a>(context: &'a Context, text: &'a str) -> &'a str {
     let translations = context.part::<Translations>();
     if translations.is_empty() {
-        return Cow::Borrowed(text);
+        return text;
     }
     let config = &context.config().app;
-    let chosen = chosen(context);
+    let chosen = context.local::<Chosen>();
+    let chosen = chosen.lock();
     let locale = chosen.as_deref().unwrap_or(&config.locale);
 
     candidates(locale, &config.fallback_locale)
         .find_map(|locale| translations.find(locale, text))
-        .map_or(Cow::Borrowed(text), |translated| Cow::Owned(translated.to_owned()))
+        .unwrap_or(text)
 }
 
 /// The languages to look in, in order: the locale, its language without the region (`pt` for
 /// `pt_BR`), and the same for the fallback locale.
 fn candidates<'a>(locale: &'a str, fallback: &'a str) -> impl Iterator<Item = &'a str> {
-    let mut seen: Vec<&str> = Vec::with_capacity(4);
-    [locale, language(locale), fallback, language(fallback)]
-        .into_iter()
-        .filter(move |candidate| {
-            let new = !seen.iter().any(|earlier| same_locale(earlier, candidate));
-            seen.push(candidate);
-            new
-        })
+    let all = [locale, language(locale), fallback, language(fallback)];
+
+    (0..all.len()).filter_map(move |index| {
+        let candidate = all[index];
+        (!all[..index].iter().any(|earlier| same_locale(earlier, candidate))).then_some(candidate)
+    })
 }
 
 fn language(locale: &str) -> &str {
     locale.split(['_', '-']).next().unwrap_or(locale)
 }
 
-/// Whether two locales name the same language, ignoring case and `-` versus `_`.
+/// Whether two locales name the same language, ignoring ASCII case and `-` versus `_`.
 fn same_locale(left: &str, right: &str) -> bool {
-    normalize(left) == normalize(right)
+    left.len() == right.len()
+        && left
+            .bytes()
+            .zip(right.bytes())
+            .all(|(left, right)| fold(left) == fold(right))
 }
 
-fn normalize(locale: &str) -> String {
-    locale.replace('-', "_").to_lowercase()
+fn fold(byte: u8) -> u8 {
+    if byte == b'-' { b'_' } else { byte.to_ascii_lowercase() }
 }
 
 /// Fills in `:name` placeholders. `:Name` capitalizes the value's first letter, `:NAME` all of it,
@@ -232,14 +230,39 @@ fn value<'a>(placeholder: &str, replacements: &'a [(&str, String)]) -> Option<Co
         return Some(Cow::Borrowed(value));
     }
     replacements.iter().find_map(|(name, value)| {
-        if placeholder == capitalize(name) {
+        if is_capitalized(placeholder, name) {
             Some(Cow::Owned(capitalize(value)))
-        } else if placeholder == name.to_uppercase() {
+        } else if is_uppercased(placeholder, name) {
             Some(Cow::Owned(value.to_uppercase()))
         } else {
             None
         }
     })
+}
+
+/// Whether `placeholder` is `name` with its first letter capitalized, as in `:Name`.
+fn is_capitalized(placeholder: &str, name: &str) -> bool {
+    if !name.is_ascii() {
+        return placeholder == capitalize(name);
+    }
+    let (Some(first), Some(name_first)) = (placeholder.bytes().next(), name.bytes().next()) else {
+        return false;
+    };
+
+    placeholder.len() == name.len() && first == name_first.to_ascii_uppercase() && placeholder[1..] == name[1..]
+}
+
+/// Whether `placeholder` is `name` in capitals, as in `:NAME`.
+fn is_uppercased(placeholder: &str, name: &str) -> bool {
+    if !name.is_ascii() {
+        return placeholder == name.to_uppercase();
+    }
+
+    placeholder.len() == name.len()
+        && placeholder
+            .bytes()
+            .zip(name.bytes())
+            .all(|(placeholder, name)| placeholder == name.to_ascii_uppercase())
 }
 
 fn capitalize(text: &str) -> String {
@@ -252,12 +275,19 @@ fn capitalize(text: &str) -> String {
 #[derive(Default)]
 struct Chosen(Mutex<Option<Arc<str>>>);
 
+impl Chosen {
+    fn lock(&self) -> MutexGuard<'_, Option<Arc<str>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// Every language's translations, from the application's `lang` directory and its packages.
 #[doc(hidden)]
 #[derive(Debug, Default)]
 pub struct Translations {
-    /// Translations by normalized locale, then by English text.
-    locales: HashMap<String, (String, HashMap<String, String>)>,
+    /// Each locale's name and its translations by English text. An application has a handful of
+    /// locales, so comparing names in place is cheaper than hashing a normalized copy.
+    locales: Vec<(String, HashMap<String, String>)>,
 }
 
 impl Translations {
@@ -304,11 +334,10 @@ impl Translations {
     fn add(&mut self, locale: &str, bytes: &[u8], path: &Path) -> Result<(), String> {
         let lines: HashMap<String, String> = serde_json::from_slice(bytes)
             .map_err(|error| format!("`{}` isn't a JSON object of strings: {error}", path.display()))?;
-        self.locales
-            .entry(normalize(locale))
-            .or_insert_with(|| (locale.to_owned(), HashMap::new()))
-            .1
-            .extend(lines);
+        match self.locales.iter_mut().find(|(name, _)| same_locale(name, locale)) {
+            Some((_, existing)) => existing.extend(lines),
+            None => self.locales.push((locale.to_owned(), lines)),
+        }
 
         Ok(())
     }
@@ -318,12 +347,13 @@ impl Translations {
     }
 
     fn locales(&self) -> impl Iterator<Item = &str> {
-        self.locales.values().map(|(locale, _)| locale.as_str())
+        self.locales.iter().map(|(locale, _)| locale.as_str())
     }
 
     fn find(&self, locale: &str, text: &str) -> Option<&str> {
         self.locales
-            .get(&normalize(locale))
+            .iter()
+            .find(|(name, _)| same_locale(name, locale))
             .and_then(|(_, lines)| lines.get(text))
             .map(String::as_str)
     }
@@ -366,6 +396,26 @@ mod tests {
         assert_eq!(candidates("pt_BR", "en").collect::<Vec<_>>(), ["pt_BR", "pt", "en"]);
         assert_eq!(candidates("en", "en").collect::<Vec<_>>(), ["en"]);
         assert_eq!(candidates("pt-br", "pt_BR").collect::<Vec<_>>(), ["pt-br", "pt"]);
+    }
+
+    #[test]
+    fn same_locale_ignores_case_and_separators() {
+        assert!(same_locale("pt_BR", "pt-br"));
+        assert!(same_locale("FR-ca", "fr_CA"));
+        assert!(!same_locale("pt", "pt_BR"));
+        assert!(!same_locale("es", "en"));
+    }
+
+    #[test]
+    fn capitalized_placeholders_match_their_names() {
+        assert!(is_capitalized("Name", "name"));
+        assert!(!is_capitalized("name", "name"));
+        assert!(!is_capitalized("NAme", "name"));
+        assert!(is_uppercased("NAME", "name"));
+        assert!(is_uppercased("NAME_2", "name_2"));
+        assert!(!is_uppercased("NAMe", "name"));
+        assert!(!is_capitalized("Nam", "name"));
+        assert_eq!(replaced(":Été :ÉTÉ", &[("été", "ok")]), ":Été :ÉTÉ");
     }
 
     #[test]
