@@ -6,10 +6,11 @@ use laravel::container::Registrar;
 use laravel::crypt::{Cipher, Encrypter};
 use laravel::foundation::ServiceProvider;
 use laravel::http::{Middleware, Next, Request, Response};
+use laravel::mail::{self, Message};
 use laravel::routing::Router;
 use laravel::session::Session;
 use laravel::testing::MakesHttpRequests;
-use laravel::view::{Engine, Html, Template, TemplateError, data, view};
+use laravel::view::{Engine, Format, Html, Template, TemplateError, data, view};
 
 use crate::support;
 
@@ -298,4 +299,37 @@ async fn the_debug_page_shows_the_source_an_engine_gives_with_its_error() {
         .assert_internal_server_error()
         .assert_see("/embedded/views/report.broken:2")
         .assert_see_html(r#"aria-current="true"><span class="line-number">2</span>{{ nmae }}"#);
+}
+
+struct FormatAware;
+
+impl Engine for FormatAware {
+    fn render(&self, template: &Template<'_>) -> laravel::Result<Html> {
+        Ok(Html::raw(match template.format() {
+            Format::Html => "<p>HTML body</p>",
+            Format::PlainText => "Plain text body",
+            Format::TextVersion => "<p>Generated text body</p>",
+        }))
+    }
+}
+
+#[tokio::test]
+async fn engines_can_distinguish_the_formats_of_mail_views() {
+    let root = root("mail-formats", &[("resources/views/mail.format", "")]);
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .with_views(|views, _| {
+            views.engine("format", FormatAware);
+        })
+        .create();
+
+    app.scope(async || {
+        let generated = mail::render(Message::new().view(view("mail", ()))).unwrap();
+        assert_eq!(generated.html(), Some("<p>HTML body</p>"));
+        assert_eq!(generated.text(), Some("Generated text body"));
+
+        let explicit = mail::render(Message::new().text(view("mail", ()))).unwrap();
+        assert_eq!(explicit.text(), Some("Plain text body"));
+    })
+    .await;
 }
