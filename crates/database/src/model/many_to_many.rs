@@ -91,7 +91,7 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
 
         Self {
             table,
-            parent: P::META.key.get(parent).clone(),
+            parent: P::META.key.get(parent),
             query: relation.query(parent),
             filter,
             join_values,
@@ -145,7 +145,7 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
         let location = create.location();
         let create = create.through_query(self.query.clone());
         create.after(move |model| {
-            let key = N::META.key.get(model).clone();
+            let key = N::META.key.get(model);
             Box::pin(relation.insert_rows(vec![(key, values)], location))
         })
     }
@@ -720,13 +720,13 @@ where
 /// A related model that a query loaded with its join row.
 impl<N: Model, J: JoinRow, V> IntoKeys<N, V> for Joined<N, J> {
     fn __push_keys(self, rows: &mut JoinRows<N>) {
-        rows.push(N::META.key.get(&self.model).clone());
+        rows.push(N::META.key.get(&self.model));
     }
 }
 
 impl<N: Model, J: JoinRow, V> IntoKeys<N, V> for &Joined<N, J> {
     fn __push_keys(self, rows: &mut JoinRows<N>) {
-        rows.push(N::META.key.get(&self.model).clone());
+        rows.push(N::META.key.get(&self.model));
     }
 }
 

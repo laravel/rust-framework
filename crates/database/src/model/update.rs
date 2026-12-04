@@ -441,11 +441,26 @@ fn single_table<M: Model>(query: Builder<M>) -> Builder<M> {
     if filters_its_table {
         return query;
     }
-    let key = format!("{}.{}", M::META.table, M::META.key.name());
     let mut keys = query.retyped::<()>();
-    keys.select.columns = vec![col(key.as_str()).alias("laravel_key")];
-    let keys = keys.wrapped("laravel_keys").select(["laravel_key"]);
-    query.reading(M::META.table).filter(col(key).is_in(keys))
+    let key = match M::META.key.names() {
+        [name] => {
+            let key = format!("{}.{name}", M::META.table);
+            keys.select.columns = vec![col(key.as_str()).alias("laravel_key")];
+            keys = keys.wrapped("laravel_keys").select(["laravel_key"]);
+            col(key)
+        }
+        names => {
+            let aliases: Vec<String> = (0..names.len()).map(|index| format!("laravel_key_{index}")).collect();
+            keys.select.columns = names
+                .iter()
+                .zip(&aliases)
+                .map(|(name, alias)| col(format!("{}.{name}", M::META.table)).alias(alias.clone()))
+                .collect();
+            keys = keys.wrapped("laravel_keys").select(aliases);
+            M::META.key.expr()
+        }
+    };
+    query.reading(M::META.table).filter(key.is_in(keys))
 }
 
 /// Writes the model's columns whose values differ from `before`, then dispatches `Updated`.

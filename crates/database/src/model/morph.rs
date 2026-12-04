@@ -721,7 +721,7 @@ pub trait MorphRelation<M: Model>: Copy + Send + Sync + 'static {
         <Self::Field as MorphField>::Enum: Variant<N>,
     {
         let field = Self::Field::TYPE.expr().eq(N::META.morph);
-        field & Self::Field::ID.expr().eq(N::META.key.get(model).clone())
+        field & Self::Field::ID.expr().eq(N::META.key.get(model))
     }
 
     /// Returns the condition that the relation refers to an existing row of any of the enum's

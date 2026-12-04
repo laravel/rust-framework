@@ -539,7 +539,7 @@ fn import<M: Searchable>(fresh: bool) -> BoxFuture<'static, Result<Imported>> {
             let Some(last) = models.last() else {
                 break;
             };
-            after = Some(M::META.key.get(last).clone());
+            after = Some(M::META.key.get(last));
             rows += models.len() as u64;
             if queued {
                 let keys = models
