@@ -186,6 +186,12 @@ impl AnyConnection {
         dispatch!(self, AnyConnection, connection => connection.entry.writer_source())
     }
 
+    /// Whether the connection uses a test's own database.
+    #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+    pub(crate) fn has_test_database(&self) -> bool {
+        dispatch!(self, AnyConnection, connection => connection.entry.pools().mode().database().is_some())
+    }
+
     /// The application's base path, which a relative SQLite file is in.
     pub(crate) fn base_path(&self) -> std::path::PathBuf {
         dispatch!(self, AnyConnection, connection => connection.entry.base_path.clone())

@@ -8,6 +8,10 @@ use crate::db::sqlx::{self, AssertSqlSafe};
 use crate::db::{AnyConnection, Backend, DatabaseManager, Driver};
 use crate::{Error, Result};
 
+/// How long to wait when checking whether a database exists.
+#[cfg(feature = "database-postgres")]
+const FIND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// A PostgreSQL or MySQL database that a connection names but that doesn't exist, with what
 /// [`create`](Self::create) needs to create it.
 #[derive(Debug)]
@@ -36,13 +40,40 @@ impl MissingDatabase {
                 .is_some_and(|error| error.number() == 1049),
             _ => false,
         };
-        if !missing {
-            return Ok(None);
+        if missing {
+            Self::of(connection).map(Some)
+        } else {
+            Ok(None)
         }
+    }
 
+    /// The connection's PostgreSQL database, if it's missing. Returns `None` if the check fails.
+    ///
+    /// Checks through the `postgres` database, because PgBouncer remembers failed logins.
+    #[cfg(feature = "database-postgres")]
+    pub(super) async fn find(manager: &DatabaseManager, connection: &AnyConnection) -> Result<Option<Self>> {
+        let database = Self::of(connection)?;
+        let mut config = database.server.clone();
+        config.acquire_timeout = config.acquire_timeout.min(FIND_TIMEOUT.into());
+        let server = manager.connect(config)?;
+        // The cast cuts long names like `CREATE DATABASE` does.
+        let name = database.name.as_str();
+        let found = crate::db::query!(&server, "SELECT COUNT(*) FROM pg_database WHERE datname = {name}::name")
+            .scalar::<i64>()
+            .await;
+        server.close().await;
+        Ok(matches!(found, Ok(Some(0))).then_some(database))
+    }
+
+    /// The connection's database, whether or not it exists.
+    fn of(connection: &AnyConnection) -> Result<Self> {
         // The writer's URL, or a test's own database, replaces the source. The writer's addresses stay.
         let source = connection.writer_source();
         let mut server = connection.configuration().clone();
+        // Tests don't use the write endpoint.
+        if connection.has_test_database() {
+            server.write = None;
+        }
         if let Some(write) = server.write.as_mut() {
             write.hosts.retain(|host| matches!(host, Host::Address(_)));
         }
@@ -68,11 +99,11 @@ impl MissingDatabase {
         };
         server.source = source;
 
-        Ok(Some(Self {
+        Ok(Self {
             name,
             driver: connection.driver(),
             server,
-        }))
+        })
     }
 
     /// Create the database on its server.

@@ -293,6 +293,117 @@ fn drop_postgres_slots(server: &str, name: &str) -> laravel::Result<()> {
     })
 }
 
+/// A fake PgBouncer. After one login to a missing database, it refuses all later ones.
+#[cfg(feature = "database-postgres")]
+fn pooler(server: String) -> std::io::Result<std::net::SocketAddr> {
+    use std::collections::BTreeSet;
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::thread;
+
+    fn connect(mut client: TcpStream, server: &str, missing: &Mutex<BTreeSet<Vec<u8>>>) -> std::io::Result<()> {
+        let mut length = [0; 4];
+        client.read_exact(&mut length)?;
+        let mut startup = vec![0; u32::from_be_bytes(length) as usize - 4];
+        client.read_exact(&mut startup)?;
+        // Skip the version, then read names and values separated by zero bytes.
+        let mut fields = startup[4..].split(|byte| *byte == 0);
+        fields.find(|field| *field == b"database");
+        let database = fields.next().unwrap_or_default().to_vec();
+
+        if missing.lock().unwrap().contains(&database) {
+            let fields = b"SFATAL\0VFATAL\0C08P01\0Mserver login has been failing\0\0";
+            client.write_all(b"E")?;
+            client.write_all(&u32::try_from(fields.len() + 4).unwrap().to_be_bytes())?;
+            return client.write_all(fields);
+        }
+
+        let mut upstream = TcpStream::connect(server)?;
+        upstream.write_all(&length)?;
+        upstream.write_all(&startup)?;
+        let (mut from, mut to) = (client.try_clone()?, upstream.try_clone()?);
+        thread::spawn(move || {
+            let _ = std::io::copy(&mut from, &mut to);
+            let _ = to.shutdown(Shutdown::Write);
+        });
+        let mut buffer = [0; 8192];
+        loop {
+            let read = upstream.read(&mut buffer)?;
+            if read == 0 {
+                return client.shutdown(Shutdown::Both);
+            }
+            if buffer[..read].windows(7).any(|bytes| bytes == b"C3D000\0") {
+                missing.lock().unwrap().insert(database.clone());
+            }
+            client.write_all(&buffer[..read])?;
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    let missing = Arc::new(Mutex::new(BTreeSet::new()));
+    thread::spawn(move || {
+        for client in listener.incoming().flatten() {
+            let (server, missing) = (server.clone(), Arc::clone(&missing));
+            thread::spawn(move || connect(client, &server, &missing));
+        }
+    });
+    Ok(address)
+}
+
+#[cfg(feature = "database-postgres")]
+#[test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+fn postgres_creates_a_database_through_a_pooler_that_remembers_failed_logins() -> laravel::Result<()> {
+    let (server, name) = disposable(&std::env::var("LARAVEL_TEST_POSTGRES_URL")?, "pooler");
+    let (credentials, host) = server.rsplit_once('@').expect("the URL should name a user");
+    let address = pooler(host.to_owned())?;
+    let url = format!("{credentials}@{address}/{name}?sslmode=disable");
+
+    let ran = test(async || {
+        let app = application(&url, users());
+        assert_eq!(count(&app, "SELECT COUNT(*) FROM users").await?, 0);
+        Ok(())
+    });
+
+    // These tests use the `unit_` copies.
+    drop_postgres_slots(&server, &format!("{name}_unit"))?;
+    ran
+}
+
+#[cfg(feature = "database-postgres")]
+#[test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+fn postgres_creates_a_database_without_connecting_to_the_write_endpoint() -> laravel::Result<()> {
+    let (server, name) = disposable(&std::env::var("LARAVEL_TEST_POSTGRES_URL")?, "write");
+    let url = format!("{server}/{name}");
+    let writer = std::net::TcpListener::bind("127.0.0.1:0")?;
+    writer.set_nonblocking(true)?;
+    let address = writer.local_addr()?.to_string();
+
+    let ran = test(async || {
+        let app = configure(&url)
+            .with_config(move |config, _| {
+                if let Some(connection) = config.database.connections.get_mut("primary") {
+                    connection.write = address.parse().ok();
+                }
+            })
+            .with_migrations(users())
+            .refresh_database()
+            .create();
+        assert_eq!(count(&app, "SELECT COUNT(*) FROM users").await?, 0);
+        Ok(())
+    });
+
+    // These tests use the `unit_` copies.
+    drop_postgres_slots(&server, &format!("{name}_unit"))?;
+    assert!(
+        writer.accept().is_err(),
+        "the write endpoint shouldn't get a connection"
+    );
+    ran
+}
+
 #[cfg(feature = "database-postgres")]
 #[test]
 #[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]

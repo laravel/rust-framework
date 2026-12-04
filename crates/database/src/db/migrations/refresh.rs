@@ -23,13 +23,15 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::database::drop_all;
+#[cfg(feature = "database-postgres")]
+use super::missing_database::MissingDatabase;
 use super::schema_dump::{SchemaDumps, SchemaFile};
 use super::{Migrations, Migrator};
-use crate::Result;
 use crate::config::database::Source;
 use crate::db::pools::Mode;
 use crate::db::seeders::{self, __Seeder};
 use crate::db::{AnyConnection, Backend, DatabaseManager, Entry};
+use crate::{Error, Result};
 
 /// Registered by [`ApplicationBuilder::refresh_database`], so the database provider refreshes the
 /// database when the application boots.
@@ -121,8 +123,16 @@ pub async fn refresh(
         manager.add_seeded(run_seed(seed).await?);
         return Ok(());
     };
+    let refused = create_slot(manager, &connection, slot).await?;
     let fingerprint = fingerprint(&target);
-    if let Some(seeded) = claim(&connection, &fingerprint).await? {
+    let claimed = claim(&connection, &fingerprint).await;
+    // This error is clearer than a pooler's timeout.
+    if claimed.is_err()
+        && let Some(refused) = refused
+    {
+        return Err(refused);
+    }
+    if let Some(seeded) = claimed? {
         manager.add_seeded(seeded);
         return Ok(());
     }
@@ -133,7 +143,7 @@ pub async fn refresh(
         pinned: false,
     };
     entry.connect_with(unpinned).close().await;
-    let rebuilt = Box::pin(rebuild(manager, &connection, &target, &fingerprint, seed)).await;
+    let rebuilt = Box::pin(rebuild(manager, &connection, &target, &fingerprint, seed, refused)).await;
     entry.connect_with(refresh.mode(&entry.name)).close().await;
     rebuilt?;
 
@@ -240,8 +250,30 @@ async fn claim(connection: &AnyConnection, fingerprint: &str) -> Result<Option<B
     }))
 }
 
+/// Create a PostgreSQL slot's database if it's missing. Returns the error if creating it fails,
+/// because the slot may still work through a PgBouncer alias.
+#[cfg(feature = "database-postgres")]
+async fn create_slot(manager: &DatabaseManager, connection: &AnyConnection, slot: &Slot) -> Result<Option<Error>> {
+    let Some(database) = slot.unchecked() else {
+        return Ok(None);
+    };
+    if let Some(missing) = MissingDatabase::find(manager, connection).await?
+        && let Err(error) = missing.create(manager).await
+    {
+        return Ok(Some(error));
+    }
+    Slot::checked(database);
+    Ok(None)
+}
+
+#[cfg(not(feature = "database-postgres"))]
+#[expect(clippy::unused_async, reason = "only PostgreSQL needs this")]
+async fn create_slot(_: &DatabaseManager, _: &AnyConnection, _: &Slot) -> Result<Option<Error>> {
+    Ok(None)
+}
+
 /// Rebuild the slot's database from the schema dump and the migrations, creating it if it doesn't
-/// exist.
+/// exist. `refused` is the error from an earlier attempt to create it.
 #[cfg_attr(
     not(any(feature = "database-postgres", feature = "database-mysql")),
     expect(unused_variables, reason = "only PostgreSQL and MySQL create a missing database")
@@ -252,6 +284,7 @@ async fn rebuild(
     build: &Build<'_>,
     fingerprint: &str,
     seed: Option<&__Seeder>,
+    refused: Option<Error>,
 ) -> Result<()> {
     #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
     {
@@ -259,7 +292,11 @@ async fn rebuild(
             connection: connection.clone(),
             migrations: build.migrations,
         };
-        if let Some(missing) = migrator.missing_database().await? {
+        let missing = match (migrator.missing_database().await, refused) {
+            (Err(_), Some(refused)) => return Err(refused),
+            (missing, _) => missing?,
+        };
+        if let Some(missing) = missing {
             missing.create(manager).await?;
         }
     }
@@ -278,6 +315,10 @@ async fn rebuild(
     .await?;
     Ok(())
 }
+
+/// The PostgreSQL slots this process has already checked.
+#[cfg(feature = "database-postgres")]
+static CHECKED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// A database that one test uses at a time, held by a lock on a file in the temporary directory.
 struct Slot {
@@ -318,6 +359,27 @@ impl Slot {
             }
         }
         unreachable!("some slot is always free")
+    }
+
+    /// The slot's server and database, if it's on PostgreSQL and not checked yet.
+    #[cfg(feature = "database-postgres")]
+    fn unchecked(&self) -> Option<String> {
+        let Source::Postgres(options) = &*self.source else {
+            return None;
+        };
+        let database = format!(
+            "{}:{}/{}",
+            options.get_host(),
+            options.get_port(),
+            options.get_database().unwrap_or_default()
+        );
+        let checked = CHECKED.lock().unwrap_or_else(PoisonError::into_inner);
+        (!checked.contains(&database)).then_some(database)
+    }
+
+    #[cfg(feature = "database-postgres")]
+    fn checked(database: String) {
+        CHECKED.lock().unwrap_or_else(PoisonError::into_inner).insert(database);
     }
 }
 
