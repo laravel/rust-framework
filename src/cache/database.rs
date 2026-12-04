@@ -81,14 +81,11 @@ impl DatabaseStore {
         })
     }
 
-    /// The cache table. Reads go to the write connection, as a read replica can lag behind a
-    /// value that another request or process has just written, which the Redis and memory stores
-    /// would return.
+    // A replica can lag behind another process's write.
     fn values(&self) -> Result<Builder> {
         Ok(self.connection()?.table(self.table.as_str()).use_write_connection())
     }
 
-    /// The lock table, read from the write connection like [`Self::values`].
     fn locks(&self) -> Result<Builder> {
         Ok(self
             .lock_connection()?

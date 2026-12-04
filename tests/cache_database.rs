@@ -188,8 +188,7 @@ async fn prune_contract(app: &Application, cache: &Repository) -> laravel::Resul
     Ok(())
 }
 
-/// A connection with a read replica that never catches up: the store reads what it wrote from
-/// the writer, even outside a request that wrote it, as the Redis and memory stores do.
+/// The replica never receives a row, as one that lags behind would.
 #[tokio::test]
 async fn reads_skip_a_lagging_read_replica() -> laravel::Result<()> {
     let directory = TempDir::new("cache-replica");
