@@ -436,6 +436,10 @@ pub enum Claim {
     Ended,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("workflow run `{0}` can't be retried while another run holds its unique key")]
+pub(super) struct RetryKeyHeld(pub(super) RunId);
+
 /// How an advance of a run ended, which [`Store::release`] saves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -727,7 +731,8 @@ pub trait Store: Send + Sync + 'static {
     fn cancel(&self, id: RunId, reason: Option<String>, now: Timestamp) -> impl Future<Output = Result<bool>> + Send;
 
     /// Mark a failed run [`Status::Pending`] again, due at `now`, without its error and without
-    /// its failed entries.
+    /// its failed entries. If the run was started with a [`unique`](NewRun::unique) key,
+    /// reclaim it before advancing. A retry must fail if another run holds that key.
     ///
     /// Returns `false` if the run hasn't failed or has lost its data.
     fn retry(&self, id: RunId, now: Timestamp) -> impl Future<Output = Result<bool>> + Send;

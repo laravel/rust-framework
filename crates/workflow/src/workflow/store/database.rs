@@ -3,13 +3,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
+use serde_json::{Map, Value};
 
 use super::{
-    Claim, Created, Delivery, Entry, EntryStatus, Filter, Kind, Lease, NewRun, Outcome, RunRecord, Store, Waited,
+    Claim, Created, Delivery, Entry, EntryStatus, Filter, Kind, Lease, NewRun, Outcome, RetryKeyHeld, RunRecord, Store,
+    Waited,
 };
 use crate::Result;
 use crate::config::workflow::DatabaseStore as DatabaseStoreConfig;
-use crate::db::{AnyConnection, Builder, DatabaseManager, col, values};
+use crate::db::{AnyConnection, Builder, DatabaseManager, col, is_unique_violation, values};
 use crate::workflow::{RunId, Status};
 
 /// How many runs one prune statement deletes, within every database's limit on placeholders.
@@ -18,6 +20,10 @@ const CHUNK: usize = 200;
 /// How many times a resume tries to number its value while other resumes for the token take
 /// the number it read, and how many times a claim tries to take a token that changes hands.
 const RESUME_TRIES: usize = 10;
+
+// Keep a failed run's key beside the context values for retry. The indexed column is only for
+// active claims, and the context envelope lets existing workflow tables keep their schema.
+const RETRY_KEY: &str = "retry_key";
 
 const RUN_COLUMNS: [&str; 13] = [
     "id",
@@ -283,6 +289,20 @@ impl DatabaseStore {
         if let Some(lease) = lease {
             query = query.filter(col("lease_token").eq(lease.as_str()));
         }
+        let mut context = record.context.clone();
+        if record.status == Status::Failed && !record.purge {
+            let unique: Option<String> = query
+                .clone()
+                .filter(!col("unique_key").is_null())
+                .use_write_connection()
+                .value("unique_key")
+                .await?;
+            if let Some(unique) = unique {
+                let mut data: Map<String, Value> = serde_json::from_str(&context)?;
+                data.insert(RETRY_KEY.into(), Value::String(unique));
+                context = serde_json::to_string(&data)?;
+            }
+        }
         let finished = query
             .update(values! {
                 status: record.status.as_str(),
@@ -293,6 +313,8 @@ impl DatabaseStore {
                 leased_until: None::<Timestamp>,
                 lease_token: None::<String>,
                 unique_key: None::<String>,
+                input: record.input.as_str(),
+                context: context.as_str(),
             })
             .await?;
         if finished == 0 {
@@ -300,9 +322,6 @@ impl DatabaseStore {
         }
 
         if record.purge {
-            self.run(&key)?
-                .update(values! { input: record.input.as_str(), context: record.context.as_str() })
-                .await?;
             self.steps()?
                 .filter(col("run_id").eq(key.as_str()))
                 .update(values! { output: None::<String>, error: None::<String> })
@@ -648,25 +667,50 @@ impl Store for DatabaseStore {
 
     async fn retry(&self, id: RunId, now: Timestamp) -> Result<bool> {
         let key = id.to_string();
-        let retried = self
+        let failed = self
             .run(&key)?
-            .filter(col("status").eq(Status::Failed.as_str()) & col("purge_data").eq(false))
-            .update(values! {
-                status: Status::Pending.as_str(),
-                error: None::<String>,
-                wake_at: now,
-                finished_at: None::<Timestamp>,
-            })
-            .await?;
-        if retried == 0 {
+            .filter(col("status").eq(Status::Failed.as_str()) & col("purge_data").eq(false));
+        let Some(context): Option<String> = failed.clone().use_write_connection().value("context").await? else {
             return Ok(false);
-        }
-        self.steps()?
-            .filter(col("run_id").eq(key) & col("status").eq(EntryStatus::Failed.as_str()))
-            .delete()
-            .await?;
+        };
+        let mut data: Map<String, Value> = serde_json::from_str(&context)?;
+        let unique = data.remove(RETRY_KEY);
+        let unique = unique.as_ref().and_then(Value::as_str);
+        let context = if unique.is_some() {
+            serde_json::to_string(&data)?
+        } else {
+            context
+        };
 
-        Ok(true)
+        self.connection()?
+            .transaction(async |_| {
+                // The index arbitrates concurrent retries and starts before either can advance.
+                let retried = failed
+                    .update(values! {
+                        status: Status::Pending.as_str(),
+                        error: None::<String>,
+                        wake_at: now,
+                        finished_at: None::<Timestamp>,
+                        unique_key: unique,
+                        context: context.as_str(),
+                    })
+                    .await;
+                match retried {
+                    Ok(0) => return Ok(false),
+                    Ok(_) => {}
+                    Err(error) if unique.is_some() && is_unique_violation(&error) => {
+                        return Err(RetryKeyHeld(id).into());
+                    }
+                    Err(error) => return Err(error),
+                }
+                self.steps()?
+                    .filter(col("run_id").eq(key.as_str()) & col("status").eq(EntryStatus::Failed.as_str()))
+                    .delete()
+                    .await?;
+
+                Ok(true)
+            })
+            .await
     }
 
     async fn overdue(&self, now: Timestamp) -> Result<Vec<RunRecord>> {

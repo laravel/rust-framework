@@ -1156,6 +1156,166 @@ async fn a_unique_start_starts_one_run_per_key_until_it_finishes() {
     );
 }
 
+#[derive(Queueable)]
+struct PublishShipment;
+
+#[workflow(name = "shipments.publish")]
+impl PublishShipment {
+    async fn handle(self, run: &Run, records: Inject<Records>) -> laravel::Result<()> {
+        run.step("prepare shipment", async {
+            if !records.all().iter().any(|entry| entry == "warehouse ready") {
+                return Err(workflow::fatal(laravel::abort_with(503, "warehouse unavailable")));
+            }
+            Ok(())
+        })
+        .await?;
+        run.step("publish shipment", async {
+            records.push("shipment published");
+            Ok(())
+        })
+        .await?;
+        run.wait::<()>().await
+    }
+}
+
+async fn start_shipment(app: &Application) -> workflow::Started {
+    app.scope(async || PublishShipment.start().unique("shipments.42").await)
+        .await
+        .unwrap()
+}
+
+async fn failed_shipment(app: &Application) -> workflow::RunId {
+    let id = start_shipment(app).await.id();
+    assert_eq!(shipment_status(app, id).await, workflow::Status::Failed);
+    app.resolve::<Records>().await.push("warehouse ready");
+    id
+}
+
+async fn shipment_status(app: &Application, id: workflow::RunId) -> workflow::Status {
+    app.scope(async || workflow::find(id).await)
+        .await
+        .unwrap()
+        .unwrap()
+        .status()
+}
+
+async fn published_shipments(app: &Application) -> usize {
+    records(app)
+        .await
+        .iter()
+        .filter(|entry| *entry == "shipment published")
+        .count()
+}
+
+async fn retry_then_start(app: &Application) {
+    let id = failed_shipment(app).await;
+    app.command(&format!("workflow:retry {id}")).await.assert_successful();
+    assert_eq!(shipment_status(app, id).await, workflow::Status::Waiting);
+
+    let duplicate = start_shipment(app).await;
+    assert_eq!(
+        (duplicate, published_shipments(app).await),
+        (workflow::Started::Existing(id), 1),
+        "retry must retain uniqueness and publish the shipment once"
+    );
+}
+
+async fn start_then_retry(app: &Application) {
+    let id = failed_shipment(app).await;
+    let workflow::Started::New(replacement) = start_shipment(app).await else {
+        panic!("a failed workflow releases the key");
+    };
+    assert_eq!(shipment_status(app, replacement).await, workflow::Status::Waiting);
+
+    let retry = app.command(&format!("workflow:retry {id}")).await;
+    assert_eq!(
+        (
+            retry.exit_code(),
+            shipment_status(app, id).await,
+            published_shipments(app).await
+        ),
+        (1, workflow::Status::Failed, 1),
+        "retry must leave the failed run alone while the replacement owns the key"
+    );
+    retry.assert_error_output_contains("unique key");
+
+    app.command(&format!("workflow:cancel {replacement}"))
+        .await
+        .assert_successful();
+    app.command(&format!("workflow:retry {id}")).await.assert_successful();
+    assert_eq!(shipment_status(app, id).await, workflow::Status::Waiting);
+    assert_eq!(start_shipment(app).await, workflow::Started::Existing(id));
+}
+
+async fn start_races_retry(app: &Application) {
+    let id = failed_shipment(app).await;
+    let command = format!("workflow:retry {id}");
+    let (retry, started) = tokio::join!(app.command(&command), start_shipment(app));
+
+    let expected = if retry.exit_code() == 0 {
+        (workflow::Started::Existing(id), workflow::Status::Waiting, 1)
+    } else {
+        (workflow::Started::New(started.id()), workflow::Status::Failed, 1)
+    };
+    assert_eq!(
+        (started, shipment_status(app, id).await, published_shipments(app).await),
+        expected,
+        "a racing start and retry must publish the shipment once"
+    );
+}
+
+async fn releases_key_after_retry(app: &Application) {
+    let id = start_shipment(app).await.id();
+    assert_eq!(shipment_status(app, id).await, workflow::Status::Failed);
+    app.command(&format!("workflow:retry {id}")).await.assert_successful();
+    assert_eq!(shipment_status(app, id).await, workflow::Status::Failed);
+
+    app.resolve::<Records>().await.push("warehouse ready");
+    app.command(&format!("workflow:retry {id}")).await.assert_successful();
+    assert_eq!(start_shipment(app).await, workflow::Started::Existing(id));
+    app.scope(async || workflow::resume(format!("{id}.1"), ()).await)
+        .await
+        .unwrap();
+    assert_eq!(shipment_status(app, id).await, workflow::Status::Completed);
+    assert!(matches!(start_shipment(app).await, workflow::Started::New(next) if next != id));
+}
+
+macro_rules! workflow_retry_cases {
+    ($(#[$attribute:meta])*; $app:expr) => {
+        $(#[$attribute])*
+        #[tokio::test]
+        async fn retry_then_start() {
+            let (app, _guard) = $app;
+            crate::workflows::retry_then_start(&app).await;
+        }
+
+        $(#[$attribute])*
+        #[tokio::test]
+        async fn start_then_retry() {
+            let (app, _guard) = $app;
+            crate::workflows::start_then_retry(&app).await;
+        }
+
+        $(#[$attribute])*
+        #[tokio::test]
+        async fn start_races_retry() {
+            let (app, _guard) = $app;
+            crate::workflows::start_races_retry(&app).await;
+        }
+
+        $(#[$attribute])*
+        #[tokio::test]
+        async fn releases_key_after_retry() {
+            let (app, _guard) = $app;
+            crate::workflows::releases_key_after_retry(&app).await;
+        }
+    };
+}
+
+mod retry_memory {
+    workflow_retry_cases!(; (super::app(), ()));
+}
+
 #[tokio::test]
 async fn commands_filter_by_attribute_print_json_and_cancel_in_bulk_with_a_reason() {
     let app = app();
@@ -1278,6 +1438,10 @@ mod database {
     mod schema {
         laravel::workflow::tables!();
     }
+
+    // These tests recreate the same workflow tables on each configured server.
+    static MYSQL_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    static POSTGRES_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// Create the workflow tables using the framework's migration macro.
     pub(crate) async fn migrate(connection: &AnyConnection) -> laravel::Result<()> {
@@ -1537,6 +1701,38 @@ mod database {
         the_database_store_keeps_runs(application(url).await).await;
     }
 
+    mod retry_sqlite {
+        workflow_retry_cases!(; {
+            let directory = crate::support::TempDir::new("workflows-unique-retry");
+            let url = format!("sqlite://{}?mode=rwc", directory.join("workflows.sqlite").display());
+            (super::application(url).await, directory)
+        });
+    }
+
+    #[cfg(feature = "database-mysql")]
+    mod retry_mysql {
+        workflow_retry_cases!(
+            #[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable database"];
+            {
+                let guard = super::MYSQL_TEST.lock().await;
+                let app = super::application(std::env::var("LARAVEL_TEST_MYSQL_URL").unwrap()).await;
+                (app, guard)
+            }
+        );
+    }
+
+    #[cfg(feature = "database-postgres")]
+    mod retry_postgres {
+        workflow_retry_cases!(
+            #[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"];
+            {
+                let guard = super::POSTGRES_TEST.lock().await;
+                let app = super::application(std::env::var("LARAVEL_TEST_POSTGRES_URL").unwrap()).await;
+                (app, guard)
+            }
+        );
+    }
+
     #[derive(Default)]
     struct TakeoverGate {
         attempts: std::sync::atomic::AtomicU32,
@@ -1682,6 +1878,7 @@ mod database {
     #[tokio::test]
     #[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
     async fn postgres_keeps_runs() {
+        let _guard = POSTGRES_TEST.lock().await;
         let url = std::env::var("LARAVEL_TEST_POSTGRES_URL").unwrap();
 
         the_database_store_keeps_runs(application(url).await).await;
@@ -1690,6 +1887,7 @@ mod database {
     #[tokio::test]
     #[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable database"]
     async fn mysql_keeps_runs() {
+        let _guard = MYSQL_TEST.lock().await;
         let url = std::env::var("LARAVEL_TEST_MYSQL_URL").unwrap();
 
         the_database_store_keeps_runs(application(url).await).await;

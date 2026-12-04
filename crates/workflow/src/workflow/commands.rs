@@ -5,7 +5,7 @@ use comfy_table::Cell;
 use jiff::{SignedDuration, Timestamp};
 
 use super::advance::{self, now};
-use super::store::{Entry, Filter, RunRecord};
+use super::store::{Entry, Filter, RetryKeyHeld, RunRecord};
 use super::store::{EntryStatus, Kind};
 use super::{Manager, RunId, Status};
 use crate::Result;
@@ -290,10 +290,19 @@ impl Retry {
                 continue;
             };
             let id = run.id;
-            if !store.retry(id, now()).await? {
-                console.error(format!("workflow run `{id}` hasn't failed, or its data was deleted"));
-                failing = true;
-                continue;
+            match store.retry(id, now()).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    console.error(format!("workflow run `{id}` hasn't failed, or its data was deleted"));
+                    failing = true;
+                    continue;
+                }
+                Err(error) if error.downcast_ref::<RetryKeyHeld>().is_some() => {
+                    console.error(error.to_string());
+                    failing = true;
+                    continue;
+                }
+                Err(error) => return Err(error),
             }
             advance::schedule(id, &run.workflow, &run.connection, &run.queue, None).await?;
             console.success(format!("Workflow run `{id}` retried."));

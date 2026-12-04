@@ -292,6 +292,8 @@ pub async fn submit(Params(expense_id): Params<i64>) -> laravel::Result<Redirect
 
 A unique start returns `Started::New(run_id)` or `Started::Existing(run_id)`. Call `started.id()` when you want the `RunId` without matching on the variant. A run releases its key once it completes, fails, or is cancelled, so resubmitting an expense after rejection starts a new run. Inside `db::transaction`, `start` returns `Started::Pending` and checks uniqueness on commit.
 
+`workflow:retry` reclaims the original key before running and fails if another active run already holds it.
+
 <a name="attributes"></a>
 ### Attributes
 

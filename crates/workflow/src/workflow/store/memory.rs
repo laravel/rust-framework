@@ -4,7 +4,10 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 
-use super::{Claim, Created, Delivery, Entry, EntryStatus, Filter, Lease, NewRun, Outcome, RunRecord, Store, Waited};
+use super::{
+    Claim, Created, Delivery, Entry, EntryStatus, Filter, Lease, NewRun, Outcome, RetryKeyHeld, RunRecord, Store,
+    Waited,
+};
 use crate::Result;
 use crate::workflow::{RunId, Status};
 
@@ -67,10 +70,13 @@ impl State {
         let Some(kept) = self.runs.get_mut(&id) else {
             return;
         };
-        if let Some(key) = kept.unique.take() {
-            self.unique.remove(&key);
+        if let Some(key) = &kept.unique {
+            self.unique.remove(key);
         }
         let (status, purge) = (kept.run.status, kept.run.purge);
+        if status != Status::Failed || purge {
+            kept.unique = None;
+        }
         if purge {
             for entry in &mut kept.entries {
                 entry.output = None;
@@ -305,13 +311,21 @@ impl Store for MemoryStore {
 
     async fn retry(&self, id: RunId, now: Timestamp) -> Result<bool> {
         let mut state = self.state();
-        let Some(kept) = state
-            .runs
+        let State { runs, unique, .. } = &mut *state;
+        let Some(kept) = runs
             .get_mut(&id)
             .filter(|kept| kept.run.status == Status::Failed && !kept.run.purge)
         else {
             return Ok(false);
         };
+        if let Some(key) = &kept.unique {
+            match unique.entry(key.clone()) {
+                std::collections::hash_map::Entry::Occupied(_) => return Err(RetryKeyHeld(id).into()),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(id);
+                }
+            }
+        }
         kept.run.status = Status::Pending;
         kept.run.error = None;
         kept.run.wake_at = Some(now);
