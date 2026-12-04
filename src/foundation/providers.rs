@@ -80,6 +80,10 @@ impl ServiceProvider for ViewServiceProvider {
         views
             .engine("html", crate::view::MiniJinja::new())
             .namespace("laravel", crate::embed!("resources/views"));
+        #[cfg(feature = "blade")]
+        views
+            .engine("blade.html", crate::view::Blade::new())
+            .engine("blade.txt", crate::view::Blade::new());
 
         views.share("errors", Map::<String, Value>::new());
         views.share("form_errors", Map::<String, Value>::new());

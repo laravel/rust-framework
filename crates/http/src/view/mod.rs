@@ -1,6 +1,8 @@
 //! `laravel::view`, which the `laravel-rust` package documents.
 
 pub(crate) mod attributes;
+#[cfg(feature = "blade")]
+mod blade;
 mod config;
 mod engine;
 mod finder;
@@ -18,6 +20,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use crate::http::{IntoResponse, Response};
 #[cfg(feature = "minijinja")]
 pub use minijinja;
+#[cfg(feature = "blade")]
+pub use pakem_blade;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -28,6 +32,8 @@ pub use self::config::{ViewConfig, ViewConfigInternals};
 pub use self::engine::Format;
 pub use self::engine::{DataLayers, Engine, Template, TemplateError};
 pub use self::finder::{ViewError, ViewFile, ViewFinder, ViewSource};
+#[cfg(feature = "blade")]
+pub use self::blade::Blade;
 #[cfg(feature = "minijinja")]
 pub use self::jinja::MiniJinja;
 use crate::config::Config;

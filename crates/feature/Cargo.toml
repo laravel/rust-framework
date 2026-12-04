@@ -22,6 +22,7 @@ database-mysql = ["database", "laravel_core/database-mysql", "laravel_database/d
 database-postgres = ["database", "laravel_core/database-postgres", "laravel_database/database-postgres", "laravel_http/database-postgres"]
 database-sqlite = ["database", "laravel_core/database-sqlite", "laravel_database/database-sqlite", "laravel_http/database-sqlite"]
 inertia = ["laravel_core/inertia", "laravel_database/inertia", "laravel_http/inertia"]
+blade = ["laravel_http/blade"]
 minijinja = ["laravel_http/minijinja"]
 
 [dependencies]
