@@ -365,6 +365,8 @@ Because `schedule:run` keeps running for the rest of the minute when a sub-minut
 ./your-app schedule:interrupt
 ```
 
+The [`reload`](deployment.md#reloading-the-server) command runs `schedule:interrupt` for you when it reloads your server.
+
 Each `schedule:run` in progress, on every server, notices the signal within a second. It starts no more repeats, waits for the tasks already running to finish, and exits. The next minute's `schedule:run` uses your new build. The signal travels through the same cache store as the scheduler's [overlap locks](#preventing-overlap), so that store must be one every process shares (like `database` or `redis`) rather than `memory`.
 
 <a name="output-and-hooks"></a>

@@ -1282,7 +1282,7 @@ Because workers keep running the binary they started with, restart them on every
 laravel queue:restart
 ```
 
-Restart signals are coordinated through your default [cache](cache.md) store, so use a shared store like `database` or `redis`.
+Restart signals are coordinated through your default [cache](cache.md) store, so use a shared store like `database` or `redis`. The [`reload`](deployment.md#reloading-the-server) command runs `queue:restart` for you when it reloads your server.
 
 <a name="pausing-queues"></a>
 ### Pausing queues

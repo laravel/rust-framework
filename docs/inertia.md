@@ -145,7 +145,7 @@ The root view is a standard [view](views.md). It has access to data [shared with
 inertia::render("Dashboard", ()).with_view_data("theme", "dark")
 ```
 
-Outside [debug mode](configuration.md#debug-mode), Laravel caches the root view and Vite's manifest on startup, so restart your application after rebuilding your frontend assets.
+Outside [debug mode](configuration.md#debug-mode), Laravel caches the root view and Vite's manifest on startup, so restart or [reload](deployment.md#reloading-the-server) your application after rebuilding your frontend assets.
 
 <a name="using-another-root-view"></a>
 ### Using another root view
