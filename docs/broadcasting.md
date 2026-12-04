@@ -6,6 +6,9 @@
     - [Channels](#channels)
     - [The payload](#the-payload)
     - [Custom broadcasts](#custom-broadcasts)
+- [Model broadcasting](#model-broadcasting)
+    - [Customizing model broadcasts](#customizing-model-broadcasts)
+    - [Listening for model broadcasts](#listening-for-model-broadcasts)
 - [Authorizing subscriptions](#authorizing-subscriptions)
 - [Receiving broadcasts](#receiving-broadcasts)
     - [Installing Echo](#installing-echo)
@@ -187,6 +190,87 @@ impl Broadcast for OrderUpdated {
 ```
 
 `broadcast_with` must return a JSON object. When `broadcast_when` returns `false`, Laravel skips the broadcast while still running the event's listeners. To push updated values to Inertia's live props, implement `broadcast_props` as covered in the [Inertia guide](inertia.md#broadcast-new-values).
+
+<a name="model-broadcasting"></a>
+## Model broadcasting
+
+Often, a page only needs to know that a [model](models.md) changed, such as a post being edited in another tab. Rather than defining an event for each write, mark the model `#[model(broadcasts)]` and implement `BroadcastsEvents` for it. Every `create!`, update, and `delete` of the model then broadcasts its [model event](models.md#events):
+
+```rust
+use laravel::model::{BroadcastsEvents, model};
+
+#[model(broadcasts)]
+pub struct Post {
+    pub id: i64,
+    pub title: String,
+}
+
+impl BroadcastsEvents for Post {}
+```
+
+With the defaults, a write of post `1` broadcasts `PostCreated`, `PostUpdated`, or `PostDeleted` on the private channel `App.Models.Post.1`. The payload holds the model as it [serializes](models.md#serializing-models), so fields marked `#[serde(skip)]` stay out of it:
+
+```json
+{ "model": { "id": 1, "title": "Hello" }, "connection": null, "queue": null, "afterCommit": true }
+```
+
+Model broadcasts follow the model's events. An update that changes nothing broadcasts nothing, a write made [quietly](models.md#muting-events) or inside `model::without_events` doesn't broadcast, and a write inside a transaction broadcasts once the transaction commits. Like other broadcasts, they're delivered through your [queue](#delivery-and-transactions).
+
+The channel is private, so [register it](#authorizing-subscriptions) to decide who may subscribe:
+
+```rust
+channel.private("App.Models.Post.{post}", post);
+
+async fn post(post: Post, user: Authenticated<User>) -> bool {
+    post.user_id == user.id
+}
+```
+
+<a name="customizing-model-broadcasts"></a>
+### Customizing model broadcasts
+
+Each method of `BroadcastsEvents` receives the `ModelEvent` that's broadcasting (`Created`, `Updated`, or `Deleted`). Implement `broadcast_on` to choose the channels, `broadcast_as` for the event name, and `broadcast_with` for the payload. Returning no channels skips the broadcast:
+
+```rust
+use laravel::broadcast::Channel;
+use laravel::model::{BroadcastsEvents, ModelEvent};
+use serde_json::{Value, json};
+
+impl BroadcastsEvents for Comment {
+    fn broadcast_on(&self, event: ModelEvent) -> laravel::Result<Vec<Channel>> {
+        if event == ModelEvent::Deleted {
+            return Ok(Vec::new());
+        }
+
+        Ok(vec![Channel::private(format!("posts.{}", self.post_id))?])
+    }
+
+    fn broadcast_with(&self, _event: ModelEvent) -> laravel::Result<Value> {
+        Ok(json!({ "id": self.id, "body": self.body }))
+    }
+}
+```
+
+To keep the default channel's name but change its prefix, implement `broadcast_channel`, which returns the name without the `private-` prefix.
+
+<a name="listening-for-model-broadcasts"></a>
+### Listening for model broadcasts
+
+Echo's `useEchoModel` hook subscribes to a model's channel and listens for its events. Pass the channel's prefix, the model's key, and the events:
+
+```tsx
+import { useEchoModel } from '@laravel/echo-react';
+
+export function PostTitle({ post }) {
+    const [title, setTitle] = useState(post.title);
+
+    useEchoModel<Post, 'App.Models.Post'>('App.Models.Post', post.id, ['PostUpdated'], (event) => {
+        setTitle(event.model.title);
+    });
+
+    return <h1>{title}</h1>;
+}
+```
 
 <a name="authorizing-subscriptions"></a>
 ## Authorizing subscriptions
