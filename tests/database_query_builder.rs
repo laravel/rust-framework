@@ -1426,7 +1426,6 @@ async fn null_safe_comparisons() -> laravel::Result<()> {
     Ok(())
 }
 
-/// Row values match a row by several columns at once, as a composite key does.
 async fn row_values() -> laravel::Result<()> {
     let names = || db::table("qb_names");
     let pair = || (col("name"), col("votes")).into_expr();
