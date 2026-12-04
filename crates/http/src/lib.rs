@@ -16,6 +16,8 @@ pub mod head;
 pub mod http;
 #[cfg(feature = "inertia")]
 pub mod inertia;
+#[cfg(feature = "leptos")]
+pub mod leptos;
 pub mod routing;
 pub mod session;
 pub mod storage;

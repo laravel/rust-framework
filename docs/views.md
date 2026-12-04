@@ -33,6 +33,8 @@ Laravel's views are [templates](templates.md) written in [Jinja](https://jinja.p
 
 New Laravel applications build most of their UI with [Inertia](inertia.md) and React, which is the best fit for interactive web applications. Views are still useful whenever you want server-rendered HTML pages (including with tools like [HTMX](https://htmx.org)), as well as for Inertia's [root view](inertia.md#the-root-view) and HTML [emails](mail.md).
 
+For interactive applications written in Rust, the optional [Leptos integration](leptos.md) supports server rendering, WebAssembly hydration, and typed server functions alongside these view engines.
+
 > [!NOTE]
 > Looking for details on template syntax like loops, layouts, filters, and components? Check out the [templates guide](templates.md).
 

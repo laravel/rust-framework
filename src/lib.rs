@@ -103,6 +103,8 @@ pub mod head;
 pub mod http;
 #[cfg(feature = "inertia")]
 pub mod inertia;
+#[cfg(feature = "leptos")]
+pub mod leptos;
 pub mod lottery;
 pub mod mail;
 #[cfg(feature = "database")]

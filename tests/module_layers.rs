@@ -76,6 +76,7 @@ const LAYERS: &[(&str, &[&[&str]])] = &[
             &["auth"],
             &["broadcast"],
             &["inertia"],
+            &["leptos"],
             &["defaults"],
         ],
     ),

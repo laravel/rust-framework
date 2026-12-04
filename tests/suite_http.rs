@@ -16,6 +16,8 @@ mod http_client;
 mod http_client_retries;
 mod http_client_uploads;
 mod inertia;
+#[cfg(feature = "leptos")]
+mod leptos;
 mod middleware_functions;
 mod rate_limiting;
 mod requests;

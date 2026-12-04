@@ -17,6 +17,7 @@ name = "laravel"
 doc = false
 
 [features]
+leptos = ["laravel_http/leptos"]
 database = ["laravel_core/database", "laravel_database/database", "laravel_http/database"]
 database-mysql = ["database", "laravel_core/database-mysql", "laravel_database/database-mysql", "laravel_http/database-mysql"]
 database-postgres = ["database", "laravel_core/database-postgres", "laravel_database/database-postgres", "laravel_http/database-postgres"]

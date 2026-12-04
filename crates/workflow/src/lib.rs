@@ -39,6 +39,9 @@ pub use laravel_http::http;
 #[cfg(feature = "inertia")]
 #[doc(hidden)]
 pub use laravel_http::inertia;
+#[cfg(feature = "leptos")]
+#[doc(hidden)]
+pub use laravel_http::leptos;
 #[doc(hidden)]
 pub use laravel_http::routing;
 #[doc(hidden)]

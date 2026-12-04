@@ -23,6 +23,7 @@ database-postgres = ["database", "laravel_core/database-postgres", "laravel_cach
 database-sqlite = ["database", "laravel_core/database-sqlite", "laravel_cache/database-sqlite"]
 inertia = ["dep:inertia-laravel-rust", "laravel_core/inertia"]
 minijinja = ["dep:minijinja"]
+leptos = ["dep:leptos", "dep:leptos_axum", "dep:leptos_router"]
 opentelemetry = ["laravel_core/opentelemetry", "laravel_client/opentelemetry"]
 redis = ["dep:redis", "laravel_redis/redis", "laravel_cache/redis"]
 s3 = ["dep:aws-sdk-s3", "dep:aws-config", "dep:aws-smithy-http-client"]
@@ -59,6 +60,9 @@ inertia-laravel-rust = { workspace = true, optional = true, features = ["axum", 
 inventory.workspace = true
 ipnet.workspace = true
 jiff.workspace = true
+leptos = { workspace = true, features = ["ssr"], optional = true }
+leptos_axum = { workspace = true, optional = true }
+leptos_router = { workspace = true, optional = true }
 # The version Axum's router uses, so route conflicts are detected exactly as Axum would.
 matchit.workspace = true
 mime_guess.workspace = true
