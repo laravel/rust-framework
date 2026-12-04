@@ -325,6 +325,22 @@ fn row_values_compare_column_by_column() {
         r#"select * from `tags` where (`post_id`, `tag_id`, `kind`) not in ((?, ?, ?))"#,
         &[value(1_i64), value(2_i64), text("a")],
     );
+    let eight = (
+        col("a"),
+        col("b"),
+        col("c"),
+        col("d"),
+        col("e"),
+        col("f"),
+        col("g"),
+        col("h"),
+    )
+        .into_expr();
+    assert_sql(
+        &tags().filter(eight.eq((1_i64, 2_i64, 3_i64, 4_i64, 5_i64, 6_i64, 7_i64, 8_i64))),
+        r#"select * from `tags` where (`a`, `b`, `c`, `d`, `e`, `f`, `g`, `h`) = (?, ?, ?, ?, ?, ?, ?, ?)"#,
+        &(1..=8_i64).map(value).collect::<Vec<_>>(),
+    );
     let none: [(i64, i64); 0] = [];
     assert_sql(
         &tags().filter(key().is_in(none)),

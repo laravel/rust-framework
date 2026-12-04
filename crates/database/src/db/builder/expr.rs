@@ -1610,6 +1610,10 @@ macro_rules! row_value {
 row_value!(A, B);
 row_value!(A, B, C);
 row_value!(A, B, C, D);
+row_value!(A, B, C, D, E);
+row_value!(A, B, C, D, E, F);
+row_value!(A, B, C, D, E, F, G);
+row_value!(A, B, C, D, E, F, G, H);
 
 /// A query in a value position becomes a subquery that returns one value.
 impl<M> IntoExpr for Builder<M> {
