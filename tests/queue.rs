@@ -429,6 +429,51 @@ async fn handlers_dispatch_jobs() {
 }
 
 #[tokio::test]
+async fn jobs_dispatched_after_the_response_run_once_it_is_sent_whatever_its_status() {
+    async fn upload(records: Inject<Records>) -> laravel::Result<&'static str> {
+        ProcessPodcast::new(42).dispatch_after_response()?;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        records.push("uploaded");
+        Ok("uploaded")
+    }
+
+    async fn reject() -> laravel::Result<&'static str> {
+        ProcessPodcast::new(43).dispatch_after_response()?;
+        Err(laravel::abort_with(422, "invalid"))
+    }
+
+    let app = configure("database")
+        .with_routing(|routing, _| {
+            routing.routes(|routes| {
+                routes.post("/podcasts", upload);
+                routes.post("/rejected", reject);
+            });
+        })
+        .create();
+
+    app.post("/podcasts").await.assert_ok();
+    app.post("/rejected").await.assert_status(422);
+    let ran = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let ran = records(&app).await;
+            if ran.len() == 3 {
+                return ran;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("both jobs should run");
+    assert_eq!(ran[0], "uploaded");
+    assert!(ran.contains(&"processed 42 for \"\" on sync/podcasts as attempt 1".to_owned()));
+    assert!(ran.contains(&"processed 43 for \"\" on sync/podcasts as attempt 1".to_owned()));
+
+    let queue = app.scope(async || queue::fake()).await;
+    app.post("/podcasts").await.assert_ok();
+    queue.assert_pushed_where::<ProcessPodcast>(|job| job.podcast_id == 42);
+}
+
+#[tokio::test]
 async fn test_jobs_report_how_an_attempt_ended() {
     let app = configure("discard").create();
 

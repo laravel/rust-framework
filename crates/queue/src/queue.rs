@@ -799,3 +799,26 @@ pub fn batch<Kind>(jobs: impl IntoBatchJobs<Kind>) -> PendingBatch {
 pub fn dispatch_sync<J: Job>(job: J) -> impl Future<Output = Result<()>> + Send {
     dispatch::run_now(job, std::panic::Location::caller())
 }
+
+/// Run a job in this process once the response to the current request has been sent, instead of
+/// queueing it.
+///
+/// The job runs the way [`dispatch_sync`] runs it, but only after the user has their response,
+/// so a short job, such as sending a webhook, needs no queue worker and doesn't slow the
+/// response down. It runs whatever the response's status, as
+/// [`task::defer_always`](crate::task::defer_always) work does. The error handler reports its
+/// error, and nothing retries it. Outside a request, the job starts right away in the
+/// background. The `dispatch_after_response` method that [`#[job]`](macro@job) adds to each job
+/// calls this function.
+///
+/// # Errors
+///
+/// Fails when the job can't be encoded, and when the application has begun to shut down.
+///
+/// # Panics
+///
+/// Panics outside a request, a command, or an [`Application::scope`](crate::Application::scope).
+#[track_caller]
+pub fn dispatch_after_response<J: Job>(job: J) -> Result<()> {
+    dispatch::run_after_response(job, std::panic::Location::caller())
+}

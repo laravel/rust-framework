@@ -418,3 +418,99 @@ async fn map_handles_empty_input_and_works_in_handlers_with_borrowed_locals_and_
 fn map_panics_when_limit_is_zero() {
     drop(task::map(std::iter::empty::<usize>(), 0, async |n| Ok::<_, ()>(n)));
 }
+
+async fn eventually(ran: &Mutex<Vec<String>>, expected: usize) -> Vec<String> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if ran.lock().unwrap().len() >= expected {
+                return ran.lock().unwrap().clone();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the deferred work should run")
+}
+
+#[tokio::test]
+async fn deferred_work_runs_after_the_response_and_only_for_a_success_unless_always() {
+    let ran = Arc::new(Mutex::new(Vec::new()));
+    let app = app()
+        .with_routing({
+            let ran = Arc::clone(&ran);
+            move |routing, _| {
+                routing.routes(move |routes| {
+                    for (path, fails) in [("/succeeds", false), ("/fails", true)] {
+                        let ran = Arc::clone(&ran);
+                        routes.get(path, move || {
+                            let ran = Arc::clone(&ran);
+                            async move {
+                                for always in [false, true] {
+                                    let ran = Arc::clone(&ran);
+                                    let work = async move {
+                                        assert!(Context::current().unwrap().is_request());
+                                        ran.lock().unwrap().push(format!("{path} deferred, always: {always}"));
+                                        Ok(())
+                                    };
+                                    if always {
+                                        task::defer_always(work)?
+                                    } else {
+                                        task::defer(work)?
+                                    }
+                                }
+                                tokio::time::sleep(Duration::from_millis(50)).await;
+                                ran.lock().unwrap().push(format!("{path} handled"));
+                                if fails {
+                                    return Err(laravel::abort_with(422, "invalid"));
+                                }
+                                Ok::<_, laravel::Error>("done")
+                            }
+                        });
+                    }
+                });
+            }
+        })
+        .create();
+
+    app.get("/succeeds").await.assert_see("done");
+    let mut succeeded = eventually(&ran, 3).await;
+    assert_eq!(succeeded[0], "/succeeds handled");
+    succeeded.sort();
+    assert_eq!(
+        succeeded,
+        [
+            "/succeeds deferred, always: false",
+            "/succeeds deferred, always: true",
+            "/succeeds handled",
+        ]
+    );
+
+    ran.lock().unwrap().clear();
+    app.get("/fails").await.assert_status(422);
+    let failed = eventually(&ran, 2).await;
+    assert_eq!(failed, ["/fails handled", "/fails deferred, always: true"]);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        ran.lock().unwrap().len(),
+        2,
+        "a failed response drops work deferred without always"
+    );
+}
+
+#[tokio::test]
+async fn deferred_work_outside_a_request_starts_right_away() {
+    let app = app().create();
+    let (sent, received) = tokio::sync::oneshot::channel();
+    app.scope(async || {
+        task::defer(async move {
+            let _ = sent.send(());
+            Ok(())
+        })
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), received)
+        .await
+        .unwrap()
+        .unwrap();
+}

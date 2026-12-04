@@ -5,6 +5,7 @@
     - [Limiting concurrency](#limiting-concurrency)
 - [Time limits and pauses](#time-limits-and-pauses)
 - [Background work](#managed-background-work)
+    - [Deferring work until after the response](#deferred-work)
 - [Spawned tasks](#spawned-tasks)
 - [Blocking work](#blocking-work)
 - [Ticks](#ticks)
@@ -168,6 +169,39 @@ During graceful shutdown, the server waits for in-flight background work to comp
 
 > [!WARNING]
 > Background work is not a replacement for a [queue](queues.md). Tasks are not retried on failure and any unfinished work is lost if the process exits unexpectedly. For work that must succeed reliably, such as charging a card or sending a receipt, dispatch a queued job instead.
+
+<a name="deferred-work"></a>
+### Deferring work until after the response
+
+Background work starts immediately, while your handler is still building the response. If the work only needs to happen once the user has their response, such as recording analytics or notifying another service, defer it with `task::defer`:
+
+```rust
+use laravel::http::client;
+use laravel::prelude::*;
+use laravel::task;
+use serde_json::json;
+
+pub async fn ship(Params(id): Params<u64>) -> laravel::Result<Redirect> {
+    // Mark the order as shipped...
+
+    task::defer(async move {
+        client::post("https://analytics.example.com/events")
+            .json(json!({ "event": "order.shipped", "order_id": id }))
+            .ensure_successful()
+            .await?;
+
+        Ok(())
+    })?;
+
+    Ok(Redirect::back())
+}
+```
+
+Laravel starts deferred work once the server has finished sending the response. If the response has a `4xx` or `5xx` status, for example because the handler returned an error after calling `defer`, the work is dropped instead. To run the work regardless of the response's status, use `task::defer_always`.
+
+Apart from when it starts, deferred work behaves like `task::background`: errors and panics are reported, graceful shutdown waits for it, and it isn't retried. Outside an HTTP request, such as in a console command or a queued job, there's no response to wait for, so `defer` starts the work immediately.
+
+To run a [job](queues.md#dispatching-after-the-response) once the response is sent, call its `dispatch_after_response` method.
 
 <a name="spawned-tasks"></a>
 ## Spawned tasks

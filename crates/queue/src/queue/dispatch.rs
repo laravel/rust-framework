@@ -339,13 +339,29 @@ pub(super) fn own_queue(job: &str) -> Option<&'static str> {
 
 pub(super) async fn run_now<J: Job>(job: J, caller: &'static Location<'static>) -> Result<()> {
     let context = Context::expect_for("laravel::queue::dispatch_sync()", caller);
+    match in_process(job, &context)? {
+        Some((payload, queue)) => payload.run_once("sync", queue).await,
+        None => Ok(()),
+    }
+}
+
+pub(super) fn run_after_response<J: Job>(job: J, caller: &'static Location<'static>) -> Result<()> {
+    let context = Context::expect_for("laravel::queue::dispatch_after_response()", caller);
+    match in_process(job, &context)? {
+        Some((payload, queue)) => crate::task::defer_always(async move { payload.run_once("sync", queue).await }),
+        None => Ok(()),
+    }
+}
+
+/// The payload of a job that runs in this process, or `None` when a queue fake records it.
+fn in_process<J: Job>(job: J, context: &Context) -> Result<Option<(Payload, &'static str)>> {
     let manager = QueueManager::of(context.services());
     let queue = J::options().queue.unwrap_or("default");
     let mut payload = Payload::new(EncodedJob::new(job)?, &context.values());
     payload.debounce_id = None;
     if manager.fakes.record(&payload, "sync", queue, Duration::ZERO) {
-        return Ok(());
+        return Ok(None);
     }
 
-    payload.run_once("sync", queue).await
+    Ok(Some((payload, queue)))
 }

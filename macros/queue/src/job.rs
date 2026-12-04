@@ -230,6 +230,15 @@ pub(crate) fn expand(options: Options, implementation: ItemImpl) -> syn::Result<
             pub fn dispatch_sync(self) -> impl ::std::future::Future<Output = ::laravel::Result<()>> + ::std::marker::Send {
                 ::laravel::queue::dispatch_sync(self)
             }
+
+            /// Run this job in this process once the response to the current request has been sent.
+            ///
+            /// To learn more, see
+            /// [`laravel::queue::dispatch_after_response`](::laravel::queue::dispatch_after_response).
+            #[track_caller]
+            pub fn dispatch_after_response(self) -> ::laravel::Result<()> {
+                ::laravel::queue::dispatch_after_response(self)
+            }
         }
 
         ::laravel::__inventory::submit! {

@@ -16,6 +16,7 @@
     - [Connections, queues, and delays](#connections-queues-and-delays)
     - [Database transactions](#database-transactions)
     - [Synchronous dispatching](#synchronous-dispatching)
+    - [Dispatching after the response](#dispatching-after-the-response)
     - [Dispatching jobs in bulk](#dispatching-jobs-in-bulk)
     - [Debounced jobs](#debounced-jobs)
 - [Retries and timeouts](#job-options)
@@ -521,6 +522,17 @@ ProcessPodcast { podcast }.dispatch_sync().await?;
 ```
 
 The job runs through its normal lifecycle, and `dispatch_sync` returns any error produced by `handle`. Unlike `dispatch`, it executes immediately even inside an open database transaction, so the job sees uncommitted writes from that transaction.
+
+<a name="dispatching-after-the-response"></a>
+### Dispatching after the response
+
+A short job, such as sending a webhook, may not be worth a trip through a queue worker, but it shouldn't make the user wait either. `dispatch_after_response` runs the job in the current process once the server has sent the response:
+
+```rust
+SendWebhook { order_id }.dispatch_after_response()?;
+```
+
+The job runs as `dispatch_sync` runs it, whatever the response's status. Its error is reported through your [error handler](errors.md#reporting-errors), and it isn't retried, so dispatch work that must succeed to a queue instead. Like [deferred work](tasks.md#deferred-work), the job starts immediately outside an HTTP request. Under a [queue fake](#faking-the-queue), the job is recorded when it's dispatched.
 
 <a name="dispatching-jobs-in-bulk"></a>
 ### Dispatching jobs in bulk

@@ -408,6 +408,11 @@ impl RequestState {
     pub fn local<T: Default + Send + Sync + 'static>(&self) -> Arc<T> {
         self.cold.get_or_init(Box::default).locals.get()
     }
+
+    /// The request's own `T`, if something has asked for it.
+    pub fn existing_local<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+        self.cold.get()?.locals.existing()
+    }
 }
 
 impl Context {

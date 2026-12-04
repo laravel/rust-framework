@@ -1,5 +1,6 @@
 //! `laravel::task`, which the `laravel-rust` package documents.
 
+mod deferred;
 #[doc(hidden)]
 pub mod ticks;
 
@@ -19,6 +20,8 @@ use crate::errors::panic;
 use crate::foundation::shutdown::Background;
 use crate::{Error, Result};
 
+#[doc(hidden)]
+pub use self::deferred::{Deferred, after_response};
 pub use self::ticks::{Tick, Ticks};
 pub use tokio::{join, select, try_join};
 
@@ -255,7 +258,7 @@ where
 /// cancel the work at the shutdown deadline. Nested command invocations, test command
 /// invocations, and custom runtimes don't wait for the work.
 ///
-/// The work doesn't wait until the response is sent, and it isn't durable. Nothing retries it,
+/// The work doesn't wait until the response is sent, as [`defer`] work does, and it isn't durable. Nothing retries it,
 /// and nothing runs it after the process exits. For work that must happen, dispatch a
 /// [queued job](crate::queue) instead.
 ///
@@ -285,6 +288,74 @@ pub fn background(future: impl Future<Output = Result<()>> + Send + 'static) -> 
     let (runtime, work) = admit(&context, Context::background, "background tasks")?;
 
     run_background(context, &runtime, work, future);
+
+    Ok(())
+}
+
+/// Runs best-effort async work once the response to the current request has been sent.
+///
+/// The work waits until the server is done sending the response, so the user doesn't wait for
+/// it, and it runs only when the response succeeds: a response with a `4xx` or `5xx` status
+/// drops it. Use [`defer_always`] for work that must run either way. Outside a request, such as
+/// in a console command or a queued job, the work starts right away.
+///
+/// Otherwise, deferred work runs like [`background`] work: it shares the caller's context and
+/// tracing span, the error handler reports its error or panic, and graceful shutdown waits for
+/// it. Avoid reading the request or session in it, since the response has already been sent.
+///
+/// # Errors
+///
+/// Fails without a Tokio runtime, and when the application has begun to shut down.
+///
+/// # Panics
+///
+/// Panics outside an application context.
+///
+/// ```no_run
+/// async fn example(order_id: u64) -> laravel::Result<()> {
+///     laravel::task::defer(async move {
+///         tracing::info!(order_id, "the order was shipped");
+///
+///         Ok(())
+///     })?;
+///
+///     Ok(())
+/// }
+/// ```
+#[track_caller]
+pub fn defer(future: impl Future<Output = Result<()>> + Send + 'static) -> Result<()> {
+    defer_after(Context::expect("laravel::task::defer()"), future, false)
+}
+
+/// Runs best-effort async work once the response to the current request has been sent, even
+/// when the response's status is an error.
+///
+/// Otherwise, this is [`defer`].
+///
+/// # Errors
+///
+/// Fails without a Tokio runtime, and when the application has begun to shut down.
+///
+/// # Panics
+///
+/// Panics outside an application context.
+#[track_caller]
+pub fn defer_always(future: impl Future<Output = Result<()>> + Send + 'static) -> Result<()> {
+    defer_after(Context::expect("laravel::task::defer_always()"), future, true)
+}
+
+fn defer_after(
+    context: Context,
+    future: impl Future<Output = Result<()>> + Send + 'static,
+    always: bool,
+) -> Result<()> {
+    let (runtime, work) = admit(&context, Context::background, "deferred tasks")?;
+    match context.request() {
+        Some(request) => request
+            .local::<deferred::Pending>()
+            .push(Deferred::new(work, future, always)),
+        None => run_background(context, &runtime, work, future),
+    }
 
     Ok(())
 }

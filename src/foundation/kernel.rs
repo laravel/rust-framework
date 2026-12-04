@@ -287,7 +287,8 @@ where
                 match unsafe { Pin::new_unchecked(&mut *fut) }.poll(cx) {
                     Poll::Ready(Ok(response)) => {
                         let context = fut.context.clone();
-                        let mut response = response.map(|body| InContext::wrap(body, context.clone(), Span::none()));
+                        let response = response.map(|body| InContext::wrap(body, context.clone(), Span::none()));
+                        let mut response = crate::task::after_response(&context, response);
                         let id = id.take().expect("id taken once");
                         response
                             .headers_mut()
@@ -601,7 +602,10 @@ where
         race_cut_off(&context, scoped).await
     };
     let response = match response {
-        Some(response) => response.map(|body| InContext::wrap(body, context.clone(), span.clone())),
+        Some(response) => crate::task::after_response(
+            &context,
+            response.map(|body| InContext::wrap(body, context.clone(), span.clone())),
+        ),
         None => (
             StatusCode::SERVICE_UNAVAILABLE,
             [(header::CONNECTION, "close")],
