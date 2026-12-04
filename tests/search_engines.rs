@@ -862,6 +862,56 @@ async fn typesense_posts_a_search_too_long_for_a_query_string() {
     .unwrap();
 }
 
+/// Typesense 28.0 and earlier say `Not found.` for a missing collection.
+#[tokio::test]
+async fn typesense_tells_a_missing_collection_from_a_missing_field() {
+    let directory = crate::support::TempDir::new("search-typesense-missing-field");
+    let app = app(&directory, typesense()).await;
+    app.scope(async || {
+        let missing_field = "Could not find a field named `title` in the schema.";
+        let not_found = |message: &str| client::response().status(404).json(json!({ "message": message }));
+        let _http = client::fake()
+            .with(
+                "typesense.test:8108/collections/articles/documents/search*",
+                not_found(missing_field),
+            )
+            .with(
+                "typesense.test:8108/collections/notes/documents/search*",
+                not_found("Not found."),
+            )
+            .with(
+                "typesense.test:8108/collections/tickets/documents/search*",
+                not_found("Collection not found"),
+            )
+            .with(
+                "typesense.test:8108/multi_search",
+                json!({ "results": [{ "code": 404, "error": missing_field }] }),
+            )
+            .prevent_stray_requests();
+
+        let error = Article::search("rust").keys().await.unwrap_err().to_string();
+        assert!(error.contains(missing_field), "{error}");
+        assert!(error.contains("/collections/articles/"), "{error}");
+        assert!(Note::search("release").keys().await?.is_empty());
+        assert!(Ticket::search("broken").keys().await?.is_empty());
+
+        let ids: Vec<Uuid> = (0..120).map(|_| laravel::str::uuid()).collect();
+        let error = Ticket::search("broken")
+            .filter(Ticket::id.is_in(ids))
+            .keys()
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Typesense answered a search of collection `tickets` with HTTP 404: Could not find a field named \
+             `title` in the schema."
+        );
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn turbopuffer_ranks_by_weighted_bm25_and_orders_only_a_search_without_terms() {
     let directory = crate::support::TempDir::new("search-turbopuffer");
@@ -1112,7 +1162,15 @@ async fn a_missing_index_finds_nothing() {
         let directory = crate::support::TempDir::new("search-missing-index");
         let app = app(&directory, engine).await;
         app.scope(async || {
-            let _http = client::fake().with("*", 404).prevent_stray_requests();
+            let _http = client::fake()
+                .with(
+                    "typesense.test:8108/*",
+                    client::response()
+                        .status(404)
+                        .json(json!({ "message": "Collection not found" })),
+                )
+                .with("*", 404)
+                .prevent_stray_requests();
             assert_eq!(Article::search("rust").raw().await?, Value::Null);
             assert!(Article::search("rust").get().await?.is_empty());
             Ok::<_, laravel::Error>(())
