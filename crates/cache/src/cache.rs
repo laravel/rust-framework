@@ -1,5 +1,6 @@
 //! The implementation of `laravel::cache`. The `laravel-rust` package documents this module.
 
+mod computations;
 mod drivers;
 mod failover;
 mod lazy;
@@ -47,6 +48,8 @@ pub struct CacheManager {
     database: Option<DatabaseStoreFactory>,
     /// Gives drivers' factories, and the database store, the application's services.
     services: Container,
+    /// The values being computed after a miss, which concurrent misses of a key share.
+    computations: Arc<computations::Computations>,
 }
 
 /// Creates a database cache store from its configuration.
@@ -103,6 +106,7 @@ impl CacheManagerInternals for CacheManager {
             drivers,
             database,
             services,
+            computations: Arc::default(),
         }
     }
 
@@ -137,7 +141,13 @@ impl CacheManager {
     pub fn store(&self, name: &str) -> Result<Repository> {
         let (id, store) = self.resolve(name)?;
 
-        Ok(Repository::new(name, Arc::clone(&self.prefix), store, id))
+        Ok(Repository::new(
+            name,
+            Arc::clone(&self.prefix),
+            store,
+            id,
+            Arc::clone(&self.computations),
+        ))
     }
 
     fn stores(&self) -> MutexGuard<'_, BTreeMap<String, Slot>> {

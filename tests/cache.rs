@@ -1,7 +1,10 @@
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use futures_util::FutureExt;
+use futures_util::future::join_all;
 use laravel::Application;
 use laravel::cache::{self, CacheManager, LockTimeout, MemoryStore, Repository, Store};
 use laravel::config::Env;
@@ -326,6 +329,283 @@ async fn remember_and_flexible_replace_a_value_cached_as_another_type() -> larav
             Ok(())
         })
         .await
+}
+
+/// Requests that miss the same key at once, each in its own context, as a burst of visitors would.
+#[tokio::test(start_paused = true)]
+async fn concurrent_misses_share_one_callback() -> laravel::Result<()> {
+    let app = app();
+    let calls = AtomicUsize::new(0);
+    let remember = || {
+        app.scope(async || {
+            cache::remember("user", MINUTE, || async {
+                calls.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                Ok(taylor())
+            })
+            .await
+        })
+    };
+
+    for user in join_all((0..10).map(|_| remember())).await {
+        assert_eq!(user?, taylor());
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    for user in join_all((0..10).map(|_| remember())).await {
+        assert_eq!(user?, taylor());
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "hits don't run the callback");
+
+    app.scope(async || cache::forget("user").await).await?;
+    assert_eq!(remember().await?, taylor());
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "a miss after the callback finished runs it again"
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn concurrent_misses_of_other_keys_and_stores_run_their_own_callbacks() -> laravel::Result<()> {
+    let app = app();
+    let calls = &AtomicUsize::new(0);
+    let remember = |store: &'static str, key: &'static str| {
+        app.scope(async move || {
+            cache::store(store)?
+                .remember(key, MINUTE, || async {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    Ok(format!("{store}:{key}"))
+                })
+                .await
+        })
+    };
+
+    let misses = [
+        ("memory", "a"),
+        ("memory", "a"),
+        ("memory", "b"),
+        ("other", "a"),
+        ("other", "a"),
+    ];
+    let values = join_all(misses.map(|(store, key)| remember(store, key))).await;
+
+    let values = values.into_iter().collect::<laravel::Result<Vec<_>>>()?;
+    assert_eq!(values, ["memory:a", "memory:a", "memory:b", "other:a", "other:a"]);
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn concurrent_misses_share_the_callbacks_error_and_cache_nothing() -> laravel::Result<()> {
+    let app = app();
+    let calls = AtomicUsize::new(0);
+    let remember = || {
+        app.scope(async || {
+            cache::remember("user", MINUTE, || async {
+                let call = calls.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if call == 0 {
+                    return Err(laravel::abort_with(503, "The users service is down"));
+                }
+                Ok(taylor())
+            })
+            .await
+        })
+    };
+
+    for user in join_all((0..5).map(|_| remember())).await {
+        assert_eq!(user.unwrap_err().status(), 503);
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(
+        !app.scope(async || cache::has("user").await).await?,
+        "errors aren't cached"
+    );
+
+    assert_eq!(remember().await?, taylor(), "the next miss runs the callback again");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+/// The first miss stops before its callback finishes, as a request that times out or whose client
+/// disconnects does, or its callback panics.
+#[tokio::test(start_paused = true)]
+async fn a_waiting_miss_runs_its_callback_when_the_first_stops() -> laravel::Result<()> {
+    let app = app();
+    let calls = &AtomicUsize::new(0);
+    let remember = |seconds: u64| {
+        app.scope(async move || {
+            cache::remember("user", MINUTE, || async {
+                calls.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_secs(seconds)).await;
+                Ok(taylor())
+            })
+            .await
+        })
+    };
+
+    let first = tokio::time::timeout(Duration::from_secs(5), remember(60));
+    let (first, waiting) = tokio::join!(biased; first, join_all((0..5).map(|_| remember(1))));
+
+    assert!(first.is_err(), "the first miss timed out");
+    for user in waiting {
+        assert_eq!(user?, taylor());
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "one waiting miss ran its callback");
+
+    app.scope(async || cache::forget("user").await).await?;
+    let panicking = app.scope(async || {
+        cache::remember::<User, _, _>("user", MINUTE, || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            panic!("The users query panicked");
+        })
+        .await
+    });
+    let (panicked, waiting) = tokio::join!(
+        biased;
+        AssertUnwindSafe(panicking).catch_unwind(),
+        join_all((0..5).map(|_| remember(1))),
+    );
+
+    assert!(panicked.is_err());
+    for user in waiting {
+        assert_eq!(user?, taylor());
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn concurrent_misses_of_a_flexible_value_share_one_callback() -> laravel::Result<()> {
+    let app = app();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let flexible = || {
+        app.scope(async || {
+            let calls = Arc::clone(&calls);
+            cache::flexible("stats", MINUTE, HOUR, move || async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                Ok(42)
+            })
+            .await
+        })
+    };
+
+    for stats in join_all((0..10).map(|_| flexible())).await {
+        assert_eq!(stats?, 42);
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    for stats in join_all((0..10).map(|_| flexible())).await {
+        assert_eq!(stats?, 42);
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "fresh values don't run the callback");
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_memoized_miss_that_waited_reads_the_stored_value() -> laravel::Result<()> {
+    let app = app();
+    let calls = AtomicUsize::new(0);
+    let remember = || {
+        app.scope(async || {
+            let cache = cache::memo()?;
+            let user = cache
+                .remember("user", MINUTE, || async {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    Ok(taylor())
+                })
+                .await?;
+
+            Ok::<_, laravel::Error>((user, cache.get::<User>("user").await?))
+        })
+    };
+
+    let (first, second) = tokio::join!(remember(), remember());
+
+    assert_eq!(first?, (taylor(), Some(taylor())));
+    assert_eq!(
+        second?,
+        (taylor(), Some(taylor())),
+        "the waiting request's memo forgot its miss"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+/// A request changes what the value is computed from, then forgets the key, while an earlier
+/// callback is still computing it from what it read before.
+#[tokio::test(start_paused = true)]
+async fn a_miss_after_the_key_is_forgotten_doesnt_wait_for_an_earlier_callback() -> laravel::Result<()> {
+    let app = app();
+    let (posts, calls) = (AtomicUsize::new(1), AtomicUsize::new(0));
+    let remember = || {
+        app.scope(async || {
+            cache::remember("posts", MINUTE, || async {
+                calls.fetch_add(1, Ordering::SeqCst);
+                let count = posts.load(Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                Ok(count)
+            })
+            .await
+        })
+    };
+    let create_post = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        posts.store(2, Ordering::SeqCst);
+        app.scope(async || cache::forget("posts").await).await?;
+
+        remember().await
+    };
+
+    let (first, before, after) = tokio::join!(biased; remember(), remember(), create_post);
+
+    assert_eq!(first?, 1);
+    assert_eq!(before?, 1, "a miss before the change waited for the first");
+    assert_eq!(after?, 2, "a miss after the change ran its own callback");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(app.scope(async || cache::get::<usize>("posts").await).await?, Some(2));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_callback_that_remembers_its_own_key_runs_rather_than_waiting_for_itself() -> laravel::Result<()> {
+    let app = app();
+    let calls = AtomicUsize::new(0);
+    let inner = || {
+        cache::remember("user", MINUTE, || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            Ok(taylor())
+        })
+    };
+    let outer = || {
+        app.scope(async || {
+            cache::remember("user", MINUTE, || async {
+                calls.fetch_add(1, Ordering::SeqCst);
+                inner().await
+            })
+            .await
+        })
+    };
+
+    let (first, second) = tokio::time::timeout(HOUR, async { tokio::join!(outer(), outer()) })
+        .await
+        .expect("a callback doesn't wait for itself");
+
+    assert_eq!(first?, taylor());
+    assert_eq!(second?, taylor());
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "the first request's callbacks ran, and the second waited"
+    );
+    Ok(())
 }
 
 #[tokio::test]

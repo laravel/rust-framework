@@ -8,6 +8,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tracing::Instrument;
 
+use super::computations::{self, Computations, Leader, Turn};
 use super::lock::Lock;
 use super::memo::Memos;
 use super::store::ErasedStore;
@@ -59,16 +60,24 @@ pub struct Repository {
     prefix: Arc<str>,
     store: Arc<dyn ErasedStore>,
     id: u64,
+    computations: Arc<Computations>,
     memoized: bool,
 }
 
 impl Repository {
-    pub(super) fn new(name: &str, prefix: Arc<str>, store: Arc<dyn ErasedStore>, id: u64) -> Self {
+    pub(super) fn new(
+        name: &str,
+        prefix: Arc<str>,
+        store: Arc<dyn ErasedStore>,
+        id: u64,
+        computations: Arc<Computations>,
+    ) -> Self {
         Self {
             name: name.into(),
             prefix,
             store,
             id,
+            computations,
             memoized: false,
         }
     }
@@ -204,23 +213,13 @@ impl Repository {
     ///
     /// Panics outside an application context.
     pub async fn put(&self, key: &str, value: impl Serialize, ttl: impl Into<ZonedDateTimeArithmetic>) -> Result<()> {
-        let context = context();
         let ttl = exact_duration(ttl);
         if ttl.is_zero() {
             self.forget(key).await?;
             return Ok(());
         }
 
-        let value = self.encode(key, value)?;
-
-        let started = Instant::now();
-        let prefixed = self.key(key);
-        let span = self.span("cache.put", Some(key));
-        self.trace(&span, self.store.put(&prefixed, value, ttl)).await?;
-        self.forget_memoized(&context, [prefixed.as_str()]);
-        span.in_scope(|| self.written(key, ttl, started.elapsed()));
-
-        Ok(())
+        self.put_encoded(key, self.encode(key, value)?, ttl).await
     }
 
     /// Store several values for `ttl`. A zero TTL removes the keys instead. The database store
@@ -271,7 +270,7 @@ impl Repository {
         let started = Instant::now();
         let span = self.span("cache.put", None);
         self.trace(&span, self.store.put_many(prefixed, ttl)).await?;
-        self.forget_memoized(&context, prefixed_keys.iter().map(String::as_str));
+        self.changed(&context, prefixed_keys.iter().map(String::as_str));
 
         let duration = started.elapsed();
         span.in_scope(|| {
@@ -307,7 +306,7 @@ impl Repository {
         let prefixed = self.key(key);
         let span = self.span("cache.put", Some(key));
         let added = self.trace(&span, self.store.add(&prefixed, value, ttl)).await?;
-        self.forget_memoized(&context, [prefixed.as_str()]);
+        self.changed(&context, [prefixed.as_str()]);
         if added {
             span.in_scope(|| self.written(key, ttl, started.elapsed()));
         }
@@ -341,7 +340,7 @@ impl Repository {
         let prefixed = self.key(key);
         let span = self.span("cache.increment", Some(key));
         let value = self.trace(&span, self.store.increment(&prefixed, by)).await;
-        self.forget_memoized(&context, [prefixed.as_str()]);
+        self.changed(&context, [prefixed.as_str()]);
 
         value
     }
@@ -378,7 +377,7 @@ impl Repository {
         let prefixed = self.key(key);
         let span = self.span("cache.increment", Some(key));
         let value = self.trace(&span, self.store.increment_or_add(&prefixed, by, ttl)).await;
-        self.forget_memoized(&context, [prefixed.as_str()]);
+        self.changed(&context, [prefixed.as_str()]);
 
         value
     }
@@ -398,7 +397,7 @@ impl Repository {
         let swapped = self
             .trace(&span, self.store.compare_and_swap(&prefixed, current, new, ttl))
             .await;
-        self.forget_memoized(&context, [prefixed.as_str()]);
+        self.changed(&context, [prefixed.as_str()]);
 
         swapped
     }
@@ -435,7 +434,7 @@ impl Repository {
         let prefixed = self.key(key);
         let span = self.span("cache.remove", Some(key));
         let removed = self.trace(&span, self.store.forget(&prefixed)).await?;
-        self.forget_memoized(&context, [prefixed.as_str()]);
+        self.changed(&context, [prefixed.as_str()]);
 
         span.in_scope(|| {
             tracing::debug!(
@@ -477,17 +476,27 @@ impl Repository {
 
         let prefixed = self.key(key);
         let touched = self.store.touch(&prefixed, ttl).await;
-        self.forget_memoized(&context, [prefixed.as_str()]);
+        self.changed(&context, [prefixed.as_str()]);
 
         touched
     }
 
     /// The cached value of a key, or else the callback's value, which `remember` stores for `ttl`.
     ///
-    /// Concurrent misses each run the callback. When the work must happen once, use
-    /// [`add`](Self::add) as a claim. When the callback fails, `remember` returns its error and
-    /// stores nothing. A cached value that can't be read as a `T`, such as one cached before the
-    /// type changed, counts as a miss, so the callback replaces it.
+    /// Concurrent misses of a key in this process share one callback. The first miss runs its
+    /// callback, and the others wait for it and return the value it stored, or its error. If the
+    /// first miss stops before then, such as a request that times out, one of the waiting misses
+    /// runs its own callback instead. A miss after the key is written or forgotten doesn't wait
+    /// for a callback that began before. Other processes run their own callbacks, so when the work
+    /// must happen once across processes, use a [lock](Self::lock).
+    ///
+    /// A miss inside a database transaction runs its own callback, without waiting or being waited
+    /// for, since the value may read rows the transaction hasn't committed. So does a miss inside
+    /// a callback for the same key, which would otherwise wait for itself.
+    ///
+    /// When the callback fails, `remember` returns its error and stores nothing. A cached value
+    /// that can't be read as a `T`, such as one cached before the type changed, counts as a miss,
+    /// so the callback replaces it.
     ///
     /// ```no_run
     /// # #[derive(serde::Serialize, serde::Deserialize)] struct User;
@@ -526,10 +535,23 @@ impl Repository {
             return Ok(value);
         }
 
-        let value = callback().await?;
-        self.put(key, &value, ttl).await?;
+        let leader = match self.miss(key).await? {
+            // Another caller stored the value, so forget the miss this context memoized...
+            Miss::Computed(value) => {
+                self.forget_memoized(&context(), [self.key(key).as_str()]);
+                return Ok(value);
+            }
+            Miss::Compute(leader) => leader,
+        };
 
-        Ok(value)
+        computations::compute(leader, async {
+            let value = callback().await?;
+            let encoded = self.encode(key, &value)?;
+            self.put_encoded(key, encoded.clone(), ttl).await?;
+
+            Ok((value, encoded))
+        })
+        .await
     }
 
     /// The cached value of a key, served while it's stale and refreshed in the background.
@@ -539,7 +561,7 @@ impl Repository {
     /// stale value at once, while a [background task](crate::task::background) runs the callback
     /// and stores the new value. The task holds a [lock](Self::lock), so only one process refreshes
     /// the value. Once `stale` has passed, the value has expired, and the callback runs before
-    /// `flexible` returns, as in [`remember`](Self::remember).
+    /// `flexible` returns, shared by concurrent misses as in [`remember`](Self::remember).
     ///
     /// ```no_run
     /// # #[derive(serde::Serialize, serde::Deserialize)] struct Stats;
@@ -595,10 +617,24 @@ impl Repository {
             return Ok(value);
         }
 
-        let value = callback().await?;
-        self.put_flexible(key, self.encode(key, &value)?, stale).await?;
+        let leader = match self.miss(key).await? {
+            // Another caller stored the value, so forget the misses this context memoized...
+            Miss::Computed(value) => {
+                let written = keys.map(|key| self.key(&key));
+                self.forget_memoized(&context(), written.iter().map(String::as_str));
+                return Ok(value);
+            }
+            Miss::Compute(leader) => leader,
+        };
 
-        Ok(value)
+        computations::compute(leader, async {
+            let value = callback().await?;
+            let encoded = self.encode(key, &value)?;
+            self.put_flexible(key, encoded.clone(), stale).await?;
+
+            Ok((value, encoded))
+        })
+        .await
     }
 
     /// Remove expired values and locks from the store now, and return whether the store prunes
@@ -629,6 +665,7 @@ impl Repository {
         let span = self.span("cache.flush", None);
         self.trace(&span, self.store.flush()).await?;
         context.local::<Memos>().clear(self.id);
+        self.computations.clear(self.id);
 
         span.in_scope(|| {
             tracing::debug!(
@@ -779,6 +816,13 @@ impl Repository {
         context.local::<Memos>().forget(self.id, keys);
     }
 
+    /// Forget what this process keeps for keys that were just written: the values the context
+    /// memoized, and the computations of their values, so a later miss computes the value again.
+    fn changed<'a>(&self, context: &Context, keys: impl IntoIterator<Item = &'a str> + Clone) {
+        self.forget_memoized(context, keys.clone());
+        self.computations.forget(self.id, keys);
+    }
+
     fn span(&self, operation: &'static str, key: Option<&str>) -> tracing::Span {
         tracing::debug_span!(
             target: TARGET,
@@ -821,12 +865,54 @@ impl Repository {
         );
     }
 
+    /// Store a value encoded as JSON for `ttl`. A zero TTL removes the key instead.
+    async fn put_encoded(&self, key: &str, value: String, ttl: Duration) -> Result<()> {
+        let context = context();
+        if ttl.is_zero() {
+            self.forget(key).await?;
+            return Ok(());
+        }
+
+        let started = Instant::now();
+        let prefixed = self.key(key);
+        let span = self.span("cache.put", Some(key));
+        self.trace(&span, self.store.put(&prefixed, value, ttl)).await?;
+        self.changed(&context, [prefixed.as_str()]);
+        span.in_scope(|| self.written(key, ttl, started.elapsed()));
+
+        Ok(())
+    }
+
+    /// The value of a key that [`remember`](Self::remember) or [`flexible`](Self::flexible) missed,
+    /// when another caller in this process computes it, or else the computation this caller runs.
+    async fn miss<T: DeserializeOwned>(&self, key: &str) -> Result<Miss<T>> {
+        let prefixed = self.key(key);
+
+        loop {
+            let computation = match self.computations.start(self.id, &prefixed) {
+                Turn::Compute(leader) => return Ok(Miss::Compute(leader)),
+                Turn::Wait(computation) => computation,
+            };
+
+            // The caller computing the value stopped first, so start again...
+            let Ok(computed) = computation.await else {
+                continue;
+            };
+
+            // A value of another type counts as a miss, as a cached one does...
+            return Ok(match serde_json::from_str(&computed?) {
+                Ok(value) => Miss::Computed(value),
+                Err(_) => Miss::Compute(None),
+            });
+        }
+    }
+
     async fn put_flexible(&self, key: &str, value: String, stale: Duration) -> Result<()> {
         let context = context();
         let created_key = self.key(&flexible_created_key(key));
         if stale.is_zero() {
             self.store.forget(&created_key).await?;
-            self.forget_memoized(&context, [created_key.as_str()]);
+            self.changed(&context, [created_key.as_str()]);
             self.forget(key).await?;
             return Ok(());
         }
@@ -840,7 +926,7 @@ impl Repository {
         let started = Instant::now();
         let span = self.span("cache.put", Some(key));
         self.trace(&span, self.store.put_many(values, stale)).await?;
-        self.forget_memoized(&context, [value_key.as_str(), created_key.as_str()]);
+        self.changed(&context, [value_key.as_str(), created_key.as_str()]);
         span.in_scope(|| self.written(key, stale, started.elapsed()));
 
         Ok(())
@@ -879,6 +965,14 @@ impl Repository {
 
         let _ = crate::task::background(refresh);
     }
+}
+
+/// What a miss of [`remember`](Repository::remember) or [`flexible`](Repository::flexible) does.
+enum Miss<T> {
+    /// Return the value that another caller computed and stored.
+    Computed(T),
+    /// Compute the value, leading a computation that others wait for, unless it's `None`.
+    Compute(Option<Leader>),
 }
 
 #[track_caller]
