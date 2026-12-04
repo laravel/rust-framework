@@ -344,10 +344,13 @@ impl Typesense {
                 .collect();
             let request = client::get(self.collection(&index.name, "/documents/search")).query(query);
             if request.url()?.query().map_or(0, str::len) < MAX_QUERY_STRING {
-                return match found(self.request(request).send().await)? {
-                    Some(response) => Ok(Some(response.json()?)),
-                    None => Ok(None),
-                };
+                let response = self.request(request).send().await?;
+                if response.status() == 404
+                    && missing_collection(&response.json::<Json>().unwrap_or_default()["message"])
+                {
+                    return Ok(None);
+                }
+                return Ok(Some(response.ensure_successful()?.json()?));
             }
         }
         let request =
@@ -375,7 +378,7 @@ fn searched(index: &Index, parameters: Map<String, Json>) -> Json {
 fn result(index: &Index, result: Json) -> Result<Option<Json>> {
     match (&result["error"], result["code"].as_u64()) {
         (Json::Null, _) if result.is_object() => Ok(Some(result)),
-        (_, Some(404)) => Ok(None),
+        (error, Some(404)) if missing_collection(error) => Ok(None),
         (error, code) => Err(crate::error::fail(format!(
             "Typesense answered a search of collection `{}` with HTTP {}: {}",
             index.name,
@@ -383,6 +386,12 @@ fn result(index: &Index, result: Json) -> Result<Option<Json>> {
             error.as_str().unwrap_or("no search result")
         ))),
     }
+}
+
+/// Whether a 404's message means the collection is missing, since Typesense also answers 404 for a
+/// field the collection lacks. Before 29.0, it said `Not found.`.
+fn missing_collection(message: &Json) -> bool {
+    matches!(message.as_str(), Some("Collection not found" | "Not found."))
 }
 
 /// The `id`s of a search result's hits.
