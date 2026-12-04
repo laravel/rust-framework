@@ -6,6 +6,7 @@
 
 extern crate self as laravel;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod process;
 pub mod schedule;
 

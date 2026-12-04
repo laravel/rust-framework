@@ -46,6 +46,7 @@ mod sending;
 mod service;
 mod stream;
 mod template;
+mod transport;
 
 use http::Method;
 
@@ -62,6 +63,7 @@ pub use self::response::Response;
 pub use self::retry::Backoff;
 pub use self::service::Client;
 pub use self::stream::{ServerSentEvent, StreamedResponse};
+pub use self::transport::{HttpTransport, TransportBody};
 /// The [reqwest](https://docs.rs/reqwest) crate the client is built on, for naming its types in
 /// [`configure_transport`](Client::configure_transport) callbacks.
 ///

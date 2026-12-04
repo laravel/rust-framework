@@ -251,6 +251,10 @@ impl<'a> Schema<'a> {
             ));
         };
         match any {
+            #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+            AnyConnection::D1(_) => Err(crate::error::fail(
+                "D1 cannot change foreign key checks inside a transaction",
+            )),
             #[cfg(feature = "database-postgres")]
             AnyConnection::Postgres(connection) if connection.joined(None)?.is_none() => {
                 let mut tx = AnyTransaction::from(connection.begin().await?);

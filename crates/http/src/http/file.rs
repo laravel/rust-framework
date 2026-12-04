@@ -1,4 +1,4 @@
-use std::fmt::Write;
+pub(crate) use super::download::content_disposition;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -244,40 +244,6 @@ impl IntoResponse for File {
         response.extensions_mut().insert(PendingFile(Arc::new(self)));
         headers.finish(response)
     }
-}
-
-/// A `Content-Disposition` value with an ASCII `filename` for every browser, plus an exact
-/// `filename*` when the ASCII name differs from the original, as RFC 6266 defines.
-///
-/// The ASCII name is transliterated, so "Résumé" becomes "Resume". It never contains `%`, because
-/// some browsers decode it. Control characters, quotes, and path separators become `_`.
-pub fn content_disposition(kind: &str, name: &str) -> HeaderValue {
-    let fallback: String = deunicode::deunicode(name)
-        .chars()
-        .filter(|&c| c != '%')
-        .map(|c| {
-            if c.is_ascii_control() || matches!(c, '"' | '\\' | '/') {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-
-    let mut value = format!("{kind}; filename=\"{fallback}\"");
-
-    if fallback != name {
-        value.push_str("; filename*=UTF-8''");
-        for byte in name.bytes() {
-            if byte.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&byte) {
-                value.push(byte as char);
-            } else {
-                let _ = write!(value, "%{byte:02X}");
-            }
-        }
-    }
-
-    HeaderValue::try_from(value).expect("the disposition is visible ASCII")
 }
 
 #[cfg(test)]

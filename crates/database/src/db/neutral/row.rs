@@ -10,7 +10,9 @@ use ulid::Ulid;
 use uuid::Uuid;
 
 use crate::Result;
-use crate::numeric::{Decimal, DecimalInternals as _};
+use crate::numeric::Decimal;
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+use crate::numeric::DecimalInternals as _;
 
 use super::super::Json;
 use super::temporal;
@@ -151,13 +153,17 @@ pub enum AnyRow {
     /// A native SQLite row.
     #[cfg(feature = "database-sqlite")]
     Sqlite(sqlx::sqlite::SqliteRow),
+    /// A row returned by a D1 binding.
+    #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+    D1(sqlx_cloudflare_d1::D1Row),
 }
 
 native_from!(
     AnyRow,
     sqlx::postgres::PgRow,
     sqlx::mysql::MySqlRow,
-    sqlx::sqlite::SqliteRow
+    sqlx::sqlite::SqliteRow,
+    sqlx_cloudflare_d1::D1Row
 );
 
 /// A column's zero-based position or name.
@@ -275,6 +281,13 @@ impl AnyRow {
                 "TIME" => self.try_get::<Time>(index)?.into(),
                 _ => self.try_get::<String>(index)?.into(),
             },
+            #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+            Self::D1(_) => match kind.as_str() {
+                "INTEGER" => self.try_get::<i64>(index)?.into(),
+                "REAL" => self.try_get::<f64>(index)?.into(),
+                "BLOB" => self.try_get::<Vec<u8>>(index)?.into(),
+                _ => self.try_get::<String>(index)?.into(),
+            },
             #[cfg(feature = "database-sqlite")]
             Self::Sqlite(_) => match kind.as_str() {
                 "INTEGER" => self.try_get::<i64>(index)?.into(),
@@ -377,6 +390,8 @@ impl Decode for i64 {
             }
             #[cfg(feature = "database-sqlite")]
             AnyRow::Sqlite(row) => row.try_get(index),
+            #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+            AnyRow::D1(row) => row.try_get(index),
         };
 
         value.map_err(native)
@@ -469,6 +484,8 @@ impl Decode for String {
             AnyRow::MySql(row) => row.try_get(index).map_err(native),
             #[cfg(feature = "database-sqlite")]
             AnyRow::Sqlite(row) => row.try_get(index).map_err(native),
+            #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+            AnyRow::D1(row) => row.try_get(index).map_err(native),
         }
     }
 }
@@ -487,7 +504,19 @@ address!(IpAddr, Ipv4Addr, Ipv6Addr);
 
 impl<T: serde::de::DeserializeOwned> Decode for Json<T> {
     fn decode(row: &AnyRow, index: usize) -> Result<Self> {
-        dispatch!(row, AnyRow, row => row.try_get(index)).map_err(native)
+        match row {
+            #[cfg(feature = "database-postgres")]
+            AnyRow::Postgres(row) => row.try_get(index).map_err(native),
+            #[cfg(feature = "database-mysql")]
+            AnyRow::MySql(row) => row.try_get(index).map_err(native),
+            #[cfg(feature = "database-sqlite")]
+            AnyRow::Sqlite(row) => row.try_get(index).map_err(native),
+            #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+            AnyRow::D1(row) => {
+                let value: &str = row.try_get(index).map_err(native)?;
+                Ok(Self(serde_json::from_str(value)?))
+            }
+        }
     }
 }
 
@@ -553,6 +582,8 @@ impl Decode for crate::db::Vector {
                 .collect(),
             #[cfg(feature = "database-sqlite")]
             AnyRow::Sqlite(_) => return Err(crate::error::fail("SQLite has no vector columns")),
+            #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+            AnyRow::D1(_) => return Err(crate::error::fail("SQLite has no vector columns")),
         };
 
         Ok(components.into())
@@ -604,6 +635,8 @@ macro_rules! temporal {
                     AnyRow::MySql(row) => convert(($mysql)(row, index)),
                     #[cfg(feature = "database-sqlite")]
                     AnyRow::Sqlite(row) => $sqlite(row, index),
+                    #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+                    AnyRow::D1(row) => $sqlite(row, index),
                 }
             }
         }
@@ -691,6 +724,12 @@ impl Decode for Decimal {
                     let value = f64::decode(row, index)?;
                     Ok(format!("{value:.14e}").parse::<Decimal>()?.normalized())
                 }
+                _ => Ok(native_row.try_get::<String, _>(index).map_err(native)?.parse()?),
+            },
+            #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+            AnyRow::D1(native_row) => match native_row.try_get_raw(index)?.type_info().name() {
+                "INTEGER" => Ok(i64::decode(row, index)?.into()),
+                "REAL" => Ok(f64::decode(row, index)?.to_string().parse()?),
                 _ => Ok(native_row.try_get::<String, _>(index).map_err(native)?.parse()?),
             },
         }

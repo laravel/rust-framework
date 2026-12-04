@@ -25,8 +25,10 @@ mod transaction;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::Result;
 use crate::config::database::{ConnectionConfig, Database as DatabaseConfig};
@@ -34,11 +36,14 @@ use crate::container::Inject;
 use crate::context::Internals;
 
 use self::diagnostics::Diagnostics;
+#[cfg(not(target_arch = "wasm32"))]
 use self::migrations::refresh::Refresh;
 use self::pools::{Lifecycle, Mode, Pools};
 use self::routing::RoutingState;
 
 pub use self::backend::Backend;
+#[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+pub use self::backend::D1Connections;
 pub use self::builder::{
     Builder, Condition, Direction, Expr, InOrderOfColumn, IntoColumn, IntoCondition, IntoExpr, IntoList, IntoRows,
     IntoSelections, IntoUpdates, MultipleRecordsFound, Order, OrderColumn, Raw, RecordNotFound, Search, Selection,
@@ -513,6 +518,7 @@ pub struct DatabaseManager {
     registry: Mutex<Registry>,
     diagnostics: Arc<Diagnostics>,
     lifecycle: Arc<Lifecycle>,
+    #[cfg(not(target_arch = "wasm32"))]
     refresh: OnceLock<Refresh>,
 }
 
@@ -529,6 +535,7 @@ impl DatabaseManager {
             base_path: base_path.into(),
             diagnostics: Arc::default(),
             lifecycle: Arc::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             refresh: OnceLock::new(),
             registry: Mutex::new(Registry {
                 default: config.default.clone(),
@@ -695,10 +702,16 @@ impl DatabaseManager {
     }
 
     /// How a connection named `name` connects: as configured, or as a test's.
+    #[cfg(not(target_arch = "wasm32"))]
     fn mode(&self, name: &str) -> Mode {
         self.refresh
             .get()
             .map_or(Mode::Configured, |refresh| refresh.mode(name))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn mode(&self, _: &str) -> Mode {
+        Mode::Configured
     }
 
     /// Close the reader and writer pools of the connection registered under `name`.

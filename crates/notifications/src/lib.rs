@@ -35,6 +35,7 @@ pub use laravel_http::routing;
 #[doc(hidden)]
 pub use laravel_http::session;
 #[doc(hidden)]
+#[cfg(not(target_arch = "wasm32"))]
 pub use laravel_http::storage;
 #[doc(hidden)]
 pub use laravel_http::url;

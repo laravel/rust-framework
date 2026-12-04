@@ -1,9 +1,9 @@
+use crate::clock::Instant;
 use std::fmt;
 use std::marker::PhantomData;
 use std::panic::Location;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
 
 use futures_util::TryStreamExt;
 use futures_util::future::BoxFuture;
@@ -34,6 +34,7 @@ pub(super) enum Source<'c, DB: Backend> {
 }
 
 enum Session<DB: Backend> {
+    Direct(DB::Connection),
     Pooled(Lease<DB>),
     Transaction(Locked<DB>),
 }
@@ -59,6 +60,9 @@ impl<DB: Backend> Session<DB> {
          ),
     ) -> Result<T> {
         match self {
+            Self::Direct(connection) => execute(connection, query)
+                .await
+                .map_err(|error| pooled_error::<DB>(info, error)),
             Self::Pooled(connection) => {
                 let result = execute(connection, query).await;
                 if finished(result.as_ref().err()) {
@@ -103,6 +107,12 @@ impl<DB: Backend> Source<'_, DB> {
         match self {
             Self::Connection(connection) => {
                 let state = connection.entry.routing();
+                if !DB::USES_POOL {
+                    return Ok((
+                        Session::Direct(DB::open_direct(&connection.entry.config.source)?),
+                        state,
+                    ));
+                }
                 let physical = if read {
                     connection.acquire_read(state.as_deref(), force_write).await?
                 } else {
@@ -948,7 +958,7 @@ where
                     let mut observed = false;
                     loop {
                         let rows = cursor.run(&info, |connection| {
-                            Box::pin(sqlx::query(AssertSqlSafe(fetch.clone())).persistent(false).fetch_all(connection))
+                            Box::pin(DB::uncached(sqlx::query(AssertSqlSafe(fetch.clone()))).fetch_all(connection))
                         }).await?;
                         if !observed {
                             info.elapsed = started.elapsed().into();
@@ -965,7 +975,7 @@ where
                     }
                     let close = format!("CLOSE {}", cursor.name);
                     cursor.run(&info, |connection| {
-                        Box::pin(sqlx::query(AssertSqlSafe(close.clone())).persistent(false).execute(connection))
+                        Box::pin(DB::uncached(sqlx::query(AssertSqlSafe(close.clone()))).execute(connection))
                     }).await?;
                     cursor.open = false;
                     return;
@@ -976,10 +986,11 @@ where
             // waiting for it forever, such as from an `each` callback.
             let _hold = match &session {
                 Session::Transaction(locked) => Some(locked.pinned().hold(Holder::Cursor)),
-                Session::Pooled(_) => None,
+                Session::Pooled(_) | Session::Direct(_) => None,
             };
             let (connection, mut state) = match &mut session {
                 Session::Pooled(connection) => (&mut ***connection, None),
+                Session::Direct(connection) => (connection, None),
                 Session::Transaction(locked) => {
                     let (connection, state) = locked.statement(info.location);
                     (connection, Some(state))
@@ -1019,7 +1030,7 @@ where
             if let Some(error) = error {
                 info.elapsed = started.elapsed().into();
                 match &mut session {
-                    Session::Pooled(_) => Err(pooled_error::<DB>(&info, error))?,
+                    Session::Pooled(_) | Session::Direct(_) => Err(pooled_error::<DB>(&info, error))?,
                     Session::Transaction(locked) => locked.finish::<()>(Err(error), &info)?,
                 }
             }
@@ -1131,8 +1142,7 @@ where
         for<'s> &'s mut DB::Connection: Executor<'s, Database = DB>,
         DB::Arguments: sqlx::IntoArguments<DB>,
     {
-        sqlx::query(AssertSqlSafe(sql))
-            .persistent(false)
+        DB::uncached(sqlx::query(AssertSqlSafe(sql)))
             .fetch_optional(connection)
             .await
     }
@@ -1150,8 +1160,7 @@ where
                     }
                 }
                 statement::<DB>(connection, "SAVEPOINT laravel_cursor".to_owned()).await?;
-                let declared = sqlx::query_with(AssertSqlSafe(declare), arguments)
-                    .persistent(false)
+                let declared = DB::uncached(sqlx::query_with(AssertSqlSafe(declare), arguments))
                     .execute(&mut *connection)
                     .await;
                 match declared {

@@ -15,8 +15,10 @@ use tower::{Layer, Service};
 
 use super::report::PendingError;
 use super::{ErrorHandler, Handled, append_missing, panic};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::error::abort;
 use crate::http::Request;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::http::file::PendingFile;
 
 #[cfg(feature = "inertia")]
@@ -134,9 +136,13 @@ where
                         Ok(Poll::Pending) => return Poll::Pending,
                         Ok(Poll::Ready(Ok(response))) => {
                             let has_extensions = !response.extensions().is_empty();
+                            #[cfg(not(target_arch = "wasm32"))]
+                            let pending_file = response.extensions().get::<PendingFile>().is_some();
+                            #[cfg(target_arch = "wasm32")]
+                            let pending_file = false;
                             if !has_extensions
                                 || (response.extensions().get::<PendingError>().is_none()
-                                    && response.extensions().get::<PendingFile>().is_none()
+                                    && !pending_file
                                     && response
                                         .extensions()
                                         .get::<crate::storage::web::PendingStorage>()
@@ -260,6 +266,7 @@ where
 }
 
 async fn serve_pending_file(mut response: Response, request: &http::request::Parts) -> Response {
+    #[cfg(not(target_arch = "wasm32"))]
     if let Some(PendingFile(file)) = response.extensions_mut().remove::<PendingFile>() {
         let request = axum::extract::Request::from_parts(request.clone(), Body::empty());
 

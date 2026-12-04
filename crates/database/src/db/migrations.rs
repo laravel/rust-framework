@@ -31,6 +31,7 @@ pub mod database;
 #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
 mod missing_database;
 #[doc(hidden)]
+#[cfg(not(target_arch = "wasm32"))]
 pub mod refresh;
 #[doc(hidden)]
 pub mod schema_dump;

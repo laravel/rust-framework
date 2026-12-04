@@ -4,7 +4,9 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
 use axum::body::Body;
-use axum::extract::{ConnectInfo, FromRequest, OriginalUri};
+#[cfg(not(target_arch = "wasm32"))]
+use axum::extract::ConnectInfo;
+use axum::extract::{FromRequest, OriginalUri};
 use bytes::Bytes;
 use http::request::Parts;
 use http::{HeaderMap, Method, StatusCode, Uri, header};
@@ -586,13 +588,14 @@ impl Request {
     /// such as `::ffff:203.0.113.5`. When the server doesn't know the peer, such as for a request
     /// built by hand, the address is `0.0.0.0`.
     pub fn ip(&self) -> IpAddr {
-        self.extension::<TrustedClient>()
-            .map(|client| client.0)
-            .or_else(|| {
-                self.extension::<ConnectInfo<SocketAddr>>()
-                    .map(|info| info.0.ip().to_canonical())
-            })
-            .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+        let client = self.extension::<TrustedClient>().map(|client| client.0);
+        #[cfg(not(target_arch = "wasm32"))]
+        let client = client.or_else(|| {
+            self.extension::<ConnectInfo<SocketAddr>>()
+                .map(|info| info.0.ip().to_canonical())
+        });
+
+        client.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
     }
 
     /// A cookie's value as the browser sent it. On routes in the `web` group, the value is already

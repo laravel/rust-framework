@@ -1,7 +1,11 @@
 //! The provider that registers the database manager and refreshes a test's database.
 
-use super::{DatabaseManager, Migrations, SchemaDumps, migrations, seeders};
+use super::DatabaseManager;
+#[cfg(not(target_arch = "wasm32"))]
+use super::{Migrations, SchemaDumps, migrations, seeders};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::Result;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::container::ContainerInternals as _;
 use crate::container::Registrar;
 use crate::foundation::ServiceProvider;
@@ -17,6 +21,7 @@ impl ServiceProvider for DatabaseServiceProvider {
         app.part(crate::model::Factories::default());
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     async fn boot(&self, app: &crate::container::Container) -> Result<()> {
         if app.built::<migrations::refresh::RefreshDatabase>().is_none() {
             return Ok(());

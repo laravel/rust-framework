@@ -1,7 +1,9 @@
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bytes::BytesMut;
+use futures_util::StreamExt;
 use http::StatusCode;
 use tracing::Instrument as _;
 
@@ -10,8 +12,11 @@ use super::error::{full_url, redact};
 use super::fake::{Answer, Fakes, Recording};
 use super::retry::{Retry, RetryWhen, retry_after};
 use super::service::ConfigureTransport;
-use super::stream::{Body, StreamedResponse, within};
-use super::{Client, Error, InvalidRequest, Request};
+#[cfg(not(target_arch = "wasm32"))]
+use super::stream::within;
+use super::stream::{Body, StreamedResponse, within_limit};
+use super::{Client, Error, HttpTransport, InvalidRequest, Request};
+use crate::clock::Instant;
 
 const ERROR_BODY_LIMIT: usize = 8 * 1024;
 
@@ -26,6 +31,7 @@ pub(super) struct Prepared {
     pub(super) retry: Option<Retry>,
     pub(super) retry_when: Option<RetryWhen>,
     pub(super) configure_transport: Vec<ConfigureTransport>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) transport: OnceLock<Result<reqwest::Client, InvalidRequest>>,
 }
 
@@ -52,7 +58,11 @@ impl Prepared {
                 // wait still counts toward the total timeout, as a real one would...
                 deadline = deadline.and_then(|deadline| deadline.checked_sub(wait));
             } else {
+                #[cfg(not(target_arch = "wasm32"))]
                 tokio::time::sleep(wait).await;
+                #[cfg(target_arch = "wasm32")]
+                worker::send::SendFuture::new(worker::Delay::from(wait.min(Duration::from_millis(i32::MAX as u64))))
+                    .await;
             }
             attempt += 1;
         }
@@ -215,6 +225,77 @@ impl Prepared {
 
     /// Send the request over the network, waiting up to `limit` for the response, or for a streamed one to begin.
     async fn dispatch(&self, client: &Client, head: &Request, limit: Duration) -> Result<StreamedResponse, Error> {
+        if let Some(transport) = &client.custom_transport {
+            return self.dispatch_custom(client, transport.as_ref(), head, limit).await;
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.dispatch_native(client, head, limit).await;
+
+        #[cfg(target_arch = "wasm32")]
+        Err(Error::Invalid(InvalidRequest::new(
+            "outbound HTTP requires a Workers transport",
+        )))
+    }
+
+    async fn dispatch_custom(
+        &self,
+        client: &Client,
+        transport: &dyn HttpTransport,
+        head: &Request,
+        limit: Duration,
+    ) -> Result<StreamedResponse, Error> {
+        if client.has_transport_configuration() || !self.configure_transport.is_empty() {
+            return Err(Error::Invalid(InvalidRequest::new(
+                "Reqwest transport callbacks cannot configure a custom HTTP transport",
+            )));
+        }
+        let Outgoing::Bytes(bytes) = &self.body else {
+            return Err(Error::Invalid(InvalidRequest::new(
+                "the custom HTTP transport requires an in-memory request without attachments",
+            )));
+        };
+        let mut request = http::Request::builder()
+            .method(head.method.clone())
+            .uri(head.url.as_str())
+            .body(bytes.clone())
+            .map_err(|error| Error::Invalid(InvalidRequest::new("invalid transport request").with_source(error)))?;
+        *request.headers_mut() = head.headers.clone();
+
+        within_limit(limit, &head.url, async {
+            let response = transport.send(request).await.map_err(Error::Connection)?;
+            let (parts, mut stream) = response.into_parts();
+            let url = parts
+                .extensions
+                .get::<url::Url>()
+                .cloned()
+                .unwrap_or_else(|| head.url.clone());
+            let body = if self.streaming {
+                Body::Transport(stream, self.timeout, tracing::Span::none())
+            } else {
+                let mut bytes = BytesMut::new();
+                while let Some(chunk) = stream.next().await {
+                    bytes.extend_from_slice(&chunk.map_err(Error::Connection)?);
+                }
+                Body::Read(bytes.freeze())
+            };
+            Ok(StreamedResponse {
+                status: parts.status,
+                headers: parts.headers,
+                url,
+                body,
+            })
+        })
+        .await
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn dispatch_native(
+        &self,
+        client: &Client,
+        head: &Request,
+        limit: Duration,
+    ) -> Result<StreamedResponse, Error> {
         let (url, timeout) = (&head.url, self.timeout);
         let transport = client
             .transport(self)
@@ -257,6 +338,23 @@ async fn diagnostic(mut response: StreamedResponse) -> StreamedResponse {
             body.truncate(ERROR_BODY_LIMIT);
             Body::Read(body)
         }
+        Body::Transport(mut stream, idle, _span) => {
+            let mut body = BytesMut::new();
+            let _ = within_limit(idle, &response.url, async {
+                while body.len() < ERROR_BODY_LIMIT {
+                    let Some(chunk) = stream.next().await else {
+                        break;
+                    };
+                    let chunk = chunk.map_err(Error::Connection)?;
+                    let length = chunk.len().min(ERROR_BODY_LIMIT - body.len());
+                    body.extend_from_slice(&chunk[..length]);
+                }
+                Ok(())
+            })
+            .await;
+            Body::Read(body.freeze())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         Body::Network(mut network, idle, _span) => {
             let mut body = BytesMut::new();
             // A diagnostic body mustn't hide a known status, or grow without a bound...

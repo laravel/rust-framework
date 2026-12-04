@@ -38,6 +38,9 @@ mod commands;
 mod provider;
 mod seed;
 
+#[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+pub use laravel_database::db::D1Connections;
+
 pub(crate) use laravel_database::db::*;
 #[doc(hidden)]
 pub use laravel_database::db::{

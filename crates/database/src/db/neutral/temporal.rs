@@ -152,14 +152,13 @@ fn decode_error(index: usize, error: impl Into<sqlx::error::BoxDynError>) -> sql
 /// `23:17:41.123456`, `1999-12-31 23:17:41.5`, and `2024-02-29T17:47:41+00:00`, with 0, 3, 6, or 9
 /// fractional digits. Reads also accept a `T` or space between the date and time, minutes without
 /// seconds, and a `Z` or `+hh:mm` offset, which a timestamp applies and the others ignore.
-#[cfg(feature = "database-sqlite")]
+#[cfg(any(feature = "database-sqlite", all(feature = "database-d1", target_arch = "wasm32")))]
 pub(super) mod sqlite {
     use std::fmt::Write as _;
 
     use jiff::civil::{Date, DateTime, Time};
     use jiff::tz::Offset;
     use jiff::{Span, Timestamp};
-    use sqlx::sqlite::SqliteRow;
     use sqlx::{Row as _, TypeInfo as _, ValueRef as _};
 
     use crate::Result;
@@ -226,8 +225,8 @@ pub(super) mod sqlite {
         written.expect("writing to a string succeeds");
     }
 
-    pub(in super::super) fn decode_date(row: &SqliteRow, index: usize) -> Result<Date> {
-        let text = text(row, index)?;
+    pub(in super::super) fn decode_date(row: &impl TemporalRow, index: usize) -> Result<Date> {
+        let text = row.text(index)?;
         let mut parser = Parser(text.as_bytes());
         parser
             .date()
@@ -235,8 +234,8 @@ pub(super) mod sqlite {
             .ok_or_else(|| invalid("date", text))
     }
 
-    pub(in super::super) fn decode_time(row: &SqliteRow, index: usize) -> Result<Time> {
-        let text = text(row, index)?;
+    pub(in super::super) fn decode_time(row: &impl TemporalRow, index: usize) -> Result<Time> {
+        let text = row.text(index)?;
         let mut parser = Parser(text.as_bytes());
         parser
             .time()
@@ -245,8 +244,8 @@ pub(super) mod sqlite {
     }
 
     /// A date and time in the zone it was written in, ignoring any offset.
-    pub(in super::super) fn decode_datetime(row: &SqliteRow, index: usize) -> Result<DateTime> {
-        match number(row, index)? {
+    pub(in super::super) fn decode_datetime(row: &impl TemporalRow, index: usize) -> Result<DateTime> {
+        match row.number(index)? {
             // Civil dates reach further than timestamps, so convert without a `Timestamp`...
             Some((seconds, nanos)) => {
                 let days = Span::new().try_days(seconds.div_euclid(86_400))?;
@@ -260,7 +259,7 @@ pub(super) mod sqlite {
                 Ok(Date::constant(1970, 1, 1).checked_add(days)?.to_datetime(time))
             }
             None => {
-                let text = text(row, index)?;
+                let text = row.text(index)?;
                 parse(text)
                     .map(|(datetime, _)| datetime)
                     .ok_or_else(|| invalid("datetime", text))
@@ -269,37 +268,52 @@ pub(super) mod sqlite {
     }
 
     /// An instant, where a date and time without an offset is in UTC.
-    pub(in super::super) fn decode_timestamp(row: &SqliteRow, index: usize) -> Result<Timestamp> {
-        match number(row, index)? {
+    pub(in super::super) fn decode_timestamp(row: &impl TemporalRow, index: usize) -> Result<Timestamp> {
+        match row.number(index)? {
             Some((seconds, nanos)) => Ok(Timestamp::new(seconds, nanos as i32)?),
             None => {
-                let text = text(row, index)?;
+                let text = row.text(index)?;
                 let (datetime, offset) = parse(text).ok_or_else(|| invalid("timestamp", text))?;
                 Ok(offset.unwrap_or(Offset::UTC).to_timestamp(datetime)?)
             }
         }
     }
 
-    fn text(row: &SqliteRow, index: usize) -> Result<&str> {
-        if row.try_get_raw(index)?.is_null() {
-            return Err(native(sqlx::Error::ColumnDecode {
-                index: index.to_string(),
-                source: sqlx::error::UnexpectedNullError.into(),
-            }));
-        }
-
-        row.try_get_unchecked(index).map_err(native)
+    pub(in super::super) trait TemporalRow {
+        fn text(&self, index: usize) -> Result<&str>;
+        fn number(&self, index: usize) -> Result<Option<(i64, u32)>>;
     }
 
-    /// Unix seconds and nanoseconds from an INTEGER of seconds, or from a REAL Julian day number,
-    /// which SQLite's own date and time functions return.
-    fn number(row: &SqliteRow, index: usize) -> Result<Option<(i64, u32)>> {
-        match row.try_get_raw(index)?.type_info().name() {
-            "INTEGER" => Ok(Some((row.try_get_unchecked(index)?, 0))),
-            "REAL" => julian(row.try_get_unchecked(index)?).map(Some),
-            _ => Ok(None),
-        }
+    macro_rules! temporal_row {
+        ($row:ty) => {
+            impl TemporalRow for $row {
+                fn text(&self, index: usize) -> Result<&str> {
+                    if self.try_get_raw(index)?.is_null() {
+                        return Err(native(sqlx::Error::ColumnDecode {
+                            index: index.to_string(),
+                            source: sqlx::error::UnexpectedNullError.into(),
+                        }));
+                    }
+
+                    self.try_get_unchecked(index).map_err(native)
+                }
+
+                // SQLite date functions can return Unix seconds or a Julian day.
+                fn number(&self, index: usize) -> Result<Option<(i64, u32)>> {
+                    match self.try_get_raw(index)?.type_info().name() {
+                        "INTEGER" => Ok(Some((self.try_get_unchecked(index)?, 0))),
+                        "REAL" => julian(self.try_get_unchecked(index)?).map(Some),
+                        _ => Ok(None),
+                    }
+                }
+            }
+        };
     }
+
+    #[cfg(feature = "database-sqlite")]
+    temporal_row!(sqlx::sqlite::SqliteRow);
+    #[cfg(all(feature = "database-d1", target_arch = "wasm32"))]
+    temporal_row!(sqlx_cloudflare_d1::D1Row);
 
     fn julian(day: f64) -> Result<(i64, u32)> {
         let timestamp = (day - 2_440_587.5) * 86_400.0;
