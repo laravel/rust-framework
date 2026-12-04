@@ -6,6 +6,7 @@ use super::invalid_input::submitted_form;
 use super::{FromInput, QueryInput, ValidatesRequest, ValidationError, strip_failed_lenient, typed};
 use crate::error::{Error, Result};
 use crate::http::input::{InputObject, InputValue};
+use crate::http::middleware::precognition::{Passed, ValidateOnly};
 use crate::http::request::BodyKind;
 use crate::http::{Json, Request};
 use axum::body::Body;
@@ -63,6 +64,10 @@ impl Request {
     /// Match `Invalid` to render the form yourself, or propagate the error with `?` for the
     /// standard responses.
     ///
+    /// On a [precognitive](Self::is_precognitive) request with a `Precognition-Validate-Only`
+    /// header, only the fields that the header names are validated. When they pass, this returns
+    /// `Failed` with a `204`, which responds as a successful precognitive request.
+    ///
     /// ```no_run
     /// # async fn store(request: laravel::http::Request) -> laravel::Result<()> {
     /// #[derive(serde::Deserialize, laravel::validation::Validate)]
@@ -94,6 +99,13 @@ impl Request {
             self.hide_passwords(expand_password_confirmations(input, outcome.passwords));
             if let Some(decoded) = outcome.value.as_mut() {
                 decoded.transform();
+            }
+
+            // A form's other fields are often still empty, so their decoding errors don't keep `rules`
+            // from checking the fields that a precognitive request names...
+            let only = ValidateOnly::of(self);
+            if let Some(only) = &only {
+                outcome.errors.retain(|error| only.contains(&error.key()));
             }
 
             let (decoded_value, validation) = match outcome.value {
@@ -135,6 +147,15 @@ impl Request {
             validation.merge_decode_errors(outcome.errors);
             for conflict in self.conflicts() {
                 validation.reject(conflict);
+            }
+
+            // The fields that the request doesn't name may not have decoded, so the input is never
+            // returned, and the request ends here either way...
+            if let Some(only) = only {
+                validation.errors.retain(|field| only.contains(field));
+                if validation.errors.is_empty() {
+                    return Err(ValidationError::Failed(Passed::error()));
+                }
             }
 
             match decoded_value {

@@ -382,6 +382,18 @@ impl TestResponse {
         self
     }
 
+    /// Assert the response to a precognitive request whose input passed validation: a
+    /// `204 No Content` with a `Precognition-Success: true` header. Send the request with
+    /// [`with_precognition`](super::TestRequest::with_precognition).
+    ///
+    /// # Panics
+    ///
+    /// Panics when the assertion fails.
+    #[track_caller]
+    pub fn assert_successful_precognition(&self) -> &Self {
+        self.assert_no_content().assert_header("precognition-success", "true")
+    }
+
     /// Assert a successful status, which is any `2xx` status.
     ///
     /// # Panics

@@ -208,6 +208,16 @@ To simulate a request arriving from a specific IP address (for example, when tes
 app.post("/login").with_ip([203, 0, 113, 7]).await.assert_redirect();
 ```
 
+To send a [precognitive](precognition.md) request, which validates a form without running the route's handler, call `with_precognition`. Then `assert_successful_precognition` checks that the input passed validation:
+
+```rust
+app.post("/users")
+    .with_precognition()
+    .json(json!({ "name": "Taylor", "email": "taylor@example.com" }))
+    .await
+    .assert_successful_precognition();
+```
+
 <a name="sending-input"></a>
 ### Sending input
 
@@ -427,6 +437,7 @@ app.get("/custom").await.assert_status(418);
 | --- | --- |
 | `assert_status(code)` | The exact status code, as a number or `StatusCode` |
 | `assert_ok()`, `assert_created()`, `assert_accepted()`, `assert_no_content()` | A `200`, `201`, `202`, or `204` with an empty body |
+| `assert_successful_precognition()` | A `204` with the `Precognition-Success: true` header, for a [precognitive](precognition.md#testing) request |
 | `assert_successful()`, `assert_client_error()`, `assert_server_error()` | Any `2xx`, `4xx`, or `5xx` status |
 | `assert_bad_request()`, `assert_unauthorized()`, `assert_forbidden()`, `assert_not_found()` | A `400`, `401`, `403`, or `404` |
 | `assert_unprocessable()`, `assert_too_many_requests()`, `assert_internal_server_error()` | A `422`, `429`, or `500` |

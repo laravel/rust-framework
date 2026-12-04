@@ -13,6 +13,7 @@ use crate::context::Context;
 use crate::cookie::EncryptCookies;
 use crate::crypt::Encrypter;
 use crate::error::Result;
+use crate::http::middleware::precognition::Precognitive;
 use crate::http::{Middleware, Next};
 use crate::http::{Request, Response};
 use crate::str::try_random;
@@ -85,6 +86,12 @@ impl Middleware for StartSession {
         let identity = Identity::from_request(&request);
 
         let mut response = next.run(request).await;
+        // A precognitive request only checks a form that the user is still filling in, so it leaves
+        // the session, its flash data, and the previous URL as they were...
+        if response.extensions().get::<Precognitive>().is_some() {
+            response.extensions_mut().insert(session);
+            return Ok(response);
+        }
 
         if let Some(url) = current_url {
             session.set_previous_url(&url);

@@ -19,6 +19,7 @@ use crate::config::config_of;
 use crate::context::{Internals, LazyOrigin};
 use crate::crypt::Encrypter;
 use crate::error::{Error, Result};
+use crate::http::middleware::precognition::Precognitive;
 use crate::http::middleware::{TrustedClient, limits};
 
 /// The input of a request that hasn't loaded any, which each middleware's `Request` shares until one changes it.
@@ -631,6 +632,27 @@ impl Request {
             .into_iter()
             .flatten()
             .any(|value| value.trim().eq_ignore_ascii_case("prefetch"))
+    }
+
+    /// Whether the request is precognitive: it has a `Precognition: true` header, and its route
+    /// runs [`HandlePrecognitiveRequests`](super::middleware::HandlePrecognitiveRequests). Laravel
+    /// runs a precognitive request's middleware and validation but not its handler, so a middleware
+    /// with side effects, such as one that counts the user's actions, checks it to skip them:
+    ///
+    /// ```
+    /// use laravel::http::{Next, Request, Response, middleware};
+    ///
+    /// #[middleware]
+    /// async fn count_interactions(request: Request, next: Next) -> Response {
+    ///     if !request.is_precognitive() {
+    ///         // ...
+    ///     }
+    ///
+    ///     next.run(request).await
+    /// }
+    /// ```
+    pub fn is_precognitive(&self) -> bool {
+        self.extension::<Precognitive>().is_some()
     }
 
     /// Whether the most preferred type in the `Accept` header is JSON, such as `application/json`

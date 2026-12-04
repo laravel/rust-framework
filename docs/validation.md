@@ -277,6 +277,8 @@ The JSON response has a `message` with the first error and a count of the rest, 
 }
 ```
 
+To check a form's fields as the user fills them in, before the form is submitted, use [Precognition](precognition.md), which runs your route's validation without running its handler.
+
 <a name="errors-and-old-input"></a>
 ## Displaying errors and old input
 

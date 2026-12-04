@@ -41,8 +41,9 @@ use super::InvalidInput;
 pub enum ValidationError {
     /// One or more fields failed their rules or didn't decode into the field's type.
     Invalid(InvalidInput),
-    /// Validation stopped before it finished. This holds a `403` when `authorize` returns `false`,
-    /// or the error of a check that couldn't run, such as when the database is unavailable.
+    /// Validation stopped before it returned the input. This holds a `403` when `authorize` returns
+    /// `false`, a `204` when the fields that a precognitive request names pass, or the error of a
+    /// check that couldn't run, such as when the database is unavailable.
     Failed(crate::Error),
 }
 

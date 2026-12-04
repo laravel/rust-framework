@@ -7,6 +7,7 @@ pub(crate) mod hosts;
 mod input;
 pub(crate) mod limits;
 pub(super) mod pipeline;
+pub(crate) mod precognition;
 mod proxies;
 mod security;
 mod spoofing;
@@ -17,6 +18,7 @@ pub use self::cors::HandleCors;
 pub use self::hosts::TrustHosts;
 pub use self::input::{ConvertEmptyStringsToNull, TrimStrings};
 pub use self::limits::{LimitBody, LimitUploads, TimedOut, Timeout};
+pub use self::precognition::HandlePrecognitiveRequests;
 pub use self::proxies::InvalidProxy;
 #[doc(hidden)]
 pub use self::proxies::TrustProxies;
