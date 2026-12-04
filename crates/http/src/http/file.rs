@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::http::{IntoResponse, Response};
 use axum::body::Body;
-use http::{HeaderValue, Method, header};
+use http::{HeaderValue, Method, StatusCode, header};
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
@@ -81,7 +81,8 @@ impl File {
     }
 
     /// Delete a temporary file after sending it, or after the client disconnects. Header-only
-    /// responses, `304 Not Modified` responses, and error responses keep the file.
+    /// responses, partial `206` responses, `304 Not Modified` responses, and error responses keep
+    /// the file.
     pub const fn delete_after_send(mut self) -> Self {
         self.delete_after_send = true;
         self
@@ -121,7 +122,7 @@ impl File {
         if let Some(disposition) = self.disposition() {
             response.headers_mut().insert(header::CONTENT_DISPOSITION, disposition);
         }
-        if self.delete_after_send && !is_head && response.status().is_success() {
+        if self.delete_after_send && !is_head && response.status() == StatusCode::OK {
             response = response.map(|body| Body::new(DeleteAfterSend::new(body, path)));
         }
 

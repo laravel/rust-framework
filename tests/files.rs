@@ -278,3 +278,19 @@ async fn conditional_responses_dont_delete_a_download() {
         .assert_status(416);
     assert!(directory.join("export.csv").exists());
 }
+
+#[tokio::test]
+async fn a_partial_response_doesnt_delete_a_download() {
+    let directory = TempDir::with_files("once-partial", &[("export.csv", "a,b\n")]);
+    let app = downloads_app(directory.to_path_buf());
+
+    app.get("/api/once")
+        .header("range", "bytes=0-1")
+        .await
+        .assert_status(206)
+        .assert_see("a,");
+    assert!(directory.join("export.csv").exists());
+
+    app.get("/api/once").await.assert_ok().assert_see("a,b");
+    assert!(!directory.join("export.csv").exists());
+}
