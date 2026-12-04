@@ -224,7 +224,6 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
     };
     let parameter = LitStr::new(&snake, name.span());
     let hooks = (!options.hooks).then(|| quote!(impl ::laravel::model::Hooks for #name {}));
-    // Each write's model event broadcasts through `BroadcastsEvents`, which the application implements...
     let broadcasts = options.broadcasts.then(|| {
         let events = [quote!(Created), quote!(Updated), quote!(Deleted)];
         quote! {

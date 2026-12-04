@@ -5,7 +5,6 @@ use laravel::model::{self, BroadcastsEvents, ModelEvent, create, model, update};
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
 
-/// A model that broadcasts with every default.
 #[model(broadcasts)]
 pub struct Post {
     pub id: i64,
@@ -16,7 +15,6 @@ pub struct Post {
 
 impl BroadcastsEvents for Post {}
 
-/// A model that chooses its own channels, names, and payload, and doesn't broadcast deletes.
 #[model(broadcasts)]
 pub struct Comment {
     pub id: i64,
@@ -44,7 +42,6 @@ impl BroadcastsEvents for Comment {
     }
 }
 
-/// A model that doesn't broadcast.
 #[model]
 pub struct Tag {
     pub id: i64,

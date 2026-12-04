@@ -111,7 +111,6 @@ pub trait BroadcastsEvents: Model + Serialize {
     }
 }
 
-/// A model event that a model with [`BroadcastsEvents`] broadcasts.
 #[doc(hidden)]
 pub trait __ModelEvent<M>: Send + Sync + 'static {
     const EVENT: ModelEvent;
@@ -144,7 +143,6 @@ impl<M: Model> __ModelEvent<M> for Deleted<M> {
 }
 
 impl __Registration {
-    /// Broadcasts the model event `E` of `M`, as `#[model(broadcasts)]` registers it.
     #[doc(hidden)]
     pub const fn model<M: BroadcastsEvents, E: __ModelEvent<M>>() -> Self {
         Self {
