@@ -55,6 +55,14 @@ impl TrimStrings {
             .map(str::to_owned)
             .chain(fields.into_iter().map(Into::into))
             .collect();
+        Self::with_exceptions(except)
+    }
+
+    pub(super) fn also_except(&self, fields: &[String]) -> Self {
+        Self::with_exceptions(self.except.iter().chain(fields).cloned().collect())
+    }
+
+    fn with_exceptions(except: Arc<[String]>) -> Self {
         let transform = build_trim_transform(Arc::clone(&except));
         Self { except, transform }
     }
@@ -143,6 +151,14 @@ impl ConvertEmptyStringsToNull {
         S: Into<String>,
     {
         let except: Arc<[String]> = fields.into_iter().map(Into::into).collect();
+        Self::with_exceptions(except)
+    }
+
+    pub(super) fn also_except(&self, fields: &[String]) -> Self {
+        Self::with_exceptions(self.except.iter().chain(fields).cloned().collect())
+    }
+
+    fn with_exceptions(except: Arc<[String]>) -> Self {
         let transform = build_empty_to_null_transform(Arc::clone(&except));
         Self { except, transform }
     }

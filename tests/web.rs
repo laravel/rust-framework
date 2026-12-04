@@ -1088,6 +1088,52 @@ async fn input_is_trimmed_and_empty_strings_become_null() {
 }
 
 #[tokio::test]
+async fn input_exceptions_accumulate_on_the_installed_middleware() {
+    use laravel::http::middleware::ConvertEmptyStringsToNull;
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| configure(config, Driver::Memory))
+        .with_routing(|routing, _| {
+            routing.web(routes);
+        })
+        .with_middleware(|middleware, _| {
+            middleware.replace(TrimStrings::except(["existing.trimmed"]));
+            middleware.replace(ConvertEmptyStringsToNull::except(["existing.empty"]));
+        })
+        .with_middleware(|middleware, _| {
+            middleware
+                .trim_strings_except(["first.trimmed"])
+                .convert_empty_strings_to_null_except(["first.empty"]);
+        })
+        .with_middleware(|middleware, _| {
+            middleware
+                .trim_strings_except(["second.trimmed"])
+                .convert_empty_strings_to_null_except(["second.empty"]);
+        })
+        .create();
+
+    app.post("/echo")
+        .json(json!({
+            "existing": {"trimmed": " a ", "empty": ""},
+            "first": {"trimmed": " b ", "empty": ""},
+            "second": {"trimmed": " c ", "empty": ""},
+            "name": "  Taylor ",
+            "password": " secret ",
+            "blank": " ",
+        }))
+        .await
+        .assert_exact_json(json!({
+            "existing": {"trimmed": " a ", "empty": ""},
+            "first": {"trimmed": " b ", "empty": ""},
+            "second": {"trimmed": " c ", "empty": ""},
+            "name": "Taylor",
+            "password": " secret ",
+            "blank": null,
+        }));
+}
+
+#[tokio::test]
 async fn query_parameters_are_transformed_like_input() {
     let app = app(Driver::Memory);
 
