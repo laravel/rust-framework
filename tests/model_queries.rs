@@ -268,4 +268,39 @@ on_each_database! {
     grouped_model_queries_check_existence => "laravel_model_grouped_exists",
     unions_of_model_queries_order_by_typed_columns => "laravel_model_union_orders",
     scopes_and_negated_column_helpers_filter_models_and_tables => "laravel_model_scopes",
+    models_read_rows_after_a_column_is_added => "laravel_model_added_column",
+}
+
+/// A migration that adds a column while the application runs, as in a rolling deploy, doesn't
+/// break the model queries the connection already prepared: a model selects its own columns, so
+/// the prepared statements return the same columns as before.
+async fn models_read_rows_after_a_column_is_added(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        let ids = create_songs().await?;
+        let titles = || Song::query().order_by(Song::id).pluck(Song::title);
+        assert_eq!(titles().await?, ["One", "Two", "Three", "Four"]);
+        assert_eq!(Song::find(ids[1]).await?.map(|song| song.plays), Some(50));
+
+        db::default_connection()?
+            .schema()
+            .alter("songs", |table| {
+                table.string("genre").nullable();
+            })
+            .await?;
+
+        assert_eq!(titles().await?, ["One", "Two", "Three", "Four"]);
+        assert_eq!(Song::find(ids[1]).await?.map(|song| song.plays), Some(50));
+        let song = create!(Song {
+            title: "Five",
+            plays: 1
+        })
+        .await?;
+        assert_eq!(
+            Song::find(song.id).await?.map(|song| song.title),
+            Some("Five".to_owned())
+        );
+
+        Ok(())
+    })
+    .await
 }
