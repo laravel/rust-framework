@@ -87,6 +87,8 @@ default = ["inertia", "minijinja"]
 s3 = ["dep:aws-sdk-s3", "dep:aws-smithy-http-client", "laravel_http/s3", "laravel_queue/s3", "laravel_notifications/s3"]
 ## First-party Inertia support: `laravel::inertia`.
 inertia = ["dep:inertia-laravel-rust", "laravel_core/inertia", "laravel_database/inertia", "laravel_http/inertia", "laravel_queue/inertia", "laravel_events/inertia", "laravel_notifications/inertia", "laravel_workflow/inertia", "laravel_schedule/inertia", "laravel_feature/inertia"]
+## Inertia server-side rendering with V8 inside the application, so production runs no Node process: `INERTIA_SSR_ENGINE=v8`.
+inertia-v8 = ["inertia", "laravel_core/inertia-v8", "laravel_http/inertia-v8"]
 ## The built-in view engine: MiniJinja, for `.html` views in Jinja's syntax.
 minijinja = ["dep:minijinja", "laravel_http/minijinja", "laravel_feature/minijinja"]
 ## Named, lazy database connections: `laravel::db`. Enable it through a driver feature below.
@@ -344,6 +346,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 ulid = { version = "1", default-features = false, features = ["std", "serde"] }
 url = "2"
 uuid = { version = "1", default-features = false, features = ["std", "serde"] }
+v8 = "158"
 zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 
 [profile.dev]
