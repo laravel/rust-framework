@@ -276,7 +276,8 @@ impl<'a> Params<'a> {
     }
 
     /// Adds a value that fills the placeholder with this name, or else goes in the query string. A
-    /// name added twice is in the query string twice, as it is in `[(name, value)]` pairs.
+    /// name added twice keeps both values, as `[(name, value)]` pairs do: the first fills the
+    /// placeholder with that name, if the route has one, and the others go in the query string.
     pub fn push_named(&mut self, name: impl Into<String>, value: impl RouteParam + 'a) {
         self.named.push((name.into(), Box::new(value)));
     }

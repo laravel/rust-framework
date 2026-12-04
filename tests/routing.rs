@@ -451,6 +451,15 @@ async fn route_parameters_can_be_built_at_run_time() {
             "http://example.com:8000/posts/first%20post/comments/2?tag=a&tag=b"
         );
 
+        let mut repeated = laravel::url::Params::new();
+        repeated.push_named("post", 1);
+        repeated.push_named("post", 2);
+        repeated.push_named("comment", 3);
+        assert_eq!(
+            laravel::url::route_named("comments::show", repeated).unwrap(),
+            "http://example.com:8000/posts/1/comments/3?post=2"
+        );
+
         let mut mixed = laravel::url::Params::new();
         mixed.push(1);
         mixed.push_named("tab", "posts");
