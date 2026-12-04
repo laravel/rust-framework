@@ -1681,3 +1681,149 @@ async fn fluent_json_failures_name_the_full_path() {
         "{not_contained}"
     );
 }
+
+const BINARY_BODY: &[u8] = b"\0\xff\x80PNG\r\n";
+
+fn binary_app() -> Application {
+    Application::configure()
+        .replace_env(Env::from_iter([("APP_ENV", "testing")]))
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/binary", || async {
+                    Response::new(Bytes::from_static(BINARY_BODY))
+                        .with_header("content-type", "application/octet-stream")
+                });
+                route.get("/empty", || async { Response::default().with_status(204) });
+                route.get("/chunks", || async {
+                    Body::from_stream(futures_util::stream::iter([
+                        Ok::<_, std::io::Error>(Bytes::from_static(b"\0\xff")),
+                        Ok(Bytes::new()),
+                        Ok(Bytes::from_static(b"\x80PNG")),
+                        Ok(Bytes::from_static(b"\r\n")),
+                    ]))
+                });
+                route.get("/broken-binary", || async {
+                    Body::from_stream(futures_util::stream::iter([
+                        Ok(Bytes::from_static(b"\0\xff")),
+                        Err(std::io::Error::other("the binary stream broke")),
+                    ]))
+                });
+                route.get("/large-binary", || async { Bytes::from(vec![0xff; 10_000]) });
+                route.get("/json", || async { Json(json!({"answer": 42})) });
+            });
+        })
+        .create()
+}
+
+#[tokio::test]
+async fn raw_response_bytes_preserve_binary_data_and_can_be_read_repeatedly() {
+    let response = binary_app().get("/binary").await;
+    let bytes: &[u8] = response.bytes();
+
+    response
+        .assert_ok()
+        .assert_header("content-type", "application/octet-stream")
+        .assert_body(BINARY_BODY);
+    assert_eq!(bytes, BINARY_BODY);
+    assert_ne!(response.text().as_bytes(), BINARY_BODY);
+    assert_eq!(response.bytes(), BINARY_BODY);
+}
+
+#[tokio::test]
+async fn raw_response_body_assertions_compare_bytes_even_when_lossy_text_matches() {
+    let response = binary_app().get("/binary").await;
+    let expected = b"\0\xfe\x80PNG\r\n";
+    assert_eq!(response.text(), String::from_utf8_lossy(expected));
+
+    let message = failure(|| {
+        response.assert_body(expected);
+    });
+    assert!(message.contains("first difference at byte 1"), "{message}");
+    assert!(message.contains("expected 0xfe, got 0xff"), "{message}");
+    assert!(message.contains("200 OK"), "{message}");
+}
+
+#[tokio::test]
+async fn raw_response_body_assertions_report_shorter_and_longer_prefixes() {
+    let response = binary_app().get("/binary").await;
+    for expected in [b"\0\xff".as_slice(), b"\0\xff\x80PNG\r\n!".as_slice()] {
+        let message = failure(|| {
+            response.assert_body(expected);
+        });
+        assert!(
+            message.contains(&format!("expected response body of {} bytes", expected.len())),
+            "{message}"
+        );
+        assert!(message.contains("got 8 bytes"), "{message}");
+        assert!(message.contains("end of body"), "{message}");
+        assert!(
+            message.contains(&format!("first difference at byte {}", expected.len().min(8))),
+            "{message}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn raw_response_bytes_and_assertions_handle_empty_bodies() {
+    let response = binary_app().get("/empty").await;
+    response.assert_no_content().assert_body(b"");
+    assert!(response.bytes().is_empty());
+
+    let message = failure(|| {
+        response.assert_body(b"\0");
+    });
+    assert!(message.contains("first difference at byte 0"), "{message}");
+    assert!(message.contains("expected 0x00, got end of body"), "{message}");
+}
+
+#[tokio::test]
+async fn raw_response_bytes_collect_binary_chunks_in_order() {
+    let response = binary_app().get("/chunks").await;
+    response.assert_ok().assert_body(BINARY_BODY);
+    assert_eq!(response.bytes(), BINARY_BODY);
+}
+
+#[tokio::test]
+async fn raw_response_bytes_expose_the_prefix_of_an_acknowledged_failed_stream() {
+    let response = binary_app().get("/broken-binary").await;
+    response.assert_ok().assert_body_failed().assert_body(b"\0\xff");
+    assert_eq!(response.bytes(), b"\0\xff");
+}
+
+#[rstest]
+#[case::accessor(false)]
+#[case::assertion(true)]
+#[tokio::test]
+#[should_panic(expected = "use `assert_body_failed()`")]
+async fn raw_response_body_access_does_not_acknowledge_a_failed_stream(#[case] assert_body: bool) {
+    let response = binary_app().get("/broken-binary").await;
+    if assert_body {
+        response.assert_body(b"\0\xff");
+    } else {
+        assert_eq!(response.bytes(), b"\0\xff");
+    }
+}
+
+#[tokio::test]
+async fn raw_response_body_failure_messages_do_not_dump_large_binary_bodies() {
+    let response = binary_app().get("/large-binary").await;
+    let message = failure(|| {
+        response.assert_body(b"");
+    });
+    assert!(message.contains("got 10000 bytes"), "{message}");
+    assert!(message.contains("first difference at byte 0"), "{message}");
+    assert!(message.contains("expected end of body, got 0xff"), "{message}");
+    assert!(message.len() < 3000, "binary diagnostic was {} bytes", message.len());
+}
+
+#[tokio::test]
+async fn raw_response_bytes_do_not_consume_text_or_json() {
+    let response = binary_app().get("/json").await;
+    let bytes = response.bytes();
+    assert_eq!(response.json(), json!({"answer": 42}));
+    assert_eq!(response.text().as_bytes(), bytes);
+    response.assert_body(bytes);
+}
