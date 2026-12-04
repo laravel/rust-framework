@@ -438,7 +438,7 @@ static TURNS: LazyLock<Mutex<HashMap<TurnKey, Arc<tokio::sync::Mutex<()>>>>> = L
 /// other attempt in the process waits for it, whether or not the turn came.
 struct Turn {
     key: TurnKey,
-    lock: Arc<tokio::sync::Mutex<()>>,
+    lock: Option<Arc<tokio::sync::Mutex<()>>>,
     held: Option<OwnedMutexGuard<()>>,
 }
 
@@ -454,7 +454,7 @@ impl Turn {
         );
         let mut turn = Self {
             key,
-            lock: Arc::clone(&lock),
+            lock: Some(Arc::clone(&lock)),
             held: None,
         };
         turn.held = Some(lock.lock_owned().await);
@@ -466,7 +466,10 @@ impl Drop for Turn {
     fn drop(&mut self) {
         self.held = None;
         let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
-        if Arc::strong_count(&self.lock) == 2 {
+        // Let go of the lock while holding the map, so the last turn to leave always sees that
+        // only the map still holds it...
+        self.lock = None;
+        if turns.get(&self.key).is_some_and(|lock| Arc::strong_count(lock) == 1) {
             turns.remove(&self.key);
         }
     }
@@ -541,5 +544,24 @@ mod tests {
 
             assert_eq!(burst(rate, None, 0).0, max as usize, "per_second({max})");
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn turns_taken_at_once_on_many_threads_forget_their_keys() {
+        for round in 0..2_000 {
+            let turns = (0..16).map(|attempt| {
+                let bucket = format!("turns_on_threads:{round}:{}", attempt % 2);
+                tokio::spawn(async move { drop(Turn::take(u64::MAX, &bucket).await) })
+            });
+            for turn in turns.collect::<Vec<_>>() {
+                turn.await.unwrap();
+            }
+        }
+
+        let turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(
+            !turns.keys().any(|(store, _)| *store == u64::MAX),
+            "turns kept idle keys"
+        );
     }
 }
