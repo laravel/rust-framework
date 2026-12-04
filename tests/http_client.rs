@@ -938,13 +938,25 @@ fn debug_output_hides_credentials() {
 }
 
 #[tokio::test]
-#[should_panic(
-    expected = "`laravel::http::client` can only be used inside the application: while it handles a request or \
-                runs a command, in `Application::scope`, or in a task spawned with `laravel::task::spawn` (called at \
-                tests/http_client.rs:"
-)]
 async fn sending_outside_the_application_panics() {
-    let _ = client::get("https://example.com").await;
+    use futures_util::FutureExt;
+
+    let Err(panic) = std::panic::AssertUnwindSafe(client::get("https://example.com").into_future())
+        .catch_unwind()
+        .await
+    else {
+        panic!("sending outside the application should panic");
+    };
+    let message = panic.downcast_ref::<String>().cloned().unwrap_or_default();
+
+    assert!(
+        message.starts_with(&format!(
+            "`laravel::http::client` can only be used inside the application: while it handles a request or runs \
+             a command, in `Application::scope`, or in a task spawned with `laravel::task::spawn` (called at {}:",
+            file!()
+        )),
+        "{message}"
+    );
 }
 
 #[tokio::test]

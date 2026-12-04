@@ -144,10 +144,10 @@ async fn missing_root_views_point_to_the_application_call() {
         .await
         .assert_internal_server_error()
         .assert_see("missing-root")
-        .assert_see(&format!("tests/root_views.rs:{MISSING_ROOT_VIEW_LINE}"));
+        .assert_see(&format!("{}:{MISSING_ROOT_VIEW_LINE}", file!()));
 
     let json = app.get("/").header("accept", "application/json").await.json();
-    assert_eq!(json["file"], "tests/root_views.rs");
+    assert_eq!(json["file"], file!());
     assert_eq!(json["line"], MISSING_ROOT_VIEW_LINE);
 }
 
