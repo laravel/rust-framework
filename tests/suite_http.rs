@@ -15,6 +15,8 @@ mod http;
 mod http_client;
 mod http_client_retries;
 mod http_client_uploads;
+#[cfg(feature = "image")]
+mod images;
 mod inertia;
 mod middleware_functions;
 mod rate_limiting;

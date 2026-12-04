@@ -21,6 +21,7 @@ database = ["laravel_core/database", "laravel_cache/database"]
 database-mysql = ["database", "laravel_core/database-mysql", "laravel_cache/database-mysql"]
 database-postgres = ["database", "laravel_core/database-postgres", "laravel_cache/database-postgres"]
 database-sqlite = ["database", "laravel_core/database-sqlite", "laravel_cache/database-sqlite"]
+image = ["dep:image", "dep:fast_image_resize", "dep:jpeg-encoder", "dep:libwebp-sys"]
 inertia = ["dep:inertia-laravel-rust", "laravel_core/inertia"]
 minijinja = ["dep:minijinja"]
 opentelemetry = ["laravel_core/opentelemetry", "laravel_client/opentelemetry"]
@@ -45,6 +46,7 @@ bytes.workspace = true
 cookie.workspace = true
 deunicode.workspace = true
 email_address.workspace = true
+fast_image_resize = { workspace = true, optional = true }
 futures-util.workspace = true
 getrandom.workspace = true
 hex.workspace = true
@@ -53,12 +55,15 @@ http.workspace = true
 http-body.workspace = true
 http-body-util.workspace = true
 idna.workspace = true
+image = { workspace = true, optional = true }
 indexmap.workspace = true
 infer.workspace = true
 inertia-laravel-rust = { workspace = true, optional = true, features = ["axum", "ssr"] }
 inventory.workspace = true
 ipnet.workspace = true
 jiff.workspace = true
+jpeg-encoder = { workspace = true, optional = true }
+libwebp-sys = { workspace = true, optional = true }
 # The version Axum's router uses, so route conflicts are detected exactly as Axum would.
 matchit.workspace = true
 mime_guess.workspace = true
@@ -92,7 +97,7 @@ laravel-vite-rust.workspace = true
 [dev-dependencies]
 # The examples in this crate's docs use the whole framework, as an application does. `scripts/rustdoc` compiles them
 # against the facade.
-laravel_facade = { package = "laravel-rust", path = "../..", features = ["database-sqlite", "database-postgres", "database-mysql", "redis", "s3", "sqs", "ses", "opentelemetry"] }
+laravel_facade = { package = "laravel-rust", path = "../..", features = ["database-sqlite", "database-postgres", "database-mysql", "redis", "s3", "sqs", "ses", "opentelemetry", "image"] }
 async-trait.workspace = true
 axum = { workspace = true, features = ["multipart"] }
 hex.workspace = true

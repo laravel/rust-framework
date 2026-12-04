@@ -427,7 +427,7 @@ If you'd like to choose the file's name yourself, use `store_as` and pass the na
 let path = avatar.store_as("avatars", "profile.png").disk("public").await?;
 ```
 
-To learn more about storing uploads, including validating an upload first, check out the file storage guide's section on [file uploads](filesystem.md#file-uploads).
+To learn more about storing uploads, including validating an upload first, check out the file storage guide's section on [file uploads](filesystem.md#file-uploads). To resize or convert an uploaded image before storing it, read the upload with its `image` method, as the [image manipulation guide](images.md#uploaded-files) describes.
 
 <a name="typed-validated-input"></a>
 ## Typed, validated input

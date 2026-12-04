@@ -1464,7 +1464,7 @@ Use `Option<UploadedFile>` for an optional file. For an `<input type="file" mult
 | `min_kilobytes(10)` | A file of at least 10 kilobytes |
 | `max_kilobytes(2048)` | A file of at most 2,048 kilobytes |
 
-`image` and `mimes` check the file's contents, not the name the user gave it, so a renamed text file fails `image`. SVG fails `image`, because an SVG can carry scripts.
+`image` and `mimes` check the file's contents, not the name the user gave it, so a renamed text file fails `image`. SVG fails `image`, because an SVG can carry scripts. An upload that passes `image` is in a format that [image manipulation](images.md) reads.
 
 A text format such as CSV has nothing in its contents that identifies it, so `mimes("csv")` rejects every CSV file. Check those files with `extensions` instead. It only looks at the end of the file's name (like `.csv`), so it can't tell whether a file named `contacts.csv` really is a CSV.
 

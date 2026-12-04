@@ -36,6 +36,9 @@ pub use laravel_http::errors;
 pub use laravel_http::head;
 #[doc(hidden)]
 pub use laravel_http::http;
+#[cfg(feature = "image")]
+#[doc(hidden)]
+pub use laravel_http::image;
 #[cfg(feature = "inertia")]
 #[doc(hidden)]
 pub use laravel_http::inertia;

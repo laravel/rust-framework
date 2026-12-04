@@ -64,6 +64,7 @@
 //! | `opentelemetry` | Trace export over OTLP, configured by the `OTEL_*` variables |
 //! | `reverb` | The `reverb:start` command, which runs a Reverb server for local development |
 //! | `search` | Full-text search over models, in `laravel::search`. It needs a database driver feature too |
+//! | `image` | Reading, transforming, and encoding JPEG, PNG, WebP, GIF, and BMP images, in `laravel::image`. It compiles libwebp, so it needs a C compiler |
 //!
 //! Enabling `database` without a driver feature is a compile error, so enable a driver feature
 //! instead.
@@ -101,6 +102,8 @@ pub mod foundation;
 pub mod hash;
 pub mod head;
 pub mod http;
+#[cfg(feature = "image")]
+pub mod image;
 #[cfg(feature = "inertia")]
 pub mod inertia;
 pub mod lottery;

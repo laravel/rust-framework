@@ -71,6 +71,7 @@ const LAYERS: &[(&str, &[&[&str]])] = &[
             &["session"],
             &["view"],
             &["storage"],
+            &["image"],
             &["errors"],
             &["validation"],
             &["auth"],

@@ -12,6 +12,8 @@ mod upload;
 #[doc(hidden)]
 pub mod web;
 
+#[cfg(feature = "image")]
+pub(crate) use self::disk::file_path;
 use self::disk::{Backend, Store};
 pub use self::disk::{ByteStream, Contents, Disk, EntryStream, Metadata, ReadFile};
 pub use self::error::{InvalidPath, NotFound, TooLarge};

@@ -298,13 +298,7 @@ impl Disk {
         name: &str,
     ) -> impl Future<Output = Result<String>> + Send {
         crate::error::returned_here(async move {
-            let directory = normalize(directory, true)?;
-            let name = normalize(name, false)?;
-            let path = if directory.is_empty() {
-                name
-            } else {
-                format!("{directory}/{name}")
-            };
+            let path = file_path(directory, name)?;
             let source = tokio::fs::File::open(file.path()).await?;
             self.write_boxed(&path, super::local::stream_file(source)).await?;
             Ok(path)
@@ -1021,6 +1015,20 @@ pub(crate) fn normalize(path: &str, allow_empty: bool) -> Result<String> {
         return Err(error::invalid_path(path, "an object path is required"));
     }
     Ok(parts.join("/"))
+}
+
+/// The path of the file `name` in `directory`, both normalized. An empty `directory` is the
+/// disk's root.
+#[track_caller]
+pub(crate) fn file_path(directory: &str, name: &str) -> Result<String> {
+    let directory = normalize(directory, true)?;
+    let name = normalize(name, false)?;
+
+    Ok(if directory.is_empty() {
+        name
+    } else {
+        format!("{directory}/{name}")
+    })
 }
 
 /// What [`Disk::put`] writes. Owned bytes or text are taken without copying, and a borrowed

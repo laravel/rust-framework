@@ -14,6 +14,8 @@ mod defaults;
 pub mod errors;
 pub mod head;
 pub mod http;
+#[cfg(feature = "image")]
+pub mod image;
 #[cfg(feature = "inertia")]
 pub mod inertia;
 pub mod routing;

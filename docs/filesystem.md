@@ -462,6 +462,8 @@ pub async fn update(
 
 Never pass `client_name` to `store_as`, since users control that value and could overwrite another user's file. To learn more about inspecting uploaded files, check out the [file uploads](requests.md#files) section of the requests guide.
 
+To resize, crop, or convert an image before storing it, read the upload as an image with its `image` method. Check out the [image manipulation guide](images.md) to learn more.
+
 <a name="deleting-files"></a>
 ## Deleting files
 
