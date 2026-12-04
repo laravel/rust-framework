@@ -43,6 +43,22 @@ async fn callback(Params(provider): Params<Provider>) -> laravel::Result<Respons
     .into_response())
 }
 
+/// Names the social error that a redirect outside a session fails with.
+async fn redirect_error(Params(provider): Params<Provider>) -> String {
+    match social::redirect(provider) {
+        Ok(_) => "redirected".to_owned(),
+        Err(error) => format!("{:?}", error.downcast_ref::<social::Error>()),
+    }
+}
+
+/// Names the social error that a callback outside a session fails with.
+async fn callback_error(Params(provider): Params<Provider>) -> String {
+    match social::user(provider).await {
+        Ok(_) => "logged in".to_owned(),
+        Err(error) => format!("{error:?}"),
+    }
+}
+
 fn configure() -> ApplicationBuilder {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
@@ -58,6 +74,13 @@ fn configure() -> ApplicationBuilder {
             routing.web(|route| {
                 route.get("/auth/{provider}/redirect", redirect);
                 route.get("/auth/{provider}/callback", callback);
+            });
+            // outside the `web` group, so these requests have no session
+            routing.routes(|route| {
+                route.get("/sessionless/{provider}/redirect", redirect);
+                route.get("/sessionless/{provider}/callback", callback);
+                route.get("/sessionless/{provider}/redirect-error", redirect_error);
+                route.get("/sessionless/{provider}/callback-error", callback_error);
             });
         })
 }
@@ -753,6 +776,38 @@ async fn fakes_replace_added_providers() {
         social.assert_redirected("gitlab");
 
         app.get("/auth/bitbucket/redirect").await.assert_not_found();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn both_halves_of_a_login_without_a_session_fail_with_no_session() {
+    let app = configure().create();
+    app.scope(async || {
+        let _http = client::fake().prevent_stray_requests();
+
+        app.get("/sessionless/github/redirect-error")
+            .await
+            .assert_ok()
+            .assert_see("Some(NoSession)");
+        app.get("/sessionless/github/callback-error?state=abc&code=xyz")
+            .await
+            .assert_ok()
+            .assert_see("NoSession");
+    })
+    .await;
+}
+
+#[rstest]
+#[case::redirect("/sessionless/github/redirect")]
+#[case::callback("/sessionless/github/callback?state=abc&code=xyz")]
+#[tokio::test]
+async fn a_login_without_a_session_responds_with_a_server_error(#[case] uri: &str) {
+    let app = configure().create();
+    app.scope(async || {
+        let _http = client::fake().prevent_stray_requests();
+
+        app.get(uri).await.assert_status(500);
     })
     .await;
 }

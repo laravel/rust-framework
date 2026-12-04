@@ -6,6 +6,42 @@ When upgrading across multiple versions, apply each version section between your
 
 ---
 
+<a name="v0-3-0"></a>
+## v0.3.0
+
+### Breaking API changes
+
+#### `social::Error` is `#[non_exhaustive]` and gains `NoSession`
+
+`laravel::auth::social::Error` is now `#[non_exhaustive]` and has a new `NoSession` variant. `social::user` used to panic when the request had no session, and `social::redirect` failed with an untyped server error. Both now return `Error::NoSession`, which still responds with a `500`. Only routes in the `web` group start a session, so this happens only when social login is used outside that group.
+
+**What to search for:** `match` expressions on `social::Error` (usually in your social login callback handler) that list every variant without a wildcard arm. They no longer compile. Add a wildcard arm:
+
+```rust
+// Before
+match error {
+    social::Error::Denied => { /* ... */ }
+    social::Error::InvalidState => { /* ... */ }
+    social::Error::NotConfigured(_) | social::Error::UnknownProvider(_) => { /* ... */ }
+    social::Error::Provider(_) => { /* ... */ }
+}
+```
+
+```rust
+// After
+match error {
+    social::Error::Denied => { /* ... */ }
+    social::Error::InvalidState => { /* ... */ }
+    social::Error::NotConfigured(_) | social::Error::UnknownProvider(_) => { /* ... */ }
+    social::Error::Provider(_) => { /* ... */ }
+    _ => { /* ... */ }
+}
+```
+
+Handlers that match a few variants and pass the rest on with `Err(error) => return Err(error.into())`, as the [social login guide](social-login.md#when-the-user-cancels) shows, need no change.
+
+---
+
 <a name="v0-2-0"></a>
 ## v0.2.0
 

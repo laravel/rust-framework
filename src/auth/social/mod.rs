@@ -263,6 +263,7 @@ impl fmt::Debug for Token {
 
 /// Why a social login failed. When returned with `?`, each variant responds with its own status.
 #[derive(Debug, thiserror::Error, crate::errors::Status)]
+#[non_exhaustive]
 pub enum Error {
     /// The provider's client ID or secret isn't set. The response is a `404` that says only "Not
     /// Found", so visitors don't learn how the application is configured. A warning in the log
@@ -289,6 +290,12 @@ pub enum Error {
     #[error("{0}")]
     #[status(502)]
     Provider(String),
+    /// The request has no session to keep the login's state in, because its route isn't in the
+    /// `web` group, which starts one. The response is a `500`, since the application is set up
+    /// wrong, not the visitor.
+    #[error("social login needs a session: use it in routes of the `web` group, which start one")]
+    #[status(500)]
+    NoSession,
 }
 
 /// Sends the user to the provider to log in, with the provider's default scopes. For an Inertia
@@ -298,7 +305,7 @@ pub enum Error {
 /// # Errors
 ///
 /// Fails with [`Error::UnknownProvider`] when no provider is registered under the name,
-/// [`Error::NotConfigured`] when the provider's credentials aren't set, and with a server error
+/// [`Error::NotConfigured`] when the provider's credentials aren't set, and [`Error::NoSession`]
 /// when the request has no session. Only routes in the `web` group start a session.
 ///
 /// # Panics
@@ -387,9 +394,7 @@ impl PendingRedirect {
 
         let social = &context.config().social;
         let credentials = credentials(social, &self.provider, &driver.label)?;
-        let session = Session::of(&context).ok_or_else(|| {
-            crate::error::fail("social login needs a session: use it in routes of the `web` group, which start one")
-        })?;
+        let session = Session::of(&context).ok_or(Error::NoSession)?;
         let login = PendingLogin {
             state: crate::str::random(40),
             verifier: crate::str::random(64),
@@ -453,13 +458,13 @@ fn leave_for(context: &Context, url: String) -> Redirect {
 /// Fails with [`Error::Denied`] when the user cancelled, [`Error::InvalidState`] when the
 /// callback doesn't match a login that this session started, [`Error::UnknownProvider`] when no
 /// provider is registered under the name, [`Error::NotConfigured`] when the provider's
-/// credentials aren't set, and [`Error::Provider`] when the provider reports an error or its
-/// response fails verification.
+/// credentials aren't set, [`Error::NoSession`] when the request has no session, and
+/// [`Error::Provider`] when the provider reports an error or its response fails verification.
+/// Only routes in the `web` group start a session.
 ///
 /// # Panics
 ///
-/// Panics outside an application context, or when the request has no session. Only routes in
-/// the `web` group start a session.
+/// Panics outside an application context.
 pub async fn user(provider: impl Into<Provider>) -> Result<User, Error> {
     let provider = provider.into();
     let context = Context::expect("laravel::auth::social::user()");
@@ -506,9 +511,7 @@ fn registration<'a>(context: &'a Context, provider: &Provider) -> Result<&'a Reg
 /// Checks the callback's query against the session's pending login, which it pulls so each state
 /// works once, and returns the login with the callback's code.
 fn callback(context: &Context, provider: &Provider, label: &str) -> Result<(PendingLogin, String), Error> {
-    let Some(session) = Session::of(context) else {
-        panic!("social login needs a session: use it in routes of the `web` group, which start one");
-    };
+    let session = Session::of(context).ok_or(Error::NoSession)?;
     let login: Option<PendingLogin> = session.pull(&session_key(provider));
     let query: HashMap<String, String> = context.request().map_or_else(HashMap::new, |request| {
         url::form_urlencoded::parse(request.query().as_bytes())

@@ -23,7 +23,7 @@
 
 Letting users sign in with an existing Google, GitHub, or Microsoft account removes the friction of creating yet another password. You may also [add other providers](#adding-providers), such as GitLab, Discord, or your company's own OAuth server. The `laravel::auth::social` module handles the OAuth redirect, state verification, and profile lookup, returning the user's provider ID, name, and email address so your application can store whatever it needs and sign the user in with [`Auth`](authentication.md#logging-in-a-user-you-already-have).
 
-Because social login stores OAuth state in the [session](session.md), register its routes in the `web` middleware group.
+Because social login stores OAuth state in the [session](session.md), register its routes in the `web` middleware group. Outside it, `social::redirect` and `social::user` fail with `social::Error::NoSession`.
 
 <a name="configuration"></a>
 ## Configuration
@@ -277,7 +277,7 @@ let profile = match social::user(provider).await {
 };
 ```
 
-Propagate the remaining errors with `?`. `Error::InvalidState` returns a `403` when the callback state does not match a login started in this session (for instance, reopening an old callback URL). `Error::Provider` returns a `502` when the provider returns an error or an untrusted response, and Laravel logs the details automatically.
+Propagate the remaining errors with `?`. `Error::InvalidState` returns a `403` when the callback state does not match a login started in this session (for instance, reopening an old callback URL). `Error::Provider` returns a `502` when the provider returns an error or an untrusted response, and Laravel logs the details automatically. `Error::NoSession` returns a `500` when the route isn't in the `web` group, so the request has no session to keep the login's state in. `social::Error` is `#[non_exhaustive]`, so a `match` on it needs a wildcard arm, like the `Err(error)` arm above.
 
 <a name="access-scopes-and-optional-parameters"></a>
 ### Access scopes and optional parameters
