@@ -572,3 +572,131 @@ async fn an_abandoned_store_build_lets_go_of_the_application() {
     }
     panic!("the application outlived the store build nobody awaited");
 }
+
+#[derive(Clone)]
+struct PartialWriteStore {
+    inner: StubStore,
+    remaining: Arc<AtomicUsize>,
+}
+
+impl Store for PartialWriteStore {
+    async fn get(&self, key: &str) -> laravel::Result<Option<String>> {
+        self.inner.get(key).await
+    }
+    async fn many(&self, keys: &[String]) -> laravel::Result<Vec<Option<String>>> {
+        self.inner.many(keys).await
+    }
+    async fn put(&self, key: &str, value: String, ttl: Duration) -> laravel::Result<()> {
+        let remaining = self.remaining.load(Ordering::SeqCst);
+        if remaining == 0 {
+            return Err(laravel::abort_with(503, "injected cache write failure").with_header("retry-after", "1"));
+        }
+        self.remaining.store(remaining - 1, Ordering::SeqCst);
+        self.inner.put(key, value, ttl).await
+    }
+    async fn add(&self, key: &str, value: String, ttl: Duration) -> laravel::Result<bool> {
+        self.inner.add(key, value, ttl).await
+    }
+    async fn increment(&self, key: &str, by: i64) -> laravel::Result<Option<i64>> {
+        self.inner.increment(key, by).await
+    }
+    async fn forget(&self, key: &str) -> laravel::Result<bool> {
+        self.inner.forget(key).await
+    }
+    async fn flush(&self) -> laravel::Result<()> {
+        self.inner.flush().await
+    }
+}
+
+fn partial_write_app() -> (Application, PartialWriteStore) {
+    let store = PartialWriteStore {
+        inner: StubStore::default(),
+        remaining: Arc::new(AtomicUsize::new(usize::MAX)),
+    };
+    let app = with_stub_store()
+        .with_services({
+            let store = store.clone();
+            move |app| {
+                app.cache().extend("stub", move |_app, _definition| {
+                    let store = store.clone();
+                    async move { Ok(store) }
+                });
+            }
+        })
+        .create();
+    (app, store)
+}
+
+#[rstest::rstest]
+#[case(Some(1), false)]
+#[case(None, false)]
+#[case(Some(1), true)]
+#[case(None, true)]
+#[tokio::test]
+async fn partial_batch_failure_forgets_memoized_reads(
+    #[case] initial: Option<i64>,
+    #[case] read_many: bool,
+) -> laravel::Result<()> {
+    let (app, store) = partial_write_app();
+    app.scope(async || {
+        if let Some(initial) = initial {
+            cache::put("changed", initial, MINUTE).await?;
+        }
+        cache::put("untouched", 7, MINUTE).await?;
+        let memo = cache::memo()?;
+        assert_eq!(memo.get::<i64>("changed").await?, initial);
+        assert_eq!(memo.get::<i64>("untouched").await?, Some(7));
+
+        store.remaining.store(1, Ordering::SeqCst);
+        let error = cache::put_many([("changed", 2), ("rejected", 3)], MINUTE)
+            .await
+            .unwrap_err();
+        assert_eq!(error.status(), 503);
+        assert!(error.to_string().contains("injected cache write failure"));
+        assert_eq!(
+            store.inner.values.get("laravel_cache_changed").await?.as_deref(),
+            Some("2")
+        );
+        assert_eq!(store.inner.values.get("laravel_cache_rejected").await?, None);
+        assert_eq!(memo.get::<i64>("untouched").await?, Some(7));
+        assert_eq!(
+            store
+                .inner
+                .reads()
+                .iter()
+                .filter(|key| key.ends_with("_untouched"))
+                .count(),
+            1,
+            "an unrelated memo is retained"
+        );
+        if read_many {
+            assert_eq!(memo.many::<i64>(["changed", "rejected"]).await?, [Some(2), None]);
+        } else {
+            assert_eq!(memo.get::<i64>("changed").await?, Some(2));
+        }
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn partial_batch_failure_in_flexible_forgets_the_memoized_miss() -> laravel::Result<()> {
+    let (app, store) = partial_write_app();
+    app.scope(async || {
+        let memo = cache::memo()?;
+        store.remaining.store(1, Ordering::SeqCst);
+        let error = memo
+            .flexible("report", MINUTE, MINUTE * 2, async || Ok(42_i64))
+            .await
+            .unwrap_err();
+        assert_eq!(error.status(), 503);
+        assert!(error.to_string().contains("injected cache write failure"));
+        assert_eq!(
+            store.inner.values.get("laravel_cache_report").await?.as_deref(),
+            Some("42")
+        );
+        assert_eq!(memo.get::<i64>("report").await?, Some(42));
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}

@@ -269,8 +269,10 @@ impl Repository {
 
         let started = Instant::now();
         let span = self.span("cache.put", None);
-        self.trace(&span, self.store.put_many(prefixed, ttl)).await?;
+        // The store may have written some keys before returning an error.
+        let written = self.trace(&span, self.store.put_many(prefixed, ttl)).await;
         self.forget_memoized(&context, prefixed_keys.iter().map(String::as_str));
+        written?;
 
         let duration = started.elapsed();
         span.in_scope(|| {
@@ -845,8 +847,9 @@ impl Repository {
 
         let started = Instant::now();
         let span = self.span("cache.put", Some(key));
-        self.trace(&span, self.store.put_many(values, stale)).await?;
+        let written = self.trace(&span, self.store.put_many(values, stale)).await;
         self.forget_memoized(&context, [value_key.as_str(), created_key.as_str()]);
+        written?;
         span.in_scope(|| self.written(key, stale, started.elapsed()));
 
         Ok(())
