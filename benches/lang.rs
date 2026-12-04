@@ -104,6 +104,10 @@ fn main() {
                 measure("get!, :Name placeholder", || lang::get!("Hi :Name", name = "taylor"));
                 measure("get!, found in the fallback (es)", || lang::get!("Settings"));
                 measure("get!, translated nowhere", || lang::get!("Not translated"));
+                measure("choice!, French rule", || lang::choice!("apple|apples", 0));
+                measure("choice!, :count in a range", || {
+                    lang::choice!("{0} None|[1,19] :count some|[20,*] :count many", 25)
+                });
             })
             .await;
     });

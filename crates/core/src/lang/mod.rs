@@ -8,6 +8,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use crate::context::{Context, Internals};
 use crate::embed::{Embedded, EmbeddedInternals};
 
+mod plural;
+
+pub use plural::Count;
+
+/// The language application text is written in, whose plural rule applies when no file
+/// translates a text.
+const SOURCE_LOCALE: &str = "en";
+
 /// Translates `text` into the current language, filling in its placeholders.
 ///
 /// The text is the English wording, which is also the key of its translation in the language's
@@ -47,6 +55,49 @@ macro_rules! __lang_get {
 #[doc(inline)]
 pub use crate::__lang_get as get;
 
+/// Translates `text` into the current language and picks its form for `count`.
+///
+/// The forms are separated by `|`, such as `"apple|apples"`, and the language's plural rule picks
+/// one by its position: English and Spanish use the first form for one, and French for zero and
+/// one, while Russian and Polish have three forms. A form may start with a condition that picks
+/// it for an exact count, `{0}`, or a range, `[2,19]` or `[20,*]`, before the rule applies.
+/// `:count` is replaced by the count unless you give it another value.
+///
+/// ```no_run
+/// use laravel::lang;
+///
+/// let items = vec!["mug", "shirt"];
+///
+/// let apples = lang::choice!("apple|apples", 3);
+/// let cart = lang::choice!("{0} Your cart is empty|{1} :count item|[2,*] :count items", items.len());
+/// let owned = lang::choice!(":name has one apple|:name has :count apples", &items, name = "Taylor");
+/// ```
+///
+/// The count may be any integer or float, or a collection such as an array, slice, `Vec` or map,
+/// whose length is the count.
+///
+/// # Panics
+///
+/// Panics outside the application.
+#[macro_export]
+#[doc(hidden)]
+macro_rules! __lang_choice {
+    ($text:expr, $count:expr $(,)?) => {
+        $crate::lang::__choose(::std::panic::Location::caller(), $text, &$count, &[])
+    };
+    ($text:expr, $count:expr, $($name:ident = $value:expr),+ $(,)?) => {
+        $crate::lang::__choose(
+            ::std::panic::Location::caller(),
+            $text,
+            &$count,
+            &[$((::std::stringify!($name), ::std::string::ToString::to_string(&$value))),+],
+        )
+    };
+}
+
+#[doc(inline)]
+pub use crate::__lang_choice as choice;
+
 #[doc(hidden)]
 pub fn __translate(
     caller: &'static std::panic::Location<'static>,
@@ -56,6 +107,44 @@ pub fn __translate(
     let context = Context::expect_for("lang::get!", caller);
 
     replace(find(&context, text.as_ref()), replacements)
+}
+
+#[doc(hidden)]
+pub fn __choose<C: Count + ?Sized>(
+    caller: &'static std::panic::Location<'static>,
+    text: impl AsRef<str>,
+    count: &C,
+    replacements: &[(&str, String)],
+) -> String {
+    let text = text.as_ref();
+    let count = count.count();
+
+    let context = Context::expect_for("lang::choice!", caller);
+
+    choose_in(&context, text, count, replacements)
+}
+
+/// Translates `text`, picks its form for `count`, and fills in its placeholders, as templates'
+/// `trans_choice` does. Outside the application, the text's forms follow English's rule.
+#[doc(hidden)]
+#[must_use]
+pub fn translate_choice(text: &str, count: f64, replacements: &[(&str, String)]) -> String {
+    Context::current().map_or_else(
+        || fill(plural::choose(text, count, SOURCE_LOCALE), replacements, Some(count)),
+        |context| choose_in(&context, text, count, replacements),
+    )
+}
+
+/// Picks the form of `text`'s translation by the plural rule of the language that translated
+/// it, or English's when the text is shown as written.
+fn choose_in(context: &Context, text: &str, count: f64, replacements: &[(&str, String)]) -> String {
+    let (line, locale) = find_line(context, text);
+
+    fill(
+        plural::choose(line, count, locale.unwrap_or(SOURCE_LOCALE)),
+        replacements,
+        Some(count),
+    )
 }
 
 /// Returns the current language, such as `en`: the one [`set_locale`] chose, or `APP_LOCALE`.
@@ -149,9 +238,14 @@ pub fn translate(text: &str) -> Cow<'_, str> {
 /// The translation of `text` in the current language's candidates, or `text` itself. The
 /// translation is borrowed from the loaded files, so a lookup allocates nothing.
 fn find<'a>(context: &'a Context, text: &'a str) -> &'a str {
+    find_line(context, text).0
+}
+
+/// The translation of `text` with the locale of the file it came from, or `text` and `None`.
+fn find_line<'a>(context: &'a Context, text: &'a str) -> (&'a str, Option<&'a str>) {
     let translations = context.part::<Translations>();
     if translations.is_empty() {
-        return text;
+        return (text, None);
     }
     let config = &context.config().app;
     let chosen = context.local::<Chosen>();
@@ -160,7 +254,7 @@ fn find<'a>(context: &'a Context, text: &'a str) -> &'a str {
 
     candidates(locale, &config.fallback_locale)
         .find_map(|locale| translations.find(locale, text))
-        .unwrap_or(text)
+        .map_or((text, None), |(locale, line)| (line, Some(locale)))
 }
 
 /// The languages to look in, in order: the locale, its language without the region (`pt` for
@@ -196,7 +290,12 @@ fn fold(byte: u8) -> u8 {
 #[doc(hidden)]
 #[must_use]
 pub fn replace(template: &str, replacements: &[(&str, String)]) -> String {
-    if replacements.is_empty() {
+    fill(template, replacements, None)
+}
+
+/// Fills in placeholders, with `:count` from `count` when `replacements` doesn't name it.
+fn fill(template: &str, replacements: &[(&str, String)], count: Option<f64>) -> String {
+    if replacements.is_empty() && count.is_none() {
         return template.to_owned();
     }
     let mut output = String::with_capacity(template.len());
@@ -208,7 +307,7 @@ pub fn replace(template: &str, replacements: &[(&str, String)]) -> String {
             .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
             .unwrap_or(rest.len());
         let placeholder = &rest[..end];
-        match value(placeholder, replacements) {
+        match value(placeholder, replacements).or_else(|| counted(placeholder, count)) {
             Some(value) => output.push_str(&value),
             None => {
                 output.push(':');
@@ -238,6 +337,24 @@ fn value<'a>(placeholder: &str, replacements: &'a [(&str, String)]) -> Option<Co
             None
         }
     })
+}
+
+/// The count for a `:count` placeholder in any of its capitalizations.
+fn counted(placeholder: &str, count: Option<f64>) -> Option<Cow<'static, str>> {
+    let count = count?;
+    ["count", "Count", "COUNT"]
+        .contains(&placeholder)
+        .then(|| Cow::Owned(count_text(count)))
+}
+
+/// Writes a count the way people read it: `3` for a whole number, `1.5` otherwise.
+#[expect(clippy::cast_possible_truncation, reason = "a whole number below 2^53 fits in i64")]
+fn count_text(count: f64) -> String {
+    if count.fract() == 0.0 && count.abs() < 9_007_199_254_740_992.0 {
+        (count as i64).to_string()
+    } else {
+        count.to_string()
+    }
 }
 
 /// Whether `placeholder` is `name` with its first letter capitalized, as in `:Name`.
@@ -350,12 +467,11 @@ impl Translations {
         self.locales.iter().map(|(locale, _)| locale.as_str())
     }
 
-    fn find(&self, locale: &str, text: &str) -> Option<&str> {
-        self.locales
-            .iter()
-            .find(|(name, _)| same_locale(name, locale))
-            .and_then(|(_, lines)| lines.get(text))
-            .map(String::as_str)
+    /// The translation of `text` in `locale`, with the locale's name as its file spells it.
+    fn find(&self, locale: &str, text: &str) -> Option<(&str, &str)> {
+        let (name, lines) = self.locales.iter().find(|(name, _)| same_locale(name, locale))?;
+
+        lines.get(text).map(|line| (name.as_str(), line.as_str()))
     }
 }
 
