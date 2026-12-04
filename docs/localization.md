@@ -7,6 +7,7 @@
     - [Replacing placeholders](#replacing-placeholders)
     - [Pluralization](#pluralization)
     - [Translating in templates](#translating-in-templates)
+    - [Translating in the browser](#translating-in-the-browser)
 - [Choosing the language of a request](#choosing-the-language-of-a-request)
 - [Validation messages](#validation-messages)
 - [Queued jobs and emails](#queued-jobs-and-emails)
@@ -147,6 +148,30 @@ Use `trans_choice` for text with plural forms. The count may be a number or a li
 ```
 
 Like other values in a template, the translated text is escaped, so a user's name can't add HTML to the page.
+
+<a name="translating-in-the-browser"></a>
+### Translating in the browser
+
+An [Inertia](inertia.md) page can translate its own text in the browser with the same files. `lang::translations` returns every translation a language shows, keyed by English text, including those it falls back to. Share it with every page from your `HandleInertiaRequests` middleware:
+
+```rust
+use laravel::http::Request;
+use laravel::inertia::{self, Props, props};
+use laravel::lang;
+
+pub struct HandleInertiaRequests;
+
+impl inertia::Middleware for HandleInertiaRequests {
+    async fn share(&self, _request: &Request) -> laravel::Result<Props> {
+        Ok(props! {
+            "locale" => lang::locale(),
+            "translations" => lang::translations(&lang::locale()),
+        })
+    }
+}
+```
+
+The page then looks up its text in the `translations` prop, and uses the English text when it's missing. Text with plural forms is shared as written, such as `"pomme|pommes"`, so the page picks the form itself. Each language's translations are merged once and shared after that, but every page response still includes all of them, so keep shared text to what your pages show.
 
 <a name="choosing-the-language-of-a-request"></a>
 ## Choosing the language of a request
