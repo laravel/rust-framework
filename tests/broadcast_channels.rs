@@ -74,27 +74,37 @@ async fn plain_private_decisions_support_named_functions_and_extractors() {
     }
 
     let mut channels = Channels::default();
-    channels.private("allowed", || async { true });
-    channels.private("denied.{id}", || async { false });
-    channels.private("denied.19", || async { true });
-    channels.private("single.{id}", |Params(id): Params<u64>| async move { id == 19 });
-    channels.private("named.{id}", authorize);
-    channels.private(
-        "multiple.{id}",
-        |account: Inject<Account>, Params(id): Params<u64>, Json(body): Json<Value>| async move {
-            id == account.id && body["proof"] == "trusted"
-        },
-    );
-    channels.private("named.invalid", || async { true });
-    channels.private(
-        "orders.{order}",
-        |Params(order): Params<u64>, access: Section<Access>| async move { Ok(order == access.room) },
-    );
-    channels.private("accounts.{account}.rooms.{room}", authorize_room);
-    channels.private("requests.{order}", |request: Request| async move {
-        let order: u64 = request.route_as("order")?;
-        Ok(order == 7 && request.route("order") == Some("7"))
-    });
+    channels.private("allowed", || async { true }).allow_guests();
+    channels.private("denied.{id}", || async { false }).allow_guests();
+    channels.private("denied.19", || async { true }).allow_guests();
+    channels
+        .private("single.{id}", |Params(id): Params<u64>| async move { id == 19 })
+        .allow_guests();
+    channels.private("named.{id}", authorize).allow_guests();
+    channels
+        .private(
+            "multiple.{id}",
+            |account: Inject<Account>, Params(id): Params<u64>, Json(body): Json<Value>| async move {
+                id == account.id && body["proof"] == "trusted"
+            },
+        )
+        .allow_guests();
+    channels.private("named.invalid", || async { true }).allow_guests();
+    channels
+        .private(
+            "orders.{order}",
+            |Params(order): Params<u64>, access: Section<Access>| async move { Ok(order == access.room) },
+        )
+        .allow_guests();
+    channels
+        .private("accounts.{account}.rooms.{room}", authorize_room)
+        .allow_guests();
+    channels
+        .private("requests.{order}", |request: Request| async move {
+            let order: u64 = request.route_as("order")?;
+            Ok(order == 7 && request.route("order") == Some("7"))
+        })
+        .allow_guests();
     let app = application(channels);
 
     for channel in [
@@ -140,15 +150,21 @@ async fn plain_presence_decisions_sign_members_and_deny_without_falling_through(
     }
 
     let mut channels = Channels::default();
-    channels.presence("allowed", || async {
-        Some(Member::new("trusted", json!({"name": "Taylor"})).unwrap())
-    });
-    channels.presence("denied.{id}", || async { None });
-    channels.presence("denied.19", || async { Some(Member::new("admin", json!({})).unwrap()) });
-    channels.presence("single.{id}", |Params(id): Params<u64>| async move {
-        (id == 19).then(|| Member::new("trusted", json!({"name": "Taylor"})).unwrap())
-    });
-    channels.presence("named.{id}", authorize);
+    channels
+        .presence("allowed", || async {
+            Some(Member::new("trusted", json!({"name": "Taylor"})).unwrap())
+        })
+        .allow_guests();
+    channels.presence("denied.{id}", || async { None }).allow_guests();
+    channels
+        .presence("denied.19", || async { Some(Member::new("admin", json!({})).unwrap()) })
+        .allow_guests();
+    channels
+        .presence("single.{id}", |Params(id): Params<u64>| async move {
+            (id == 19).then(|| Member::new("trusted", json!({"name": "Taylor"})).unwrap())
+        })
+        .allow_guests();
+    channels.presence("named.{id}", authorize).allow_guests();
     let app = application(channels);
 
     for channel in ["allowed", "single.19", "named.19"] {
@@ -227,7 +243,9 @@ async fn authorize_presence(Params(room): Params<Room>, request: Request) -> lar
 #[tokio::test]
 async fn presence_uses_trusted_identity_and_preserves_body_extensions_and_session() {
     let mut channels = Channels::default();
-    channels.presence("accounts.{account}.rooms.{room}", authorize_presence);
+    channels
+        .presence("accounts.{account}.rooms.{room}", authorize_presence)
+        .allow_guests();
     let app = configure()
         .with_routing(move |routing, _| {
             routing.web(move |routes| {
@@ -294,14 +312,20 @@ async fn log_and_discard_connections_do_not_issue_subscription_grants() {
 #[tokio::test]
 async fn matching_is_whole_channel_kind_specific_and_strips_only_one_prefix() {
     let mut channels = Channels::default();
-    channels.private("orders.{id}", |Params(id): Params<String>| async move {
-        Ok(id == "west_73")
-    });
-    channels.presence("rooms.{id}", || async { Ok(Some(Member::new("42", json!({}))?)) });
-    channels.private(
-        "private-vault.{id}",
-        |Params(id): Params<u64>| async move { Ok(id == 9) },
-    );
+    channels
+        .private("orders.{id}", |Params(id): Params<String>| async move {
+            Ok(id == "west_73")
+        })
+        .allow_guests();
+    channels
+        .presence("rooms.{id}", || async { Ok(Some(Member::new("42", json!({}))?)) })
+        .allow_guests();
+    channels
+        .private(
+            "private-vault.{id}",
+            |Params(id): Params<u64>| async move { Ok(id == 9) },
+        )
+        .allow_guests();
     let app = application(channels);
 
     for channel in ["private-orders.west_73", "private-private-vault.9", "presence-rooms.4"] {
@@ -332,18 +356,26 @@ async fn matching_is_whole_channel_kind_specific_and_strips_only_one_prefix() {
 #[tokio::test]
 async fn denial_and_callback_errors_never_fall_through_to_later_matches() {
     let mut channels = Channels::default();
-    channels.private("orders.{id}", || async { Ok(false) });
-    channels.private("orders.73", || async { Ok(true) });
-    channels.presence("rooms.{id}", || async { Ok(None) });
-    channels.presence("rooms.73", || async { Ok(Some(Member::new("admin", json!({}))?)) });
-    channels.private("errors.{id}", || async {
-        Err::<bool, _>(laravel::abort_with(503, "Authorization service unavailable"))
-    });
-    channels.private("errors.73", || async { Ok(true) });
-    channels.presence("failures.{id}", || async {
-        Err::<Option<Member>, _>(laravel::abort_with(503, "Membership service unavailable"))
-    });
-    channels.presence("failures.73", || async { Ok(Some(Member::new("admin", json!({}))?)) });
+    channels.private("orders.{id}", || async { Ok(false) }).allow_guests();
+    channels.private("orders.73", || async { Ok(true) }).allow_guests();
+    channels.presence("rooms.{id}", || async { Ok(None) }).allow_guests();
+    channels
+        .presence("rooms.73", || async { Ok(Some(Member::new("admin", json!({}))?)) })
+        .allow_guests();
+    channels
+        .private("errors.{id}", || async {
+            Err::<bool, _>(laravel::abort_with(503, "Authorization service unavailable"))
+        })
+        .allow_guests();
+    channels.private("errors.73", || async { Ok(true) }).allow_guests();
+    channels
+        .presence("failures.{id}", || async {
+            Err::<Option<Member>, _>(laravel::abort_with(503, "Membership service unavailable"))
+        })
+        .allow_guests();
+    channels
+        .presence("failures.73", || async { Ok(Some(Member::new("admin", json!({}))?)) })
+        .allow_guests();
     let app = application(channels);
 
     for (channel, status) in [
@@ -389,7 +421,10 @@ async fn malformed_authorization_inputs_are_bad_requests() {
 #[tokio::test]
 async fn explicit_connection_credentials_cannot_be_overridden_by_submitted_input() {
     let mut channels = Channels::default();
-    channels.via("secondary").private("orders.{id}", || async { Ok(true) });
+    channels
+        .via("secondary")
+        .private("orders.{id}", || async { Ok(true) })
+        .allow_guests();
     let app = application(channels);
     for connection in ["reverb", "secondary", "unconfigured"] {
         app.post("/broadcasting/auth")
@@ -407,9 +442,11 @@ async fn convenience_route_keeps_web_sessions_and_csrf_protection() {
     let app = configure()
         .with_routing(|routing, _| {
             routing.channels(|channels| {
-                channels.private("session.{id}", |Params(id): Params<u64>, request: Request| async move {
-                    Ok(request.session()?.get::<u64>("account") == Some(id))
-                });
+                channels
+                    .private("session.{id}", |Params(id): Params<u64>, request: Request| async move {
+                        Ok(request.session()?.get::<u64>("account") == Some(id))
+                    })
+                    .allow_guests();
             });
             routing.web(|routes| {
                 routes.get("/token", |request: Request| async move {
@@ -495,10 +532,14 @@ mod models {
 
     fn application() -> laravel::Application {
         let mut channels = Channels::default();
-        channels.private("teams.{team}", |team: Team| async move { Ok(team.slug != "closed") });
-        channels.private("teams.{team}.orders.{order}", |team: Team, order: Order| async move {
-            Ok(order.team_id == team.id && order.total < 100)
-        });
+        channels
+            .private("teams.{team}", |team: Team| async move { Ok(team.slug != "closed") })
+            .allow_guests();
+        channels
+            .private("teams.{team}.orders.{order}", |team: Team, order: Order| async move {
+                Ok(order.team_id == team.id && order.total < 100)
+            })
+            .allow_guests();
 
         configure()
             .with_config(|config, _| {
@@ -610,13 +651,15 @@ mod models {
                 let calls = Arc::clone(&calls);
                 move |routing, _| {
                     routing.channels(move |channels| {
-                        channels.private("teams.{team}.orders.{order}", move |_team: Team, _order: Order| {
-                            let calls = Arc::clone(&calls);
-                            async move {
-                                calls.fetch_add(1, Ordering::SeqCst);
-                                Ok(true)
-                            }
-                        });
+                        channels
+                            .private("teams.{team}.orders.{order}", move |_team: Team, _order: Order| {
+                                let calls = Arc::clone(&calls);
+                                async move {
+                                    calls.fetch_add(1, Ordering::SeqCst);
+                                    Ok(true)
+                                }
+                            })
+                            .allow_guests();
                     });
                 }
             })
@@ -773,4 +816,117 @@ async fn channels_with_authenticated_user_deny_guests_with_403_even_with_a_login
         .form([("socket_id", "3.97"), ("channel_name", "presence-rooms.7")])
         .await
         .assert_ok();
+}
+
+#[tokio::test]
+async fn private_and_presence_channels_deny_guests_before_running_their_callbacks() {
+    use laravel::auth::{Authenticatable, RememberToken};
+    use laravel::hash::PasswordHash;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Clone, Authenticatable)]
+    struct Subscriber {
+        id: u64,
+        password: Option<PasswordHash>,
+        remember_token: Option<RememberToken>,
+    }
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut channels = Channels::default();
+    channels.private("example-channel", {
+        let calls = Arc::clone(&calls);
+        move || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async { true }
+        }
+    });
+    channels.private("orders.{order}", |Params(order): Params<u64>| async move { order > 0 });
+    channels.private("closed", || async { false });
+    channels.presence("rooms.{room}", {
+        let calls = Arc::clone(&calls);
+        move || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async { Some(Member::new("7", json!({"name": "Taylor"})).unwrap()) }
+        }
+    });
+    let app = application(channels);
+    let subscriber = Subscriber {
+        id: 7,
+        password: None,
+        remember_token: None,
+    };
+
+    for channel in [
+        "private-example-channel",
+        "private-orders.42",
+        "private-closed",
+        "private-missing",
+        "presence-rooms.9",
+    ] {
+        app.post("/broadcasting/auth")
+            .json(json!({"socket_id": "3.97", "channel_name": channel}))
+            .await
+            .assert_forbidden();
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    for wire in ["private-example-channel", "private-orders.42"] {
+        app.post("/broadcasting/auth")
+            .acting_as(&subscriber)
+            .json(json!({"socket_id": "3.97", "channel_name": wire}))
+            .await
+            .assert_ok()
+            .assert_exact_json(json!({"auth": signature("key", "secret", &format!("3.97:{wire}"))}));
+    }
+    let response = app
+        .post("/broadcasting/auth")
+        .acting_as(&subscriber)
+        .json(json!({"socket_id": "3.97", "channel_name": "presence-rooms.9"}))
+        .await;
+    response.assert_ok();
+    let body = response.json();
+    let data = body["channel_data"].as_str().unwrap();
+    response.assert_exact_json(json!({
+        "channel_data": data,
+        "auth": signature("key", "secret", &format!("3.97:presence-rooms.9:{data}"))
+    }));
+    for channel in ["private-closed", "private-orders.0", "private-missing"] {
+        app.post("/broadcasting/auth")
+            .acting_as(&subscriber)
+            .json(json!({"socket_id": "3.97", "channel_name": channel}))
+            .await
+            .assert_forbidden();
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn allow_guests_lets_guests_reach_only_that_channels_callback() {
+    let mut channels = Channels::default();
+    channels
+        .private(
+            "support.{ticket}",
+            |Params(ticket): Params<u64>| async move { ticket > 0 },
+        )
+        .allow_guests();
+    channels.private("orders.{order}", || async { true });
+    channels
+        .presence("lobby", || async { Some(Member::new("guest", json!({})).unwrap()) })
+        .allow_guests();
+    channels.presence("rooms.{room}", || async { Some(Member::new("7", json!({})).unwrap()) });
+    let app = application(channels);
+
+    for wire in ["private-support.7", "presence-lobby"] {
+        app.post("/broadcasting/auth")
+            .json(json!({"socket_id": "3.97", "channel_name": wire}))
+            .await
+            .assert_ok();
+    }
+    for channel in ["private-support.0", "private-orders.7", "presence-rooms.7"] {
+        app.post("/broadcasting/auth")
+            .json(json!({"socket_id": "3.97", "channel_name": channel}))
+            .await
+            .assert_forbidden();
+    }
 }

@@ -223,7 +223,7 @@ async fn team(Params(team): Params<i64>, user: Authenticated<User>) -> laravel::
 }
 ```
 
-Extracting `Authenticated<User>` denies guests with a `403` response automatically without calling your callback or redirecting to a login page. If a channel needs to inspect optional authentication state instead, extract `Auth<User>`.
+Private and presence channels deny guests with a `403` response before calling your callback, without redirecting to a login page, so a callback only runs for a signed-in user. The user may be signed in through the session or through a [request guard](authentication.md#request-guards). Extract `Authenticated<User>` to read that user.
 
 A private channel callback returns `true` to authorize the subscription or `false` to deny it. A presence channel callback returns `Some(Member)` with the member data visible to other subscribers on the channel, or `None` to deny the subscription. Only include member fields that every subscriber on the channel may see.
 
@@ -246,10 +246,26 @@ async fn team_order(team: Team, order: Order, user: Authenticated<User>) -> bool
 }
 ```
 
-New applications include a sample `example-channel` in `src/routes/channels.rs` that returns `true`; replace it with your own channels.
+New applications include a sample `example-channel` in `src/routes/channels.rs` that returns `true`, which lets any signed-in user subscribe; replace it with your own channels.
+
+<a name="allowing-guests"></a>
+### Allowing guests
+
+To let guests subscribe to a private or presence channel, chain `allow_guests` onto its registration. Laravel then calls the callback for guests too, and the callback still decides. Extract `Auth<User>` to tell guests and signed-in users apart:
+
+```rust
+use laravel::broadcast::Channels;
+use laravel::prelude::*;
+
+pub fn routes(channel: &mut Channels) {
+    channel
+        .private("support.{ticket}", async |Params(ticket): Params<u64>| ticket > 0)
+        .allow_guests();
+}
+```
 
 > [!WARNING]
-> Registering a channel does not require authentication on its own. A callback that returns `true` without checking the user allows guests to subscribe as well.
+> A guest channel's callback that returns `true` without checking anything lets every visitor subscribe, so only allow guests on channels whose messages anyone may read.
 
 <a name="receiving-broadcasts"></a>
 ## Receiving broadcasts
