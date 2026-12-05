@@ -28,6 +28,7 @@ mod queueable;
 mod redis;
 #[cfg(feature = "sqs")]
 mod sqs;
+mod unique;
 mod worker;
 
 #[cfg(feature = "redis")]
@@ -74,6 +75,8 @@ pub use self::payload::{Outcome, Payload, Place, Ran};
 pub use self::queueable::{MissingModels, Queueable};
 #[doc(hidden)]
 pub use self::queueable::{restore_error, store as store_queueable};
+#[doc(hidden)]
+pub use self::unique::{__UniqueFor, __UniqueVia};
 
 /// What `#[derive(Queueable)]` expands to.
 #[doc(hidden)]
@@ -105,6 +108,10 @@ pub mod __queueable {
 /// - A `debounce_id` method that takes `&self` and returns the job's [debounce
 ///   ID](Job::debounce_id) as any type that implements `Display`. The job also needs the
 ///   `debounce_for` option.
+/// - A `unique_id` method that takes `&self` and returns the job's [unique ID](Job::unique_id)
+///   as any type that implements `Display`, a `unique_for` method returning a duration, and a
+///   `unique_via` method returning a cache store name. The job also needs `unique`, `unique_for`,
+///   or `unique_until_processing`.
 ///
 /// The attribute implements [`Job`], adds `dispatch` and `dispatch_sync` methods, and registers
 /// the job by name so that a worker can find it. Each of the following options is optional:
@@ -120,6 +127,10 @@ pub mod __queueable {
 /// | `retry_for = 1.hours()` | How long after dispatch the job may be retried. Replaces the `tries` limit |
 /// | `debounce_for = 30.seconds()` | How long each dispatch waits. Only the latest dispatch with the same debounce ID runs |
 /// | `max_wait = 2.minutes()` | How long later dispatches may keep replacing earlier ones before one runs. Requires `debounce_for` |
+/// | `unique` | Prevent duplicate dispatches with the same unique ID until the job finishes or fails for good (24h default lock TTL) |
+/// | `unique_until_processing` | Prevent duplicate dispatches with the same unique ID until a worker starts `handle` (24h default lock TTL) |
+/// | `unique_for = 1.hours()` | How long a unique job's lock is held before expiring. Enables `unique` if no mode flag is set |
+/// | `unique_via = "redis"` | The cache store that holds the job's unique lock. Defaults to the default cache store |
 /// | `fail_when_missing_models` | Fail the job for good, rather than delete it, when one of its models' rows is gone |
 ///
 /// Each duration is a span such as `30.seconds()`, or any other value that converts into
@@ -427,6 +438,13 @@ impl QueueManager {
         self.connection(connection)?;
 
         Ok(if self.testing { &self.config.default } else { connection })
+    }
+
+    pub(super) fn is_discarded(&self, connection: &str) -> Result<bool> {
+        Ok(matches!(
+            self.connection(self.target(connection)?)?,
+            ConnectionConfig::Discard
+        ))
     }
 
     async fn push(&self, connection: &str, queue: &str, payload: &Payload, delay: Duration) -> Result<()> {

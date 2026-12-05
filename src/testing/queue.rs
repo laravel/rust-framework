@@ -130,6 +130,7 @@ impl<J: Job> TestJob<J> {
                 let ran = match EncodedJob::new(job).map(|job| Payload::new(job, &context.values())) {
                     Ok(mut payload) => {
                         payload.debounce_id = None;
+                        payload.unique = None;
                         payload.batch = batch;
                         let place = Place {
                             connection: &connection,

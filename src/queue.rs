@@ -90,7 +90,7 @@
 
 pub(crate) use laravel_queue::queue::*;
 #[doc(hidden)]
-pub use laravel_queue::queue::{__CallbackRegistration, __Registration, __queueable};
+pub use laravel_queue::queue::{__CallbackRegistration, __Registration, __UniqueFor, __UniqueVia, __queueable};
 #[doc(inline)]
 pub use laravel_queue::queue::{
     Attempt, Batch, BatchId, Callback, CallbackList, Catch, ChainCatch, ChainDispatched, ConnectionDefinition, Driver,

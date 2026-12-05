@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -7,6 +8,7 @@ use super::JobId;
 use super::batch::{BatchChanges, BatchId, IntoBatchJobs};
 use super::chain::{IntoJobs, Link};
 use super::payload::{Payload, Place};
+use super::unique::UniqueLock;
 use crate::Error;
 
 /// One run of a job, with the job's ID, where the job came from, and how many times it has run.
@@ -44,6 +46,8 @@ pub struct Attempt {
     queue: String,
     number: u32,
     debounce_id: Option<String>,
+    unique: Option<Box<UniqueLock>>,
+    unique_released: AtomicBool,
     batch: Option<BatchId>,
     effects: Mutex<Effects>,
 }
@@ -73,6 +77,8 @@ impl Attempt {
             queue: place.queue.to_owned(),
             number: place.number,
             debounce_id: payload.debounce_id.clone(),
+            unique: payload.unique.clone(),
+            unique_released: AtomicBool::new(false),
             batch: payload.batch,
             effects: Mutex::new(Effects {
                 chain: payload.chain.jobs.clone(),
@@ -113,6 +119,18 @@ impl Attempt {
 
     pub(crate) fn debounce_id(&self) -> Option<&str> {
         self.debounce_id.as_deref()
+    }
+
+    pub(crate) fn unique(&self) -> Option<&UniqueLock> {
+        self.unique.as_deref()
+    }
+
+    pub(crate) fn mark_unique_released(&self) {
+        self.unique_released.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn unique_released(&self) -> bool {
+        self.unique_released.load(Ordering::Relaxed)
     }
 
     /// Put the job back on its queue to run again after `delay`.

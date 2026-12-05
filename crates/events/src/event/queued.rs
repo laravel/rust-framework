@@ -10,7 +10,7 @@ use serde_json::Value;
 use super::{Event, Listener};
 use crate::queue::__queueable::ModelRows;
 use crate::queue::{Attempt, Job, JobOptions, MiddlewareGroup, Queueable};
-use crate::time::Moment;
+use crate::time::{ExactDuration, Moment};
 use crate::{Error, Result};
 
 /// A listener that a queue worker runs, instead of the dispatch that raised its event.
@@ -82,6 +82,33 @@ pub trait QueuedListener: Send + Sync + 'static {
     fn debounce_id(event: &Self::Event) -> String {
         let _ = event;
         String::new()
+    }
+
+    /// The ID that tells this listener's unique jobs apart when its options set `unique`,
+    /// `unique_for`, or `unique_until_processing`.
+    ///
+    /// [`Job::unique_id`] describes how the ID works. Defaults to an empty ID, so every job of the
+    /// listener shares one lock.
+    #[must_use]
+    fn unique_id(event: &Self::Event) -> String {
+        let _ = event;
+        String::new()
+    }
+
+    /// How long this listener's unique lock is held before expiring, overriding `unique_for` when
+    /// `Some`. Defaults to `None`.
+    #[must_use]
+    fn unique_for(event: &Self::Event) -> Option<ExactDuration> {
+        let _ = event;
+        None
+    }
+
+    /// The cache store that holds this listener's unique lock, overriding `unique_via` when
+    /// `Some`. Defaults to `None`.
+    #[must_use]
+    fn unique_via(event: &Self::Event) -> Option<String> {
+        let _ = event;
+        None
     }
 
     /// Handle the event on the worker.
@@ -187,6 +214,18 @@ impl<L: QueuedListener> Job for Queued<L> {
 
     fn debounce_id(&self) -> String {
         L::debounce_id(&self.event)
+    }
+
+    fn unique_id(&self) -> String {
+        L::unique_id(&self.event)
+    }
+
+    fn unique_for(&self) -> Option<ExactDuration> {
+        L::unique_for(&self.event)
+    }
+
+    fn unique_via(&self) -> Option<String> {
+        L::unique_via(&self.event)
     }
 
     fn handle(self, attempt: &Attempt) -> impl Future<Output = Result<()>> + Send {
