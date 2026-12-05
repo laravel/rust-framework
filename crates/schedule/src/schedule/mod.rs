@@ -6,10 +6,12 @@ pub mod commands;
 pub mod events;
 mod expression;
 mod frequencies;
+mod runner;
 mod task;
 
 pub use crate::time::Weekday;
 pub use callback::FilterResult;
+pub use runner::run_due_at;
 pub use task::Task;
 
 use std::collections::HashSet;

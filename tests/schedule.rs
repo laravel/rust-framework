@@ -49,6 +49,31 @@ fn coordinated(store: laravel::cache::MemoryStore) -> ApplicationBuilder {
 }
 
 #[tokio::test]
+async fn external_ticks_use_the_supplied_time_and_run_normal_task_hooks() -> laravel::Result<()> {
+    let app = configure()
+        .with_schedule(|schedule, _| {
+            schedule
+                .call(|records: Inject<Records>| async move {
+                    records.push("callback");
+                })
+                .every_six_hours()
+                .after(|_: Event<TaskResult>, records: Inject<Records>| async move {
+                    records.push("after");
+                });
+        })
+        .create();
+    let off_schedule = "2026-12-03T06:01:00Z".parse::<Timestamp>()?;
+    let due = "2026-12-03T06:00:00Z".parse::<Timestamp>()?;
+
+    app.scope(async || schedule::run_due_at(off_schedule).await).await?;
+    assert!(records(&app).await.is_empty());
+
+    app.scope(async || schedule::run_due_at(due).await).await?;
+    assert_eq!(records(&app).await, ["callback", "after"]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn each_task_runs_in_a_span_inside_the_commands() {
     let (lines, _guard) = crate::support::Lines::capture();
     let app = configure()

@@ -55,5 +55,5 @@ pub use laravel_schedule::schedule::__Registration;
 pub(crate) use laravel_schedule::schedule::*;
 #[doc(inline)]
 pub use laravel_schedule::schedule::{
-    FilterResult, Schedule, Task, TaskInfo, TaskOutput, TaskResult, Weekday, events, tasks,
+    FilterResult, Schedule, Task, TaskInfo, TaskOutput, TaskResult, Weekday, events, run_due_at, tasks,
 };
