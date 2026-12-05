@@ -109,6 +109,7 @@ impl Worker {
                         job: info(&payload, run.place),
                         outcome,
                         duration: duration.into(),
+                        error: error.clone(),
                     })
                     .await;
                 })
