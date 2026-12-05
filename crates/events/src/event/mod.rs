@@ -225,11 +225,20 @@ type Call = Box<dyn Fn(Payload) -> BoxFuture<'static, Result<()>> + Send + Sync>
 
 struct Registered {
     call: Call,
-    #[cfg_attr(
-        not(feature = "database"),
-        expect(dead_code, reason = "only transactions hold listeners until the commit")
-    )]
+    /// The event's type name, which `event:list` shows.
+    event: &'static str,
+    /// The listener's type name, which `event:list` shows.
+    listener: &'static str,
+    queued: bool,
     at_dispatch: bool,
+}
+
+/// When a registered listener runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    AfterCommit,
+    AtDispatch,
+    Queued,
 }
 
 /// The application's event listeners, registered during setup and read-only after boot.
@@ -268,7 +277,8 @@ impl Dispatcher {
         E: Send + Sync + 'static,
         H: Listener<E, Args>,
     {
-        self.register(listener, false)
+        let mode = if H::__QUEUED { Mode::Queued } else { Mode::AfterCommit };
+        self.register(listener, type_name::<H>(), mode)
     }
 
     /// Append a listener that runs as soon as the event is dispatched, and return `self` for more
@@ -293,17 +303,17 @@ impl Dispatcher {
         E: Send + Sync + 'static,
         H: Listener<E, Args>,
     {
-        self.register(listener, true)
+        self.register(listener, type_name::<H>(), Mode::AtDispatch)
     }
 
     /// Append a queued listener by its type, as `#[listener(queued)]` discovery does, since a
     /// listener struct may have fields its registration can't fill.
     #[doc(hidden)]
     pub fn __listen_queued<L: QueuedListener>(&mut self) -> &mut Self {
-        self.listen(queued::push::<L>)
+        self.register(queued::push::<L>, type_name::<L>(), Mode::Queued)
     }
 
-    fn register<E, Args, H>(&mut self, listener: H, at_dispatch: bool) -> &mut Self
+    fn register<E, Args, H>(&mut self, listener: H, name: &'static str, mode: Mode) -> &mut Self
     where
         E: Send + Sync + 'static,
         H: Listener<E, Args>,
@@ -318,10 +328,13 @@ impl Dispatcher {
                 listener.call(Event(event)).await
             })
         });
-        self.listeners
-            .entry(TypeId::of::<E>())
-            .or_default()
-            .push(Registered { call, at_dispatch });
+        self.listeners.entry(TypeId::of::<E>()).or_default().push(Registered {
+            call,
+            event: type_name::<E>(),
+            listener: name,
+            queued: mode == Mode::Queued,
+            at_dispatch: mode == Mode::AtDispatch,
+        });
 
         self
     }
@@ -353,6 +366,26 @@ impl Dispatcher {
         }
 
         self
+    }
+
+    /// Each registered listener, grouped by event in order of the events' names, for `event:list`.
+    #[doc(hidden)]
+    pub fn __listing(&self) -> Vec<__Listed> {
+        let mut listed: Vec<__Listed> = self
+            .listeners
+            .iter()
+            .flat_map(|(id, listeners)| {
+                listeners.iter().map(|listener| __Listed {
+                    event: listener.event,
+                    listener: listener.listener,
+                    at_dispatch: listener.at_dispatch || runs_at_dispatch(*id),
+                    queued: listener.queued,
+                })
+            })
+            .collect();
+        // A stable sort keeps each event's listeners in registration order.
+        listed.sort_by_key(|listed| listed.event);
+        listed
     }
 
     fn of(services: &Services) -> Inject<Self> {
@@ -604,6 +637,10 @@ pub trait Listener<E, Args>: Send + Sync + 'static {
     ///
     /// Fails when a service can't be resolved, or returns the listener's error.
     fn call(&self, event: Event<E>) -> impl Future<Output = Result<()>> + Send;
+
+    /// Whether the listener pushes a queued job, which `event:list` shows.
+    #[doc(hidden)]
+    const __QUEUED: bool = false;
 }
 
 macro_rules! listener {
@@ -646,7 +683,18 @@ pub struct __AtDispatch {
 }
 inventory::collect!(__AtDispatch);
 
-#[cfg(feature = "database")]
+/// A registered listener, as [`Dispatcher::__listing`] returns it.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct __Listed {
+    pub event: &'static str,
+    pub listener: &'static str,
+    /// Whether the listener runs inside the dispatching transaction.
+    pub at_dispatch: bool,
+    /// Whether the listener pushes a queued job.
+    pub queued: bool,
+}
+
 fn runs_at_dispatch(id: TypeId) -> bool {
     static EVENTS: std::sync::LazyLock<HashSet<TypeId>> = std::sync::LazyLock::new(|| {
         inventory::iter::<__AtDispatch>

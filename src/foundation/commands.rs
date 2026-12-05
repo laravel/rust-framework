@@ -21,6 +21,7 @@ impl ServiceProvider for ConsoleServiceProvider {
         let commands = app.commands();
         commands.add::<Serve>();
         commands.add::<RouteList>();
+        commands.add::<EventList>();
         commands.add::<KeyGenerate>();
         commands.add::<List>();
         commands.add::<Help>();
@@ -124,6 +125,89 @@ impl RouteList {
 
         let (headers, rows) = route_rows(&routes, self.middleware || console.is_verbose(), console);
         console.listing(headers, rows);
+
+        Ok(())
+    }
+}
+
+/// List the application's events and their listeners.
+#[derive(clap::Parser)]
+#[command(name = "event:list")]
+struct EventList {
+    /// Only include events whose name contains this text.
+    #[arg(long, value_name = "TEXT")]
+    event: Option<String>,
+    /// Print the listeners as JSON.
+    #[arg(long)]
+    json: bool,
+}
+
+#[crate::console::command]
+impl EventList {
+    async fn handle(
+        self,
+        events: crate::container::Inject<crate::event::Dispatcher>,
+        console: &mut Console,
+    ) -> crate::Result<()> {
+        let listeners: Vec<_> = events
+            .__listing()
+            .into_iter()
+            .filter(|listed| {
+                self.event
+                    .as_ref()
+                    .is_none_or(|text| listed.event.contains(text.as_str()))
+            })
+            .collect();
+
+        if self.json {
+            let listeners: Vec<_> = listeners
+                .iter()
+                .map(|listed| {
+                    serde_json::json!({
+                        "event": listed.event,
+                        "listener": listed.listener,
+                        "at_dispatch": listed.at_dispatch,
+                        "queued": listed.queued,
+                    })
+                })
+                .collect();
+            console.line(serde_json::to_string(&listeners)?);
+            return Ok(());
+        }
+
+        if listeners.is_empty() {
+            console.info("No listeners found.");
+            return Ok(());
+        }
+
+        let full_paths = console.verbosity() >= Verbosity::VeryVerbose;
+        let names: Vec<_> = listeners.iter().map(|listed| listed.listener).collect();
+        let mut previous = None;
+        let rows: Vec<_> = listeners
+            .iter()
+            .map(|listed| {
+                let event = if previous == Some(listed.event) {
+                    String::new()
+                } else if full_paths {
+                    listed.event.to_owned()
+                } else {
+                    type_label(listed.event)
+                };
+                previous = Some(listed.event);
+                let mut listener = if full_paths {
+                    listed.listener.to_owned()
+                } else {
+                    handler_label(listed.listener, &names)
+                };
+                if listed.queued {
+                    listener.push_str(" (queued)");
+                } else if listed.at_dispatch {
+                    listener.push_str(" (at dispatch)");
+                }
+                vec![Cell::new(event), Cell::new(listener)]
+            })
+            .collect();
+        console.listing(vec!["Event", "Listener"], rows);
 
         Ok(())
     }
@@ -328,6 +412,24 @@ fn handler_label(handler: &str, handlers: &[&str]) -> String {
     }
 
     handler.to_owned()
+}
+
+/// A type's name without its module paths, as `Created<User>` for
+/// `laravel_database::model::Created<app::models::User>`.
+fn type_label(name: &str) -> String {
+    let mut label = String::with_capacity(name.len());
+    let mut path = String::new();
+    for character in name.chars() {
+        if character.is_alphanumeric() || character == '_' || character == ':' {
+            path.push(character);
+        } else {
+            label.push_str(path.rsplit("::").next().unwrap_or_default());
+            path.clear();
+            label.push(character);
+        }
+    }
+    label.push_str(path.rsplit("::").next().unwrap_or_default());
+    label
 }
 
 fn handler_suffix(handler: &str, depth: usize) -> String {
