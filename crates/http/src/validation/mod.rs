@@ -47,8 +47,8 @@ mod rules;
 mod text;
 #[doc(hidden)]
 pub mod typed;
-pub use messages::Message;
 use messages::Presentation;
+pub use messages::{Message, RuleMessage, ValidationMessages};
 /// The [regex](https://docs.rs/regex) crate that [`Rule::regex`] uses. Use it to compile a pattern
 /// yourself and pass it to `Rule::from`, or to name the error type that `Rule::regex` returns.
 pub use regex;
@@ -685,15 +685,13 @@ impl std::fmt::Debug for Field<'_> {
 }
 
 impl<'a> Field<'a> {
-    /// Returns the field's label. A field without a label returns its path in words, so
-    /// `lastName` and `last_name` both return `last name`. A path with a list index keeps its
-    /// spelling, such as `members.0.firstName`.
+    /// Returns the field's label. A field without a label returns the name the application's
+    /// [`ValidationMessages`] gives it, or else its path in words, so `lastName` and `last_name`
+    /// both return `last name`. A path with a list index keeps its spelling, such as
+    /// `members.0.firstName`.
     #[must_use]
     pub fn label(&self) -> String {
-        self.presentation
-            .label
-            .clone()
-            .unwrap_or_else(|| messages::display_name(self.name))
+        messages::attribute_name(self.name, self.presentation.label.as_deref())
     }
 
     /// Returns another field's label. `name` resolves relative to the object that declares this
@@ -702,7 +700,7 @@ impl<'a> Field<'a> {
     pub fn other_label(&self, name: &str) -> String {
         self.rules
             .label_for(name)
-            .unwrap_or_else(|| messages::display_name(&self.qualify(name)))
+            .unwrap_or_else(|| messages::attribute_name(&self.qualify(name), None))
     }
 
     /// Returns an error that rejects this field with a message template.

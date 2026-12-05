@@ -34,6 +34,7 @@
 - [Validating lists](#validating-lists)
     - [Contains and distinct](#contains-and-distinct)
 - [Custom messages and labels](#custom-messages-and-labels)
+    - [Translating messages](#translating-messages)
 - [Custom rules](#custom-rules)
     - [Asynchronous checks](#async-rules)
 - [Testing](#testing)
@@ -1729,6 +1730,57 @@ pub struct StoreTickets {
 ```
 
 The `invalid` message only replaces the message for a value that doesn't fit the field's type. Failures of the rules you declare (`required`, `max_length`, and so on) keep their own messages.
+
+<a name="translating-messages"></a>
+### Translating messages
+
+To word every built-in message yourself, such as in the user's language, implement `ValidationMessages` and register it with `instance_as` in a service provider or your application's `with_services`. Laravel writes messages without waiting for a factory, so register an instance rather than a singleton. Each method returns `None` to keep Laravel's English text, so you only need to word what you translate:
+
+```rust
+use std::sync::Arc;
+use laravel::container::Registrar;
+use laravel::validation::{RuleMessage, ValidationMessages};
+
+struct German;
+
+impl ValidationMessages for German {
+    fn rule(&self, message: &RuleMessage<'_>) -> Option<String> {
+        match message.rule() {
+            "required" => Some("Das Feld :attribute ist erforderlich.".to_owned()),
+            "max_length" => Some("Das Feld :attribute darf höchstens :max Zeichen haben.".to_owned()),
+            _ => None,
+        }
+    }
+
+    fn attribute(&self, field: &str) -> Option<String> {
+        (field == "email").then(|| "E-Mail-Adresse".to_owned())
+    }
+
+    fn more_errors(&self, count: usize) -> Option<String> {
+        Some(if count == 1 { "(und :count weiterer Fehler)" } else { "(und :count weitere Fehler)" }.to_owned())
+    }
+}
+
+fn register(app: &mut Registrar) {
+    app.instance_as(Arc::new(German) as Arc<dyn ValidationMessages>);
+}
+```
+
+`rule` returns a message template, and Laravel fills in its [placeholders](#custom-messages-and-labels) afterwards. `RuleMessage` also gives the failed field's path with `field()`, and the value of a placeholder with `parameter`, such as `message.parameter("max")`, for a language that words a number's plural. `attribute` names a field in every message that mentions it, including as `:other` and `:values`. It receives the field's dotted path, such as `address.city` or `tags.0`. `more_errors` words the count after the first message in a JSON response's `message`, and `invalid_data` words "The given data was invalid.".
+
+The methods run while Laravel writes the message, in the request's [context](context.md), so they can choose a language from a value a middleware added to the context. A rule's own `.message(...)`, a field's `label`, and a field's `invalid` message still take precedence.
+
+`message.rule()` is the rule's name as you write it in `#[validate(...)]` or call it on `Rule`, such as `required`, `max_length`, `one_of`, or `required_if`. A field whose type checks its value, such as a `Uuid` field, uses the name of the matching rule, such as `uuid`. Laravel also checks some values without a rule of that name:
+
+| Name | The value |
+| --- | --- |
+| `string`, `integer`, `numeric`, `boolean`, `array` | Doesn't fit the field's type |
+| `character` | Isn't a single character, for a `char` field |
+| `finite` | Isn't a finite number |
+| `selected` | Isn't one of an enum field's variants |
+| `max_bytes` | Is a password longer than 72 bytes |
+| `password_letters`, `password_mixed_case`, `password_numbers`, `password_symbols` | Fails one of `password(...)`'s requirements |
+| `invalid` | Doesn't fit the field's type, and no other name applies |
 
 <a name="custom-rules"></a>
 ## Custom rules

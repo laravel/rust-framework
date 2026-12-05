@@ -4,9 +4,13 @@ use laravel::crypt::{Cipher, Encrypter};
 use laravel::http::{Json, Request};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::validation::{Field, Message, Rule, RuleError, Rules, Valid, Validate, ValidationError, ValidationRule};
+use laravel::validation::{
+    Field, InvalidInput, Message, Rule, RuleError, RuleMessage, Rules, Valid, Validate, ValidationError,
+    ValidationMessages, ValidationRule,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 use crate::support::Invalid;
 
@@ -856,4 +860,144 @@ async fn password_fields_take_a_max_bytes_message() {
         serde_json::to_value(errors).unwrap(),
         json!({"password": ["Use at most 72 bytes."]})
     );
+}
+
+#[derive(Debug, Deserialize, Serialize, Validate)]
+#[validate(anyone)]
+struct Signup {
+    #[validate(required, max_length(3))]
+    name: String,
+    #[validate(required, email)]
+    email: String,
+    #[validate(same(email), label = "Wiederholung")]
+    repeat: Option<String>,
+    #[validate(required.message("Bitte :attribute angeben."))]
+    city: String,
+    #[validate(invalid = "Ein ganzes :attribute angeben.")]
+    age: Option<u8>,
+    count: Option<u8>,
+}
+
+struct German;
+
+impl ValidationMessages for German {
+    fn rule(&self, message: &RuleMessage<'_>) -> Option<String> {
+        if laravel::context::get::<String>("locale").as_deref() != Some("de") {
+            return None;
+        }
+        match message.rule() {
+            "required" => Some("Das Feld :attribute ist erforderlich.".to_owned()),
+            "max_length" => Some(format!(
+                "Das Feld :attribute ({}) darf höchstens {} Zeichen haben.",
+                message.field(),
+                message.parameter("max")?
+            )),
+            "same" => Some("Das Feld :attribute muss mit :other übereinstimmen.".to_owned()),
+            rule => Some(format!("[{rule}] :attribute")),
+        }
+        .filter(|_| message.rule() != "email")
+    }
+
+    fn attribute(&self, field: &str) -> Option<String> {
+        if laravel::context::get::<String>("locale").as_deref() != Some("de") {
+            return None;
+        }
+        match field {
+            "name" => Some("Name".to_owned()),
+            "email" => Some("E-Mail-Adresse".to_owned()),
+            "city" => Some("Stadt".to_owned()),
+            "count" => Some("Anzahl".to_owned()),
+            _ => None,
+        }
+    }
+
+    fn more_errors(&self, count: usize) -> Option<String> {
+        let text = if count == 1 {
+            "(und :count weiterer Fehler)"
+        } else {
+            "(und :count weitere Fehler)"
+        };
+        Some(text.to_owned())
+    }
+
+    fn invalid_data(&self) -> Option<String> {
+        Some("Die angegebenen Daten sind ungültig.".to_owned())
+    }
+}
+
+async fn signup(request: Request) -> laravel::Result<Json<Value>> {
+    laravel::context::add("locale", request.header("accept-language").unwrap_or("en"));
+    let _: Signup = request.validate().await?;
+    Ok(Json(json!({})))
+}
+
+fn translated_app() -> Application {
+    Application::configure()
+        .replace_env(Env::default())
+        .with_services(|app| {
+            app.instance_as(Arc::new(German) as Arc<dyn ValidationMessages>);
+        })
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/signup", signup);
+            });
+        })
+        .create()
+}
+
+#[tokio::test]
+async fn registered_messages_word_builtin_messages_attributes_and_the_summary() {
+    let response = translated_app()
+        .post("/api/signup")
+        .header("accept-language", "de")
+        .json(json!({"name": "Taylor", "email": "taylor", "repeat": "other", "age": "old", "count": "many"}))
+        .await;
+    response.assert_status(422).assert_nothing_reported();
+    assert_eq!(
+        response.json(),
+        json!({
+            "message": "Das Feld Name (name) darf höchstens 3 Zeichen haben. (und 5 weitere Fehler)",
+            "errors": {
+                "name": ["Das Feld Name (name) darf höchstens 3 Zeichen haben."],
+                "email": ["The E-Mail-Adresse field must be a valid email address."],
+                "repeat": ["Das Feld Wiederholung muss mit E-Mail-Adresse übereinstimmen."],
+                "city": ["Bitte Stadt angeben."],
+                "age": ["Ein ganzes age angeben."],
+                "count": ["[integer] Anzahl"],
+            }
+        })
+    );
+
+    let response = translated_app()
+        .post("/api/signup")
+        .header("accept-language", "de")
+        .json(json!({"name": "Tay", "email": "taylor@laravel.com", "city": "Berlin", "count": -1}))
+        .await;
+    assert_eq!(response.json()["message"], "[between] Anzahl");
+}
+
+#[tokio::test]
+async fn registered_messages_that_decline_keep_the_default_wording() {
+    let response = translated_app()
+        .post("/api/signup")
+        .json(json!({"name": "Taylor", "email": "taylor", "city": "Berlin"}))
+        .await;
+    assert_eq!(
+        response.json(),
+        json!({
+            "message": "The name field must not be greater than 3 characters. (und 1 weiterer Fehler)",
+            "errors": {
+                "name": ["The name field must not be greater than 3 characters."],
+                "email": ["The email field must be a valid email address."],
+            }
+        })
+    );
+}
+
+#[tokio::test]
+async fn registered_messages_word_invalid_input_without_messages() {
+    let app = translated_app();
+    let message = app.scope(async || InvalidInput::new().to_string()).await;
+    assert_eq!(message, "Die angegebenen Daten sind ungültig.");
+    assert_eq!(InvalidInput::new().to_string(), "The given data was invalid.");
 }
