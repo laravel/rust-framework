@@ -528,8 +528,13 @@ fn configure(users: &Arc<Users>) -> ApplicationBuilder {
 
 /// An application with Taylor's account, whose password is `secret-password`.
 async fn with_taylor() -> (Application, Arc<Users>) {
+    with_taylor_using(|app| app).await
+}
+
+/// Like [`with_taylor`], for an application that `setup` changes.
+async fn with_taylor_using(setup: impl FnOnce(ApplicationBuilder) -> ApplicationBuilder) -> (Application, Arc<Users>) {
     let users = Arc::new(Users::default());
-    let app = app(&users);
+    let app = setup(configure(&users)).create();
     let password = app.scope(async || hash::make("secret-password").await).await.unwrap();
     users.add("taylor@example.com", Some(password));
 
@@ -1286,6 +1291,31 @@ async fn unknown_emails_get_the_same_response_and_no_link() {
 }
 
 #[tokio::test]
+async fn reset_requests_take_the_minimum_whether_or_not_the_account_exists() {
+    let (app, _) = with_taylor().await;
+    let mail = app.scope(async || mail::fake()).await;
+    let minimum = Duration::from_millis(200);
+
+    for email in ["nobody@example.com", "taylor@example.com"] {
+        let started = Instant::now();
+        app.post("/forgot-password")
+            .form(json!({ "email": email }))
+            .await
+            .assert_redirect()
+            .assert_session_missing("errors");
+        let elapsed = started.elapsed();
+        assert!(elapsed >= minimum, "sending a link to {email} took {elapsed:?}");
+
+        let started = Instant::now();
+        let failed = reset(&app, "not-the-token", email, "new-password").await;
+        let elapsed = started.elapsed();
+        assert_eq!(reset_error(&failed).as_deref(), Some(INVALID_TOKEN));
+        assert!(elapsed >= minimum, "a wrong token for {email} failed in {elapsed:?}");
+    }
+    mail.assert_queued_times::<ResetPasswordEmail>(1);
+}
+
+#[tokio::test]
 async fn a_new_link_waits_a_minute_and_replaces_the_old_one() {
     let (app, _) = with_taylor().await;
     app.travel_to("2026-10-12T12:00:00.9Z".parse::<Timestamp>().unwrap());
@@ -1828,4 +1858,409 @@ async fn broadcast_channel_with_authenticated_user_denies_guests_with_403_even_w
         .form([("socket_id", "3.97"), ("channel_name", "private-orders.42")])
         .await
         .assert_forbidden();
+}
+
+/// The password reset settings and where they keep tokens, with the cache as the default store.
+mod token_stores {
+    use super::*;
+    use laravel::cache::CacheManager;
+    use laravel::config::cache::StoreConfig;
+
+    const KEY: &str = "password_reset:web:1";
+
+    async fn cache_has(app: &Application, store: &str) -> bool {
+        let cache = app.resolve::<CacheManager>().await.store(store).unwrap();
+
+        app.scope(async || cache.has(KEY).await.unwrap()).await
+    }
+
+    #[tokio::test]
+    async fn the_default_cache_store_keeps_the_tokens() {
+        let (app, _) = with_taylor().await;
+        assert!(!cache_has(&app, "memory").await);
+
+        reset_link(&app, "taylor@example.com").await.expect("a link is sent");
+
+        assert!(cache_has(&app, "memory").await);
+    }
+
+    #[tokio::test]
+    async fn a_named_cache_store_keeps_the_tokens() {
+        let (app, _) = with_taylor_using(|app| {
+            app.with_envs([("PASSWORD_RESET_CACHE_STORE", "reset_tokens")])
+                .with_config(|config, _| {
+                    config.cache.add_store("reset_tokens", StoreConfig::Memory);
+                })
+        })
+        .await;
+
+        let (token, email) = reset_link(&app, "taylor@example.com").await.expect("a link is sent");
+
+        assert!(cache_has(&app, "reset_tokens").await);
+        assert!(!cache_has(&app, "memory").await);
+        assert_eq!(reset_error(&reset(&app, &token, &email, "new-password").await), None);
+        assert!(!cache_has(&app, "reset_tokens").await);
+    }
+
+    #[tokio::test]
+    async fn the_expiry_and_the_throttle_come_from_the_environment() {
+        let (app, _) =
+            with_taylor_using(|app| app.with_envs([("PASSWORD_RESET_EXPIRE", "30"), ("PASSWORD_RESET_THROTTLE", "5")]))
+                .await;
+        let mail = app.scope(async || mail::fake()).await;
+        app.post("/forgot-password")
+            .form(json!({ "email": "taylor@example.com" }))
+            .await
+            .assert_redirect();
+        let text = mail.queued::<ResetPasswordEmail>().remove(0).text().unwrap().to_owned();
+        assert!(text.contains("This link expires in 30 minutes."), "{text}");
+
+        app.travel(4.seconds());
+        assert_eq!(reset_link(&app, "taylor@example.com").await, None, "within 5 seconds");
+        app.travel(2.seconds());
+        let (token, email) = reset_link(&app, "taylor@example.com").await.expect("a new link");
+        app.travel(29.minutes());
+        let (second, _) = reset_link(&app, "taylor@example.com").await.expect("a new link");
+        assert_eq!(
+            reset_error(&reset(&app, &token, &email, "new-password").await).as_deref(),
+            Some(INVALID_TOKEN)
+        );
+
+        app.travel(31.minutes());
+        let expired = reset(&app, &second, &email, "new-password").await;
+        assert_eq!(reset_error(&expired).as_deref(), Some(INVALID_TOKEN));
+    }
+
+    #[test]
+    fn startup_rejects_settings_that_cant_work() {
+        let start = |vars: &[(&str, &str)]| {
+            configure(&Arc::new(Users::default()))
+                .with_envs(vars.iter().copied())
+                .try_create()
+                .map(|_| ())
+                .unwrap_err()
+                .to_string()
+        };
+
+        assert_eq!(
+            start(&[("PASSWORD_RESET_CACHE_STORE", "nope")]),
+            "the application's password resets are invalid: the password reset cache store `nope` isn't defined"
+        );
+        assert_eq!(
+            start(&[("PASSWORD_RESET_EXPIRE", "0")]),
+            "the application's password resets are invalid: the password reset expiry must be longer than zero"
+        );
+        assert!(start(&[("PASSWORD_RESET_STORE", "redis")]).contains("`redis` isn't one of: cache, database"));
+        #[cfg(feature = "database")]
+        assert_eq!(
+            start(&[
+                ("PASSWORD_RESET_STORE", "database"),
+                ("PASSWORD_RESET_TABLE", "bad table")
+            ]),
+            "the application's password resets are invalid: the password reset table `bad table` must be letters, \
+             digits and underscores, optionally schema-qualified"
+        );
+    }
+
+    #[cfg(not(feature = "database"))]
+    #[test]
+    fn the_database_store_needs_the_database_feature() {
+        let error = configure(&Arc::new(Users::default()))
+            .with_envs([("PASSWORD_RESET_STORE", "database")])
+            .try_create()
+            .map(|_| ())
+            .unwrap_err();
+
+        assert!(
+            error.to_string().contains("needs the `database` Cargo feature"),
+            "{error}"
+        );
+    }
+}
+
+#[cfg(feature = "database-sqlite")]
+mod database_token_store {
+    use super::*;
+    use crate::support::TempDir;
+    use laravel::config::database::ConnectionConfig;
+    use laravel::db::{self, AnyConnection, DatabaseManager, Driver};
+    use laravel::testing::InteractsWithDatabase;
+
+    const TABLE: &str = "password_reset_tokens";
+
+    /// Keeps tokens in the table that the framework's migration macro creates, on the default
+    /// connection, which the test's transaction rolls back.
+    fn migrated(url: String) -> impl FnOnce(ApplicationBuilder) -> ApplicationBuilder {
+        move |app| {
+            app.with_envs([("PASSWORD_RESET_STORE", "database"), ("DATABASE_URL", url.as_str())])
+                .with_migrations(db::migrations!("tests/fixtures/migrations/passwords"))
+                .refresh_database()
+        }
+    }
+
+    async fn connection(app: &Application, name: Option<&str>) -> AnyConnection {
+        let database = app.resolve::<DatabaseManager>().await;
+
+        match name {
+            Some(name) => database.connection(name).unwrap(),
+            None => database.default_connection().unwrap(),
+        }
+    }
+
+    /// The table that holds the tokens, which the race tests create with SQL instead of the macro.
+    async fn create_table(connection: &AnyConnection, table: &str) {
+        let time = match connection.driver() {
+            Driver::MySql | Driver::MariaDb => "DATETIME(6)",
+            _ => "TIMESTAMP(6)",
+        };
+        for sql in [
+            format!("DROP TABLE IF EXISTS {table}"),
+            format!(
+                "CREATE TABLE {table} (email VARCHAR(255) NOT NULL PRIMARY KEY, token VARCHAR(255) NOT NULL, \
+                 created_at {time} NULL)"
+            ),
+        ] {
+            connection
+                .query(db::sqlx::AssertSqlSafe(sql))
+                .statement()
+                .await
+                .unwrap();
+        }
+    }
+
+    async fn stored_token(app: &Application, table: &str) -> Option<String> {
+        connection(app, None).await.table(table).value("token").await.unwrap()
+    }
+
+    /// Sending, resetting, throttling, replacing, and expiring tokens in the database.
+    async fn lifecycle(app: &Application, users: &Arc<Users>) {
+        users.add("jess@example.com", None);
+        app.travel_to("2026-10-12T12:00:00.9Z".parse::<Timestamp>().unwrap());
+
+        let (token, email) = reset_link(app, "taylor@example.com").await.expect("a link is sent");
+        app.assert_database_count(TABLE, 1).await;
+        app.assert_database_has(TABLE, json!({ "email": "taylor@example.com" }))
+            .await;
+        let stored = stored_token(app, TABLE).await.expect("the token is stored");
+        assert_eq!(
+            stored.len(),
+            64,
+            "an HMAC in hex, not the token or a bcrypt hash: {stored}"
+        );
+        assert_ne!(stored, token);
+
+        // A wrong token, or the right one for another email, doesn't use up the link...
+        let wrong = reset(app, "not-the-token", &email, "new-password").await;
+        assert_eq!(reset_error(&wrong).as_deref(), Some(INVALID_TOKEN));
+        let someone_else = reset(app, &token, "jess@example.com", "new-password").await;
+        assert_eq!(reset_error(&someone_else).as_deref(), Some(INVALID_TOKEN));
+        assert_eq!(stored_token(app, TABLE).await, Some(stored));
+
+        assert_eq!(reset_error(&reset(app, &token, &email, "new-password").await), None);
+        app.assert_database_count(TABLE, 0).await;
+        let replayed = reset(app, &token, &email, "another-password").await;
+        assert_eq!(reset_error(&replayed).as_deref(), Some(INVALID_TOKEN));
+
+        // A new link waits a minute, and replaces the old one...
+        let (first, _) = reset_link(app, "taylor@example.com").await.expect("a link is sent");
+        app.travel(59_200.milliseconds());
+        assert_eq!(
+            reset_link(app, "taylor@example.com").await,
+            None,
+            "no link within a minute"
+        );
+        app.travel(2.seconds());
+        let (second, _) = reset_link(app, "taylor@example.com").await.expect("a new link is sent");
+        app.assert_database_count(TABLE, 1).await;
+        let old = reset(app, &first, &email, "new-password").await;
+        assert_eq!(reset_error(&old).as_deref(), Some(INVALID_TOKEN));
+        assert_eq!(reset_error(&reset(app, &second, &email, "new-password").await), None);
+
+        // Links expire after an hour, and sending a link deletes the rows that expired...
+        let (token, _) = reset_link(app, "taylor@example.com").await.expect("a link is sent");
+        let (jess_token, jess) = reset_link(app, "jess@example.com").await.expect("a link is sent");
+        app.assert_database_count(TABLE, 2).await;
+        app.travel(59.minutes());
+        assert_eq!(reset_error(&reset(app, &token, &email, "new-password").await), None);
+        reset_link(app, "taylor@example.com").await.expect("a link is sent");
+        app.travel(2.minutes());
+        let expired = reset(app, &jess_token, &jess, "newer-password").await;
+        assert_eq!(reset_error(&expired).as_deref(), Some(INVALID_TOKEN));
+        app.assert_database_count(TABLE, 2).await;
+        let (token, _) = reset_link(app, "taylor@example.com").await.expect("a link is sent");
+        app.assert_database_count(TABLE, 1).await;
+        app.assert_database_has(TABLE, json!({ "email": "taylor@example.com" }))
+            .await;
+        app.travel(61.minutes());
+        let expired = reset(app, &token, &email, "newer-password").await;
+        assert_eq!(reset_error(&expired).as_deref(), Some(INVALID_TOKEN));
+    }
+
+    #[tokio::test]
+    async fn the_database_keeps_the_tokens() {
+        let (app, users) = with_taylor_using(migrated("sqlite::memory:".into())).await;
+
+        lifecycle(&app, &users).await;
+    }
+
+    #[cfg(feature = "database-postgres")]
+    #[tokio::test]
+    #[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+    async fn postgres_keeps_the_tokens() {
+        let (app, users) = with_taylor_using(migrated(std::env::var("LARAVEL_TEST_POSTGRES_URL").unwrap())).await;
+
+        lifecycle(&app, &users).await;
+    }
+
+    #[tokio::test]
+    async fn unknown_emails_take_as_long_as_known_ones() {
+        let (app, _) = with_taylor_using(migrated("sqlite::memory:".into())).await;
+        let mail = app.scope(async || mail::fake()).await;
+        let minimum = Duration::from_millis(200);
+
+        for email in ["nobody@example.com", "taylor@example.com"] {
+            let started = Instant::now();
+            app.post("/forgot-password")
+                .form(json!({ "email": email }))
+                .await
+                .assert_redirect()
+                .assert_session_missing("errors");
+            assert!(
+                started.elapsed() >= minimum,
+                "sending a link to {email} took {:?}",
+                started.elapsed()
+            );
+
+            let started = Instant::now();
+            let failed = reset(&app, "not-the-token", email, "new-password").await;
+            assert_eq!(reset_error(&failed).as_deref(), Some(INVALID_TOKEN));
+            assert!(
+                started.elapsed() >= minimum,
+                "a wrong token for {email} failed in {:?}",
+                started.elapsed()
+            );
+        }
+        mail.assert_queued_times::<ResetPasswordEmail>(1);
+        app.assert_database_count(TABLE, 1).await;
+    }
+
+    #[tokio::test]
+    async fn rows_are_keyed_by_the_lowercase_email() {
+        let (app, users) = with_taylor_using(migrated("sqlite::memory:".into())).await;
+        users.add("Jess@Example.com", None);
+
+        reset_link(&app, "Jess@Example.com").await.expect("a link is sent");
+        app.assert_database_has(TABLE, json!({ "email": "jess@example.com" }))
+            .await;
+        app.assert_database_count(TABLE, 1).await;
+    }
+
+    #[tokio::test]
+    async fn a_custom_table_and_connection_keep_the_tokens() {
+        let directory = TempDir::new("password-reset-tokens");
+        let url = format!("sqlite://{}?mode=rwc", directory.join("tokens.sqlite").display());
+        let (app, _) = with_taylor_using(|app| {
+            app.with_envs([
+                ("PASSWORD_RESET_STORE", "database"),
+                ("PASSWORD_RESET_CONNECTION", "tokens"),
+                ("PASSWORD_RESET_TABLE", "custom_tokens"),
+            ])
+            .with_config(move |config, _| {
+                config.database.default = "app".into();
+                config
+                    .database
+                    .add_connection("app", ConnectionConfig::new("sqlite::memory:"));
+                config.database.add_connection("tokens", ConnectionConfig::new(url));
+            })
+        })
+        .await;
+        create_table(&connection(&app, Some("tokens")).await, "custom_tokens").await;
+
+        let (token, email) = reset_link(&app, "taylor@example.com").await.expect("a link is sent");
+        let tokens = connection(&app, Some("tokens")).await;
+        assert_eq!(tokens.table("custom_tokens").count().await.unwrap(), 1);
+        assert_eq!(reset_error(&reset(&app, &token, &email, "new-password").await), None);
+        assert_eq!(tokens.table("custom_tokens").count().await.unwrap(), 0);
+    }
+
+    async fn missing_table_is_named(url: &str) {
+        let (app, _) = with_taylor_using(|app| {
+            app.with_envs([
+                ("PASSWORD_RESET_STORE", "database"),
+                ("PASSWORD_RESET_TABLE", "password_reset_missing"),
+                ("DATABASE_URL", url),
+            ])
+        })
+        .await;
+
+        let response = app
+            .post("/forgot-password")
+            .header("accept", "application/json")
+            .form(json!({ "email": "taylor@example.com" }))
+            .await;
+
+        response.assert_internal_server_error();
+        let message = response.json()["message"].as_str().unwrap().to_owned();
+        assert!(
+            message.contains("the password reset table `password_reset_missing` doesn't exist")
+                && message.contains("laravel::auth::passwords::table!()"),
+            "{message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_table_is_named_in_the_error() {
+        missing_table_is_named("sqlite::memory:").await;
+    }
+
+    #[cfg(feature = "database-postgres")]
+    #[tokio::test]
+    #[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+    async fn postgres_names_a_missing_table_in_the_error() {
+        missing_table_is_named(&std::env::var("LARAVEL_TEST_POSTGRES_URL").unwrap()).await;
+    }
+
+    /// Two requests race to reset with one token, on a table that both connections share.
+    async fn race(app: &Application, table: &str) {
+        create_table(&connection(app, None).await, table).await;
+        let (token, email) = reset_link(app, "taylor@example.com").await.expect("a link is sent");
+
+        let (first, second) = tokio::join!(
+            reset(app, &token, &email, "first-password"),
+            reset(app, &token, &email, "second-password"),
+        );
+
+        let errors = [reset_error(&first), reset_error(&second)];
+        assert_eq!(errors.iter().filter(|error| error.is_none()).count(), 1, "{errors:?}");
+        assert_eq!(stored_token(app, table).await, None);
+    }
+
+    fn on(url: String, table: &'static str) -> impl FnOnce(ApplicationBuilder) -> ApplicationBuilder {
+        move |app| {
+            app.with_envs([
+                ("PASSWORD_RESET_STORE", "database"),
+                ("PASSWORD_RESET_TABLE", table),
+                ("DATABASE_URL", url.as_str()),
+            ])
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_database_token_resets_once_when_requests_race() {
+        let directory = TempDir::new("password-reset-race");
+        let url = format!("sqlite://{}?mode=rwc", directory.join("race.sqlite").display());
+        let (app, _) = with_taylor_using(on(url, "race_tokens")).await;
+
+        race(&app, "race_tokens").await;
+    }
+
+    #[cfg(feature = "database-postgres")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+    async fn a_postgres_token_resets_once_when_requests_race() {
+        let url = std::env::var("LARAVEL_TEST_POSTGRES_URL").unwrap();
+        let (app, _) = with_taylor_using(on(url, "password_reset_race_tokens")).await;
+
+        race(&app, "password_reset_race_tokens").await;
+    }
 }

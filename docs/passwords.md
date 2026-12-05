@@ -2,6 +2,8 @@
 
 - [Introduction](#introduction)
 - [Preparing your application](#preparing-your-application)
+- [Token storage](#token-storage)
+    - [The database store](#the-database-store)
 - [Routing](#routing)
 - [Sending reset links](#sending-reset-links)
 - [Resetting the password](#resetting-the-password)
@@ -34,9 +36,39 @@ impl From<&User> for Address {
 
 Reset emails are [queued](mail.md#queueing-mail) so the response doesn't wait for your mail provider, which means a [queue worker](queues.md#running-the-worker) must be running to deliver them.
 
-Laravel keeps reset tokens in your default [cache](cache.md) store. When you run more than one server, use a store that every server shares, such as `database` or `redis`, not `memory`.
-
 Reset links start with the request's host. In production, Laravel answers only requests for the host in your `APP_URL` and its subdomains, so a forged `Host` header can't point a link at another site. If you serve other domains too, add them to your [trusted hosts](middleware.md#trusting-hosts).
+
+<a name="token-storage"></a>
+## Token storage
+
+By default, Laravel keeps reset tokens in your default [cache](cache.md) store, as keyed hashes under `password_reset:web:{id}`. When you run more than one server, use a store that every server shares, such as `database` or `redis`, not `memory`. Clearing the cache deletes every outstanding token.
+
+These environment variables change where tokens are kept and how long they last:
+
+| Variable | Sets | Default |
+| --- | --- | --- |
+| `PASSWORD_RESET_STORE` | Where tokens are kept: `cache` or `database` | `cache` |
+| `PASSWORD_RESET_CACHE_STORE` | The [cache store](cache.md) the `cache` store uses | your default cache store |
+| `PASSWORD_RESET_CONNECTION` | The database connection the `database` store uses | your default connection |
+| `PASSWORD_RESET_TABLE` | The table the `database` store uses | `password_reset_tokens` |
+| `PASSWORD_RESET_EXPIRE` | How long a link works, in minutes | `60` |
+| `PASSWORD_RESET_THROTTLE` | How long after a link is sent that another request for a link does nothing, in seconds | `60` |
+
+The expiry also sets the number of minutes that the reset email shows. The application doesn't start when `PASSWORD_RESET_CACHE_STORE` names a store that isn't configured, when the expiry is `0`, or when the `database` store's table name isn't made of letters, digits, and underscores.
+
+<a name="the-database-store"></a>
+### The database store
+
+Set `PASSWORD_RESET_STORE=database` to keep tokens in a table (this needs one of the `database-*` Cargo features), so they survive clearing the cache and don't need a shared cache store. Add a [migration](migrations.md) that holds only the `passwords::table!` macro, which creates the `password_reset_tokens` table:
+
+```rust
+// database/migrations/2026_01_01_000003_create_password_reset_tokens_table.rs
+laravel::auth::passwords::table!();
+```
+
+The table follows Laravel's schema: `email` is the primary key, `token` holds the token, and `created_at` is when it was made. Laravel keeps one row per user, keyed by the lowercase email, so a new link replaces the previous one. A link works once because resetting deletes the row, and the database lets only one of several concurrent resets delete it. Sending a link also deletes every expired row, so the table needs no pruning command. That cleanup scans the table, so if you send very many links, delete old rows on a [schedule](scheduling.md) instead.
+
+The `token` column holds the same keyed hash as the cache store, not the bcrypt hash that Laravel's PHP password broker writes. If you move from a PHP application that shares the table, its outstanding rows aren't valid tokens, and those users need a new link. A missing table fails the request with an error that names the table and this macro.
 
 <a name="routing"></a>
 ## Routing
@@ -88,7 +120,7 @@ pub async fn send_reset_link(
 }
 ```
 
-When no user matches the email, `send_reset_link` sends nothing and returns the same outcome so the response never reveals whether an account exists. Keep your status message identical in both cases. If the user requests another link within 60 seconds, `send_reset_link` skips sending; otherwise, the new link replaces the previous one.
+When no user matches the email, `send_reset_link` sends nothing and returns the same outcome so the response never reveals whether an account exists. It also takes at least 200 milliseconds in both cases, so the response time doesn't reveal it either. Keep your status message identical in both cases. If the user requests another link within the throttle (60 seconds by default), `send_reset_link` skips sending; otherwise, the new link replaces the previous one.
 
 <a name="resetting-the-password"></a>
 ## Resetting the password
@@ -143,7 +175,7 @@ pub async fn reset_password(
 
 Make the email field read-only, with `autocomplete="username"`, so a password manager saves the new password for that account.
 
-`reset` verifies the reset token, stores the new password, and returns the user. Each reset token is single-use and valid for 60 minutes. If a reset token is invalid or expired, `reset` returns a validation error on the `email` field with the message `"This password reset token is invalid."`, so display errors for that field. Like [changing a password](authentication.md#changing-a-password), a reset logs the user out on every device.
+`reset` verifies the reset token, stores the new password, and returns the user. Each reset token is single-use and valid for 60 minutes by default (see [token storage](#token-storage)). If a reset token is invalid or expired, `reset` returns a validation error on the `email` field with the message `"This password reset token is invalid."`, so display errors for that field. `reset` also takes at least 200 milliseconds whether or not the account exists, so a failure takes as long for an unknown email as for a wrong token. Like [changing a password](authentication.md#changing-a-password), a reset logs the user out on every device.
 
 <a name="logging-in-after-a-reset"></a>
 ### Logging the user in after a reset

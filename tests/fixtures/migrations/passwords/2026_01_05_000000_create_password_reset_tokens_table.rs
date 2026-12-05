@@ -1,0 +1,1 @@
+laravel::auth::passwords::table!();

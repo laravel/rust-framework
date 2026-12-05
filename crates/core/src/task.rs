@@ -137,6 +137,39 @@ pub fn timeout<F: IntoFuture>(
     async move { limited.await.map_err(|_| Error::new(504, TimedOut { limit })) }
 }
 
+/// Runs `future`, then waits until at least `minimum`, such as `200.milliseconds()`, has passed,
+/// and returns the future's output.
+///
+/// Use it when how long an operation takes could reveal something, such as whether an account
+/// exists. `future` may be anything you can `.await`. The minimum starts when you call `timebox`,
+/// and the wait comes after the future finishes, whether it succeeded or failed, so a fast failure
+/// takes as long as a slow success. A future that takes longer than `minimum` returns as soon as it
+/// finishes.
+///
+/// ```no_run
+/// use laravel::task;
+/// use laravel::time::ToSpan;
+/// # async fn send_verification_email(email: &str) -> laravel::Result<()> { Ok(()) }
+///
+/// # async fn example(email: &str) -> laravel::Result<()> {
+/// task::timebox(200.milliseconds(), send_verification_email(email)).await?;
+/// # Ok(()) }
+/// ```
+pub fn timebox<F: IntoFuture>(
+    minimum: impl Into<ZonedDateTimeArithmetic>,
+    future: F,
+) -> impl Future<Output = F::Output> {
+    let minimum = tokio::time::sleep(crate::clock::exact_duration(minimum));
+    let future = future.into_future();
+
+    async move {
+        let output = future.await;
+        minimum.await;
+
+        output
+    }
+}
+
 /// Waits for `span`, such as `500.milliseconds()`, without blocking the thread.
 ///
 /// Other requests and tasks keep running while the caller waits. The wait starts when you call

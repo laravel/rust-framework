@@ -50,7 +50,7 @@
 //! To authenticate requests by something other than the session, such as an API key, implement
 //! [`RequestGuard`] and protect routes with [`Authenticate::via`].
 
-mod passwords;
+pub mod passwords;
 pub mod social;
 mod verification;
 

@@ -312,6 +312,29 @@ async fn timeout_returns_the_output_in_time_and_a_504_after_the_limit() {
     assert_eq!(started.elapsed(), Duration::from_secs(2));
 }
 
+#[tokio::test(start_paused = true)]
+async fn timebox_waits_out_the_minimum_whether_the_future_succeeds_or_fails() {
+    let started = tokio::time::Instant::now();
+    let sent = task::timebox(200.milliseconds(), async { Ok::<_, &str>("sent") }).await;
+    assert_eq!(sent, Ok("sent"));
+    assert_eq!(started.elapsed(), Duration::from_millis(200));
+
+    let started = tokio::time::Instant::now();
+    let failed = task::timebox(200.milliseconds(), async { Err::<(), _>("unknown") }).await;
+    assert_eq!(failed, Err("unknown"));
+    assert_eq!(started.elapsed(), Duration::from_millis(200));
+
+    let started = tokio::time::Instant::now();
+    task::timebox(200.milliseconds(), task::sleep(300.milliseconds())).await;
+    assert_eq!(started.elapsed(), Duration::from_millis(300));
+
+    let started = tokio::time::Instant::now();
+    let timeboxed = task::timebox(200.milliseconds(), async {});
+    task::sleep(150.milliseconds()).await;
+    timeboxed.await;
+    assert_eq!(started.elapsed(), Duration::from_millis(200));
+}
+
 #[tokio::test]
 async fn map_limits_concurrency_preserves_order_and_avoids_head_of_line_blocking() {
     let running = AtomicUsize::new(0);

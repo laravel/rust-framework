@@ -126,6 +126,26 @@ pub async fn rates() -> laravel::Result<String> {
 }
 ```
 
+Some operations need the opposite: a minimum duration, so how long they take doesn't reveal anything, such as whether an account exists. Pass the minimum and a future to `task::timebox`. Once the future finishes, `timebox` waits out the rest of the minimum, whether the future succeeded or failed, and then returns its output:
+
+```rust
+use laravel::prelude::*;
+use laravel::task;
+
+use crate::login_links;
+
+pub async fn store(Valid(form): Valid<LoginLinkRequest>) -> laravel::Result<Redirect> {
+    task::timebox(200.milliseconds(), login_links::send(&form.email)).await?;
+
+    Ok(
+        Redirect::back()
+            .with("status", "If that email has an account, we've sent it a login link."),
+    )
+}
+```
+
+The minimum starts when you call `timebox`, and a future that takes longer returns as soon as it finishes. [Password resets](passwords.md#sending-reset-links) already take at least 200 milliseconds this way.
+
 To pause execution without blocking the thread (for example, between rate-limited API calls), await `task::sleep`. Other requests continue running while the task sleeps:
 
 ```rust

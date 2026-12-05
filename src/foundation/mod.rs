@@ -1099,6 +1099,7 @@ fn register(
     let social = std::mem::take(&mut registrar.social).build(config);
     registrar.part(social);
     crate::hash::valid_rounds(config.hashing.rounds).map_err(StartupError::Hashing)?;
+    crate::auth::passwords::validate(config).map_err(|error| StartupError::Passwords(error.to_string()))?;
 
     registrar.commands.validate().map_err(StartupError::Commands)?;
     let schedule = std::mem::take(&mut registrar.schedule);
@@ -1369,6 +1370,11 @@ pub enum StartupError {
     /// Bcrypt's rounds are out of the range it accepts.
     #[error("the application's password hashing is invalid: {0}")]
     Hashing(String),
+    /// The password reset token store is misconfigured: its cache store isn't defined, its table
+    /// name isn't an identifier, its expiry is zero, or it's the `database` store without the
+    /// `database` Cargo feature.
+    #[error("the application's password resets are invalid: {0}")]
+    Passwords(String),
     /// Environment variables are set to values that are invalid for their settings.
     #[error(transparent)]
     Env(#[from] InvalidEnv),

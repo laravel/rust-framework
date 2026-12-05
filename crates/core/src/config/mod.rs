@@ -25,6 +25,7 @@ pub mod logging;
 pub mod mail;
 #[cfg(feature = "opentelemetry")]
 pub mod opentelemetry;
+pub mod passwords;
 pub mod queue;
 pub mod redis;
 pub mod reverb;
@@ -287,6 +288,8 @@ sections! {
     /// Where and how the application exports traces to OpenTelemetry.
     #[cfg(feature = "opentelemetry")]
     opentelemetry: opentelemetry::OpenTelemetry,
+    /// Where password reset tokens are stored, and how long they last.
+    passwords: passwords::Passwords,
     /// The named queue connections.
     queue: queue::Queue,
     /// The named Redis connections.
