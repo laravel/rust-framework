@@ -59,7 +59,9 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         .iter()
         .map(|ident| format_ident!("__laravel_value_{}", ident.unraw()))
         .collect();
-    let required = types.iter().map(|ty| syntax::option_inner(ty).is_none());
+    let nullable: Vec<bool> = types.iter().map(|ty| syntax::option_inner(ty).is_some()).collect();
+    let required = nullable.iter().map(|nullable| !nullable);
+    let rust_types = types.iter().map(syntax::type_text);
     let column_fields = fields.named.iter().zip(&names).map(|(field, column)| {
         let ident = &field.ident;
         let ty = &field.ty;
@@ -168,6 +170,8 @@ pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 [#(#laravel::Field {
                     name: names[#indexes],
                     field,
+                    rust_type: #rust_types,
+                    nullable: #nullable,
                     value: Self::#values::<M, P>,
                     required: #required,
                     relations: setters,

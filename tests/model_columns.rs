@@ -8,7 +8,7 @@ use std::ops::{Add, Sub};
 use crate::support::on_each_database;
 use laravel::config::database::ConnectionConfig;
 use laravel::db::{self, col, values};
-use laravel::model::{BelongsTo, Faker, Fill, HasMany, IntoCreate, create, factory, model, update};
+use laravel::model::{BelongsTo, Faker, Fill, HasMany, IntoCreate, Model, create, factory, model, update};
 use laravel::testing::prelude::*;
 use laravel::validation::Valid;
 use serde::{Deserialize, Serialize};
@@ -199,6 +199,44 @@ fn app(connection: ConnectionConfig) -> Application {
             });
         })
         .create()
+}
+
+fn types<M: Model>() -> Vec<(&'static str, &'static str, bool)> {
+    M::META
+        .columns
+        .iter()
+        .map(|field| (field.name, field.rust_type, field.nullable))
+        .collect()
+}
+
+#[test]
+fn meta_gives_each_column_its_rust_type_and_whether_it_can_be_null() {
+    assert_eq!(
+        types::<Customer>(),
+        [
+            ("id", "CustomerId", false),
+            ("email", "Email", false),
+            ("backup_email", "Option<Email>", true),
+            ("balance", "Cents", false),
+            ("credit", "Option<Cents>", true),
+            ("locale", "Locale", false),
+            ("plan", "Plan", false),
+            ("address", "Address", false),
+            ("billing_address", "Option<Address>", true),
+        ]
+    );
+    assert_eq!(
+        types::<Invoice>(),
+        [
+            ("id", "i64", false),
+            ("number", "String", false),
+            ("total_amount", "i64", false),
+            ("total_currency", "String", false),
+            ("paid_amount", "i64", false),
+            ("paid_currency", "String", false),
+        ],
+        "an embedded struct's columns have its fields' types"
+    );
 }
 
 async fn create_table() -> laravel::Result<()> {

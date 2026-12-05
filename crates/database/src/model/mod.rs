@@ -112,7 +112,7 @@ pub trait Model:
     /// The type of the model's key.
     type Key: ModelKey;
 
-    /// The model's table, key, and columns.
+    /// The model's table, key, columns, and relations.
     const META: Meta<Self>;
 
     /// The builder that `create` returns, such as `PostCreate`, which has a setter for each column.
@@ -170,6 +170,11 @@ pub struct Meta<M: Model> {
     pub route_key: &'static str,
     /// Every column of the model, in field order.
     pub columns: &'static [Field<M>],
+    /// Returns every relation of the model, in field order.
+    ///
+    /// Unlike `columns`, it's a function: a relation reads its related model's `META`, which may
+    /// list this model in turn.
+    pub relations: fn() -> &'static [RelationMeta],
     /// The column that holds when the row was created, if the model has one.
     pub created_at: Option<Stamp<M>>,
     /// The column that holds when the row last changed, if the model has one.
@@ -185,6 +190,10 @@ pub struct Field<M> {
     pub name: &'static str,
     /// The name of the struct's field that holds the column.
     pub field: &'static str,
+    /// The column's Rust type as the struct spells it, such as `Option<Timestamp>`.
+    pub rust_type: &'static str,
+    /// Whether the column's type is an `Option`, so the column can be NULL.
+    pub nullable: bool,
     /// Reads the model's value for the column.
     pub value: for<'a> fn(&'a M) -> Value<'a>,
     /// Whether a create must set the column.
@@ -195,6 +204,69 @@ pub struct Field<M> {
     /// The `#[belongs_to]` relations that set the column. The error for a missing column names
     /// them.
     pub relations: &'static [&'static str],
+}
+
+/// A relation of a [`Meta`], such as `#[belongs_to] pub author: BelongsTo<User>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RelationMeta {
+    /// The name of the struct's field that holds the relation, such as `author`.
+    pub name: &'static str,
+    /// What the relation's attribute declares, such as [`RelationKind::BelongsTo`].
+    pub kind: RelationKind,
+    /// The related model's struct name, such as `User`, or a `#[morph_to]` relation's morph enum.
+    pub related: &'static str,
+    /// The related model's table, or `None` for a `#[morph_to]` relation, whose related models
+    /// can be in several tables.
+    pub related_table: Option<&'static str>,
+}
+
+impl RelationMeta {
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn __new(
+        name: &'static str,
+        kind: RelationKind,
+        related: &'static str,
+        related_table: Option<&'static str>,
+    ) -> Self {
+        Self {
+            name,
+            kind,
+            related,
+            related_table,
+        }
+    }
+}
+
+/// The kind of a [`RelationMeta`], named after the relation field's type, such as `BelongsTo`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RelationKind {
+    /// A `#[belongs_to]` relation, whose foreign key is a column of this model.
+    BelongsTo,
+    /// A `#[has_one]` relation, whose foreign key is a column of the related model.
+    HasOne,
+    /// A `#[has_many]` relation, whose foreign key is a column of the related model.
+    HasMany,
+    /// A `#[has_one_through]` relation, which reaches the related model through an intermediate one.
+    HasOneThrough,
+    /// A `#[has_many_through]` relation, which reaches the related models through an intermediate one.
+    HasManyThrough,
+    /// A `#[belongs_to_many]` relation, which links the models through a join table.
+    BelongsToMany,
+    /// A `#[morph_to]` relation, whose type and key columns name a model of a morph enum.
+    MorphTo,
+    /// A `#[morph_one]` relation, the inverse of the related model's `#[morph_to]` that holds one
+    /// model.
+    MorphOne,
+    /// A `#[morph_many]` relation, the inverse of the related model's `#[morph_to]`.
+    MorphMany,
+    /// A `#[morph_to_many]` relation, which links the models through a join table whose rows hold
+    /// this model's morph name.
+    MorphToMany,
+    /// A `#[morphed_by_many]` relation, the inverse of the related model's `#[morph_to_many]`.
+    MorphedByMany,
 }
 
 /// A timestamp column of a [`Meta`], with a function that sets the column's value on a model.
@@ -225,6 +297,7 @@ impl<M: Model> fmt::Debug for Meta<M> {
             .field("key", &self.key)
             .field("route_key", &self.route_key)
             .field("columns", &self.columns)
+            .field("relations", &(self.relations)())
             .field("created_at", &self.created_at)
             .field("updated_at", &self.updated_at)
             .finish()

@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex};
 use laravel::config::database::ConnectionConfig;
 use laravel::db;
 use laravel::model::{
-    BelongsTo, BelongsToMany, Fill, HasMany, HasOne, Joined, ModelList, Relation, SyncChanges, create, join_row,
-    joined, model, update,
+    BelongsTo, BelongsToMany, Fill, HasMany, HasOne, Joined, Model, ModelList, Relation, RelationKind, SyncChanges,
+    create, join_row, joined, model, update,
 };
 use laravel::stream::{BoxStream, TryStreamExt};
 use laravel::testing::prelude::*;
@@ -294,6 +294,47 @@ fn titles(posts: &[Post]) -> Vec<&str> {
 
 fn names<'a>(users: impl IntoIterator<Item = &'a User>) -> Vec<&'a str> {
     users.into_iter().map(|user| user.name.as_str()).collect()
+}
+
+fn relations<M: Model>() -> Vec<(&'static str, RelationKind, &'static str, Option<&'static str>)> {
+    (M::META.relations)()
+        .iter()
+        .map(|relation| (relation.name, relation.kind, relation.related, relation.related_table))
+        .collect()
+}
+
+#[test]
+fn meta_lists_each_relation_with_its_kind_and_related_model() {
+    assert_eq!(
+        relations::<User>(),
+        [
+            ("posts", RelationKind::HasMany, "Post", Some("posts")),
+            ("profile", RelationKind::HasOne, "Profile", Some("profiles")),
+            ("roles", RelationKind::BelongsToMany, "Role", Some("roles")),
+        ]
+    );
+    assert_eq!(
+        relations::<Post>(),
+        [
+            ("user", RelationKind::BelongsTo, "User", Some("users")),
+            ("editor", RelationKind::BelongsTo, "User", Some("users")),
+            ("comments", RelationKind::HasMany, "Comment", Some("comments")),
+            ("tags", RelationKind::BelongsToMany, "Tag", Some("tags")),
+        ],
+        "a model and its related model can list each other"
+    );
+    assert_eq!(
+        relations::<Category>(),
+        [
+            ("parent", RelationKind::BelongsTo, "Category", Some("categories")),
+            ("children", RelationKind::HasMany, "Category", Some("categories")),
+        ],
+        "a model can be its own related model"
+    );
+    assert!(
+        relations::<Comment>().is_empty(),
+        "a model without relations lists none"
+    );
 }
 
 #[tokio::test]

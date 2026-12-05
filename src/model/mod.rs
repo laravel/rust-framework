@@ -60,8 +60,8 @@ pub use laravel_database::model::{
     IntoMorph, IntoMorphParent, IntoParent, IntoRow, JoinMorphColumns, JoinRow, JoinValues, Joined, JoinedQuery,
     KeySource, Many, ManyToMany, Meta, Model, ModelKey, ModelList, ModelNotFound, Morph, MorphEager, MorphKey,
     MorphMany, MorphOf, MorphOne, MorphQuery, MorphRelation, MorphTo, MorphToMany, MorphType, MorphedByMany, Numeric,
-    Ordered, Relation, RelationCount, RelationQuery, Replica, Stamp, SyncChanges, Unique, UpdateValue, Updated,
-    without_events,
+    Ordered, Relation, RelationCount, RelationKind, RelationMeta, RelationQuery, Replica, Stamp, SyncChanges, Unique,
+    UpdateValue, Updated, without_events,
 };
 
 /// Derives [`Fill`], which fills a model's columns from a struct's fields of the same names.

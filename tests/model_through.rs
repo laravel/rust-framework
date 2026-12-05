@@ -4,8 +4,8 @@ use crate::support::on_each_database;
 use laravel::config::database::ConnectionConfig;
 use laravel::db;
 use laravel::model::{
-    HasMany, HasManyThrough, HasOne, HasOneThrough, ModelList, MorphMany, MorphOne, MorphTo, MorphType, Relation,
-    create, model, morph, update,
+    HasMany, HasManyThrough, HasOne, HasOneThrough, Model, ModelList, MorphMany, MorphOne, MorphTo, MorphType,
+    Relation, RelationKind, create, model, morph, update,
 };
 use laravel::str::Uuid;
 use laravel::testing::prelude::*;
@@ -343,6 +343,40 @@ fn commits(deployments: &[Deployment]) -> Vec<&str> {
         .collect();
     commits.sort_unstable();
     commits
+}
+
+#[test]
+fn meta_lists_each_through_relation_with_its_far_model() {
+    let relations: Vec<_> = (Project::META.relations)()
+        .iter()
+        .map(|relation| (relation.name, relation.kind, relation.related, relation.related_table))
+        .collect();
+    assert_eq!(
+        relations,
+        [
+            (
+                "environments",
+                RelationKind::HasMany,
+                "Environment",
+                Some("environments")
+            ),
+            (
+                "deployments",
+                RelationKind::HasManyThrough,
+                "Deployment",
+                Some("deployments")
+            ),
+            (
+                "latest_deployment",
+                RelationKind::HasOneThrough,
+                "Deployment",
+                Some("deployments")
+            ),
+            ("notes", RelationKind::MorphMany, "Note", Some("notes")),
+            ("latest_note", RelationKind::MorphOne, "Note", Some("notes")),
+            ("replies", RelationKind::HasManyThrough, "Reply", Some("replies")),
+        ]
+    );
 }
 
 fn commit(deployment: &Option<Deployment>) -> Option<&str> {

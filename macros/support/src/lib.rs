@@ -278,6 +278,50 @@ pub fn field_ident(name: &LitStr) -> syn::Result<Ident> {
     ))
 }
 
+/// A type as code spells it, such as `Option<Vec<u8>>` or `[u8; 32]`: a space only between two words
+/// and after a `,` or `;`.
+pub fn type_text(ty: &impl ToTokens) -> String {
+    let mut text = String::new();
+    write_tokens(&mut text, ty.to_token_stream());
+
+    text
+}
+
+fn write_tokens(text: &mut String, tokens: TokenStream) {
+    use proc_macro2::{Delimiter, TokenTree};
+
+    // Whether the last token was a word, which a next word follows after a space, as in `dyn Error`.
+    let mut word = false;
+    // Whether the last token was a `,` or `;`, which a next token follows after a space.
+    let mut separator = false;
+    for token in tokens {
+        let is_word = matches!(token, TokenTree::Ident(_) | TokenTree::Literal(_));
+        if separator || (word && is_word) {
+            text.push(' ');
+        }
+        separator = false;
+        match token {
+            TokenTree::Group(group) => {
+                let (open, close) = match group.delimiter() {
+                    Delimiter::Parenthesis => ("(", ")"),
+                    Delimiter::Bracket => ("[", "]"),
+                    Delimiter::Brace => ("{", "}"),
+                    Delimiter::None => ("", ""),
+                };
+                text.push_str(open);
+                write_tokens(text, group.stream());
+                text.push_str(close);
+            }
+            TokenTree::Punct(punct) => {
+                text.push(punct.as_char());
+                separator = matches!(punct.as_char(), ',' | ';');
+            }
+            TokenTree::Ident(_) | TokenTree::Literal(_) => text.push_str(&token.to_string()),
+        }
+        word = is_word;
+    }
+}
+
 /// The column each `ident` in the expansion is spanned at, which is where the compiler points when
 /// the code around it doesn't type-check. An ident the macro spans at its own call site is at `0`.
 #[cfg(feature = "span-locations")]
@@ -317,5 +361,23 @@ mod tests {
         }
         assert_eq!(error_at::<ItemFn>("impl SendEmail {}"), (PLACEMENT.to_owned(), 5));
         assert_eq!(error_at::<FnOrImpl>("struct SendEmail;").0, PLACEMENT);
+    }
+
+    #[test]
+    fn a_type_is_spelled_as_code_spells_it() {
+        for spelling in [
+            "i64",
+            "Option<Timestamp>",
+            "Option<laravel::time::Timestamp>",
+            "Vec<Option<u8>>",
+            "HashMap<String, Vec<u8>>",
+            "[u8; 32]",
+            "(i64, String)",
+            "&'static str",
+            "Option<r#type::Kind>",
+        ] {
+            let ty: Type = syn::parse_str(spelling).unwrap();
+            assert_eq!(type_text(&ty), spelling);
+        }
     }
 }

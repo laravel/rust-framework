@@ -365,6 +365,26 @@ impl Relation {
         quote_spanned!(ty.span()=> #ident: <#ty>::__named(#name))
     }
 
+    /// The relation's `RelationMeta` in the model's `META`.
+    pub(crate) fn meta(&self) -> TokenStream {
+        let name = self.ident.unraw().to_string();
+        let kind = format_ident!("{}", self.kind.field_type());
+        let related = &self.related_name;
+        let related_table = if self.kind == Kind::MorphTo {
+            quote!(::core::option::Option::None)
+        } else {
+            let model = &self.related;
+            quote!(::core::option::Option::Some(<#model as ::laravel::model::Model>::META.table))
+        };
+
+        quote!(::laravel::model::RelationMeta::__new(
+            #name,
+            ::laravel::model::RelationKind::#kind,
+            #related,
+            #related_table,
+        ))
+    }
+
     /// The static that holds the relation's definition, the relation method, and the arm of
     /// `Model::__relation` that finds the definition by the method.
     pub(crate) fn expand(

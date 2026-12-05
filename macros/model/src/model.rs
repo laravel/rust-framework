@@ -247,13 +247,22 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
     let fields_meta: Vec<TokenStream> = columns
         .iter()
         .map(|column| {
-            let Column { ident, ty, name, .. } = column;
+            let Column {
+                ident,
+                ty,
+                name,
+                optional,
+                ..
+            } = column;
             let required = column.required(key);
             let relations = setters(column, &columns, &relations);
             let field = ident.unraw().to_string();
+            let rust_type = syntax::type_text(ty);
             quote_spanned!(ty.span()=> ::laravel::model::Field::<Self> {
                 name: #name,
                 field: #field,
+                rust_type: #rust_type,
+                nullable: #optional,
                 value: |__laravel_model| ::laravel::model::__value::<#ty>(&__laravel_model.#ident),
                 required: #required,
                 relations: &[#(#relations),*],
@@ -282,6 +291,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             .map(|Embed { ty, .. }| quote!(<#ty as ::laravel::model::Embed>::__NAMES.len()));
         quote!(&::laravel::model::__concat_fields::<Self, { #own #(+ #counts)* }>(&[#(#parts),*]))
     };
+    let relations_meta = relations.iter().map(Relation::meta);
     let created_at = stamp(&columns, "created_at");
     let updated_at = stamp(&columns, "updated_at");
     let encrypted = columns
@@ -583,6 +593,10 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 key: Self::#key_ident,
                 route_key: #route_key_name,
                 columns: #fields_meta,
+                relations: || {
+                    const __LARAVEL_RELATIONS: &[::laravel::model::RelationMeta] = &[#(#relations_meta),*];
+                    __LARAVEL_RELATIONS
+                },
                 created_at: #created_at,
                 updated_at: #updated_at,
                 keep_ciphertexts: |__laravel_model, __laravel_before| {

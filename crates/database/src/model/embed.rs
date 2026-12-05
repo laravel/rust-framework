@@ -94,6 +94,8 @@ pub const fn __concat_fields<M, const N: usize>(parts: &[&[Field<M>]]) -> [Field
             fields[at] = Field {
                 name: field.name,
                 field: field.field,
+                rust_type: field.rust_type,
+                nullable: field.nullable,
                 value: field.value,
                 required: field.required,
                 relations: field.relations,
@@ -112,6 +114,8 @@ impl<M> Field<M> {
     const PLACEHOLDER: Self = Self {
         name: "",
         field: "",
+        rust_type: "",
+        nullable: false,
         value: no_value::<M>,
         required: false,
         relations: &[],

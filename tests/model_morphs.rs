@@ -4,8 +4,9 @@ use crate::support::on_each_database;
 use laravel::config::database::ConnectionConfig;
 use laravel::db;
 use laravel::model::{
-    BelongsTo, Faker, Fill, IntoCreate, ModelList, MorphKey, MorphMany, MorphOne, MorphRelation, MorphTo, MorphToMany,
-    MorphType, MorphedByMany, Relation, create, factory, join_row, joined, model, morph, update,
+    BelongsTo, Faker, Fill, IntoCreate, Model, ModelList, MorphKey, MorphMany, MorphOne, MorphRelation, MorphTo,
+    MorphToMany, MorphType, MorphedByMany, Relation, RelationKind, create, factory, join_row, joined, model, morph,
+    update,
 };
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
@@ -328,6 +329,38 @@ async fn statements<T>(run: impl AsyncFnOnce() -> laravel::Result<T>) -> laravel
 }
 
 /// Each comment's body with what its `commentable` holds.
+fn relations<M: Model>() -> Vec<(&'static str, RelationKind, &'static str, Option<&'static str>)> {
+    (M::META.relations)()
+        .iter()
+        .map(|relation| (relation.name, relation.kind, relation.related, relation.related_table))
+        .collect()
+}
+
+#[test]
+fn meta_lists_each_morph_relation_and_no_table_for_a_morph_to() {
+    assert_eq!(
+        relations::<Post>(),
+        [
+            ("user", RelationKind::BelongsTo, "User", Some("users")),
+            ("comments", RelationKind::MorphMany, "Comment", Some("comments")),
+            ("image", RelationKind::MorphOne, "Image", Some("images")),
+            ("tags", RelationKind::MorphToMany, "Tag", Some("tags")),
+        ]
+    );
+    assert_eq!(
+        relations::<Tag>(),
+        [
+            ("posts", RelationKind::MorphedByMany, "Post", Some("posts")),
+            ("videos", RelationKind::MorphedByMany, "Video", Some("videos")),
+        ]
+    );
+    assert_eq!(
+        relations::<Image>(),
+        [("imageable", RelationKind::MorphTo, "Imageable", None)],
+        "a morph enum's models can be in several tables"
+    );
+}
+
 fn targets(comments: &[Comment]) -> Vec<(&str, String)> {
     comments
         .iter()
