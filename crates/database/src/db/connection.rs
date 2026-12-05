@@ -1,6 +1,7 @@
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use sqlx::pool::PoolConnection;
 
@@ -295,11 +296,16 @@ impl<DB: Backend> Connection<DB> {
         if let Some(joined) = self.joined(None)? {
             self.entry.before_transaction(joined.pinned.depth)?;
             let frame = Arc::clone(&joined.frame);
-            return Transaction::new(self.clone(), joined.pinned, Some(frame)).await;
+            return Transaction::new(self.clone(), joined.pinned, Some(frame), Duration::ZERO).await;
         }
         self.entry.before_transaction(0)?;
+        let mut waited = Duration::ZERO;
         for attempt in 0..2 {
-            let result = Transaction::new(self.clone(), super::transaction::share(self.lease().await?), None).await;
+            let waiting = Instant::now();
+            let lease = self.lease().await?;
+            // A second attempt waited for the pool twice, and the begin reports both waits.
+            waited += waiting.elapsed();
+            let result = Transaction::new(self.clone(), super::transaction::share(lease), None, waited).await;
             match result {
                 Err(error) if attempt == 0 && super::is_lost_connection(&error) => self.disconnect(),
                 result => return result,
@@ -527,11 +533,13 @@ impl<DB: Backend> Connection<DB> {
             return Ok((self.begin().await?, None));
         }
         self.entry.before_transaction(0)?;
+        let waiting = Instant::now();
         let pinned = super::transaction::share(self.lease().await?);
+        let waited = waiting.elapsed();
         let off = super::transaction::ForeignKeysOff::turn_off(&pinned).await?;
         // Erased like the transactions `Backend::begin_root` begins.
         let begun: futures_util::future::BoxFuture<'_, Result<Transaction<'static, DB>>> =
-            Box::pin(Transaction::new(self.clone(), pinned, None));
+            Box::pin(Transaction::new(self.clone(), pinned, None, waited));
         Ok((begun.await?, off))
     }
 }

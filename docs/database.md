@@ -1074,7 +1074,24 @@ use laravel::time::ToSpan;
 })
 ```
 
-The listener receives a `QueryInfo` for every successful query across all connections, including the begins, commits, rollbacks, and savepoints of [transactions](#transactions), exposing `connection`, `sql`, `elapsed`, `location`, and `bindings`. Each entry in `query.bindings` provides the parameter's Rust `type_name` while leaving `value` as `None` by default so passwords and tokens stay out of your logs.
+The listener receives a `QueryInfo` for every successful query across all connections, including the begins, commits, rollbacks, and savepoints of [transactions](#transactions), exposing `connection`, `sql`, `elapsed`, `waited`, `location`, and `bindings`. Each entry in `query.bindings` provides the parameter's Rust `type_name` while leaving `value` as `None` by default so passwords and tokens stay out of your logs.
+
+`elapsed` is the time the database took to run the query. It leaves out the time the query spent waiting for a connection from the pool, which `waited` reports. When every connection of a pool is in use, queries run as fast as ever but wait longer and longer to start, so a `waited` that grows is the sign of a pool under pressure before queries start to [time out](#configuration):
+
+```rust
+db::listen(|query| {
+    if query.waited > 100.milliseconds() {
+        tracing::warn!(
+            connection = %query.connection,
+            waited = %query.waited,
+            location = %query.location,
+            "Query waited for a database connection",
+        );
+    }
+});
+```
+
+A transaction holds one connection from its begin to its end, so the begin reports the wait for that connection, and `waited` is zero for the queries, savepoints, commit, and rollback that follow on it.
 
 <a name="native-sqlx-access"></a>
 ## Native SQLx access

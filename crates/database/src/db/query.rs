@@ -261,6 +261,7 @@ impl<'c, DB: Backend> Query<'c, DB> {
             read,
             joined_transaction: false,
             elapsed: crate::time::ExactDuration::default(),
+            waited: crate::time::ExactDuration::default(),
             location: self.location,
         };
         self.source.resolve(&info.sql).map_err(|error| info.locate(error))?;
@@ -807,11 +808,16 @@ where
         };
         let retry_arguments = self.replay.then(|| arguments.clone());
 
+        let waiting = Instant::now();
         let (mut session, state) = self
             .source
             .acquire(read, self.force_write)
             .await
             .map_err(|error| info.locate(error))?;
+        // A transaction's query takes its turn on the transaction's connection, which is no wait for the pool.
+        if pooled.is_some() {
+            info.waited = waiting.elapsed().into();
+        }
         if matches!(access, Access::Write)
             && let Some(state) = &state
         {
@@ -832,10 +838,12 @@ where
                 let Some(retry_arguments) = retry_arguments else {
                     return Err(error);
                 };
+                let waiting = Instant::now();
                 let (mut session, _) = Source::Connection(connection)
                     .acquire(read, self.force_write)
                     .await
                     .map_err(|error| info.locate(error))?;
+                info.waited += waiting.elapsed();
                 let started = Instant::now();
                 let retry = sqlx::query_with(sql, retry_arguments);
                 let result = session.run(&info, retry, &execute).await;
@@ -935,9 +943,13 @@ where
                         None => CursorExecution::Streaming(Session::Transaction(locked)),
                     }
                 }
-                source => CursorExecution::Streaming(
-                    source.acquire(true, query.force_write).await.map_err(|error| info.locate(error))?.0
-                ),
+                source => {
+                    let waiting = Instant::now();
+                    let (session, _) =
+                        source.acquire(true, query.force_write).await.map_err(|error| info.locate(error))?;
+                    info.waited = waiting.elapsed().into();
+                    CursorExecution::Streaming(session)
+                }
             };
 
             let started = Instant::now();

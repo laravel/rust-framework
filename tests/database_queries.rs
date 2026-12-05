@@ -7,7 +7,7 @@ use laravel::Application;
 use laravel::config::Env;
 use laravel::config::database::{ConnectionConfig, Database};
 use laravel::db::{
-    self, Connection, DatabaseManager, Driver, QueryError,
+    self, AnyConnection, Connection, DatabaseManager, Driver, QueryError, QueryInfo,
     sqlx::{self, Row, Sqlite},
 };
 
@@ -1097,5 +1097,178 @@ async fn mysql_does_not_reuse_a_connection_whose_query_was_cancelled() -> larave
         );
     }
     connection.close().await;
+    Ok(())
+}
+
+/// How long a test holds the pool's only connection, and the least a query that waited for it must report.
+const HELD: Duration = Duration::from_millis(150);
+const WAITED: Duration = Duration::from_millis(100);
+
+fn pool_of_one() -> laravel::Result<AnyConnection> {
+    let mut config = ConnectionConfig::new("sqlite::memory:");
+    config.max_connections = 1;
+    DatabaseManager::new(&Database::default(), "/tmp").connect(config)
+}
+
+/// Every query `connection` runs from now on, as its listeners hear it.
+fn heard(connection: &AnyConnection) -> Arc<Mutex<Vec<QueryInfo>>> {
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    connection.listen({
+        let heard = Arc::clone(&heard);
+        move |info| heard.lock().unwrap().push(info.clone())
+    });
+    heard
+}
+
+/// Take the pool's only connection and give it back after `HELD`, so whatever runs meanwhile waits for it.
+async fn hold(connection: &AnyConnection) -> laravel::Result<()> {
+    let held = connection.clone().typed::<Sqlite>()?.acquire().await?;
+    tokio::spawn(async move {
+        tokio::time::sleep(HELD).await;
+        drop(held);
+    });
+    Ok(())
+}
+
+fn begin(heard: &Mutex<Vec<QueryInfo>>) -> QueryInfo {
+    let heard = heard.lock().unwrap();
+    heard
+        .iter()
+        .find(|info| info.sql == "BEGIN")
+        .cloned()
+        .expect("listeners should hear the transaction begin")
+}
+
+#[tokio::test]
+async fn queries_report_how_long_they_waited_for_a_pooled_connection() -> laravel::Result<()> {
+    let connection = pool_of_one()?;
+    let heard = heard(&connection);
+
+    hold(&connection).await?;
+    connection.query("SELECT 1").select().await?;
+    connection.query("SELECT 1").select().await?;
+
+    let heard = heard.lock().unwrap();
+    let (contended, free) = (&heard[0], &heard[1]);
+    assert!(contended.waited >= WAITED, "waited {}", contended.waited);
+    assert!(
+        contended.elapsed < contended.waited,
+        "the wait ({}) shouldn't count as time running ({})",
+        contended.waited,
+        contended.elapsed
+    );
+    assert!(
+        free.waited < contended.waited,
+        "a free connection ({}) should come sooner than a held one ({})",
+        free.waited,
+        contended.waited
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn cursors_report_how_long_they_waited_for_a_pooled_connection() -> laravel::Result<()> {
+    let connection = pool_of_one()?;
+    let heard = heard(&connection);
+
+    hold(&connection).await?;
+    let mut cursor = connection.query("SELECT 1").cursor();
+    assert!(cursor.try_next().await?.is_some());
+    drop(cursor);
+
+    let heard = heard.lock().unwrap();
+    assert!(heard[0].waited >= WAITED, "waited {}", heard[0].waited);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_transactions_begin_reports_how_long_it_waited_for_a_pooled_connection() -> laravel::Result<()> {
+    let connection = pool_of_one()?;
+    let heard = heard(&connection);
+
+    hold(&connection).await?;
+    connection.begin().await?.rollback().await?;
+
+    let begun = begin(&heard);
+    assert!(begun.waited >= WAITED, "waited {}", begun.waited);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_begin_without_foreign_keys_reports_how_long_it_waited_for_a_pooled_connection() -> laravel::Result<()> {
+    let connection = pool_of_one()?;
+    let heard = heard(&connection);
+
+    hold(&connection).await?;
+    connection
+        .schema()
+        .without_foreign_key_constraints(async |_| Ok(()))
+        .await?;
+
+    let begun = begin(&heard);
+    assert!(begun.waited >= WAITED, "waited {}", begun.waited);
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_queries_keep_how_long_they_waited_for_a_pooled_connection() -> laravel::Result<()> {
+    let connection = pool_of_one()?;
+
+    hold(&connection).await?;
+    let error = connection
+        .query("SELECT * FROM missing_table")
+        .select()
+        .await
+        .unwrap_err();
+
+    let failed = &error
+        .downcast_ref::<QueryError>()
+        .expect("the error should hold the failed query")
+        .query;
+    assert!(failed.waited >= WAITED, "waited {}", failed.waited);
+    Ok(())
+}
+
+#[tokio::test]
+async fn savepoints_commits_and_rollbacks_report_no_wait() -> laravel::Result<()> {
+    let connection = pool_of_one()?;
+    let heard = heard(&connection);
+
+    let mut transaction = connection.begin().await?;
+    transaction.begin().await?.rollback().await?;
+    transaction.begin().await?.commit().await?;
+    transaction.commit().await?;
+
+    let heard = heard.lock().unwrap();
+    for statement in ["SAVEPOINT", "ROLLBACK TO SAVEPOINT", "RELEASE SAVEPOINT", "COMMIT"] {
+        let info = heard
+            .iter()
+            .find(|info| info.sql.starts_with(statement))
+            .unwrap_or_else(|| panic!("listeners should hear a `{statement}`"));
+        assert_eq!(info.waited, Duration::ZERO, "`{}` waited {}", info.sql, info.waited);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn queries_and_cursors_inside_a_transaction_report_no_wait() -> laravel::Result<()> {
+    let connection = pool_of_one()?;
+    let mut transaction = connection.begin().await?;
+    let heard = heard(&connection);
+
+    transaction.query("SELECT 1").select().await?;
+    let mut cursor = transaction.query("SELECT 2").cursor();
+    assert!(cursor.try_next().await?.is_some());
+    drop(cursor);
+
+    {
+        let heard = heard.lock().unwrap();
+        let waits: Vec<_> = heard.iter().map(|info| (info.sql.as_str(), info.waited)).collect();
+        assert_eq!(
+            waits,
+            [("SELECT 1", Duration::ZERO.into()), ("SELECT 2", Duration::ZERO.into())]
+        );
+    }
+    transaction.rollback().await?;
     Ok(())
 }

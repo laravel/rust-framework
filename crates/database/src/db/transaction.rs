@@ -177,8 +177,14 @@ impl<DB: Backend> fmt::Debug for Transaction<'_, DB> {
 
 impl<'c, DB: Backend> Transaction<'c, DB> {
     /// Begin a level inside `outer`: a root transaction inside a newly shared connection's depth zero,
-    /// or a savepoint inside an open level, whose frame is `parent`.
-    pub(super) async fn new(connection: Connection<DB>, outer: Pinned<DB>, parent: Option<Arc<Frame>>) -> Result<Self> {
+    /// or a savepoint inside an open level, whose frame is `parent`. `waited` is how long the root transaction
+    /// waited for its connection from the pool, which its begin reports; a savepoint waited for none.
+    pub(super) async fn new(
+        connection: Connection<DB>,
+        outer: Pinned<DB>,
+        parent: Option<Arc<Frame>>,
+        waited: std::time::Duration,
+    ) -> Result<Self> {
         let shared = Arc::clone(&outer.shared);
         let pinned = Pinned {
             shared: Arc::clone(&shared),
@@ -193,11 +199,12 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
         let frame = Frame::new(connection.entry.id, Box::new(handle), parent.as_ref());
 
         // Locking the outer level fails while another branch of a `join!` holds a savepoint open.
-        let begun = outer
+        let mut begun = outer
             .lock()
             .await?
             .lifecycle(Lifecycle::Begin, &connection.entry)
             .await?;
+        begun.waited = waited.into();
         connection.entry.record_query(&begun);
         if let Some(parent) = parent {
             parent.nest(Arc::clone(&frame));
@@ -272,6 +279,7 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
             self.connection.clone(),
             self.level.pinned.clone(),
             Some(Arc::clone(&self.level.frame)),
+            std::time::Duration::ZERO,
         )
         .await
     }
@@ -910,6 +918,7 @@ impl<DB: Backend> Locked<DB> {
             read: false,
             joined_transaction: false,
             elapsed: elapsed.into(),
+            waited: crate::time::ExactDuration::default(),
             location: Location::caller(),
         })
     }

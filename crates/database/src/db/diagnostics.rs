@@ -41,6 +41,10 @@ pub struct QueryInfo {
     pub joined_transaction: bool,
     /// How long the database took to run the query, not counting the wait for a pooled connection.
     pub elapsed: ExactDuration,
+    /// How long the query waited for a connection from the pool before it ran, which includes
+    /// opening one when the pool has none free. Inside a transaction it's zero, except for the
+    /// transaction's begin, which reports the wait for the transaction's connection.
+    pub waited: ExactDuration,
     /// Where the application built the query, such as its `db::query!` call. A transaction's begin,
     /// commit, rollback, or savepoint points inside Laravel.
     pub location: &'static Location<'static>,
