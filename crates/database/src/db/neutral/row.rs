@@ -661,6 +661,7 @@ impl Decode for Decimal {
                 match raw.type_info().name() {
                     "INT2" | "INT4" | "INT8" => Ok(i64::decode(row, index)?.into()),
                     _ => {
+                        guard_postgres_numeric(&raw, index).map_err(native)?;
                         let value = native_row.try_get::<bigdecimal::BigDecimal, _>(index).map_err(native)?;
                         Ok(Decimal::from_bigdecimal(postgres_decimal_with_scale(&raw, value)))
                     }
@@ -695,6 +696,29 @@ impl Decode for Decimal {
             },
         }
     }
+}
+
+// PostgreSQL 14 and later store NaN and infinities in NUMERIC, which `Decimal` can't hold. Reject
+// them with a message that names the value, rather than the decoder's own error about the sign.
+#[cfg(feature = "database-postgres")]
+fn guard_postgres_numeric(raw: &sqlx::postgres::PgValueRef<'_>, index: usize) -> sqlx::Result<()> {
+    if raw.type_info().name() != "NUMERIC" || raw.format() != sqlx::postgres::PgValueFormat::Binary {
+        return Ok(());
+    }
+    // The binary header's sign word is 0xC000 for NaN, 0xD000 for +Infinity, 0xF000 for -Infinity.
+    let value = match raw.as_bytes() {
+        Ok([_, _, _, _, high, low, ..]) => match u16::from_be_bytes([*high, *low]) {
+            0xC000 => "NaN",
+            0xD000 => "Infinity",
+            0xF000 => "-Infinity",
+            _ => return Ok(()),
+        },
+        _ => return Ok(()),
+    };
+    Err(sqlx::Error::ColumnDecode {
+        index: index.to_string(),
+        source: format!("database numeric value `{value}` is not a finite decimal").into(),
+    })
 }
 
 #[cfg(feature = "database-postgres")]

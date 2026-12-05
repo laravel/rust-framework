@@ -1757,13 +1757,26 @@ async fn neutral_postgres_queries_and_transactions() -> laravel::Result<()> {
             .await
             .is_err()
     );
-    assert!(
-        connection
-            .query("SELECT 'NaN'::numeric")
+    // NUMERIC holds NaN and, since PostgreSQL 14, infinities, which a `Decimal` can't hold...
+    for (sql, value) in [
+        ("SELECT 'NaN'::numeric", "NaN"),
+        ("SELECT 'Infinity'::numeric", "Infinity"),
+        ("SELECT '-Infinity'::numeric", "-Infinity"),
+    ] {
+        let expected = format!("database numeric value `{value}` is not a finite decimal");
+        let error = connection
+            .query(db::sqlx::AssertSqlSafe(sql))
             .scalar::<Decimal>()
             .await
-            .is_err()
-    );
+            .unwrap_err();
+        assert!(format!("{error:?}").contains(&expected), "{error:?}");
+        let error = connection
+            .query(db::sqlx::AssertSqlSafe(sql))
+            .scalar::<Option<Decimal>>()
+            .await
+            .unwrap_err();
+        assert!(format!("{error:?}").contains(&expected), "{error:?}");
+    }
     connection
         .query("CREATE TEMPORARY TABLE neutral_prices (id INTEGER PRIMARY KEY, price NUMERIC(8, 2) NOT NULL)")
         .statement()
