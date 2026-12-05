@@ -431,7 +431,7 @@ impl<M: Model> std::fmt::Debug for MassUpdateBuilder<M> {
 /// The subquery reads the keys through a derived table. MySQL can't update a table that a
 /// subquery reads directly, as a self-relation's `has` does, and it rejects a `LIMIT` directly
 /// inside `IN`.
-fn single_table<M: Model>(query: Builder<M>) -> Builder<M> {
+pub(super) fn single_table<M: Model>(query: Builder<M>) -> Builder<M> {
     let select = &query.select;
     let filters_its_table = select.joins.is_empty()
         && !select.filter.iter().any(Condition::has_subquery)
@@ -612,6 +612,9 @@ impl<M: Model> Builder<M> {
     /// Deletes every row that the query matches, without loading the rows, and returns the number
     /// of deleted rows.
     ///
+    /// A `#[model(soft_deletes)]` model's rows get their `deleted_at` and `updated_at` instead, and
+    /// [`force_delete`](Self::force_delete) removes them.
+    ///
     /// The delete runs no hooks and dispatches no events. When the query joins other tables,
     /// filters with a subquery, orders, limits, or offsets, it deletes the rows whose keys the
     /// query selects, like [`update`](Self::update). Examples include a `#[belongs_to_many]`
@@ -631,7 +634,7 @@ impl<M: Model> Builder<M> {
     /// Returns an error when the query has a `having` or a union, or when the query fails.
     #[track_caller]
     pub fn delete(&self) -> impl Future<Output = Result<u64>> + use<M> {
-        single_table(self.clone().called_at(self.call_site())).delete_rows()
+        self.delete_or_trash()
     }
 
     /// Starts an update that adds `amount` to `column` in every row the query matches, as

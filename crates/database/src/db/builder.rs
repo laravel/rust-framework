@@ -172,6 +172,8 @@ pub struct Builder<M = ()> {
     pub(crate) timestamps: Timestamps,
     /// The table whose columns a model query returns, which its aggregates count distinct rows of.
     pub(crate) model_table: Option<&'static str>,
+    /// Whether the query's first filter leaves out soft deleted rows, which `with_trashed` removes.
+    pub(crate) trashed_scope: bool,
     model: PhantomData<fn() -> M>,
 }
 
@@ -182,6 +184,7 @@ impl<M> Clone for Builder<M> {
             creates: self.creates.clone(),
             timestamps: self.timestamps,
             model_table: self.model_table,
+            trashed_scope: self.trashed_scope,
             ..self.retyped()
         }
     }
@@ -354,6 +357,7 @@ impl<M> Builder<M> {
             creates: Creates::default(),
             timestamps: Timestamps::default(),
             model_table: None,
+            trashed_scope: false,
             model: PhantomData,
         }
     }
@@ -370,6 +374,7 @@ impl<M> Builder<M> {
             creates: Creates::default(),
             timestamps: Timestamps::default(),
             model_table: None,
+            trashed_scope: false,
             model: PhantomData,
         }
     }
@@ -385,6 +390,7 @@ impl<M> Builder<M> {
             creates: Creates::default(),
             timestamps: Timestamps::default(),
             model_table: None,
+            trashed_scope: false,
             model: PhantomData,
         }
     }
@@ -393,7 +399,15 @@ impl<M> Builder<M> {
     pub(crate) fn reading(&self, from: impl Into<Source>) -> Self {
         let mut query = self.clone();
         query.select = Select::new(from.into());
+        query.trashed_scope = false;
         query
+    }
+
+    /// Removes the filter that leaves out soft deleted rows, if the query has it.
+    pub(crate) fn without_trashed_scope(&mut self) {
+        if std::mem::take(&mut self.trashed_scope) {
+            self.select.filter.remove(0);
+        }
     }
 
     /// A query of this query's rows, as a subquery under `alias`, on the same connection.

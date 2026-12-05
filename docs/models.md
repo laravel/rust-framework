@@ -36,6 +36,7 @@
     - [Updating many rows](#updating-many-rows)
     - [Reloading from the database](#reloading-from-the-database)
 - [Deleting models](#deleting-models)
+    - [Soft deleting](#soft-deleting)
 - [Serializing models](#serializing-models)
 - [Hooks](#hooks)
 - [Events](#events)
@@ -1458,6 +1459,75 @@ let drafts = Post::query()
 
 update!(drafts { published_at: laravel::now() }).await?;
 ```
+
+<a name="soft-deleting"></a>
+### Soft deleting
+
+Instead of removing a row, you may soft delete it: Laravel sets the row's `deleted_at` column, and your queries leave the row out from then on. Add `soft_deletes` to `#[model]`, give the model a `deleted_at: Option<Timestamp>` field, and add the column with `soft_deletes()` in a [migration](migrations.md):
+
+```rust
+use laravel::model::model;
+use laravel::time::Timestamp;
+
+#[model(soft_deletes)]
+pub struct Post {
+    pub id: i64,
+    pub title: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    pub deleted_at: Option<Timestamp>,
+}
+```
+
+```rust
+tx.schema()
+    .alter("posts", |table| {
+        table.soft_deletes();
+    })
+    .await
+```
+
+Now `delete` sets `deleted_at` and `updated_at` to the current time rather than removing the row. It still runs the `deleting` [hook](#hooks) and dispatches `Deleted`, and the event's model reports `trashed()` as `true`. A query's `delete` soft deletes the rows it matches, too:
+
+```rust
+post.delete().await?;
+
+Post::query().filter(Post::votes.eq(0)).delete().await?;
+```
+
+Every query of the model leaves out soft deleted rows, including `find`, route model binding, relationship queries, eager loads, `with_count`, and `has` filters. To include them, call `with_trashed`, and to read only them, call `only_trashed`:
+
+```rust
+let posts = Post::query().with_trashed().get().await?;
+
+let trashed = Post::query().only_trashed().get().await?;
+
+let comments = post.comments().with_trashed().get().await?;
+```
+
+`trashed` tells you whether a model you hold is soft deleted. `restore` clears its `deleted_at`, and `force_delete` removes its row for good, running the `deleting` hook and dispatching `Deleted` as `delete` does:
+
+```rust
+let mut post = Post::query().only_trashed().find_or_fail(id).await?;
+
+if post.trashed() {
+    post.restore().await?;
+}
+
+post.force_delete().await?;
+```
+
+Queries have `restore` and `force_delete` as well. A query's `restore` reaches soft deleted rows without `only_trashed`, and leaves rows that aren't deleted as they are. Like other query writes, neither runs hooks or dispatches events:
+
+```rust
+Post::query().filter(Post::user_id.eq(user.id)).restore().await?;
+
+Post::query().only_trashed().filter(Post::deleted_at.lt(cutoff)).force_delete().await?;
+```
+
+A model's own writes and reloads, such as `update!`, `refresh`, and `restore`, reach its row even after it's soft deleted. When a `#[belongs_to]` relation's parent model may be soft deleted, declare it as `BelongsTo<Option<User>>`, because eager loading leaves out a trashed parent.
+
+`with_trashed`, `only_trashed`, `restore`, and `force_delete` only exist on models with `soft_deletes`, so calling them on another model is a compile error. A soft deleting model's fields can't be named `trashed`, `restore`, or `force_delete`.
 
 <a name="serializing-models"></a>
 ## Serializing models

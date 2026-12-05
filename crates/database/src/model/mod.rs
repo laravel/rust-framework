@@ -18,6 +18,7 @@ mod morph;
 pub mod query;
 mod queued;
 mod relation;
+mod soft_delete;
 mod update;
 #[doc(hidden)]
 pub mod write;
@@ -86,6 +87,9 @@ pub use self::relation::{
 pub use self::relation::{
     Eager, ForeignKey, IntoAggregate, IntoCount, IntoEager, IntoHas, ModelList, Relation, RelationQuery,
 };
+pub use self::soft_delete::SoftDeletes;
+#[doc(hidden)]
+pub use self::soft_delete::{__force_delete, __restore};
 #[doc(hidden)]
 pub use self::update::save;
 #[doc(hidden)]
@@ -174,6 +178,9 @@ pub struct Meta<M: Model> {
     pub created_at: Option<Stamp<M>>,
     /// The column that holds when the row last changed, if the model has one.
     pub updated_at: Option<Stamp<M>>,
+    /// The column that holds when the row was soft deleted, if the model is
+    /// `#[model(soft_deletes)]`.
+    pub deleted_at: Option<SoftDelete<M>>,
     /// Restores the previous ciphertext of each [`Encrypted`](crate::crypt::Encrypted) column
     /// whose update set the same value it already encrypted.
     pub keep_ciphertexts: fn(&mut M, &M),
@@ -195,6 +202,14 @@ pub struct Field<M> {
     /// The `#[belongs_to]` relations that set the column. The error for a missing column names
     /// them.
     pub relations: &'static [&'static str],
+}
+
+/// The soft delete column of a [`Meta`], with a function that sets the column's value on a model.
+pub struct SoftDelete<M> {
+    /// The column's name.
+    pub name: &'static str,
+    /// Sets the model's field to when the row was deleted, or to `None` when it's restored.
+    pub set: fn(&mut M, Option<Timestamp>),
 }
 
 /// A timestamp column of a [`Meta`], with a function that sets the column's value on a model.
@@ -227,6 +242,7 @@ impl<M: Model> fmt::Debug for Meta<M> {
             .field("columns", &self.columns)
             .field("created_at", &self.created_at)
             .field("updated_at", &self.updated_at)
+            .field("deleted_at", &self.deleted_at)
             .finish()
     }
 }
@@ -234,6 +250,20 @@ impl<M: Model> fmt::Debug for Meta<M> {
 impl<M> fmt::Debug for Field<M> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.debug_tuple("Field").field(&self.name).finish()
+    }
+}
+
+impl<M> Clone for SoftDelete<M> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<M> Copy for SoftDelete<M> {}
+
+impl<M> fmt::Debug for SoftDelete<M> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_tuple("SoftDelete").field(&self.name).finish()
     }
 }
 
@@ -249,6 +279,11 @@ where
     &'a T: Into<Value<'a>>,
 {
     value.into()
+}
+
+#[doc(hidden)]
+pub fn __soft_delete<T: From<Timestamp>>(deleted_at: Option<Timestamp>) -> Option<T> {
+    deleted_at.map(T::from)
 }
 
 #[doc(hidden)]

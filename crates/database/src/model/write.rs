@@ -9,9 +9,9 @@ use std::panic::Location;
 
 use super::Entries;
 use super::create::{CreateBuilder, IntoCreate, IntoRow, PASS_PARENTS};
-use super::lifecycle::{Deleted, Draft, fire};
+use super::lifecycle::Draft;
 use super::many_to_many::runs;
-use super::query::{__query, key_is, query_of, table_of};
+use super::query::{__query, query_of, table_of};
 use super::update::Updates;
 use super::{Column, ColumnsOf, Model};
 use crate::Result;
@@ -504,23 +504,9 @@ column_tuples!(
 pub fn __delete<M: Model>(model: M) -> impl Future<Output = Result<()>> + Send {
     let location = Location::caller();
     async move {
-        delete(model, location).await?;
+        super::soft_delete::delete(model, false, location).await?;
         Ok(())
     }
-}
-
-/// Deletes the model's row after the `deleting` hook, dispatches `Deleted`, and returns the number
-/// of deleted rows.
-async fn delete<M: Model>(model: M, location: &'static Location<'static>) -> Result<u64> {
-    model.deleting().await?;
-    let deleted = query_of(&model)
-        .called_at(location)
-        .filter(key_is::<M>(key_of(&model)))
-        .delete()
-        .await?;
-    fire(Deleted { model }).await?;
-
-    Ok(deleted)
 }
 
 #[doc(hidden)]
@@ -533,7 +519,7 @@ pub fn __destroy<M: Model>(
     async move {
         let mut deleted = 0;
         for model in models.await? {
-            deleted += delete(model, location).await?;
+            deleted += super::soft_delete::delete(model, false, location).await?;
         }
 
         Ok(deleted)

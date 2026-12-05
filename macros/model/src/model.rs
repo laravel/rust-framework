@@ -9,7 +9,7 @@ use syn::{Attribute, Field, Fields, Ident, ItemStruct, LitStr, Meta, Path, Token
 use crate::relation::{Marker, Relation, Rename, Serde};
 use crate::syntax;
 
-/// `#[model(table = "..", connection = "..", route_key = "..", morph = "..", hooks)]`.
+/// `#[model(table = "..", connection = "..", route_key = "..", morph = "..", hooks, soft_deletes)]`.
 #[derive(Default)]
 pub(crate) struct Options {
     table: Option<LitStr>,
@@ -19,6 +19,8 @@ pub(crate) struct Options {
     morph: Option<LitStr>,
     /// The application implements `Hooks` for the model.
     hooks: bool,
+    /// The model's `deleted_at` column marks soft deleted rows.
+    soft_deletes: bool,
     /// The model is searchable, and the application implements `Searchable` for it.
     searchable: Option<crate::search::Searchable>,
 }
@@ -43,10 +45,17 @@ impl Parse for Options {
                     options.hooks = true;
                     continue;
                 }
+                Meta::Path(path) if path.is_ident("soft_deletes") => {
+                    if options.soft_deletes {
+                        return Err(syn::Error::new_spanned(path, "`soft_deletes` is given twice"));
+                    }
+                    options.soft_deletes = true;
+                    continue;
+                }
                 option => {
                     return Err(syn::Error::new_spanned(
                         option,
-                        "expected an option such as `table = \"people\"`: `table`, `connection`, `route_key`, `morph`, `hooks` or `searchable`",
+                        "expected an option such as `table = \"people\"`: `table`, `connection`, `route_key`, `morph`, `hooks`, `soft_deletes` or `searchable`",
                     ));
                 }
             };
@@ -59,7 +68,7 @@ impl Parse for Options {
                 _ => {
                     return Err(syn::Error::new_spanned(
                         &option.path,
-                        "`#[model]` takes `table`, `connection`, `route_key`, `morph`, `hooks` and `searchable`",
+                        "`#[model]` takes `table`, `connection`, `route_key`, `morph`, `hooks`, `soft_deletes` and `searchable`",
                     ));
                 }
             };
@@ -112,6 +121,10 @@ const GENERATED: &[&str] = &[
     "quietly",
     "factory",
 ];
+
+/// The methods `#[model(soft_deletes)]` adds to the struct. A soft deleting model's field can't
+/// share their names.
+const SOFT_DELETES: &[&str] = &["force_delete", "restore", "trashed"];
 
 /// A field that's a column of the model's table.
 pub(crate) struct Column {
@@ -193,6 +206,11 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
         pub __connection: ::laravel::model::__Connection
     })?);
     let key = key(&columns, &item.ident)?;
+    let soft_deletes = if options.soft_deletes {
+        Some(soft_deletes(&columns, &fields.named, &item.ident)?)
+    } else {
+        None
+    };
 
     let name = &item.ident;
     let vis = &item.vis;
@@ -282,6 +300,46 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             .map(|Embed { ty, .. }| quote!(<#ty as ::laravel::model::Embed>::__NAMES.len()));
         quote!(&::laravel::model::__concat_fields::<Self, { #own #(+ #counts)* }>(&[#(#parts),*]))
     };
+    let deleted_at = match soft_deletes {
+        Some(Column { ident, ty, name, .. }) => quote_spanned! {ty.span()=>
+            ::core::option::Option::Some(::laravel::model::SoftDelete::<Self> {
+                name: #name,
+                set: |__laravel_model, __laravel_deleted_at| {
+                    __laravel_model.#ident = ::laravel::model::__soft_delete(__laravel_deleted_at);
+                },
+            })
+        },
+        None => quote!(::core::option::Option::None),
+    };
+    let soft_delete_methods = soft_deletes.map(|Column { ident, .. }| {
+        quote! {
+            impl ::laravel::model::SoftDeletes for #name {}
+
+            impl #name {
+                /// Whether the model's row is soft deleted.
+                #[must_use]
+                #vis fn trashed(&self) -> bool {
+                    ::core::option::Option::is_some(&self.#ident)
+                }
+
+                /// Remove the model's row from the table, rather than soft deleting it.
+                ///
+                /// Like `delete`, it runs the `deleting` hook and dispatches `Deleted`.
+                #[track_caller]
+                #vis fn force_delete(self) -> impl ::core::future::Future<Output = ::laravel::Result<()>> + ::core::marker::Send {
+                    ::laravel::model::__force_delete(self)
+                }
+
+                /// Restore the model's soft deleted row, clearing its `deleted_at`.
+                ///
+                /// The restore runs no hooks and dispatches no events.
+                #[track_caller]
+                #vis fn restore(&mut self) -> impl ::core::future::Future<Output = ::laravel::Result<()>> + ::core::marker::Send + '_ {
+                    ::laravel::model::__restore(self)
+                }
+            }
+        }
+    });
     let created_at = stamp(&columns, "created_at");
     let updated_at = stamp(&columns, "updated_at");
     let encrypted = columns
@@ -585,6 +643,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 columns: #fields_meta,
                 created_at: #created_at,
                 updated_at: #updated_at,
+                deleted_at: #deleted_at,
                 keep_ciphertexts: |__laravel_model, __laravel_before| {
                     #(::laravel::crypt::__KeepCiphertext::__keep(
                         &mut __laravel_model.#encrypted,
@@ -619,6 +678,8 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
         }
 
         #hooks
+
+        #soft_delete_methods
 
         #search
 
@@ -1559,6 +1620,41 @@ impl Embed {
 }
 
 /// The `Stamp` for the field named `field`, if the model has one.
+/// Returns the `deleted_at` column of a `#[model(soft_deletes)]` model, which must be an `Option`.
+fn soft_deletes<'a>(
+    columns: &'a [Column],
+    fields: &Punctuated<Field, Token![,]>,
+    model: &Ident,
+) -> syn::Result<&'a Column> {
+    for field in fields {
+        if let Some(ident) = &field.ident
+            && SOFT_DELETES.contains(&ident.unraw().to_string().as_str())
+        {
+            return Err(syn::Error::new_spanned(
+                ident,
+                format!(
+                    "`{ident}` is the name of a method that `#[model(soft_deletes)]` generates; rename the field and \
+                     keep its column with `#[column(\"{ident}\")]`"
+                ),
+            ));
+        }
+    }
+    let Some(column) = columns.iter().find(|column| column.ident == "deleted_at") else {
+        return Err(syn::Error::new_spanned(
+            model,
+            "`#[model(soft_deletes)]` requires a `deleted_at: Option<Timestamp>` field",
+        ));
+    };
+    if !column.optional {
+        return Err(syn::Error::new_spanned(
+            &column.ident,
+            "`deleted_at` must be an `Option`, such as `Option<Timestamp>`, because a row that isn't deleted holds NULL",
+        ));
+    }
+
+    Ok(column)
+}
+
 fn stamp(columns: &[Column], field: &str) -> TokenStream {
     match columns.iter().find(|column| column.ident == field) {
         Some(Column { ident, ty, name, .. }) => quote_spanned! {ty.span()=>
