@@ -4,7 +4,8 @@
 use crate::cookie::EncryptCookies;
 use crate::errors::Errors;
 use crate::http::middleware::{
-    ConvertEmptyStringsToNull, HandleCors, SecurityHeaders, SpoofMethods, TrimStrings, TrustHosts, TrustProxies,
+    ConvertEmptyStringsToNull, HandleCors, PreventRequestsDuringMaintenance, SecurityHeaders, SpoofMethods,
+    TrimStrings, TrustHosts, TrustProxies,
 };
 use crate::http::{MiddlewareConfig, MiddlewareGroup};
 use crate::session::{PreventRequestForgery, StartSession};
@@ -16,6 +17,7 @@ impl Default for MiddlewareConfig {
                 .with(SecurityHeaders)
                 .with(TrustHosts::default())
                 .with(HandleCors::default())
+                .with(PreventRequestsDuringMaintenance::default())
                 .with(SpoofMethods)
                 .with(TrimStrings::default())
                 .with(ConvertEmptyStringsToNull::default()),

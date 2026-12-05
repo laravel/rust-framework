@@ -128,6 +128,8 @@ impl Errors {
             responders: Vec::new(),
             dont_flash: Vec::new(),
         };
+        errors.dont_report::<crate::http::middleware::DownForMaintenance>();
+        errors.render_any(render_maintenance);
         errors.respond(|mut response, error, _request| {
             if let Some(limited) = error.downcast_ref::<TooManyAttempts>() {
                 append_missing(&limited.headers(), response.headers_mut(), &[]);
@@ -489,6 +491,29 @@ fn origin(error: &Error) -> Option<(&str, u32)> {
     let location = error.downcast_ref::<panic::Panic>()?.location()?;
 
     Some((&location.file, location.line))
+}
+
+fn render_maintenance(error: &Error, request: &Request, status: StatusCode) -> Option<Response> {
+    error.downcast_ref::<crate::http::middleware::DownForMaintenance>()?;
+
+    let message = if status == StatusCode::SERVICE_UNAVAILABLE {
+        "Service Unavailable"
+    } else {
+        crate::error::reason(status)
+    };
+
+    if request.expects_json() {
+        return Some((status, axum::Json(json!({ "message": message }))).into_response());
+    }
+
+    if let Some(pages) = request.extension::<ErrorPages>() {
+        return Some((pages.0)(status, message));
+    }
+
+    Some(error_view(status, message).map_or_else(
+        || (status, Html(page::simple(status, message))).into_response(),
+        |page| crate::http::IntoResponse::into_response((status, page)).into_http(),
+    ))
 }
 
 fn error_view(status: StatusCode, message: &str) -> Option<crate::view::Html> {

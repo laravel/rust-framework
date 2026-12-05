@@ -61,6 +61,28 @@ use crate::task::Ticks;
 use crate::view::{ViewConfig, ViewConfigInternals as _};
 #[doc(inline)]
 pub use laravel_core::foundation::Host;
+#[doc(inline)]
+pub use laravel_http::http::middleware::{MaintenanceModeDisabled, MaintenanceModeEnabled};
+
+/// Returns whether the current application is in maintenance mode.
+///
+/// With the default `file` driver, this checks `storage/framework/down`. With the `cache` driver,
+/// this reads the configured maintenance cache store.
+///
+/// # Errors
+///
+/// Fails when the configured maintenance store can't be read.
+///
+/// # Panics
+///
+/// Panics outside an application context.
+#[track_caller]
+pub fn is_down_for_maintenance() -> impl Future<Output = Result<bool>> + Send + 'static {
+    let context = Context::expect("laravel::foundation::is_down_for_maintenance()");
+    let config = Arc::clone(context.config());
+
+    context.scope(async move { laravel_http::http::middleware::maintenance::is_active(&config).await })
+}
 
 /// Returns the kind of process that runs the application.
 ///
@@ -257,6 +279,28 @@ impl Application {
     #[must_use]
     pub fn host(&self) -> Option<Host> {
         self.shared.host.get().cloned()
+    }
+
+    /// Returns whether the application is currently in maintenance mode.
+    ///
+    /// With the default `file` driver, this checks `storage/framework/down`. With the `cache`
+    /// driver, this boots the application if needed and reads the configured maintenance cache
+    /// store.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the application fails to boot (for the `cache` driver) or when the maintenance
+    /// store can't be read.
+    pub async fn is_down_for_maintenance(&self) -> Result<bool> {
+        if self.config().app.maintenance_driver == crate::config::app::MaintenanceDriver::Cache {
+            self.boot().await?;
+        }
+
+        Context::new(Arc::clone(&self.shared), None)
+            .scope(laravel_http::http::middleware::maintenance::is_active(
+                &self.shared.config,
+            ))
+            .await
     }
 
     async fn boot_or_panic(&self) {

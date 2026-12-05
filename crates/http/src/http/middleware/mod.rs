@@ -6,6 +6,7 @@ mod cors;
 pub(crate) mod hosts;
 mod input;
 pub(crate) mod limits;
+pub mod maintenance;
 pub(super) mod pipeline;
 mod proxies;
 mod security;
@@ -17,6 +18,9 @@ pub use self::cors::HandleCors;
 pub use self::hosts::TrustHosts;
 pub use self::input::{ConvertEmptyStringsToNull, TrimStrings};
 pub use self::limits::{LimitBody, LimitUploads, TimedOut, Timeout};
+pub use self::maintenance::{
+    DownForMaintenance, MaintenanceModeDisabled, MaintenanceModeEnabled, PreventRequestsDuringMaintenance,
+};
 pub use self::proxies::InvalidProxy;
 #[doc(hidden)]
 pub use self::proxies::TrustProxies;

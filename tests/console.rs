@@ -358,6 +358,8 @@ async fn builtins_and_custom_commands_share_help_and_listings() {
             .assert_output_contains("Send marketing emails to a user")
             .assert_output_contains("route:list")
             .assert_output_contains("key:generate")
+            .assert_output_contains("down")
+            .assert_output_contains("up")
             .assert_output_contains("serve");
         assert!(
             result
@@ -390,6 +392,8 @@ async fn builtins_and_custom_commands_share_help_and_listings() {
         "schedule:work",
         "schedule:clear-cache",
         "schedule:interrupt",
+        "down",
+        "up",
         "serve",
         "list",
         "help",
@@ -442,10 +446,12 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
 
     let mut expected = vec![
         "alpha",
+        "down",
         "help",
         "list",
         "migrate",
         "serve",
+        "up",
         "zebra",
         "cache",
         "cache:clear",

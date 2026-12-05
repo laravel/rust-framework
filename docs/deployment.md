@@ -10,6 +10,12 @@
     - [Health checks](#health-checks)
     - [Limiting connections](#limiting-connections)
 - [Running migrations](#running-migrations)
+- [Maintenance mode](#maintenance-mode)
+    - [Bypassing maintenance mode](#bypassing-maintenance-mode)
+    - [Maintenance mode across multiple servers](#maintenance-mode-across-multiple-servers)
+    - [Redirecting maintenance mode requests](#redirecting-maintenance-mode-requests)
+    - [Excluding routes from maintenance mode](#excluding-routes-from-maintenance-mode)
+    - [Disabling maintenance mode](#disabling-maintenance-mode)
 - [Queue workers and the scheduler](#queue-workers-and-the-scheduler)
 - [Deploying to Laravel Cloud](#deploying-to-laravel-cloud)
 
@@ -132,6 +138,82 @@ Run your [migrations](migrations.md) as part of each deploy, before the new vers
 ```
 
 If you deploy to several servers, run `migrate` from only one of them. On [Laravel Cloud](#deploying-to-laravel-cloud), you don't need to arrange this yourself: put `example-app migrate --force` in your deploy commands, and Cloud runs them once for each deploy, however many instances you have.
+
+<a name="maintenance-mode"></a>
+## Maintenance mode
+
+When your application is in maintenance mode, incoming requests receive a `503 Service Unavailable` response (rendered as JSON for API clients and as your `errors.503` view or Laravel's default error page for browsers). The [health check](#health-checks) route (`/up`) remains reachable so load balancers keep checking your instance.
+
+Enable maintenance mode with the `down` command:
+
+```shell
+./example-app down
+```
+
+You may set `Retry-After` and `Refresh` response headers, or customize the HTTP status code:
+
+```shell
+./example-app down --retry=60 --refresh=15 --status=503
+```
+
+To check from application code whether maintenance mode is active, call `app.is_down_for_maintenance().await?` or `laravel::foundation::is_down_for_maintenance().await?`. Laravel dispatches `MaintenanceModeEnabled` and `MaintenanceModeDisabled` events from `laravel::foundation` when maintenance mode is turned on and off.
+
+<a name="bypassing-maintenance-mode"></a>
+### Bypassing maintenance mode
+
+To let your team inspect the application while it's in maintenance mode, pass `--secret` (or `--with-secret` to generate a random token):
+
+```shell
+./example-app down --secret="1630542a-246b-4b66-afa1-dd72a4c43515"
+./example-app down --with-secret
+```
+
+Visiting `https://example.com/<secret>` sets a signed `HttpOnly` bypass cookie (`laravel_maintenance`, valid for 12 hours and signed with `APP_KEY`) and redirects to `/`. Subsequent requests carrying that cookie pass through maintenance mode normally.
+
+<a name="maintenance-mode-across-multiple-servers"></a>
+### Maintenance mode across multiple servers
+
+By default, Laravel stores maintenance state in `storage/framework/down`. When your application runs on multiple servers, switch to the `cache` driver so a single `down` or `up` command applies across every server sharing the cache:
+
+```ini
+APP_MAINTENANCE_DRIVER=cache
+APP_MAINTENANCE_STORE=redis
+```
+
+Leave `APP_MAINTENANCE_STORE` unset to use your default `CACHE_STORE`.
+
+<a name="redirecting-maintenance-mode-requests"></a>
+### Redirecting maintenance mode requests
+
+You may redirect visitors to a specific path or external status page while in maintenance mode:
+
+```shell
+./example-app down --redirect=/maintenance
+```
+
+Laravel skips redirecting requests that are already on the redirect target path to prevent redirect loops. Combine `--redirect` with [`PreventRequestsDuringMaintenance::except`](#excluding-routes-from-maintenance-mode) if you want your application to serve that route during maintenance mode.
+
+<a name="excluding-routes-from-maintenance-mode"></a>
+### Excluding routes from maintenance mode
+
+`PreventRequestsDuringMaintenance` runs as default global middleware. To keep specific paths accessible during maintenance mode—such as webhooks or a custom status page—replace it in `src/app.rs`:
+
+```rust
+use laravel::http::middleware::PreventRequestsDuringMaintenance;
+
+.with_middleware(|middleware, _| {
+    middleware.replace(PreventRequestsDuringMaintenance::except(["status", "webhooks/*"]));
+})
+```
+
+<a name="disabling-maintenance-mode"></a>
+### Disabling maintenance mode
+
+Bring your application back online with the `up` command:
+
+```shell
+./example-app up
+```
 
 <a name="queue-workers-and-the-scheduler"></a>
 ## Queue workers and the scheduler

@@ -986,7 +986,8 @@ tuple_middleware!(A, B, C, D, E, F);
 /// default middleware are:
 ///
 /// - The global middleware, in order: [`SecurityHeaders`], [`TrustHosts`], [`HandleCors`],
-///   [`SpoofMethods`], [`TrimStrings`], and [`ConvertEmptyStringsToNull`].
+///   [`PreventRequestsDuringMaintenance`], [`SpoofMethods`], [`TrimStrings`], and
+///   [`ConvertEmptyStringsToNull`].
 /// - The `web` group, in order: [`EncryptCookies`], [`StartSession`], and
 ///   [`PreventRequestForgery`].
 /// - The `api` group, which is empty.

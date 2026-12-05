@@ -3,14 +3,16 @@ use std::path::Path;
 
 use comfy_table::Cell;
 
-use super::{Application, ServiceProvider};
+use super::{Application, MaintenanceModeDisabled, MaintenanceModeEnabled, ServiceProvider};
 use crate::config::dotenv;
 use crate::console::markup::clean;
 use crate::console::theme::Tone;
 use crate::console::{Console, Verbosity, clap};
 use crate::container::Registrar;
 use crate::crypt::Encrypter;
+use crate::http::StatusCode;
 use crate::routing::RouteInfo;
+use laravel_http::http::middleware::maintenance::{self, MaintenancePayload};
 
 pub(super) struct ConsoleServiceProvider;
 
@@ -22,6 +24,8 @@ impl ServiceProvider for ConsoleServiceProvider {
         commands.add::<Serve>();
         commands.add::<RouteList>();
         commands.add::<KeyGenerate>();
+        commands.add::<Down>();
+        commands.add::<Up>();
         commands.add::<List>();
         commands.add::<Help>();
         crate::schedule::commands::register(commands);
@@ -166,6 +170,135 @@ impl KeyGenerate {
         console.success("Application key set.");
 
         Ok(0)
+    }
+}
+
+/// Put the application into maintenance / demo mode.
+#[derive(clap::Parser)]
+#[command(name = "down")]
+struct Down {
+    /// The HTTP status code returned while in maintenance mode.
+    #[arg(long, default_value_t = 503, value_name = "STATUS")]
+    status: u16,
+    /// The number of seconds after which the request may be retried (`Retry-After` header).
+    #[arg(long, value_name = "SECONDS")]
+    retry: Option<u64>,
+    /// The number of seconds after which the browser may refresh (`Refresh` header).
+    #[arg(long, value_name = "SECONDS")]
+    refresh: Option<u64>,
+    /// The path or URL that visitors should be redirected to.
+    #[arg(long, value_name = "PATH")]
+    redirect: Option<String>,
+    /// The secret phrase that may be used to bypass maintenance mode.
+    #[arg(long, value_name = "SECRET", conflicts_with = "with_secret")]
+    secret: Option<String>,
+    /// Generate a random secret phrase that may be used to bypass maintenance mode.
+    #[arg(long, conflicts_with = "secret")]
+    with_secret: bool,
+}
+
+#[crate::console::command]
+impl Down {
+    async fn handle(self, app: &Application, console: &mut Console) -> crate::Result<u8> {
+        if !(200..=599).contains(&self.status) || StatusCode::from_u16(self.status).is_err() {
+            console.error(format!(
+                "Invalid HTTP status code `{}`: expected a status code between 200 and 599.",
+                self.status
+            ));
+            return Ok(1);
+        }
+
+        let redirect = match self.redirect {
+            Some(target) => match normalize_redirect(&target) {
+                Some(normalized) => Some(normalized),
+                None => {
+                    console.error("The `--redirect` path must not be empty.");
+                    return Ok(1);
+                }
+            },
+            None => None,
+        };
+
+        let secret = if self.with_secret {
+            Some(maintenance::generate_secret()?)
+        } else if let Some(secret) = self.secret {
+            let trimmed = secret.trim().trim_matches('/');
+            if trimmed.is_empty() {
+                console.error("The `--secret` value must not be empty.");
+                return Ok(1);
+            }
+            Some(trimmed.to_owned())
+        } else {
+            None
+        };
+
+        if maintenance::is_active(app.config()).await? {
+            console.info("Application is already down.");
+            return Ok(0);
+        }
+
+        let payload = MaintenancePayload {
+            status: self.status,
+            retry: self.retry,
+            refresh: self.refresh,
+            redirect,
+            secret: secret.clone(),
+            time: crate::clock::system_timestamp().as_second(),
+        };
+
+        maintenance::activate(app.config(), &payload).await?;
+        crate::event::dispatch(MaintenanceModeEnabled).await?;
+
+        console.info("Application is now in maintenance mode.");
+        if self.with_secret
+            && let Some(secret) = secret
+        {
+            console.info(format!(
+                "You may bypass maintenance mode via: {}/{secret}",
+                app.config().app.url
+            ));
+        }
+
+        Ok(0)
+    }
+}
+
+/// Bring the application out of maintenance mode.
+#[derive(clap::Parser)]
+#[command(name = "up")]
+struct Up;
+
+#[crate::console::command]
+impl Up {
+    async fn handle(self, app: &Application, console: &mut Console) -> crate::Result<u8> {
+        if !maintenance::deactivate(app.config()).await? {
+            console.info("Application is already up.");
+            return Ok(0);
+        }
+
+        crate::event::dispatch(MaintenanceModeDisabled).await?;
+        console.info("Application is now live.");
+
+        Ok(0)
+    }
+}
+
+fn normalize_redirect(target: &str) -> Option<String> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return Some(trimmed.to_owned());
+    }
+    let without_trailing = trimmed.trim_end_matches('/');
+    if without_trailing.is_empty() {
+        return Some("/".to_owned());
+    }
+    if without_trailing.starts_with('/') {
+        Some(without_trailing.to_owned())
+    } else {
+        Some(format!("/{without_trailing}"))
     }
 }
 

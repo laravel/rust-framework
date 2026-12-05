@@ -5,7 +5,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use super::{Env, Section};
+use super::{Env, Section, UnknownValue};
 use crate::crypt::Cipher;
 use crate::str::Str;
 
@@ -55,6 +55,15 @@ pub struct App {
     /// proxies, unless the application configures its own trusted proxies.
     #[env("LARAVEL_CLOUD", default = false)]
     pub laravel_cloud: bool,
+    /// Where maintenance mode stores its state (`file` or `cache`), read from
+    /// `APP_MAINTENANCE_DRIVER`.
+    #[env("APP_MAINTENANCE_DRIVER", default = MaintenanceDriver::File)]
+    pub maintenance_driver: MaintenanceDriver,
+    /// The cache store used when [`maintenance_driver`](Self::maintenance_driver) is
+    /// [`MaintenanceDriver::Cache`], read from `APP_MAINTENANCE_STORE`. `None` uses the default
+    /// cache store.
+    #[env("APP_MAINTENANCE_STORE")]
+    pub maintenance_store: Option<String>,
 }
 
 impl App {
@@ -157,6 +166,49 @@ impl fmt::Display for Environment {
     }
 }
 
+/// Where maintenance mode stores its state, from `APP_MAINTENANCE_DRIVER`.
+///
+/// The default is [`MaintenanceDriver::File`], which stores a JSON file at
+/// `storage/framework/down`. Use [`MaintenanceDriver::Cache`] when several servers share a cache
+/// store so one `down` or `up` command applies to every instance.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum MaintenanceDriver {
+    /// Stores maintenance state in `storage/framework/down`.
+    #[default]
+    File,
+    /// Stores maintenance state in a cache store (`APP_MAINTENANCE_STORE`, or the default store).
+    Cache,
+}
+
+impl MaintenanceDriver {
+    /// Returns the driver's name, as `APP_MAINTENANCE_DRIVER` spells it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::File => "file",
+            Self::Cache => "cache",
+        }
+    }
+}
+
+impl FromStr for MaintenanceDriver {
+    type Err = UnknownValue;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.to_ascii_lowercase().as_str() {
+            "file" => Ok(Self::File),
+            "cache" => Ok(Self::Cache),
+            _ => Err(UnknownValue::new(value, "file, cache")),
+        }
+    }
+}
+
+impl fmt::Display for MaintenanceDriver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 pub(super) fn slug(name: &str) -> String {
     let ascii: String = name.chars().filter(char::is_ascii).collect();
 
@@ -181,6 +233,8 @@ impl fmt::Debug for App {
             .field("signed_url_ignore", &self.signed_url_ignore)
             .field("base_path", &self.base_path)
             .field("laravel_cloud", &self.laravel_cloud)
+            .field("maintenance_driver", &self.maintenance_driver)
+            .field("maintenance_store", &self.maintenance_store)
             .finish()
     }
 }
@@ -207,5 +261,21 @@ mod tests {
         );
         assert_eq!(app.public_path("build"), Path::new("/srv/app/public/build"));
         assert_eq!(app.resource_path("views"), Path::new("/srv/app/resources/views"));
+    }
+
+    #[test]
+    fn maintenance_settings_read_from_the_environment() {
+        let defaults = App::from_env(&Env::default());
+        assert_eq!(defaults.maintenance_driver, MaintenanceDriver::File);
+        assert_eq!(defaults.maintenance_store, None);
+
+        let cached = App::from_env(&Env::from_iter([
+            ("APP_MAINTENANCE_DRIVER", "Cache"),
+            ("APP_MAINTENANCE_STORE", "redis"),
+        ]));
+        assert_eq!(cached.maintenance_driver, MaintenanceDriver::Cache);
+        assert_eq!(cached.maintenance_store.as_deref(), Some("redis"));
+        assert_eq!(cached.maintenance_driver.as_str(), "cache");
+        assert!("database".parse::<MaintenanceDriver>().is_err());
     }
 }
