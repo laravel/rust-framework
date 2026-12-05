@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::hash::BuildHasher;
+use std::hash::{BuildHasher, BuildHasherDefault, Hasher};
 use std::num::{Saturating, Wrapping};
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -16,6 +16,43 @@ use super::{InvalidInput, Sometimes};
 use crate::http::input::{InputObject, InputValue};
 
 const MAX_READINGS: usize = 256;
+
+/// A fast hash for keys the program chooses: type names, and the addresses of input values. A
+/// client can't pick these keys, so they don't need `RandomState`'s protection from crafted
+/// collisions, and decoding looks them up for every value.
+#[derive(Default)]
+struct ProgramKeyHasher(u64);
+
+impl Hasher for ProgramKeyHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let (chunks, remainder) = bytes.as_chunks::<8>();
+        for chunk in chunks {
+            self.write_u64(u64::from_le_bytes(*chunk));
+        }
+        for &byte in remainder {
+            self.write_u64(u64::from(byte));
+        }
+    }
+
+    fn write_u8(&mut self, value: u8) {
+        self.write_u64(u64::from(value));
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.write_u64(value as u64);
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.0 = (self.0.rotate_left(5) ^ value).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+type ProgramKeys = BuildHasherDefault<ProgramKeyHasher>;
+type ProgramKeyMap<K, V> = HashMap<K, V, ProgramKeys>;
 const MAX_TOTAL_READINGS: usize = MAX_READINGS * 2;
 
 /// Why a field failed typed decoding.
@@ -172,7 +209,7 @@ static WRAPPER_PREFIXES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
 thread_local! {
     /// Answers of [`is_wrapped_target`], keyed by the addresses of its two `'static` names: the
     /// answer depends only on those names, and deserializing asks the same few pairs for every value.
-    static WRAPPED_TARGETS: RefCell<HashMap<NamePair, bool>> = RefCell::new(HashMap::new());
+    static WRAPPED_TARGETS: RefCell<ProgramKeyMap<NamePair, bool>> = RefCell::new(ProgramKeyMap::default());
 }
 
 /// The address and length of a type name and of a target name.
@@ -318,16 +355,16 @@ fn read_with(
     mode: DecodeMode,
     deserialize: &mut dyn for<'a, 's> FnMut(Input<'a, 's>, bool) -> Result<(), Failure>,
 ) -> (bool, Vec<DecodeError>, HashMap<String, DecodeFailure>, Vec<Vec<String>>) {
-    let texts = RefCell::new(HashMap::new());
+    let texts = RefCell::new(ProgramKeyMap::default());
     let mut failed: IndexMap<Vec<String>, Failed> = IndexMap::new();
     let mut failed_hashes: HashSet<u64> = HashSet::new();
     let mut hasher: Option<RandomState> = None;
     let mut password_paths: Vec<Vec<String>> = Vec::new();
     let values_read = Cell::new(0);
-    let lists = RefCell::new(HashMap::new());
-    let raw_values = RefCell::new(HashMap::new());
-    let settled = RefCell::new(HashMap::new());
-    let mut unskippable: HashSet<SlotKey> = HashSet::new();
+    let lists = RefCell::new(ProgramKeyMap::default());
+    let raw_values = RefCell::new(ProgramKeyMap::default());
+    let settled = RefCell::new(ProgramKeyMap::default());
+    let mut unskippable: HashSet<SlotKey, ProgramKeys> = HashSet::default();
     let mut total_readings = 0;
     let mut final_pass = false;
 
@@ -500,7 +537,7 @@ struct State<'f> {
     error_bytes: Cell<usize>,
     failed_paths: RefCell<IndexMap<String, DecodeFailure>>,
     /// The [`PLACEHOLDER_TEXT`] that first decoded each type, by its name, for every reading.
-    texts: &'f RefCell<HashMap<&'static str, usize>>,
+    texts: &'f RefCell<ProgramKeyMap<&'static str, usize>>,
     /// The last placeholder a type read, by its path, and how many values it can offer...
     served: RefCell<Option<(Vec<String>, usize)>>,
     /// Input-tree paths where `Password` was deserialized during this reading...
@@ -513,13 +550,13 @@ struct State<'f> {
     values_read: &'f Cell<usize>,
     /// Each object's entry positions in index order, or `None` when it isn't a list, sorted once
     /// for all readings.
-    lists: &'f RefCell<HashMap<*const InputObject, Option<Rc<[usize]>>>>,
+    lists: &'f RefCell<ProgramKeyMap<*const InputObject, Option<Rc<[usize]>>>>,
     /// Serialized JSON for each `RawValue` slot, computed once for all readings.
-    raw_values: &'f RefCell<HashMap<SlotKey, Option<Rc<str>>>>,
+    raw_values: &'f RefCell<ProgramKeyMap<SlotKey, Option<Rc<str>>>>,
     /// Leading settled elements per sequence slot, skipped on intermediate discovery passes.
-    settled: &'f RefCell<HashMap<SlotKey, SettledSeq>>,
+    settled: &'f RefCell<ProgramKeyMap<SlotKey, SettledSeq>>,
     /// Sequences whose visitor rejected a shortened sequence and must always be read in full.
-    unskippable: &'f HashSet<SlotKey>,
+    unskippable: &'f HashSet<SlotKey, ProgramKeys>,
     /// Sequences skipped in this reading, with their paths, to detect shortened-sequence rejections.
     skipped_seqs: RefCell<Vec<(SlotKey, Vec<String>)>>,
     skip_settled: bool,
