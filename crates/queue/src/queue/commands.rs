@@ -3,6 +3,7 @@ mod batches;
 mod control;
 #[cfg(feature = "database")]
 mod failed;
+mod monitor;
 
 use super::QueueManagerInternals as _;
 use crate::console::ConsoleInternals as _;
@@ -29,6 +30,7 @@ use crate::{Error, Result};
 pub fn register(commands: &mut Commands) {
     commands.add::<Work>().add::<Clear>();
     control::register(commands);
+    monitor::register(commands);
     #[cfg(feature = "database")]
     failed::register(commands);
     #[cfg(feature = "database")]

@@ -7,7 +7,7 @@ use laravel::container::Inject;
 use laravel::db;
 use laravel::event::Event;
 use laravel::queue::Queueable;
-use laravel::queue::events::{JobFailed, JobProcessed};
+use laravel::queue::events::{JobFailed, JobProcessed, QueueBusy};
 use laravel::queue::{Attempt, JobId, QueueSizes, job};
 use laravel::rate_limit::{self, Limit};
 use laravel::testing::{MakesConsoleRequests, TestCommandResult};
@@ -595,6 +595,76 @@ async fn sqlite_workers_retry_fail_and_recover_jobs() {
     let app = application(url).await;
     sizes_contract(&app).await;
     worker_contract(&app).await;
+}
+
+/// The `queue:monitor` row for `queue`, with its columns separated by single spaces.
+#[cfg(feature = "database-sqlite")]
+fn monitored(output: &str, queue: &str) -> String {
+    output
+        .lines()
+        .find(|line| line.starts_with(queue))
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .unwrap_or_default()
+}
+
+#[cfg(feature = "database-sqlite")]
+#[tokio::test]
+async fn queue_monitor_counts_jobs_and_dispatches_queue_busy_for_busy_queues() {
+    let (_directory, url) = sqlite("queue-monitor");
+    let app = application(url).await;
+    dispatch(&app, Note("first".into())).await;
+    dispatch(&app, Note("second".into())).await;
+    app.scope(async || Note("later".into()).dispatch().delay(30.seconds()).await)
+        .await
+        .unwrap();
+    let oldest = Timestamp::from_second(NOW)
+        .unwrap()
+        .strftime("%Y-%m-%d %H:%M:%S")
+        .to_string();
+
+    app.scope(async || {
+        let events = laravel::event::fake();
+
+        let monitor = app.command("queue:monitor default --max=3").await;
+        monitor.assert_successful();
+        assert_eq!(
+            monitored(monitor.output(), "database:default"),
+            format!("database:default 3 2 1 0 {oldest} busy")
+        );
+        events.assert_dispatched_where::<QueueBusy>(|event| {
+            event.connection == "database" && event.queue == "default" && event.size == 3
+        });
+
+        let monitor = app.command("queue:monitor database:default,sync:default --max=4").await;
+        monitor.assert_successful();
+        assert_eq!(
+            monitored(monitor.output(), "database:default"),
+            format!("database:default 3 2 1 0 {oldest} ok")
+        );
+        assert_eq!(monitored(monitor.output(), "sync:default"), "sync:default 0 0 0 0 ok");
+        events.assert_dispatched_times::<QueueBusy>(1);
+
+        let monitor = app.command("queue:monitor database: --max=3 --json").await;
+        monitor.assert_successful();
+        let listing: serde_json::Value = serde_json::from_str(monitor.output()).unwrap();
+        assert_eq!(
+            listing,
+            json!([{
+                "connection": "database",
+                "queue": "default",
+                "size": 3,
+                "pending": 2,
+                "delayed": 1,
+                "reserved": 0,
+                "oldest_pending": NOW,
+                "status": "ALERT",
+            }])
+        );
+    })
+    .await;
+
+    app.command("queue:monitor missing:default").await.assert_failed();
+    app.command("queue:monitor default --max=0").await.assert_failed();
 }
 
 #[cfg(feature = "database-postgres")]
