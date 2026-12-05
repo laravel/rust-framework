@@ -1823,6 +1823,78 @@ async fn neutral_postgres_queries_and_transactions() -> laravel::Result<()> {
     primitive_and_transaction_contract(manager.connect(config)?).await
 }
 
+/// Bound strings on PostgreSQL must keep a declared `text` type so casts (`$1::uuid`, `$1::jsonb`)
+/// and untyped predicates (`$1 is null`) continue to plan and decode cleanly.
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn postgres_string_binds_keep_text_type_for_casts_and_null_checks() -> laravel::Result<()> {
+    let manager = DatabaseManager::new(&Database::default(), "/tmp");
+    let config = definition(std::env::var("LARAVEL_TEST_POSTGRES_URL")?);
+    let connection = manager.connect(config)?;
+    let typed = connection.typed::<db::sqlx::Postgres>()?;
+
+    let uuid_text = String::from("550e8400-e29b-41d4-a716-446655440000");
+    let expected_uuid: uuid::Uuid = uuid_text.parse()?;
+    let json_text = String::from(r#"{"active":true,"count":3}"#);
+    let expected_json = json!({ "active": true, "count": 3 });
+    let present = String::from("hello");
+    let absent: Option<String> = None;
+
+    assert_eq!(
+        db::query!(connection, "SELECT {uuid_text}::uuid")
+            .scalar::<uuid::Uuid>()
+            .await?,
+        Some(expected_uuid)
+    );
+    assert_eq!(
+        db::query!(connection, "SELECT {json_text}::jsonb")
+            .scalar::<serde_json::Value>()
+            .await?,
+        Some(expected_json.clone())
+    );
+    assert_eq!(
+        db::query!(connection, "SELECT {present} IS NULL")
+            .scalar::<bool>()
+            .await?,
+        Some(false)
+    );
+    assert_eq!(
+        db::query!(connection, "SELECT {absent} IS NULL")
+            .scalar::<bool>()
+            .await?,
+        Some(true)
+    );
+
+    assert_eq!(
+        typed
+            .query("SELECT $1::uuid")
+            .bind(uuid_text)
+            .scalar::<uuid::Uuid>()
+            .await?,
+        Some(expected_uuid)
+    );
+    assert_eq!(
+        typed
+            .query("SELECT $1::jsonb")
+            .bind(json_text)
+            .scalar::<serde_json::Value>()
+            .await?,
+        Some(expected_json)
+    );
+    assert_eq!(
+        typed.query("SELECT $1 IS NULL").bind(present).scalar::<bool>().await?,
+        Some(false)
+    );
+    assert_eq!(
+        typed.query("SELECT $1 IS NULL").bind(absent).scalar::<bool>().await?,
+        Some(true)
+    );
+
+    connection.close().await;
+    Ok(())
+}
+
 #[cfg(feature = "database-mysql")]
 #[tokio::test]
 #[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable database"]
