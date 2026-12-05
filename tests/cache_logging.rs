@@ -121,3 +121,27 @@ async fn remember_and_flexible_log_only_the_applications_keys() -> laravel::Resu
     assert!(keys(&lines, "Cache key forgotten").is_empty());
     Ok(())
 }
+
+#[tokio::test(start_paused = true)]
+async fn misses_that_wait_for_another_callback_log_only_their_miss() -> laravel::Result<()> {
+    let (lines, _guard) = Lines::capture();
+    let app = app();
+    let remember = || {
+        app.scope(async || {
+            cache::remember("users", MINUTE, || async {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                Ok(vec!["Taylor".to_owned()])
+            })
+            .await
+        })
+    };
+
+    let (first, second, third) = tokio::join!(remember(), remember(), remember());
+    for users in [first?, second?, third?] {
+        assert_eq!(users, ["Taylor"]);
+    }
+
+    assert_eq!(keys(&lines, "Cache missed"), ["users", "users", "users"]);
+    assert_eq!(keys(&lines, "Cache key written"), ["users"]);
+    Ok(())
+}

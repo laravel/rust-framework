@@ -229,6 +229,59 @@ async fn cache_writes_join_a_transaction_on_their_connection_and_roll_back_with_
     .await
 }
 
+/// A value computed inside a transaction may read rows the transaction hasn't committed, so a miss
+/// there neither waits for another request's callback nor gives its value to other requests.
+#[tokio::test]
+async fn a_miss_inside_a_transaction_runs_its_own_callback() -> laravel::Result<()> {
+    let directory = TempDir::new("cache-sqlite-shared-misses");
+    let app = application(sqlite(&directory), DatabaseStore::new().without_pruning()).await?;
+    let (started, computing) = tokio::sync::oneshot::channel();
+    let finish = tokio::sync::Notify::new();
+    let remember = |value: &'static str| {
+        async move || {
+            cache::store("memory")?
+                .remember("posts", MINUTE, || async move { Ok(value.to_owned()) })
+                .await
+        }
+    };
+
+    let first = app.scope(async || {
+        cache::store("memory")?
+            .remember("posts", MINUTE, || async {
+                let _ = started.send(());
+                finish.notified().await;
+                Ok("outside".to_owned())
+            })
+            .await
+    });
+    let others = async {
+        computing.await.expect("the first miss runs its callback");
+        let waiting = app.scope(remember("waiting"));
+        let inside = async {
+            let inside = app
+                .scope(async || db::transaction(async |_| remember("inside")().await).await)
+                .await;
+            finish.notify_one();
+            inside
+        };
+
+        tokio::join!(biased; waiting, inside)
+    };
+
+    let (first, (waiting, inside)) =
+        tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(first, others) })
+            .await
+            .expect("the miss inside the transaction doesn't wait");
+
+    assert_eq!(first?, "outside");
+    assert_eq!(
+        waiting?, "outside",
+        "a miss outside the transaction waited for the first"
+    );
+    assert_eq!(inside?, "inside");
+    Ok(())
+}
+
 /// A lock taken inside a transaction is visible outside it straight away, and a rollback keeps it.
 #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
 async fn transaction_lock_contract(app: &Application) -> laravel::Result<()> {
