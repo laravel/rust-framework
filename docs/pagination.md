@@ -233,6 +233,8 @@ To build page URLs from another path, such as `https://example.com/admin/users?p
 let users = User::query().order_by(User::name).paginate(15).await?.with_path("/admin/users");
 ```
 
+A hash fragment in the path stays after the query string, so `with_path("/admin/users?sort=name#users")` builds `/admin/users?sort=name&page=2#users`.
+
 <a name="multiple-paginators-per-page"></a>
 ### Multiple paginators per page
 
