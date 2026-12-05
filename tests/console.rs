@@ -452,6 +452,8 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
         "cache:prune",
         "db",
         "db:seed",
+        "db:show",
+        "db:table",
         "feature",
         "feature:purge",
         "key",
@@ -508,6 +510,8 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
             || ![
                 "db",
                 "db:seed",
+                "db:show",
+                "db:table",
                 "make",
                 "make:migration",
                 "migrate",
