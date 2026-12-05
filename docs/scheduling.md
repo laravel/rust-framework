@@ -20,6 +20,7 @@
 - [Task hooks](#task-hooks)
 - [Events](#lifecycle-events)
 - [Scheduling from packages](#scheduling-from-packages)
+    - [Reading the schedule](#reading-the-schedule)
 - [Testing](#testing)
 
 <a name="introduction"></a>
@@ -478,6 +479,54 @@ impl ServiceProvider for ReportsProvider {
 ```
 
 Here, `ReportsProvider` is the package's service provider and `GenerateReport` is its [command struct](console.md#command-structs).
+
+<a name="reading-the-schedule"></a>
+### Reading the schedule
+
+Packages that report on scheduled tasks, such as a monitor that records when each task last ran, can read the application's schedule by injecting `Schedule`. `tasks` returns every task in the order it was registered, and each task's `info` returns its name, cron expression, kind, and environments, as the scheduler's [events](#lifecycle-events) report them:
+
+```rust
+use laravel::console::{Console, command};
+use laravel::container::Inject;
+use laravel::schedule::{Schedule, TaskKind};
+
+#[command("monitor:list")]
+async fn list(schedule: Inject<Schedule>, console: &mut Console) {
+    for task in schedule.tasks() {
+        let info = task.info();
+
+        if info.kind != TaskKind::Callback {
+            console.line(format!("{} ({})", info.name, info.expression));
+        }
+    }
+}
+```
+
+To let applications configure a task for your package, store the options in the task's `extensions`, usually through an extension trait on `Task`. Each type is stored once per task, and your package reads it back from `tasks`:
+
+```rust
+use laravel::schedule::Task;
+
+#[derive(Clone)]
+pub struct GraceTime(pub u32);
+
+pub trait MonitorsTasks {
+    fn grace_time_in_minutes(&mut self, minutes: u32) -> &mut Self;
+}
+
+impl MonitorsTasks for Task {
+    fn grace_time_in_minutes(&mut self, minutes: u32) -> &mut Self {
+        self.extensions_mut().insert(GraceTime(minutes));
+        self
+    }
+}
+```
+
+The application then chains the option like any other:
+
+```rust
+schedule.command("reports:generate").hourly().grace_time_in_minutes(10);
+```
 
 <a name="testing"></a>
 ## Testing
