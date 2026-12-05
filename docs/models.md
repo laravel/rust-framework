@@ -273,6 +273,8 @@ pub struct Preferences {
 }
 ```
 
+A tuple struct or an enum that derives `db::Json` may be a form field as it is, decoded with its own `Deserialize` implementation, as the validation guide's [nested objects](validation.md#nested-objects) section describes.
+
 When creating a model with a `db::Json` field, pass a variable or wrap an inline struct literal in parentheses inside `create!` so it isn't parsed as a nested [related model](#creating-related-models-together):
 
 ```rust
