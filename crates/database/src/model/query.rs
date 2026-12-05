@@ -22,7 +22,7 @@ pub fn __query<M: Model>() -> Builder<M> {
     let mut query = Builder::new(on::<M>(), Source::from(M::META.table));
     query.timestamps = Timestamps::of::<M>();
     query.model_table = Some(M::META.table);
-    query
+    super::soft_delete::scoped(query)
 }
 
 /// Returns the connection that queries of `M` run on.
@@ -116,8 +116,11 @@ pub(crate) fn table_of<M: Model>() -> Builder {
 
 /// Returns a query of `M` on the connection that `model` was read from, for the model's own writes
 /// and reloads.
+///
+/// The query includes soft-deleted rows, so that a soft-deleted model can still save, reload, and
+/// restore its row.
 pub fn query_of<M: Model>(model: &M) -> Builder<M> {
-    let mut query = __query::<M>();
+    let mut query = super::soft_delete::unscoped(__query::<M>());
     if let Some(name) = &model.__connection().0 {
         query.on = On::Named(name.to_string());
     }

@@ -431,6 +431,11 @@ impl<M: Model> std::fmt::Debug for MassUpdateBuilder<M> {
 /// The subquery reads the keys through a derived table. MySQL can't update a table that a
 /// subquery reads directly, as a self-relation's `has` does, and it rejects a `LIMIT` directly
 /// inside `IN`.
+/// Removes the rows that `query` matches, even when the model soft deletes.
+pub(crate) fn delete_rows<M: Model>(query: Builder<M>) -> impl Future<Output = Result<u64>> + use<M> {
+    single_table(query).delete_rows()
+}
+
 fn single_table<M: Model>(query: Builder<M>) -> Builder<M> {
     let select = &query.select;
     let filters_its_table = select.joins.is_empty()
@@ -626,12 +631,26 @@ impl<M: Model> Builder<M> {
     /// # Ok(()) }
     /// ```
     ///
+    /// When the model is declared with `#[model(soft_deletes)]`, the delete sets `deleted_at` on
+    /// the rows instead of removing them. Call [`force_delete`](Self::force_delete) to remove them.
+    ///
     /// # Errors
     ///
     /// Returns an error when the query has a `having` or a union, or when the query fails.
     #[track_caller]
     pub fn delete(&self) -> impl Future<Output = Result<u64>> + use<M> {
-        single_table(self.clone().called_at(self.call_site())).delete_rows()
+        let query = self.clone().called_at(self.call_site());
+        let soft = M::META.deleted_at.as_ref().map(|soft| soft.name);
+        async move {
+            match soft {
+                Some(name) => {
+                    query
+                        .update_values(Values::new().set(name, crate::now().timestamp()))
+                        .await
+                }
+                None => delete_rows(query).await,
+            }
+        }
     }
 
     /// Starts an update that adds `amount` to `column` in every row the query matches, as
