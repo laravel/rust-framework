@@ -14,6 +14,7 @@ use super::dispatch::{own_queue, send};
 use super::fake::Dispatched;
 use super::payload::Payload;
 use super::queueable::ModelRows;
+use super::unique::UniqueLock;
 use super::{Job, JobId, QueueManager};
 use crate::context::{Context, Internals, Values};
 use crate::time::Moment;
@@ -31,6 +32,8 @@ pub struct EncodedJob {
     pub(crate) data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) debounce_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) unique: Option<Box<UniqueLock>>,
     #[serde(skip)]
     pub(crate) dispatched: Dispatched,
 }
@@ -55,7 +58,16 @@ impl EncodedJob {
     ///
     /// Fails when encoding the job fails.
     pub fn from_ref<J: Job>(job: &J) -> Result<Self> {
-        let debounce_id = J::options().debounce_for.map(|_| job.debounce_id());
+        let options = J::options();
+        let debounce_id = options.debounce_for.map(|_| job.debounce_id());
+        let unique = options.unique_for.map(|_| {
+            Box::new(UniqueLock {
+                id: job.unique_id(),
+                store: job.unique_via().or_else(|| options.unique_via.map(str::to_owned)),
+                owner: None,
+                duration: job.unique_for(),
+            })
+        });
         let mut rows = ModelRows::new();
         let data = super::queueable::store("job", J::NAME, job, &mut rows)?;
 
@@ -64,6 +76,7 @@ impl EncodedJob {
             job: J::NAME.to_owned(),
             data,
             debounce_id,
+            unique,
             dispatched: Dispatched::new(rows),
         })
     }
@@ -238,7 +251,7 @@ impl Chain {
             return Ok(Err(self));
         }
         let job = match self.jobs.remove(0) {
-            Link::Job(job) if job.debounce_id.is_none() => job,
+            Link::Job(job) if job.debounce_id.is_none() && job.unique.is_none() => job,
             link => {
                 self.jobs.insert(0, link);
                 return Ok(Err(self));

@@ -14,6 +14,9 @@ use super::{Attempt, MiddlewareGroup, Queueable};
 use crate::time::ExactDuration;
 use crate::{Error, Result};
 
+/// How long a unique job's lock is held when no explicit `unique_for` duration is given.
+pub(crate) const DEFAULT_UNIQUE_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// A [`Queueable`] struct with a handler, which the queue keeps and runs later.
 ///
 /// Implement this trait with [`#[job]`](macro@super::job) on the struct's `impl` block. The
@@ -68,6 +71,41 @@ pub trait Job: Queueable {
         String::new()
     }
 
+    /// The ID that tells this job's unique dispatches apart.
+    ///
+    /// While a dispatch with the same ID holds its unique lock, further dispatches are silently
+    /// dropped instead of pushed onto the queue. The queue uses the ID only when the job sets
+    /// `unique`, `unique_for`, or `unique_until_processing`. Defaults to an empty ID, so every
+    /// dispatch of the job shares one lock.
+    ///
+    /// The queue acquires the lock in the job's [`unique_via`](Self::unique_via) cache store, or
+    /// the default cache store, when the job is dispatched (after any surrounding database
+    /// transaction commits). Dispatching fails when the cache store isn't defined or can't be
+    /// written. When the connection refuses a dispatch, the queue releases the lock.
+    ///
+    /// By default, the lock stays held until the job finishes or fails for good (including across
+    /// retries and releases), or until `unique_for` elapses. With `unique_until_processing`, the
+    /// worker releases the lock right before `handle` begins. `dispatch_sync`, `queue:retry`, and
+    /// test attempts don't acquire unique locks.
+    #[must_use]
+    fn unique_id(&self) -> String {
+        String::new()
+    }
+
+    /// How long this job's unique lock is held before expiring, overriding the `unique_for` option
+    /// when `Some`. Defaults to `None`, which uses `options().unique_for`.
+    #[must_use]
+    fn unique_for(&self) -> Option<ExactDuration> {
+        None
+    }
+
+    /// The cache store that holds this job's unique lock, overriding the `unique_via` option when
+    /// `Some`. Defaults to `None`, which uses `options().unique_via` or the default cache store.
+    #[must_use]
+    fn unique_via(&self) -> Option<String> {
+        None
+    }
+
     /// Run the job.
     ///
     /// An error fails the attempt. The worker retries the job after its backoff, or fails it for
@@ -117,6 +155,17 @@ pub struct JobOptions {
     /// without waiting, or `None` for no limit. The queue ignores this limit without
     /// `debounce_for`.
     pub max_wait: Option<ExactDuration>,
+    /// How long a unique job's lock is held before expiring, or `None` when the job isn't unique.
+    ///
+    /// While the lock is held, further dispatches with the same [unique ID](Job::unique_id) are
+    /// silently dropped. Defaults to 24 hours when `unique` or `unique_until_processing` is set
+    /// without an explicit duration.
+    pub unique_for: Option<ExactDuration>,
+    /// Whether a unique job releases its lock right before `handle` begins, rather than waiting
+    /// until the job finishes or fails for good.
+    pub unique_until_processing: bool,
+    /// The cache store that holds the job's unique lock, or `None` for the default cache store.
+    pub unique_via: Option<&'static str>,
     /// Whether to fail the job for good, rather than delete it, when the row of one of its models
     /// is gone.
     pub fail_when_missing_models: bool,
@@ -185,6 +234,47 @@ impl JobOptions {
     #[must_use]
     pub fn max_wait(mut self, wait: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.max_wait = Some(crate::clock::exact_duration(wait).into());
+        self
+    }
+
+    /// Ensure only one dispatch with the same [unique ID](Job::unique_id) is queued or running at
+    /// a time.
+    ///
+    /// The lock is held until the job finishes or fails for good, or for 24 hours unless
+    /// [`unique_for`](Self::unique_for) sets another duration.
+    #[must_use]
+    pub fn unique(mut self) -> Self {
+        self.unique_for.get_or_insert(DEFAULT_UNIQUE_FOR.into());
+        self.unique_until_processing = false;
+        self
+    }
+
+    /// Ensure only one dispatch with the same [unique ID](Job::unique_id) is queued at a time,
+    /// releasing the lock right before `handle` begins.
+    ///
+    /// The lock expires after 24 hours unless [`unique_for`](Self::unique_for) sets another
+    /// duration.
+    #[must_use]
+    pub fn unique_until_processing(mut self) -> Self {
+        self.unique_for.get_or_insert(DEFAULT_UNIQUE_FOR.into());
+        self.unique_until_processing = true;
+        self
+    }
+
+    /// Hold a unique job's lock for at most this long before it expires.
+    ///
+    /// Enables uniqueness if neither [`unique`](Self::unique) nor
+    /// [`unique_until_processing`](Self::unique_until_processing) was already set.
+    #[must_use]
+    pub fn unique_for(mut self, duration: impl Into<ZonedDateTimeArithmetic>) -> Self {
+        self.unique_for = Some(crate::clock::exact_duration(duration).into());
+        self
+    }
+
+    /// Keep a unique job's lock in this cache store rather than the default store.
+    #[must_use]
+    pub const fn unique_via(mut self, store: &'static str) -> Self {
+        self.unique_via = Some(store);
         self
     }
 
@@ -382,6 +472,12 @@ fn run<J: Job>(data: Value, attempt: Arc<Attempt>) -> BoxFuture<'static, Result<
                 Box::pin(async move {
                     if let Some(id) = attempt.debounce_id() {
                         super::debounce::running(J::NAME, id).await;
+                    }
+                    if J::options().unique_until_processing
+                        && let Some(unique) = attempt.unique()
+                    {
+                        super::unique::release_lock(J::NAME, unique).await;
+                        attempt.mark_unique_released();
                     }
                     job.handle(&attempt).await
                 })

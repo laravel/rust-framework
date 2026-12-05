@@ -5,10 +5,12 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 
+use super::batch::{self, BatchChanges, Ended};
 use super::chain::{EncodedJob, IntoJobs, Link};
 use super::debounce;
 use super::job::__Registration;
 use super::payload::Payload;
+use super::unique::{self, Acquired};
 use super::{Job, JobId, QueueManager};
 use crate::Result;
 use crate::container::Inject;
@@ -152,8 +154,42 @@ pub(super) fn send(
     delay: Option<Duration>,
 ) -> BoxFuture<'static, Result<()>> {
     let push = move || async move {
-        let (delay, claim) = debounce::claim(&mut payload, delay).await?;
+        let unique = match unique::acquire(&mut payload).await? {
+            Acquired::NotUnique => None,
+            Acquired::Duplicate => {
+                if let Some(id) = payload.batch {
+                    let context = Context::expect("a batched unique job");
+                    batch::settle(
+                        id,
+                        payload.id,
+                        Some(Ended::Skipped),
+                        None,
+                        &payload.chain,
+                        BatchChanges::default(),
+                        &context,
+                    )
+                    .await?;
+                }
+                return Ok(());
+            }
+            Acquired::Held(lock) => Some(lock),
+        };
+        let (delay, claim) = match debounce::claim(&mut payload, delay).await {
+            Ok(claimed) => claimed,
+            Err(error) => {
+                if let Some(lock) = unique {
+                    lock.release().await;
+                }
+                return Err(error);
+            }
+        };
         if manager.fakes.record(&payload, &connection, &queue, delay) {
+            return Ok(());
+        }
+        if manager.is_discarded(&connection)? {
+            if let Some(lock) = unique {
+                lock.release().await;
+            }
             return Ok(());
         }
         // The sync connection runs every dispatch, so a concurrent dispatch mustn't replace this one...
@@ -162,10 +198,13 @@ pub(super) fn send(
         }
 
         let pushed = manager.push(&connection, &queue, &payload, delay).await;
-        if pushed.is_err()
-            && let Some(claim) = claim
-        {
-            claim.release().await;
+        if pushed.is_err() {
+            if let Some(claim) = claim {
+                claim.release().await;
+            }
+            if let Some(lock) = unique {
+                lock.release().await;
+            }
         }
         pushed
     };
@@ -304,7 +343,7 @@ async fn send_bulk(manager: Inject<QueueManager>, payloads: Vec<(Payload, String
     let mut target: Option<(String, String)> = None;
     let mut group = Vec::new();
     for (payload, connection, queue) in payloads {
-        let alone = payload.debounce_id.is_some() || manager.runs_inline(&connection)?;
+        let alone = payload.debounce_id.is_some() || payload.unique.is_some() || manager.runs_inline(&connection)?;
         if alone {
             flush(&manager, target.take(), &mut group).await?;
             send(manager.clone(), payload, connection, queue, None).await?;
@@ -343,6 +382,7 @@ pub(super) async fn run_now<J: Job>(job: J, caller: &'static Location<'static>) 
     let queue = J::options().queue.unwrap_or("default");
     let mut payload = Payload::new(EncodedJob::new(job)?, &context.values());
     payload.debounce_id = None;
+    payload.unique = None;
     if manager.fakes.record(&payload, "sync", queue, Duration::ZERO) {
         return Ok(());
     }

@@ -90,12 +90,12 @@ impl Worker {
         crate::foundation::telemetry::continue_from(&span, &payload.trace);
 
         async {
-            let (outcome, context) = run.attempt().await;
+            let (outcome, context, unique_released) = run.attempt().await;
             let error = match &outcome {
                 Outcome::Failed { error, .. } | Outcome::Settled(error) => Some(error.clone()),
                 _ => None,
             };
-            let outcome = run.settle(outcome, context.as_ref()).await;
+            let outcome = run.settle(outcome, context.as_ref(), unique_released).await;
             if let (Err(error), _) | (Ok(JobOutcome::Failed | JobOutcome::Retrying), Some(error)) = (&outcome, &error) {
                 crate::foundation::telemetry::fail(&tracing::Span::current(), error);
             }
@@ -208,12 +208,12 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
-    async fn attempt(&self) -> (Outcome, Option<ContextValues>) {
+    async fn attempt(&self) -> (Outcome, Option<ContextValues>, bool) {
         if let Some(error) = exhausted(self.job, self.payload, &self.options, self.errors.as_ref())
             .instrument(untraced())
             .await
         {
-            return (Outcome::Failed { error, retry: false }, None);
+            return (Outcome::Failed { error, retry: false }, None, false);
         }
         let renewals = heartbeat(Arc::clone(self.job)).instrument(untraced());
         let heartbeat = AbortOnDrop(crate::task::spawn(renewals));
@@ -224,6 +224,7 @@ impl Run<'_> {
                 chain,
                 batch,
                 context,
+                unique_released,
             }) => {
                 // The job stays queued until its batch and chain have it, so neither is lost...
                 let outcome = match self.payload.finish(&outcome, chain, batch, context.as_ref()).await {
@@ -234,7 +235,7 @@ impl Run<'_> {
                     }
                     Err(error) => Outcome::Failed { error, retry: true },
                 };
-                (outcome, context)
+                (outcome, context, unique_released)
             }
             Err(_) => (
                 Outcome::Failed {
@@ -242,6 +243,7 @@ impl Run<'_> {
                     retry: true,
                 },
                 None,
+                false,
             ),
         };
         drop(heartbeat);
@@ -252,15 +254,20 @@ impl Run<'_> {
         ran
     }
 
-    async fn settle(&self, outcome: Outcome, context: Option<&ContextValues>) -> Result<JobOutcome> {
+    async fn settle(
+        &self,
+        outcome: Outcome,
+        context: Option<&ContextValues>,
+        unique_released: bool,
+    ) -> Result<JobOutcome> {
         let settled = match outcome {
-            Outcome::Succeeded => self.delete(JobOutcome::Succeeded).await?,
-            Outcome::Deleted | Outcome::Skipped => self.delete(JobOutcome::Deleted).await?,
-            Outcome::MissingModels => self.delete(JobOutcome::MissingModels).await?,
-            Outcome::Debounced => self.delete(JobOutcome::Debounced).await?,
-            Outcome::Settled(_) => self.delete(JobOutcome::Failed).await?,
+            Outcome::Succeeded => self.delete(JobOutcome::Succeeded, context, unique_released).await?,
+            Outcome::Deleted | Outcome::Skipped => self.delete(JobOutcome::Deleted, context, unique_released).await?,
+            Outcome::MissingModels => self.delete(JobOutcome::MissingModels, context, unique_released).await?,
+            Outcome::Debounced => self.delete(JobOutcome::Debounced, context, unique_released).await?,
+            Outcome::Settled(_) => self.delete(JobOutcome::Failed, context, unique_released).await?,
             Outcome::Released(delay) => self.release(delay, JobOutcome::Released).await?,
-            Outcome::Failed { error, retry } => self.retry_or_fail(error, retry, context).await?,
+            Outcome::Failed { error, retry } => self.retry_or_fail(error, retry, context, unique_released).await?,
         };
         // A job that runs again keeps counting its errors...
         if !matches!(settled, JobOutcome::Released | JobOutcome::Retrying)
@@ -274,13 +281,19 @@ impl Run<'_> {
 
     /// Retry a failed attempt after its backoff, or fail the job for good. A rate-limited attempt
     /// waits out its limit instead.
-    async fn retry_or_fail(&self, error: Error, retry: bool, context: Option<&ContextValues>) -> Result<JobOutcome> {
+    async fn retry_or_fail(
+        &self,
+        error: Error,
+        retry: bool,
+        context: Option<&ContextValues>,
+        unique_released: bool,
+    ) -> Result<JobOutcome> {
         let limited = error
             .downcast_ref::<TooManyAttempts>()
             .map(|too_many| Duration::from(too_many.retry_after()));
         if retry && let Some(delay) = limited {
             if expires_within(self.payload, &self.options, delay) {
-                return self.fail(error, context).await;
+                return self.fail(error, context, unique_released).await;
             }
             return self.release(delay, JobOutcome::Released).await;
         }
@@ -294,10 +307,10 @@ impl Run<'_> {
             let error = error.context(format!(
                 "`{job}` has run out of its `retry_for`, so it won't be retried"
             ));
-            return self.fail(error, context).await;
+            return self.fail(error, context, unique_released).await;
         }
         if !retry || self.out_of_retries().instrument(untraced()).await {
-            return self.fail(error, context).await;
+            return self.fail(error, context, unique_released).await;
         }
 
         let (job, attempt) = (&self.payload.job, self.job.attempts());
@@ -321,8 +334,16 @@ impl Run<'_> {
         self.release(delay, JobOutcome::Retrying).await
     }
 
-    async fn delete(&self, outcome: JobOutcome) -> Result<JobOutcome> {
-        self.worker.finish(self.job.delete().instrument(untraced()).await?);
+    async fn delete(
+        &self,
+        outcome: JobOutcome,
+        context: Option<&ContextValues>,
+        unique_released: bool,
+    ) -> Result<JobOutcome> {
+        let held = self.worker.finish(self.job.delete().instrument(untraced()).await?);
+        if held && !unique_released {
+            self.release_unique(context).await;
+        }
 
         Ok(outcome)
     }
@@ -349,7 +370,7 @@ impl Run<'_> {
         }
     }
 
-    async fn fail(&self, error: Error, context: Option<&ContextValues>) -> Result<JobOutcome> {
+    async fn fail(&self, error: Error, context: Option<&ContextValues>, unique_released: bool) -> Result<JobOutcome> {
         let (job, payload, place) = (self.job, self.payload, self.place);
         match job.fail(&error).instrument(untraced()).await? {
             Failed::Lost => {
@@ -360,6 +381,9 @@ impl Run<'_> {
                 self.worker.record(job, payload.id, &error).instrument(untraced()).await;
             }
             Failed::Kept => {}
+        }
+        if !unique_released {
+            self.release_unique(context).await;
         }
         if tokio::time::timeout(self.timeout, payload.run_failed_hook(place, &error, context))
             .await
@@ -379,6 +403,16 @@ impl Run<'_> {
             .await;
 
         Ok(JobOutcome::Failed)
+    }
+
+    async fn release_unique(&self, context: Option<&ContextValues>) {
+        if self.payload.unique.is_none() {
+            return;
+        }
+        self.payload
+            .in_context_with(context, super::unique::release(self.payload))
+            .instrument(untraced())
+            .await;
     }
 }
 

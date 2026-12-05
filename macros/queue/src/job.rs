@@ -13,10 +13,13 @@ pub(crate) struct Options {
     name: Option<syn::LitStr>,
     setters: Vec<TokenStream>,
     pub(crate) debounce_for: bool,
+    pub(crate) unique: bool,
+    pub(crate) unique_for: bool,
+    pub(crate) unique_via: bool,
 }
 
-/// The options a job and a queued listener share.
-pub(crate) const NAMES: [&str; 9] = [
+/// The name-value options a job and a queued listener share.
+pub(crate) const NAMES: [&str; 11] = [
     "name",
     "queue",
     "tries",
@@ -26,29 +29,50 @@ pub(crate) const NAMES: [&str; 9] = [
     "retry_for",
     "debounce_for",
     "max_wait",
+    "unique_for",
+    "unique_via",
 ];
 
+/// The flag options a job and a queued listener share.
+pub(crate) const FLAGS: [&str; 3] = ["fail_when_missing_models", "unique", "unique_until_processing"];
+
 const OPTIONS: &str = "`name`, `queue`, `tries`, `max_errors`, `backoff`, `timeout`, `retry_for`, `debounce_for`, \
-     `max_wait` or `fail_when_missing_models`";
+     `max_wait`, `unique`, `unique_until_processing`, `unique_for`, `unique_via` or `fail_when_missing_models`";
 
 impl Parse for Options {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let mut options = Self::default();
         let mut seen = Vec::new();
         let mut max_wait = None;
+        let mut unique_flag = None;
+        let mut unique_until_processing = None;
+        let mut unique_for = None;
+        let mut unique_via = None;
+        let mut debounce_for = None;
         for option in Punctuated::<Meta, Token![,]>::parse_terminated(input)? {
-            if let Meta::Path(path) = &option
-                && path.is_ident("fail_when_missing_models")
-            {
-                if seen.iter().any(|key| key == "fail_when_missing_models") {
-                    return Err(syn::Error::new_spanned(
-                        path,
-                        "`fail_when_missing_models` is given twice",
-                    ));
+            if let Meta::Path(path) = &option {
+                let key = path.get_ident().map(ToString::to_string).unwrap_or_default();
+                if FLAGS.contains(&key.as_str()) {
+                    if seen.contains(&key) {
+                        return Err(syn::Error::new_spanned(path, format!("`{key}` is given twice")));
+                    }
+                    match key.as_str() {
+                        "fail_when_missing_models" => options.setters.push(quote!(.fail_when_missing_models())),
+                        "unique" => {
+                            unique_flag = Some(path.span());
+                            options.unique = true;
+                            options.setters.push(quote!(.unique()));
+                        }
+                        "unique_until_processing" => {
+                            unique_until_processing = Some(path.span());
+                            options.unique = true;
+                            options.setters.push(quote!(.unique_until_processing()));
+                        }
+                        _ => unreachable!("every flag in FLAGS is handled above"),
+                    }
+                    seen.push(key);
+                    continue;
                 }
-                options.setters.push(quote!(.fail_when_missing_models()));
-                seen.push("fail_when_missing_models".to_owned());
-                continue;
             }
             let Meta::NameValue(option) = option else {
                 return Err(syn::Error::new_spanned(
@@ -87,6 +111,7 @@ impl Parse for Options {
                 "timeout" => options.setters.push(quote_spanned!(value.span()=> .timeout(#value))),
                 "retry_for" => options.setters.push(quote_spanned!(value.span()=> .retry_for(#value))),
                 "debounce_for" => {
+                    debounce_for = Some(option.path.span());
                     options.debounce_for = true;
                     options
                         .setters
@@ -95,6 +120,18 @@ impl Parse for Options {
                 "max_wait" => {
                     max_wait = Some(option.path.span());
                     options.setters.push(quote_spanned!(value.span()=> .max_wait(#value)));
+                }
+                "unique_for" => {
+                    unique_for = Some(option.path.span());
+                    options.unique = true;
+                    options.unique_for = true;
+                    options.setters.push(quote_spanned!(value.span()=> .unique_for(#value)));
+                }
+                "unique_via" => {
+                    unique_via = Some(option.path.span());
+                    options.unique_via = true;
+                    let store = syntax::string(value, "unique_via")?;
+                    options.setters.push(quote!(.unique_via(#store)));
                 }
                 _ => {
                     return Err(syn::Error::new_spanned(
@@ -109,6 +146,29 @@ impl Parse for Options {
             return Err(syn::Error::new(
                 max_wait,
                 "`max_wait` limits how long a debounced dispatch waits: add `debounce_for`",
+            ));
+        }
+        if unique_flag.is_some()
+            && let Some(span) = unique_until_processing
+        {
+            return Err(syn::Error::new(
+                span,
+                "choose either `unique` or `unique_until_processing`, not both",
+            ));
+        }
+        if let Some(span) = unique_via.filter(|_| !options.unique) {
+            return Err(syn::Error::new(
+                span,
+                "`unique_via` chooses the cache store for a unique job's lock: add `unique`, `unique_for`, or `unique_until_processing`",
+            ));
+        }
+        if options.debounce_for
+            && let Some(span) = unique_flag.or(unique_until_processing).or(unique_for).or(debounce_for)
+            && options.unique
+        {
+            return Err(syn::Error::new(
+                span,
+                "a job can't be both debounced and unique: debounced jobs run the latest dispatch while unique jobs keep the first",
             ));
         }
 
@@ -193,6 +253,9 @@ pub(crate) fn expand(options: Options, implementation: ItemImpl) -> syn::Result<
         .transpose()?;
     let middleware = middleware(ty, &implementation)?;
     let debounce_id = debounce_id(ty, &implementation, &options)?;
+    let unique_id = unique_id(ty, &implementation, &options)?;
+    let unique_for = unique_for(ty, &implementation, &options)?;
+    let unique_via = unique_via(ty, &implementation, &options)?;
 
     let items = options.items(ident);
 
@@ -205,6 +268,12 @@ pub(crate) fn expand(options: Options, implementation: ItemImpl) -> syn::Result<
             #middleware
 
             #debounce_id
+
+            #unique_id
+
+            #unique_for
+
+            #unique_via
 
             async fn handle(self, __laravel_attempt: &::laravel::queue::Attempt) -> ::laravel::Result<()> {
                 #handle
@@ -271,6 +340,84 @@ fn debounce_id(ty: &Type, implementation: &ItemImpl, options: &Options) -> syn::
         fn debounce_id(&self) -> ::std::string::String {
             let __laravel_id = <#ty>::debounce_id(self);
             #id
+        }
+    }))
+}
+
+fn unique_id(ty: &Type, implementation: &ItemImpl, options: &Options) -> syn::Result<Option<TokenStream>> {
+    let method = borrowing_method(implementation, "unique_id")?;
+    if let Some(method) = method.filter(|_| !options.unique) {
+        return Err(syn::Error::new_spanned(
+            &method.sig.ident,
+            "`unique_id` tells a unique job's dispatches apart: add `unique`, `unique_for`, or `unique_until_processing` to `#[job(..)]`",
+        ));
+    }
+    let Some(method) = method else {
+        return Ok(None);
+    };
+    let output = syntax::output_span(&method.sig);
+    let id = quote_spanned! {output=> ::std::string::ToString::to_string(&__laravel_id)};
+
+    Ok(Some(quote! {
+        fn unique_id(&self) -> ::std::string::String {
+            let __laravel_id = <#ty>::unique_id(self);
+            #id
+        }
+    }))
+}
+
+fn unique_for(ty: &Type, implementation: &ItemImpl, options: &Options) -> syn::Result<Option<TokenStream>> {
+    let method = borrowing_method(implementation, "unique_for")?;
+    if let Some(method) = method.filter(|_| !options.unique) {
+        return Err(syn::Error::new_spanned(
+            &method.sig.ident,
+            "`unique_for` sets how long a unique job's lock is held: add `unique` or `unique_until_processing` to `#[job(..)]`",
+        ));
+    }
+    if let Some(method) = method.filter(|_| options.unique_for) {
+        return Err(syn::Error::new_spanned(
+            &method.sig.ident,
+            "`unique_for` is set both on `#[job(..)]` and as a method: keep one",
+        ));
+    }
+    let Some(method) = method else {
+        return Ok(None);
+    };
+    let output = syntax::output_span(&method.sig);
+    let duration = quote_spanned! {output=> ::laravel::queue::__UniqueFor::into_unique_for(__laravel_unique_for)};
+
+    Ok(Some(quote! {
+        fn unique_for(&self) -> ::std::option::Option<::laravel::time::ExactDuration> {
+            let __laravel_unique_for = <#ty>::unique_for(self);
+            #duration
+        }
+    }))
+}
+
+fn unique_via(ty: &Type, implementation: &ItemImpl, options: &Options) -> syn::Result<Option<TokenStream>> {
+    let method = borrowing_method(implementation, "unique_via")?;
+    if let Some(method) = method.filter(|_| !options.unique) {
+        return Err(syn::Error::new_spanned(
+            &method.sig.ident,
+            "`unique_via` chooses the cache store for a unique job's lock: add `unique`, `unique_for`, or `unique_until_processing` to `#[job(..)]`",
+        ));
+    }
+    if let Some(method) = method.filter(|_| options.unique_via) {
+        return Err(syn::Error::new_spanned(
+            &method.sig.ident,
+            "`unique_via` is set both on `#[job(..)]` and as a method: keep one",
+        ));
+    }
+    let Some(method) = method else {
+        return Ok(None);
+    };
+    let output = syntax::output_span(&method.sig);
+    let store = quote_spanned! {output=> ::laravel::queue::__UniqueVia::into_unique_via(__laravel_unique_via)};
+
+    Ok(Some(quote! {
+        fn unique_via(&self) -> ::std::option::Option<::std::string::String> {
+            let __laravel_unique_via = <#ty>::unique_via(self);
+            #store
         }
     }))
 }
@@ -404,6 +551,56 @@ mod tests {
                 "debounce_for = 30.seconds()",
                 "impl Example { async fn handle(self) {} fn debounce_id(self) -> i64 { 1 } }",
                 "`debounce_id` must be a safe, non-async method",
+            ),
+            (
+                "unique, unique_until_processing",
+                "impl Example { async fn handle(self) {} }",
+                "choose either `unique` or `unique_until_processing`",
+            ),
+            (
+                "unique, unique",
+                "impl Example { async fn handle(self) {} }",
+                "`unique` is given twice",
+            ),
+            (
+                "unique_via = \"redis\"",
+                "impl Example { async fn handle(self) {} }",
+                "add `unique`, `unique_for`, or `unique_until_processing`",
+            ),
+            (
+                "debounce_for = 30.seconds(), unique",
+                "impl Example { async fn handle(self) {} }",
+                "can't be both debounced and unique",
+            ),
+            (
+                "",
+                "impl Example { async fn handle(self) {} fn unique_id(&self) -> i64 { 1 } }",
+                "add `unique`, `unique_for`, or `unique_until_processing`",
+            ),
+            (
+                "unique",
+                "impl Example { async fn handle(self) {} fn unique_id(self) -> i64 { 1 } }",
+                "`unique_id` must be a safe, non-async method",
+            ),
+            (
+                "",
+                "impl Example { async fn handle(self) {} fn unique_for(&self) -> Duration { Duration::from_secs(1) } }",
+                "add `unique` or `unique_until_processing`",
+            ),
+            (
+                "unique_for = 1.hours()",
+                "impl Example { async fn handle(self) {} fn unique_for(&self) -> Duration { Duration::from_secs(1) } }",
+                "`unique_for` is set both",
+            ),
+            (
+                "",
+                "impl Example { async fn handle(self) {} fn unique_via(&self) -> &str { \"redis\" } }",
+                "add `unique`, `unique_for`, or `unique_until_processing`",
+            ),
+            (
+                "unique, unique_via = \"redis\"",
+                "impl Example { async fn handle(self) {} fn unique_via(&self) -> &str { \"redis\" } }",
+                "`unique_via` is set both",
             ),
         ] {
             let error = error(options, input);

@@ -12,6 +12,7 @@ use super::chain::{Chain, EncodedJob};
 use super::fake::Dispatched;
 use super::job::__Registration;
 use super::queueable::{MissingModels, Undecodable};
+use super::unique::UniqueLock;
 use super::{Attempt, JobId};
 use crate::context::{Context, Internals, Values};
 use crate::errors::panic;
@@ -40,6 +41,8 @@ pub struct Payload {
     pub(crate) deduplication_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub debounce_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unique: Option<Box<UniqueLock>>,
     #[serde(default, skip_serializing_if = "Chain::is_empty")]
     pub(crate) chain: Chain,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -59,6 +62,7 @@ pub struct Ran {
     pub chain: Chain,
     pub batch: BatchChanges,
     pub(crate) context: Option<ContextValues>,
+    pub(crate) unique_released: bool,
 }
 
 pub(crate) type ContextValues = (Map<String, Value>, Map<String, Value>);
@@ -70,6 +74,7 @@ impl Ran {
             chain: Chain::default(),
             batch: BatchChanges::default(),
             context: None,
+            unique_released: false,
         }
     }
 
@@ -99,6 +104,7 @@ impl Payload {
             group: None,
             deduplication_id: None,
             debounce_id: job.debounce_id,
+            unique: job.unique,
             chain: Chain::default(),
             batch: None,
             #[cfg(feature = "opentelemetry")]
@@ -177,6 +183,7 @@ impl Payload {
                 chain,
                 batch,
                 context: Some((values.logged.clone(), values.hidden().clone())),
+                unique_released: attempt.unique_released(),
             }
         })
         .await
@@ -237,7 +244,12 @@ impl Payload {
                 chain,
                 batch,
                 context,
+                unique_released,
             } = self.attempt(place).await;
+            if !unique_released && self.unique.is_some() {
+                self.in_context_with(context.as_ref(), super::unique::release(self))
+                    .await;
+            }
             let finished = self.finish(&outcome, chain, batch, context.as_ref()).await;
 
             match outcome {

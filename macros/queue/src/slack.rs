@@ -194,6 +194,12 @@ pub(crate) fn expand_action(options: Options, implementation: ItemImpl) -> syn::
             "a Slack action can't be debounced: Slack sends each click once",
         ));
     }
+    if options.unique {
+        return Err(syn::Error::new(
+            proc_macro2::Span::call_site(),
+            "a Slack action can't be unique: Slack sends each click once",
+        ));
+    }
     if let Some(name) = options.name().filter(|name| name.value().contains('#')) {
         return Err(syn::Error::new_spanned(name, "an action's name can't contain `#`"));
     }

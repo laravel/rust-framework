@@ -12,7 +12,8 @@ use crate::queue::{self, Provided};
 use crate::syntax::{self, FnOrImpl};
 
 const OPTIONS: &str = "`at_dispatch`, or `queued` with `connection`, `delay`, `name`, `queue`, `tries`, \
-     `max_errors`, `backoff`, `timeout`, `retry_for`, `debounce_for`, `max_wait` or `fail_when_missing_models`";
+     `max_errors`, `backoff`, `timeout`, `retry_for`, `debounce_for`, `max_wait`, `unique`, \
+     `unique_until_processing`, `unique_for`, `unique_via` or `fail_when_missing_models`";
 
 pub(crate) enum Args {
     AfterCommit,
@@ -43,7 +44,7 @@ impl Parse for Args {
                     .replace(syntax::string(&option.value, "connection")?)
                     .is_some(),
                 Meta::NameValue(option) if key == "delay" => delay.replace(option.value).is_some(),
-                Meta::Path(_) if key == "fail_when_missing_models" => {
+                Meta::Path(_) if job::FLAGS.contains(&key.as_str()) => {
                     job_options.push(option);
                     false
                 }
@@ -261,6 +262,71 @@ fn expand_queued_impl(queued: Queued, implementation: ItemImpl) -> syn::Result<T
             }
         });
     }
+    let unique_id = function(&implementation, "unique_id", false)?;
+    if let Some(unique_id) = unique_id.filter(|_| !queued.job.unique) {
+        return Err(syn::Error::new_spanned(
+            &unique_id.sig.ident,
+            "`unique_id` tells a unique listener's jobs apart: add `unique`, `unique_for`, or `unique_until_processing` to `#[listener(..)]`",
+        ));
+    }
+    if let Some(unique_id) = unique_id {
+        let id =
+            quote_spanned! {syntax::output_span(&unique_id.sig)=> ::std::string::ToString::to_string(&__laravel_id)};
+        methods.push(quote! {
+            fn unique_id(__laravel_event: &Self::Event) -> ::std::string::String {
+                let __laravel_id = <#ty>::unique_id(__laravel_event);
+                #id
+            }
+        });
+    }
+    let unique_for = function(&implementation, "unique_for", false)?;
+    if let Some(unique_for) = unique_for.filter(|_| !queued.job.unique) {
+        return Err(syn::Error::new_spanned(
+            &unique_for.sig.ident,
+            "`unique_for` sets how long a unique listener's lock is held: add `unique` or `unique_until_processing` to `#[listener(..)]`",
+        ));
+    }
+    if let Some(unique_for) = unique_for.filter(|_| queued.job.unique_for) {
+        return Err(syn::Error::new_spanned(
+            &unique_for.sig.ident,
+            "`unique_for` is set both on `#[listener(..)]` and as a function: keep one",
+        ));
+    }
+    if let Some(unique_for) = unique_for {
+        let duration = quote_spanned! {syntax::output_span(&unique_for.sig)=>
+            ::laravel::queue::__UniqueFor::into_unique_for(__laravel_unique_for)
+        };
+        methods.push(quote! {
+            fn unique_for(__laravel_event: &Self::Event) -> ::std::option::Option<::laravel::time::ExactDuration> {
+                let __laravel_unique_for = <#ty>::unique_for(__laravel_event);
+                #duration
+            }
+        });
+    }
+    let unique_via = function(&implementation, "unique_via", false)?;
+    if let Some(unique_via) = unique_via.filter(|_| !queued.job.unique) {
+        return Err(syn::Error::new_spanned(
+            &unique_via.sig.ident,
+            "`unique_via` chooses the cache store for a unique listener's lock: add `unique`, `unique_for`, or `unique_until_processing` to `#[listener(..)]`",
+        ));
+    }
+    if let Some(unique_via) = unique_via.filter(|_| queued.job.unique_via) {
+        return Err(syn::Error::new_spanned(
+            &unique_via.sig.ident,
+            "`unique_via` is set both on `#[listener(..)]` and as a function: keep one",
+        ));
+    }
+    if let Some(unique_via) = unique_via {
+        let store = quote_spanned! {syntax::output_span(&unique_via.sig)=>
+            ::laravel::queue::__UniqueVia::into_unique_via(__laravel_unique_via)
+        };
+        methods.push(quote! {
+            fn unique_via(__laravel_event: &Self::Event) -> ::std::option::Option<::std::string::String> {
+                let __laravel_unique_via = <#ty>::unique_via(__laravel_event);
+                #store
+            }
+        });
+    }
 
     let listener = listener_impl(&queued, ty, ident, event, &quote!(#(#methods)*));
     let registration = registration(ty);
@@ -469,6 +535,16 @@ mod tests {
                 "queued, max_wait = 2.minutes()",
                 "async fn example(e: Event<E>) {}",
                 "add `debounce_for`",
+            ),
+            (
+                "queued",
+                "impl Example { async fn handle(e: Event<E>) {} fn unique_id(e: &E) -> i64 { 1 } }",
+                "add `unique`, `unique_for`, or `unique_until_processing`",
+            ),
+            (
+                "queued, unique, unique_until_processing",
+                "async fn example(e: Event<E>) {}",
+                "choose either `unique` or `unique_until_processing`",
             ),
         ] {
             let error = error(args, input);

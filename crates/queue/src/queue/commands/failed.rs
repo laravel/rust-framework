@@ -179,6 +179,7 @@ async fn requeue(manager: &QueueManager, connection: &str, queue: &str, payload:
     let mut payload = Payload::decode(payload)?;
     payload.dispatched_at = unix_now();
     payload.deduplication_id = None;
+    payload.unique = None;
 
     manager.push(connection, queue, &payload, Duration::ZERO).await
 }

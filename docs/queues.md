@@ -18,6 +18,7 @@
     - [Synchronous dispatching](#synchronous-dispatching)
     - [Dispatching jobs in bulk](#dispatching-jobs-in-bulk)
     - [Debounced jobs](#debounced-jobs)
+    - [Unique jobs](#unique-jobs)
 - [Retries and timeouts](#job-options)
     - [Limiting errors](#limiting-errors)
 - [Inside a job](#inside-a-job)
@@ -583,6 +584,97 @@ If edits arrive continuously, each dispatch would reset the window indefinitely.
 
 Laravel tracks debounce state in your default [cache](cache.md) store, so make sure you use a shared store such as `database` or `redis`. Because the `sync` connection executes jobs immediately, it does not debounce dispatches.
 
+<a name="unique-jobs"></a>
+### Unique jobs
+
+While [debounced jobs](#debounced-jobs) delay execution and keep only the *latest* dispatch, unique jobs enqueue the *first* dispatch immediately and silently drop duplicate dispatches until its lock is released. This ensures that only one instance of a job is on the queue—or running—at a time.
+
+Mark a job with `unique` on `#[job]` and optionally implement `unique_id` to distinguish jobs that should be locked independently:
+
+```rust
+use laravel::prelude::*;
+use laravel::queue::{Queueable, job};
+
+#[derive(Queueable)]
+pub struct UpdateProductIndex {
+    pub product_id: i64,
+}
+
+#[job(unique, unique_for = 1.hours())]
+impl UpdateProductIndex {
+    fn unique_id(&self) -> i64 {
+        self.product_id
+    }
+
+    async fn handle(self) -> laravel::Result<()> {
+        // Reindex the product...
+
+        Ok(())
+    }
+}
+```
+
+When `UpdateProductIndex { product_id: 42 }.dispatch().await?` runs, Laravel acquires an [atomic cache lock](cache.md#atomic-locks) for that job name and unique ID before pushing it onto the queue. Any duplicate dispatch for `product_id: 42` while the lock is held is dropped without being queued. Dispatches for other product IDs acquire their own locks and enqueue normally. `unique_id` may return any type implementing `Display`; omitting it shares a single lock across every dispatch of that job type.
+
+By default, the unique lock stays held until the job finishes processing or fails permanently (remaining locked across retries and releases), or until `unique_for` elapses (24 hours by default). Setting `unique_for` alone, such as `#[job(unique_for = 1.hours())]`, also enables uniqueness. If pushing to the queue fails, Laravel releases the lock immediately so future dispatches are not blocked.
+
+#### Unique until processing
+
+To prevent duplicate jobs from being queued while still allowing a new dispatch once a worker starts running the current one, use `unique_until_processing`:
+
+```rust
+#[job(unique_until_processing, unique_for = 10.minutes())]
+impl SyncInventory {
+    fn unique_id(&self) -> i64 {
+        self.warehouse_id
+    }
+
+    async fn handle(self) -> laravel::Result<()> {
+        // Sync inventory...
+
+        Ok(())
+    }
+}
+```
+
+With `unique_until_processing`, the worker releases the unique lock right before `handle` begins, allowing a fresh dispatch to be queued while the current attempt is still executing.
+
+#### Custom lock duration and cache store
+
+Laravel stores unique job locks in your default [cache](cache.md) store, so use a shared store such as `database` or `redis` when running across multiple processes. To store a job's unique locks in a specific cache store, set `unique_via`:
+
+```rust
+#[job(unique, unique_for = 1.hours(), unique_via = "redis")]
+impl UpdateProductIndex {
+    // ...
+}
+```
+
+When the lock duration or cache store depends on the job's fields, implement `unique_for(&self)` or `unique_via(&self)` as methods on the `#[job]` impl instead of passing them as attribute options:
+
+```rust
+#[job(unique)]
+impl UpdateProductIndex {
+    fn unique_id(&self) -> i64 {
+        self.product_id
+    }
+
+    fn unique_for(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(600)
+    }
+
+    fn unique_via(&self) -> &str {
+        "locks"
+    }
+
+    async fn handle(self) -> laravel::Result<()> {
+        Ok(())
+    }
+}
+```
+
+Inside a [database transaction](#database-transactions), Laravel acquires the unique lock only after the transaction commits; rolled-back transactions never acquire a lock. Under [`queue::fake()`](#faking-the-queue), unique locks are still checked at dispatch time so duplicate dispatches are not recorded, and `app.travel(...)` advances the clock past `unique_for`. `dispatch_sync`, `queue:retry`, and `app.job(...)` do not acquire unique locks.
+
 <a name="job-options"></a>
 ## Retries and timeouts
 
@@ -614,6 +706,7 @@ With these options, a failing job waits 10 seconds before its second attempt and
 | `retry_for = 1.hours()` | Time window after dispatch during which the job may be retried, replacing `tries` | No limit |
 | `max_errors = 3` | Maximum failed attempts before [stopping retries](#limiting-errors) | Governed by `tries` |
 | `debounce_for`, `max_wait` | Deduplication window for [debounced jobs](#debounced-jobs) | Not debounced |
+| `unique`, `unique_until_processing`, `unique_for`, `unique_via` | Lock mode, TTL, and cache store for [unique jobs](#unique-jobs) | Not unique (24 hours default TTL when unique) |
 | `name = "podcasts.process"` | Stable [job name](#job-names) stored in the queue payload | The type's path |
 | `fail_when_missing_models` | Fails the job when [a model row is missing](#models-in-jobs) | Deletes the job |
 
