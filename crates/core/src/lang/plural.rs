@@ -93,16 +93,19 @@ fn explicit(segment: &str, count: f64) -> Option<&str> {
     matches(condition, count).then_some(form.trim())
 }
 
-/// Splits `{0} none` or `[1,19] some` into its condition and its form. A condition holds only
-/// numbers, `*` and a comma, with optional whitespace around it, so other bracketed text stays.
+/// Splits `{0} none` or `[1,19] some` into its condition and its form. A condition is a number
+/// or a range of numbers or `*`, so other bracketed text such as `[...]` stays.
 fn condition(segment: &str) -> Option<(&str, &str)> {
     let rest = segment.trim_start_matches(|c: char| c.is_ascii_whitespace());
     let rest = rest.strip_prefix(['{', '['])?;
     let close = rest.find(['}', ']'])?;
     let condition = rest[..close].trim_matches(|c: char| c.is_ascii_whitespace());
-    let allowed = |c: char| c.is_ascii_digit() || matches!(c, '-' | '?' | '*' | ',' | '.');
+    let valid = match condition.split_once(',') {
+        None => number(condition).is_some(),
+        Some((from, to)) => [from, to].iter().all(|end| *end == "*" || number(end).is_some()),
+    };
 
-    condition.chars().all(allowed).then(|| (condition, &rest[close + 1..]))
+    valid.then(|| (condition, &rest[close + 1..]))
 }
 
 fn strip_condition(segment: &str) -> &str {
@@ -349,6 +352,8 @@ mod tests {
     fn bracketed_text_that_is_not_a_condition_is_kept() {
         assert_eq!(choose("[1, 3] Spaced|Other", 2.0, "en"), "Other");
         assert_eq!(choose("[1, 3] Spaced|Other", 1.0, "en"), "[1, 3] Spaced");
+        assert_eq!(choose("[...] Loading|Loaded", 1.0, "en"), "[...] Loading");
+        assert_eq!(choose("{-} Dash|Other", 1.0, "en"), "{-} Dash");
         assert_eq!(choose("{name} item|{name} items", 1.0, "en"), "{name} item");
         assert_eq!(choose("{{0}} Nested|Other", 0.0, "en"), "Other");
     }

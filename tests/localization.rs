@@ -300,6 +300,7 @@ async fn choice_fills_in_the_count_and_other_placeholders() {
         .await;
 }
 
+#[cfg(feature = "minijinja")]
 #[tokio::test]
 async fn templates_choose_the_form_for_a_count_or_a_list() {
     let root = root(
