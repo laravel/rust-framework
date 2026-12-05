@@ -38,6 +38,45 @@ async fn health_checks_are_answered_once_the_app_is_up() {
 }
 
 #[tokio::test]
+async fn health_checks_respond_with_json_when_requested() {
+    let app = app(|_| {});
+
+    app.get("/up")
+        .header("accept", "application/json")
+        .await
+        .assert_ok()
+        .assert_header("content-type", "application/json")
+        .assert_json(serde_json::json!({ "status": "up" }));
+}
+
+#[tokio::test]
+async fn a_failed_json_health_check_reports_down() {
+    let app = app(|providers| {
+        providers.add(Broken);
+    });
+
+    let request = http::Request::get("/up")
+        .header("accept", "application/json")
+        .header("host", "example.com")
+        .body(laravel::axum::body::Body::empty())
+        .unwrap();
+    let response = app.into_router().oneshot(request).await.unwrap();
+
+    assert_eq!(response.status(), 503);
+    assert_eq!(
+        response.headers().get(http::header::CONTENT_TYPE).unwrap(),
+        "application/json"
+    );
+    let body = laravel::axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+        serde_json::json!({ "status": "down" })
+    );
+}
+
+#[tokio::test]
 async fn an_app_that_cant_boot_is_down() {
     let app = app(|providers| {
         providers.add(Broken);

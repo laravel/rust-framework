@@ -385,7 +385,11 @@ where
             && self.kernel.app.part::<super::Boot>().is_ready()
             && request.extensions().get::<RecordRoot>().is_none()
         {
-            let mut response = Html(HEALTHY).into_response();
+            let mut response = if wants_json(request.headers()) {
+                axum::Json(serde_json::json!({ "status": "up" })).into_response()
+            } else {
+                Html(HEALTHY).into_response()
+            };
             response
                 .headers_mut()
                 .entry(request_id::HEADER_NAME)
@@ -549,7 +553,7 @@ async fn handle_special(
     });
 
     let response = if is_health_check {
-        health(&kernel.app).await
+        health(&kernel.app, wants_json(request.headers())).await
     } else {
         crate::view::reload::stream(&context).map(|body| InContext::wrap(body, context.clone(), span.clone()))
     };
@@ -858,17 +862,38 @@ async fn trim_trailing_slashes(request: &mut axum::extract::Request, config: &cr
     }
 }
 
-async fn health(app: &App) -> Response {
+async fn health(app: &App, json: bool) -> Response {
     match app.part::<super::Boot>().run().await {
+        Ok(()) if json => axum::Json(serde_json::json!({ "status": "up" })).into_response(),
         Ok(()) => Html(HEALTHY).into_response(),
         Err(error) => {
             crate::foundation::telemetry::logging(
                 &error,
                 || tracing::error!(target: REQUEST_TARGET, %error, "the health check failed: the application can't boot"),
             );
-            (StatusCode::SERVICE_UNAVAILABLE, Html(UNHEALTHY)).into_response()
+            if json {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    axum::Json(serde_json::json!({ "status": "down" })),
+                )
+                    .into_response()
+            } else {
+                (StatusCode::SERVICE_UNAVAILABLE, Html(UNHEALTHY)).into_response()
+            }
         }
     }
+}
+
+fn wants_json(headers: &http::HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value.split(',').any(|part| {
+                let kind = part.split(';').next().unwrap_or_default().trim();
+                kind.eq_ignore_ascii_case("application/json") || kind.to_ascii_lowercase().contains("+json")
+            })
+        })
 }
 
 const HEALTHY: &str = r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Application up</title>
