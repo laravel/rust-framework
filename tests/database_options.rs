@@ -12,6 +12,73 @@ fn manager() -> DatabaseManager {
     DatabaseManager::new(&Database::default(), "/tmp")
 }
 
+#[test]
+fn endpoint_session_selection_is_opt_in_and_survives_construction() {
+    use laravel::config::database::TargetSessionAttrs;
+    for endpoint in [
+        Endpoint::default(),
+        Endpoint::new("postgres://host/db"),
+        Endpoint::hosts(["host"]),
+        "host".parse().unwrap(),
+    ] {
+        assert_eq!(endpoint.target_session_attrs, None);
+        assert_eq!(
+            endpoint
+                .target_session_attrs(TargetSessionAttrs::ReadWrite)
+                .target_session_attrs,
+            Some(TargetSessionAttrs::ReadWrite)
+        );
+    }
+}
+
+#[tokio::test]
+async fn read_write_session_selection_is_rejected_for_other_drivers() -> laravel::Result<()> {
+    use laravel::config::database::TargetSessionAttrs;
+    let db = manager()
+        .connect(
+            ConnectionConfig::new("sqlite::memory:")
+                .write(Endpoint::default().target_session_attrs(TargetSessionAttrs::ReadWrite)),
+        )?
+        .typed::<Sqlite>()?;
+    assert!(db.acquire().await.unwrap_err().to_string().contains("PostgreSQL"));
+    db.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+async fn unsupported_session_modes_fail_before_connecting() -> laravel::Result<()> {
+    let db = manager()
+        .connect(ConnectionConfig::new(
+            "postgres://u:secret@127.0.0.1:9/db?target_session_attrs=primary",
+        ))?
+        .typed::<sqlx::Postgres>()?;
+    let error = db.acquire().await.unwrap_err();
+    assert!(error.to_string().contains("unsupported target_session_attrs"));
+    assert!(!format!("{error:?}").contains("secret"));
+    db.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+async fn mysql_and_mariadb_reject_read_write_session_selection() -> laravel::Result<()> {
+    use laravel::config::database::TargetSessionAttrs;
+    for scheme in ["mysql", "mariadb"] {
+        let db = manager()
+            .connect(
+                ConnectionConfig::new(format!("{scheme}://u:secret@127.0.0.1:9/db"))
+                    .write(Endpoint::default().target_session_attrs(TargetSessionAttrs::ReadWrite)),
+            )?
+            .typed::<sqlx::MySql>()?;
+        let error = db.acquire().await.unwrap_err();
+        assert!(error.to_string().contains("requires PostgreSQL"));
+        assert!(!format!("{error:?}").contains("secret"));
+        db.close().await;
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn initialization_runs_on_each_physical_connection_and_replacement() -> laravel::Result<()> {
     let connection = manager()

@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Run #531 tests against disposable streaming-replication nodes.
+
+Requires Docker, Cargo, and Python 3. Uses only uniquely named containers/volumes.
+Example: scripts/test-postgres-session-selection --image postgres:18-alpine --benchmark
+Use a PostgreSQL 16 image to run the same promotion and standby checks on 16.
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+import uuid
+
+
+def command(*args, capture=False, env=None):
+    result = subprocess.run(args, check=True, text=True, env=env,
+                            stdout=subprocess.PIPE if capture else None)
+    return result.stdout.strip() if capture else None
+
+
+def wait_until(description, check, timeout=90):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if check():
+            return
+        time.sleep(0.1)
+    raise RuntimeError(f"Timed out waiting for {description}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--image", default="postgres:18-alpine")
+    parser.add_argument("--benchmark", action="store_true")
+    parser.add_argument("--report-dir", type=Path)
+    args = parser.parse_args()
+    repo = Path(__file__).resolve().parents[1]
+    os.chdir(repo)
+    prefix = f"codex-issue531-{uuid.uuid4().hex[:10]}"
+    network = f"{prefix}-net"
+    names = [f"{prefix}-a", f"{prefix}-b"]
+    volumes = [f"{prefix}-data-a", f"{prefix}-data-b"]
+    data = "/var/lib/postgresql/issue531"
+    reports = args.report_dir or Path(tempfile.mkdtemp(prefix="issue531-results-"))
+    reports.mkdir(parents=True, exist_ok=True)
+    state = reports / "promotion"
+    state.mkdir()
+    common = ["-c", "wal_level=replica", "-c", "max_wal_senders=8",
+              "-c", "hot_standby=on", "-c", "shared_preload_libraries=pg_stat_statements",
+              "-c", "pg_stat_statements.track=all"]
+    process = None
+
+    def sql(node, text):
+        return command("docker", "exec", names[node], "psql", "-X", "-v", "ON_ERROR_STOP=1",
+                       "-h", "127.0.0.1", "-U", "postgres", "-d", "laravel", "-Atc", text, capture=True)
+
+    def ready(node):
+        result = subprocess.run(["docker", "exec", names[node], "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "laravel"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return result.returncode == 0
+
+    def start(node, port=None):
+        command("docker", "run", "--detach", "--rm", "--name", names[node], "--network", network,
+                "--mount", f"source={volumes[node]},target=/var/lib/postgresql",
+                "-e", f"PGDATA={data}", "-e", "POSTGRES_DB=laravel",
+                "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-p", f"127.0.0.1:{port or ''}:5432",
+                args.image, "postgres", *common)
+        wait_until(f"node {node} readiness", lambda: ready(node))
+        mapping = command("docker", "port", names[node], "5432", capture=True)
+        return int(mapping.rsplit(":", 1)[1])
+
+    def clone(node, source):
+        command("docker", "run", "--rm", "--name", f"{prefix}-prepare", "--network", network,
+                "--mount", f"source={volumes[node]},target=/var/lib/postgresql",
+                "--entrypoint", "sh", args.image, "-c",
+                f"mkdir -p {data} && chown postgres:postgres {data} && chmod 700 {data}")
+        command("docker", "run", "--rm", "--name", f"{prefix}-clone", "--network", network,
+                "--mount", f"source={volumes[node]},target=/var/lib/postgresql", "--user", "postgres",
+                "--entrypoint", "pg_basebackup", args.image, "-h", names[source], "-U", "postgres",
+                "-D", data, "-R", "-X", "stream", "-c", "fast", "--no-password")
+
+    try:
+        command("docker", "network", "create", network)
+        for volume in volumes:
+            command("docker", "volume", "create", volume)
+        primary_port = start(0)
+        command("docker", "exec", "--user", "postgres", names[0], "sh", "-c",
+                'printf "\\nhost replication all all trust\\n" >> "$PGDATA/pg_hba.conf"')
+        sql(0, "SELECT pg_reload_conf()")
+        sql(0, "CREATE EXTENSION pg_stat_statements")
+        clone(1, 0)
+        standby_port = start(1)
+        wait_until("streaming standby", lambda: sql(1, "SELECT pg_is_in_recovery()") == "t")
+        env = dict(os.environ, LARAVEL_TEST_POSTGRES_URL=f"postgres://postgres@127.0.0.1:{primary_port}/laravel",
+                   LARAVEL_TEST_POSTGRES_STANDBY_URL=f"postgres://postgres@127.0.0.1:{standby_port}/laravel",
+                   LARAVEL_TEST_POSTGRES_FAILOVER_DIR=str(state),
+                   LARAVEL_SESSION_BENCHMARK_REPORT=str(reports / "benchmark.json"))
+        command("cargo", "test", "--offline", "--features", "database-sqlite,database-postgres", "--test", "database",
+                "postgres_sessions::", "--", "--include-ignored", env=env)
+        if args.benchmark:
+            command("cargo", "test", "--offline", "--release", "--no-default-features", "--features", "database-postgres",
+                    "--test", "postgres_session_benchmark", "--", "--ignored", "--nocapture", env=env)
+        process = subprocess.Popen(["cargo", "test", "--offline", "--features", "database-sqlite,database-postgres",
+                                    "--test", "postgres_session_failover", "real_promotion_keeps_the_same_hosts",
+                                    "--", "--exact", "--ignored", "--nocapture"], env=env)
+
+        def requested():
+            if process.poll() is not None:
+                raise RuntimeError("Promotion test exited before requesting promotion")
+            return (state / "ready").exists()
+
+        wait_until("test's promotion request", requested, timeout=180)
+        lsn = sql(0, "SELECT pg_current_wal_lsn()")
+        wait_until("standby replay of the committed marker",
+                   lambda: sql(1, f"SELECT pg_last_wal_replay_lsn() >= '{lsn}'::pg_lsn") == "t")
+        started = time.monotonic()
+        command("docker", "stop", "-t", "10", names[0])
+        sql(1, "SELECT pg_promote(true, 60)")
+        wait_until("promotion", lambda: sql(1, "SELECT NOT pg_is_in_recovery()") == "t")
+        # Recreate only our disposable old primary, keeping its application address unchanged.
+        command("docker", "volume", "rm", volumes[0])
+        command("docker", "volume", "create", volumes[0])
+        clone(0, 1)
+        start(0, primary_port)
+        wait_until("old primary rejoining as standby", lambda: sql(0, "SELECT pg_is_in_recovery()") == "t")
+        (state / "promoted").write_text(json.dumps({"orchestration_ms": (time.monotonic() - started) * 1000}))
+        if process.wait(timeout=90) != 0:
+            raise RuntimeError("Promotion regression failed")
+        print(f"Session selection tests and actual promotion passed. Reports: {reports}", flush=True)
+    finally:
+        if process is not None and process.poll() is None:
+            process.terminate()
+            process.wait(timeout=15)
+        for name in [*names, f"{prefix}-prepare", f"{prefix}-clone"]:
+            subprocess.run(["docker", "rm", "-f", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for volume in volumes:
+            subprocess.run(["docker", "volume", "rm", volume], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(["docker", "network", "rm", network], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+if __name__ == "__main__":
+    main()

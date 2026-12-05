@@ -547,13 +547,37 @@ impl fmt::Debug for Source {
 pub struct Endpoint {
     /// The hosts to connect to, tried in random order.
     pub hosts: Vec<Host>,
+    /// PostgreSQL session selection. `None` uses the effective host URL's
+    /// `target_session_attrs`, defaulting to [`TargetSessionAttrs::Any`]. An explicit value
+    /// overrides the URL. `ReadWrite` is checked on every checkout, including reused connections.
+    pub target_session_attrs: Option<TargetSessionAttrs>,
+}
+
+/// Which PostgreSQL sessions may be acquired from an endpoint.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TargetSessionAttrs {
+    /// Accept any connected session, without an additional check.
+    #[default]
+    Any,
+    /// Require a server outside recovery whose default transactions are read-write.
+    /// This checks session state, not the user's permissions to modify a particular table.
+    ReadWrite,
 }
 
 impl Endpoint {
+    /// Override the host URLs' PostgreSQL session selection. `ReadWrite` adds a check on each
+    /// acquisition and skips hosts whose sessions are read-only. It doesn't replay failed writes.
+    #[must_use]
+    pub const fn target_session_attrs(mut self, attrs: TargetSessionAttrs) -> Self {
+        self.target_session_attrs = Some(attrs);
+        self
+    }
+
     /// Returns an endpoint that connects to another URL, such as a URL with different credentials.
     pub fn new(url: impl Into<String>) -> Self {
         Self {
             hosts: vec![Host::Url(url.into())],
+            ..Self::default()
         }
     }
 
@@ -565,6 +589,7 @@ impl Endpoint {
                 .into_iter()
                 .map(|address| Host::Address(address.into()))
                 .collect(),
+            ..Self::default()
         }
     }
 }
@@ -590,7 +615,10 @@ impl FromStr for Endpoint {
             })
             .collect();
 
-        Ok(Self { hosts })
+        Ok(Self {
+            hosts,
+            ..Self::default()
+        })
     }
 }
 
