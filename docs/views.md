@@ -286,6 +286,8 @@ Package views are referenced with a `namespace::` prefix, so `billing::invoice` 
 <a name="other-template-engines"></a>
 ## Other template engines
 
+Use `template.format()` to distinguish HTML, plain text, and the HTML rendered for a Markdown email’s generated text body. In the last mode, render simple HTML for the mailer to convert to plain text.
+
 Laravel renders `.html` templates with [MiniJinja](https://docs.rs/minijinja). To support another file extension like `.md`, implement `laravel::view::Engine` and register it in a service provider:
 
 ```rust

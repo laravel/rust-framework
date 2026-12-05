@@ -172,8 +172,9 @@ impl Template<'_> {
         matches!(self.format, Format::PlainText)
     }
 
-    #[cfg(feature = "minijinja")]
-    pub(crate) const fn format(&self) -> Format {
+    /// The output format, including the HTML rendered for a Markdown email’s text version.
+    #[must_use]
+    pub const fn format(&self) -> Format {
         self.format
     }
 
