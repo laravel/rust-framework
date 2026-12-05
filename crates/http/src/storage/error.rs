@@ -24,6 +24,16 @@ pub struct NotFound {
 }
 
 impl NotFound {
+    /// Creates a missing-file error for a storage driver.
+    pub fn new(path: impl Into<String>) -> Self {
+        Self { path: path.into() }
+    }
+
+    /// Converts the error to the framework's storage error.
+    pub fn into_error(self) -> Error {
+        Error::new(500, self)
+    }
+
     /// The file's path on its disk.
     #[must_use]
     pub fn path(&self) -> &str {
@@ -101,7 +111,7 @@ impl std::error::Error for TooLarge {}
 
 #[track_caller]
 pub(crate) fn not_found(path: &str) -> Error {
-    Error::new(500, NotFound { path: path.to_owned() })
+    NotFound::new(path).into_error()
 }
 
 #[track_caller]

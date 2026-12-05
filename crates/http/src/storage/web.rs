@@ -89,6 +89,7 @@ impl FileResponse {
             )
         } else {
             let (file, positioned) = match &*self.disk.0 {
+                Backend::Store(Store::Custom(_)) => (self.disk.read_stream(&self.path).await, false),
                 Backend::Store(store) => (store.read_range(&self.path, range).await, true),
                 Backend::ReadThrough { .. } => (self.disk.read_stream(&self.path).await, false),
             };
@@ -310,6 +311,12 @@ async fn signed_request(store: &Store, path: &str, expires: SystemTime, upload: 
             #[cfg(feature = "s3")]
             Store::S3(s3) => s3.presign(path, expires, upload).await,
             Store::LaravelCloud(cloud) => cloud.presign(path, expires, upload),
+            Store::Custom(driver) if !upload => Ok(SignedRequest {
+                url: driver.temporary_download_url(path, expires)?,
+                method: Method::GET,
+                headers: HeaderMap::new(),
+            }),
+            Store::Custom(_) => Err(error::unsupported("signed uploads on custom disks")),
             Store::Local(_) => Err(error::unsupported("local disks use application-signed URLs")),
         };
     };

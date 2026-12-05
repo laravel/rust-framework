@@ -35,6 +35,44 @@ pub struct ReadFile {
     pub stream: ByteStream,
 }
 
+impl Metadata {
+    /// Metadata for a file with the given length.
+    pub fn new(size: u64) -> Self {
+        Self {
+            size,
+            content_type: None,
+            last_modified: None,
+        }
+    }
+}
+
+impl ReadFile {
+    /// Opens a file whose metadata describes the supplied stream.
+    pub fn new(metadata: Metadata, stream: ByteStream) -> Self {
+        Self { metadata, stream }
+    }
+}
+
+/// A custom storage backend. Paths passed to the driver have already been normalized.
+/// A write must publish the supplied contents only after the stream completes successfully.
+/// Return [`super::NotFound::into_error`] for missing files and make deletion of missing files idempotent.
+/// Directory operations and listings are unavailable on custom disks.
+pub trait StorageDriver: Send + Sync + 'static {
+    /// Opens a file for streaming.
+    fn read<'a>(&'a self, path: &'a str) -> futures_util::future::BoxFuture<'a, Result<ReadFile>>;
+    /// Writes a complete file, replacing its previous contents.
+    fn write<'a>(&'a self, path: &'a str, stream: ByteStream) -> futures_util::future::BoxFuture<'a, Result<()>>;
+    /// Returns metadata without opening the body.
+    fn metadata<'a>(&'a self, path: &'a str) -> futures_util::future::BoxFuture<'a, Result<Metadata>>;
+    /// Deletes the named file, if it exists.
+    fn delete<'a>(&'a self, path: &'a str) -> futures_util::future::BoxFuture<'a, Result<()>>;
+
+    /// Generates a temporary URL for reading a normalized path, if configured for this disk.
+    fn temporary_download_url(&self, _path: &str, _expires: SystemTime) -> Result<String> {
+        Err(error::unsupported("signed downloads on this custom disk"))
+    }
+}
+
 impl fmt::Debug for ReadFile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ReadFile")
@@ -78,6 +116,7 @@ pub(crate) enum Backend {
 /// A backend that holds files. Writes and promotions always go to a `Store`.
 pub(crate) enum Store {
     Local(Arc<Local>),
+    Custom(Arc<dyn StorageDriver>),
     #[cfg(feature = "s3")]
     S3(super::s3::S3),
     LaravelCloud(super::laravel_cloud::LaravelCloud),
@@ -104,6 +143,7 @@ impl fmt::Debug for Backend {
 impl fmt::Debug for Store {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Custom(_) => f.write_str("Custom"),
             Self::Local(local) => f
                 .debug_struct("Local")
                 .field("root", &local.root)
@@ -120,6 +160,11 @@ impl fmt::Debug for Store {
 }
 
 impl Disk {
+    /// Wraps a custom backend in the standard disk API.
+    pub fn from_driver(driver: impl StorageDriver) -> Self {
+        Self(Arc::new(Backend::Store(Store::Custom(Arc::new(driver)))))
+    }
+
     /// Opens a file for streaming, with no limit on its size. On a read-through disk, a file read
     /// from the fallback is copied to the primary before `read_stream` returns, as the disk's
     /// promotion setting specifies.
@@ -832,7 +877,13 @@ impl Disk {
                         || fallback.deletes_destination(path, other, destination).await?)
                 }
                 Backend::Store(store) => {
-                    if path == destination && store.same_backend(other).await? {
+                    // Separate driver registrations may refer to the same underlying objects.
+                    // Without a shared identity, keep same-path moves conservative.
+                    if path == destination
+                        && (matches!(store, Store::Custom(_))
+                            || matches!(other, Store::Custom(_))
+                            || store.same_backend(other).await?)
+                    {
                         return Ok(true);
                     }
                     if !self.exists(path).await? {
@@ -847,9 +898,10 @@ impl Disk {
 
 /// Calls the same method on whichever driver the store holds...
 macro_rules! on_driver {
-    ($store:expr, $driver:ident => $call:expr) => {
+    ($store:expr, $driver:ident => $call:expr, $custom:pat => $fallback:expr) => {
         match $store {
             Store::Local($driver) => $call,
+            $custom => $fallback,
             #[cfg(feature = "s3")]
             Store::S3($driver) => $call,
             Store::LaravelCloud($driver) => $call,
@@ -859,38 +911,75 @@ macro_rules! on_driver {
 
 impl Store {
     pub(crate) async fn read_range(&self, path: &str, range: Option<&str>) -> Result<ReadFile> {
-        on_driver!(self, driver => driver.read_range(path, range).await)
-            .map_err(|error| self.failed("read", path, error))
+        on_driver!(
+            self,
+            driver => driver.read_range(path, range).await,
+            Self::Custom(driver) => driver.read(path).await
+        )
+        .map_err(|error| self.failed("read", path, error))
     }
 
     async fn write(&self, path: &str, stream: ByteStream) -> Result<()> {
-        on_driver!(self, driver => driver.write(path, stream).await).map_err(|error| self.failed("write", path, error))
+        on_driver!(
+            self,
+            driver => driver.write(path, stream).await,
+            Self::Custom(driver) => driver.write(path, stream).await
+        )
+        .map_err(|error| self.failed("write", path, error))
     }
 
     async fn metadata(&self, path: &str) -> Result<Metadata> {
-        on_driver!(self, driver => driver.metadata(path).await).map_err(|error| self.failed("read", path, error))
+        on_driver!(
+            self,
+            driver => driver.metadata(path).await,
+            Self::Custom(driver) => driver.metadata(path).await
+        )
+        .map_err(|error| self.failed("read", path, error))
     }
 
     async fn delete(&self, path: &str) -> Result<()> {
-        on_driver!(self, driver => driver.delete(path).await).map_err(|error| self.failed("delete", path, error))
+        on_driver!(
+            self,
+            driver => driver.delete(path).await,
+            Self::Custom(driver) => driver.delete(path).await
+        )
+        .map_err(|error| self.failed("delete", path, error))
     }
 
     async fn make_directory(&self, path: &str) -> Result<()> {
-        on_driver!(self, driver => driver.make_directory(path).await)
-            .map_err(|error| self.failed("create", path, error))
+        on_driver!(
+            self,
+            driver => driver.make_directory(path).await,
+            Self::Custom(_) => Err(error::unsupported("directory operations on custom disks"))
+        )
+        .map_err(|error| self.failed("create", path, error))
     }
 
     async fn directory_exists(&self, path: &str) -> Result<bool> {
-        on_driver!(self, driver => driver.directory_exists(path).await)
+        on_driver!(
+            self,
+            driver => driver.directory_exists(path).await,
+            Self::Custom(_) => Err(error::unsupported("directory operations on custom disks"))
+        )
     }
 
     async fn delete_directory(&self, path: &str) -> Result<()> {
-        on_driver!(self, driver => driver.delete_directory(path).await)
-            .map_err(|error| self.failed("delete", path, error))
+        on_driver!(
+            self,
+            driver => driver.delete_directory(path).await,
+            Self::Custom(_) => Err(error::unsupported("directory operations on custom disks"))
+        )
+        .map_err(|error| self.failed("delete", path, error))
     }
 
     fn list(&self, path: String, recursive: bool, directories: bool) -> EntryStream {
-        on_driver!(self, driver => driver.clone().list(path, recursive, directories))
+        on_driver!(
+            self,
+            driver => driver.clone().list(path, recursive, directories),
+            Self::Custom(_) => Box::pin(futures_util::stream::once(async {
+                Err(error::unsupported("listing on custom disks"))
+            }))
+        )
     }
 
     /// Adds the operation and the file's location to `error`, unless it's a
@@ -900,6 +989,7 @@ impl Store {
             return error;
         }
         let location = match self {
+            Self::Custom(_) => path.to_owned(),
             Self::Local(local) => local.root.join(path).display().to_string(),
             #[cfg(feature = "s3")]
             Self::S3(s3) => format!("s3://{}/{path}", s3.config.bucket),
@@ -927,7 +1017,7 @@ impl Store {
             Self::Local(local) => local.mount.as_deref(),
             #[cfg(feature = "s3")]
             Self::S3(_) => None,
-            Self::LaravelCloud(_) => None,
+            Self::LaravelCloud(_) | Self::Custom(_) => None,
         }
     }
 
@@ -944,11 +1034,13 @@ impl Store {
             #[cfg(feature = "s3")]
             Self::S3(s3) => s3.public_url().map(Some),
             Self::LaravelCloud(cloud) => Ok(cloud.public_url()),
+            Self::Custom(_) => Ok(None),
         }
     }
 
     async fn same_backend(&self, other: &Store) -> Result<bool> {
         match (self, other) {
+            (Self::Custom(a), Self::Custom(b)) => Ok(Arc::ptr_eq(a, b)),
             (Self::Local(a), Self::Local(b)) => a.same_root(b).await,
             #[cfg(feature = "s3")]
             // Different endpoints and signing regions may still address the same bucket...

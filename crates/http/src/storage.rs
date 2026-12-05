@@ -13,7 +13,7 @@ mod upload;
 pub mod web;
 
 use self::disk::{Backend, Store};
-pub use self::disk::{ByteStream, Contents, Disk, EntryStream, Metadata, ReadFile};
+pub use self::disk::{ByteStream, Contents, Disk, EntryStream, Metadata, ReadFile, StorageDriver};
 pub use self::error::{InvalidPath, NotFound, TooLarge};
 use self::local::{Fake, Local};
 pub use self::testing::{FakeDisk, fake};
@@ -96,6 +96,24 @@ impl StorageManager {
 
         disks.insert(name.into(), disk.clone());
         Ok(disk)
+    }
+
+    /// Registers a named disk before any disk is resolved.
+    ///
+    /// # Errors
+    /// Fails if the name is empty, the name is already configured or registered, or a disk has
+    /// already been resolved.
+    pub fn register(&self, name: impl Into<String>, disk: Disk) -> Result<()> {
+        let name = name.into();
+        let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
+        if registry.resolved {
+            return Err(error::unsupported("register disks before resolving them"));
+        }
+        if name.is_empty() || registry.disks.contains_key(&name) || self.config.disks.contains_key(&name) {
+            return Err(error::config(format!("cannot register disk `{name}`")));
+        }
+        registry.disks.insert(name, disk);
+        Ok(())
     }
 
     /// Returns the default disk, which `config.filesystems.default` names.
