@@ -22,6 +22,8 @@ impl ServiceProvider for ConsoleServiceProvider {
         commands.add::<Serve>();
         commands.add::<RouteList>();
         commands.add::<KeyGenerate>();
+        commands.add::<super::environment::EnvEncrypt>();
+        commands.add::<super::environment::EnvDecrypt>();
         commands.add::<List>();
         commands.add::<Help>();
         crate::schedule::commands::register(commands);

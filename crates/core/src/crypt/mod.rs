@@ -440,6 +440,21 @@ pub fn of_request(extensions: &http::Extensions) -> Result<Encrypter, KeyError> 
     Err(KeyError::Missing)
 }
 
+/// Whether `contents` is a single encrypted payload, rather than text such as an environment file
+/// with one payload per line. It doesn't check the key, the cipher, or the MAC.
+#[doc(hidden)]
+pub fn appears_encrypted(contents: &str) -> bool {
+    let Ok(json) = BASE64.decode(contents.trim()) else {
+        return false;
+    };
+
+    serde_json::from_slice::<serde_json::Value>(&json).is_ok_and(|payload| {
+        ["iv", "value", "mac"]
+            .iter()
+            .all(|field| payload.get(field).is_some_and(|value| !value.is_null()))
+    })
+}
+
 #[derive(Serialize, Deserialize)]
 struct Payload {
     iv: String,

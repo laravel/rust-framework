@@ -39,6 +39,10 @@ pub struct App {
     /// The encryption cipher.
     #[env("APP_CIPHER", default = Cipher::Aes256Cbc)]
     pub cipher: Cipher,
+    /// The key that `env:decrypt` uses when no `--key` is given, such as a secret set by a deploy
+    /// pipeline.
+    #[env("LARAVEL_ENV_ENCRYPTION_KEY")]
+    pub env_encryption_key: Option<String>,
     /// Query parameters, separated by commas, that may be added to or changed on any
     /// [signed URL](crate::url::signed_route) without invalidating it. For example, an email
     /// service might add `utm_source` to every link.
@@ -178,6 +182,10 @@ impl fmt::Debug for App {
             .field("key", &self.key.as_ref().map(|_| "[redacted]"))
             .field("previous_keys", &format!("[{} redacted]", self.previous_keys.len()))
             .field("cipher", &self.cipher)
+            .field(
+                "env_encryption_key",
+                &self.env_encryption_key.as_ref().map(|_| "[redacted]"),
+            )
             .field("signed_url_ignore", &self.signed_url_ignore)
             .field("base_path", &self.base_path)
             .field("laravel_cloud", &self.laravel_cloud)
@@ -188,6 +196,21 @@ impl fmt::Debug for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_output_redacts_every_key() {
+        let app = App::from_env(&Env::from_iter([
+            ("APP_KEY", "SENTINEL_APP_KEY"),
+            ("APP_PREVIOUS_KEYS", "SENTINEL_PREVIOUS_KEY"),
+            ("LARAVEL_ENV_ENCRYPTION_KEY", "SENTINEL_ENV_KEY"),
+        ]));
+
+        let debug = format!("{app:?}");
+
+        assert_eq!(app.env_encryption_key.as_deref(), Some("SENTINEL_ENV_KEY"));
+        assert!(!debug.contains("SENTINEL"), "{debug}");
+        assert!(debug.contains("env_encryption_key: Some(\"[redacted]\")"), "{debug}");
+    }
 
     #[test]
     fn other_names_are_environments_too() {

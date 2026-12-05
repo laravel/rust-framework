@@ -163,3 +163,28 @@ fn invalid_previous_keys_are_named_without_blaming_the_current_key(#[case] previ
     );
     assert!(!error.to_string().contains("key:generate"), "{error}");
 }
+
+#[rstest]
+#[case::aes_256_cbc(LARAVEL_AES_256_CBC)]
+#[case::aes_128_cbc(LARAVEL_AES_128_CBC)]
+#[case::aes_256_gcm_with_an_empty_mac(LARAVEL_AES_256_GCM)]
+#[case::aes_128_gcm_with_an_empty_mac(LARAVEL_AES_128_GCM)]
+#[case::with_a_final_newline(&format!("{LARAVEL_AES_256_CBC}\n"))]
+#[case::with_a_final_crlf(&format!("{LARAVEL_AES_256_CBC}\r\n"))]
+#[case::with_surrounding_spaces(&format!("  {LARAVEL_AES_256_CBC}\t"))]
+fn payloads_appear_encrypted(#[case] payload: &str) {
+    assert!(appears_encrypted(payload));
+}
+
+#[rstest]
+#[case::readable_entries(&format!("APP_NAME={LARAVEL_AES_256_CBC}\n"))]
+#[case::plain_text("APP_NAME=Laravel")]
+#[case::empty("")]
+#[case::not_base64("eyJpdiI6!")]
+#[case::not_json(&BASE64.encode("iv value mac"))]
+#[case::a_json_list(&BASE64.encode(r#"["iv","value","mac"]"#))]
+#[case::without_a_mac(&BASE64.encode(r#"{"iv":"a","value":"b"}"#))]
+#[case::with_a_null_mac(&BASE64.encode(r#"{"iv":"a","value":"b","mac":null}"#))]
+fn other_contents_do_not_appear_encrypted(#[case] contents: &str) {
+    assert!(!appears_encrypted(contents));
+}

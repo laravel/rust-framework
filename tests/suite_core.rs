@@ -28,6 +28,7 @@ mod container_discovery;
 mod context;
 mod context_values;
 mod defaults;
+mod env_encryption;
 mod errors;
 mod feature;
 #[cfg(feature = "database-sqlite")]

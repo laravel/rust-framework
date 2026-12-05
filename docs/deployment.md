@@ -60,7 +60,7 @@ APP_URL=https://example.com
 DATABASE_URL=postgres://app:secret@db.internal/example
 ```
 
-Use a different key in production than on your machine. On [Laravel Cloud](#deploying-to-laravel-cloud), each environment gets its own key automatically. On your own servers, generate one with `./example-app key:generate --show`. As your application grows, the [configuration guide](configuration.md) shows you how to add settings of your own and read them anywhere in your code.
+Use a different key in production than on your machine. On [Laravel Cloud](#deploying-to-laravel-cloud), each environment gets its own key automatically. On your own servers, generate one with `./example-app key:generate --show`. To ship your production settings with your code, [encrypt the environment file](configuration.md#encrypting-environment-files) and decrypt it during your deploy with `./example-app env:decrypt`. As your application grows, the [configuration guide](configuration.md) shows you how to add settings of your own and read them anywhere in your code.
 
 > [!WARNING]
 > Always set `APP_DEBUG` to `false` in production. With debug mode on, server errors render a page with the error, its causes, the route, and the request, for anyone to see.
