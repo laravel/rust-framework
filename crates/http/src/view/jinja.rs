@@ -142,9 +142,20 @@ impl MiniJinja {
                 .map_err(|error| helper_error(&error))
         });
 
-        environment.add_function("vite", |entries: Rest<Value>| -> Result<Value, minijinja::Error> {
-            Ok(Value::from_safe_string(super::vite(strings(&entries)?).into_string()))
-        });
+        environment.add_function(
+            "vite",
+            |entries: Rest<Value>, options: Kwargs| -> Result<Value, minijinja::Error> {
+                let build_dir: Option<String> = options.get("build_dir")?;
+                options.assert_all_used()?;
+
+                let entries = strings(&entries)?;
+                let tags = match build_dir {
+                    Some(build_dir) => super::vite_with_build_dir(entries, &build_dir),
+                    None => super::vite(entries),
+                };
+                Ok(Value::from_safe_string(tags.into_string()))
+            },
+        );
         environment.add_function("vite_react_refresh", || {
             Value::from_safe_string(super::vite_react_refresh().into_string())
         });

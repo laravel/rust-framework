@@ -492,6 +492,12 @@ Every entry point must be listed in `input` inside `vite.config.ts`. New applica
 
 While Vite's dev server is running in debug mode, the browser also reloads automatically when your Rust application restarts with new code.
 
+If your application has more than one Vite build, pass the build directory, relative to `public`, as `build_dir`. In a handler, `view::vite_with_build_dir` does the same:
+
+```html
+{{ vite("resources/js/admin.ts", build_dir="admin-build") }}
+```
+
 <a name="content-security-policy-nonces"></a>
 #### Content Security Policy nonces
 
