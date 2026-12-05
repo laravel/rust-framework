@@ -108,6 +108,15 @@ pub(super) fn layer(provider: &SdkTracerProvider, config: &Config) -> BoxedLayer
         .boxed()
 }
 
+impl super::Application {
+    /// Creates an invocation-scoped subscriber that exports Laravel traces through the given provider.
+    pub fn trace_dispatch(&self, provider: &SdkTracerProvider) -> tracing::Dispatch {
+        use tracing_subscriber::prelude::*;
+
+        tracing::Dispatch::new(tracing_subscriber::registry().with(layer(provider, self.config())))
+    }
+}
+
 /// Whether a log line inside a span goes to OpenTelemetry's layer as it is: only the
 /// application's own lines do, as it wrote them. [`FrameworkEvents`] exports Laravel's lines, and
 /// other libraries' lines stay in the local log, since Laravel can't vouch for what they quote,
