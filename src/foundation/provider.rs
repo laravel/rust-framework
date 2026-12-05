@@ -165,6 +165,7 @@ pub struct Providers(Vec<Provider>);
 
 pub(super) fn framework() -> Providers {
     let mut providers = Providers::default();
+    #[cfg(not(target_arch = "wasm32"))]
     providers.add(super::commands::ConsoleServiceProvider);
     providers.add(super::providers::ViewServiceProvider);
     #[cfg(feature = "database")]
@@ -177,6 +178,7 @@ pub(super) fn framework() -> Providers {
     providers.add(crate::feature::FeatureServiceProvider);
     #[cfg(feature = "search")]
     providers.add(crate::search::SearchServiceProvider);
+    #[cfg(not(target_arch = "wasm32"))]
     providers.add(super::providers::StorageServiceProvider);
     providers.add(super::providers::ClientServiceProvider);
     providers.add(super::providers::AuthServiceProvider);

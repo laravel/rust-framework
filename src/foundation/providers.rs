@@ -5,10 +5,13 @@ use serde_json::{Map, Value};
 use super::ServiceProvider;
 use crate::container::Registrar;
 use crate::http::client::Client;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::storage::StorageManager;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct StorageServiceProvider;
 
+#[cfg(not(target_arch = "wasm32"))]
 impl ServiceProvider for StorageServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.instance(StorageManager::new(
@@ -57,6 +60,7 @@ pub(crate) struct ScheduleServiceProvider;
 
 impl ServiceProvider for ScheduleServiceProvider {
     fn register(&self, app: &mut Registrar) {
+        #[cfg(not(target_arch = "wasm32"))]
         app.part(crate::process::Fakes::default());
     }
 }

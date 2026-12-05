@@ -374,6 +374,7 @@ impl fmt::Debug for Attachment {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn read_path(path: &std::path::Path, limit: u64) -> Result<Bytes> {
     let path = crate::config().app.base_path.join(path);
     let size = tokio::fs::metadata(&path)
@@ -388,6 +389,7 @@ async fn read_path(path: &std::path::Path, limit: u64) -> Result<Bytes> {
     Ok(Bytes::from(contents))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn read_storage(disk: Option<&str>, path: &str, limit: u64) -> Result<Bytes> {
     let disk = match disk {
         Some(name) => crate::storage::disk(name)?,
@@ -398,6 +400,18 @@ async fn read_storage(disk: Option<&str>, path: &str, limit: u64) -> Result<Byte
         Err(error) if error.is::<crate::storage::TooLarge>() => Err(too_large(path)),
         read => read,
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn read_path(_path: &std::path::Path, _limit: u64) -> Result<Bytes> {
+    Err(crate::error::fail("filesystem attachments are unavailable in Workers"))
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn read_storage(_disk: Option<&str>, _path: &str, _limit: u64) -> Result<Bytes> {
+    Err(crate::error::fail(
+        "storage attachments require a Workers storage backend",
+    ))
 }
 
 /// Download a URL attachment, stopping as soon as it passes the limit. Errors name the file, not

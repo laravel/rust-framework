@@ -1,9 +1,14 @@
-use super::{bucket::Bucket as _, error, local::Local};
+#[cfg(not(target_arch = "wasm32"))]
+use super::bucket::Bucket as _;
+use super::error;
+#[cfg(not(target_arch = "wasm32"))]
+use super::local::Local;
 use crate::Result;
 use crate::config::filesystems::Promotion;
 use crate::stream::{Stream, StreamExt, TryStreamExt};
 use bytes::{Bytes, BytesMut};
 use std::{fmt, pin::Pin, sync::Arc, time::SystemTime};
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 /// A stream of a file's contents, in chunks. When the read fails partway, the stream yields an
@@ -33,6 +38,39 @@ pub struct ReadFile {
     pub metadata: Metadata,
     /// The file's contents. A read that fails partway yields an error.
     pub stream: ByteStream,
+}
+
+impl Metadata {
+    /// Metadata for a file with the given length.
+    pub fn new(size: u64) -> Self {
+        Self {
+            size,
+            content_type: None,
+            last_modified: None,
+        }
+    }
+}
+
+impl ReadFile {
+    /// Opens a file whose metadata describes the supplied stream.
+    pub fn new(metadata: Metadata, stream: ByteStream) -> Self {
+        Self { metadata, stream }
+    }
+}
+
+/// A custom storage backend. Paths passed to the driver have already been normalized.
+/// A write must publish the supplied contents only after the stream completes successfully.
+/// Return [`super::NotFound::into_error`] for missing files and make deletion of missing files idempotent.
+/// Directory operations, listings, and signed URLs are unavailable on custom disks.
+pub trait StorageDriver: Send + Sync + 'static {
+    /// Opens a file for streaming.
+    fn read<'a>(&'a self, path: &'a str) -> futures_util::future::BoxFuture<'a, Result<ReadFile>>;
+    /// Writes a complete file, replacing its previous contents.
+    fn write<'a>(&'a self, path: &'a str, stream: ByteStream) -> futures_util::future::BoxFuture<'a, Result<()>>;
+    /// Returns metadata without opening the body.
+    fn metadata<'a>(&'a self, path: &'a str) -> futures_util::future::BoxFuture<'a, Result<Metadata>>;
+    /// Deletes the named file, if it exists.
+    fn delete<'a>(&'a self, path: &'a str) -> futures_util::future::BoxFuture<'a, Result<()>>;
 }
 
 impl fmt::Debug for ReadFile {
@@ -77,9 +115,12 @@ pub(crate) enum Backend {
 
 /// A backend that holds files. Writes and promotions always go to a `Store`.
 pub(crate) enum Store {
+    #[cfg(not(target_arch = "wasm32"))]
     Local(Arc<Local>),
-    #[cfg(feature = "s3")]
+    Custom(Arc<dyn StorageDriver>),
+    #[cfg(all(feature = "s3", not(target_arch = "wasm32")))]
     S3(super::s3::S3),
+    #[cfg(not(target_arch = "wasm32"))]
     LaravelCloud(super::laravel_cloud::LaravelCloud),
 }
 
@@ -104,13 +145,16 @@ impl fmt::Debug for Backend {
 impl fmt::Debug for Store {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Custom(_) => f.write_str("Custom"),
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Local(local) => f
                 .debug_struct("Local")
                 .field("root", &local.root)
                 .field("fake", &local.fake.as_ref().map(|fake| &fake.name))
                 .finish_non_exhaustive(),
-            #[cfg(feature = "s3")]
+            #[cfg(all(feature = "s3", not(target_arch = "wasm32")))]
             Self::S3(s3) => f.debug_struct("S3").field("config", &s3.config).finish_non_exhaustive(),
+            #[cfg(not(target_arch = "wasm32"))]
             Self::LaravelCloud(cloud) => f
                 .debug_struct("LaravelCloud")
                 .field("config", &cloud.config)
@@ -120,6 +164,11 @@ impl fmt::Debug for Store {
 }
 
 impl Disk {
+    /// Wraps a custom backend in the standard disk API.
+    pub fn from_driver(driver: impl StorageDriver) -> Self {
+        Self(Arc::new(Backend::Store(Store::Custom(Arc::new(driver)))))
+    }
+
     /// Opens a file for streaming, with no limit on its size. On a read-through disk, a file read
     /// from the fallback is copied to the primary before `read_stream` returns, as the disk's
     /// promotion setting specifies.
@@ -155,39 +204,47 @@ impl Disk {
                         Err(error) if error.is::<super::NotFound>() => {}
                         result => return result,
                     }
-                    let mut read = fallback.read(path).await?;
+                    let read = fallback.read(path).await?;
                     if *promotion == Promotion::Disabled {
                         return Ok(read);
                     }
-                    let file = crate::task::spawn_blocking(tempfile::tempfile).await??;
-                    let mut spool = tokio::fs::File::from_std(file);
-                    while let Some(chunk) = read.stream.next().await {
-                        spool.write_all(&chunk?).await?;
-                    }
-                    spool.flush().await?;
-                    spool.rewind().await?;
-                    match primary.read(path).await {
-                        Err(error) if error.is::<super::NotFound>() => {}
-                        result => return result,
-                    }
-                    let file = spool.into_std().await;
-                    let (file, upload) = crate::task::spawn_blocking(move || -> std::io::Result<_> {
-                        let upload = file.try_clone()?;
-                        Ok((file, upload))
-                    })
-                    .await??;
-                    if let Err(error) = primary.write_boxed(path, super::local::stream_file(upload)).await {
-                        if *promotion == Promotion::Required {
-                            return Err(error);
+                    #[cfg(target_arch = "wasm32")]
+                    return Err(error::unsupported(
+                        "read-through promotion requires a temporary filesystem",
+                    ));
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        let mut read = read;
+                        let file = crate::task::spawn_blocking(tempfile::tempfile).await??;
+                        let mut spool = tokio::fs::File::from_std(file);
+                        while let Some(chunk) = read.stream.next().await {
+                            spool.write_all(&chunk?).await?;
                         }
-                        crate::report(error);
+                        spool.flush().await?;
+                        spool.rewind().await?;
+                        match primary.read(path).await {
+                            Err(error) if error.is::<super::NotFound>() => {}
+                            result => return result,
+                        }
+                        let file = spool.into_std().await;
+                        let (file, upload) = crate::task::spawn_blocking(move || -> std::io::Result<_> {
+                            let upload = file.try_clone()?;
+                            Ok((file, upload))
+                        })
+                        .await??;
+                        if let Err(error) = primary.write_boxed(path, super::local::stream_file(upload)).await {
+                            if *promotion == Promotion::Required {
+                                return Err(error);
+                            }
+                            crate::report(error);
+                        }
+                        let mut spool = tokio::fs::File::from_std(file);
+                        spool.rewind().await?;
+                        Ok(ReadFile {
+                            metadata: read.metadata,
+                            stream: super::local::stream_file(spool.into_std().await),
+                        })
                     }
-                    let mut spool = tokio::fs::File::from_std(file);
-                    spool.rewind().await?;
-                    Ok(ReadFile {
-                        metadata: read.metadata,
-                        stream: super::local::stream_file(spool.into_std().await),
-                    })
                 }
             }
         })
@@ -297,9 +354,20 @@ impl Disk {
             } else {
                 format!("{directory}/{name}")
             };
-            let source = tokio::fs::File::open(file.path()).await?;
-            self.write_boxed(&path, super::local::stream_file(source.into_std().await))
-                .await?;
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let source = tokio::fs::File::open(file.path()).await?;
+                self.write_boxed(&path, super::local::stream_file(source.into_std().await))
+                    .await?;
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = (file, path);
+                Err(error::unsupported(
+                    "UploadedFile storage requires native multipart parsing",
+                ))
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             Ok(path)
         })
     }
@@ -675,6 +743,7 @@ impl Disk {
             }
             return Ok(());
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if delete
             && let (Backend::Store(Store::Local(source)), Store::Local(target)) = (&*self.0, destination_store)
             && source.same_root(target).await?
@@ -832,7 +901,13 @@ impl Disk {
                         || fallback.deletes_destination(path, other, destination).await?)
                 }
                 Backend::Store(store) => {
-                    if path == destination && store.same_backend(other).await? {
+                    // Separate driver registrations may refer to the same underlying objects.
+                    // Without a shared identity, keep same-path moves conservative.
+                    if path == destination
+                        && (matches!(store, Store::Custom(_))
+                            || matches!(other, Store::Custom(_))
+                            || store.same_backend(other).await?)
+                    {
                         return Ok(true);
                     }
                     if !self.exists(path).await? {
@@ -847,50 +922,96 @@ impl Disk {
 
 /// Calls the same method on whichever driver the store holds...
 macro_rules! on_driver {
-    ($store:expr, $driver:ident => $call:expr) => {
+    ($store:expr, $driver:ident => $call:expr, $custom:pat => $fallback:expr) => {
         match $store {
+            #[cfg(not(target_arch = "wasm32"))]
             Store::Local($driver) => $call,
-            #[cfg(feature = "s3")]
+            $custom => $fallback,
+            #[cfg(all(feature = "s3", not(target_arch = "wasm32")))]
             Store::S3($driver) => $call,
+            #[cfg(not(target_arch = "wasm32"))]
             Store::LaravelCloud($driver) => $call,
         }
     };
 }
 
 impl Store {
-    pub(crate) async fn read_range(&self, path: &str, range: Option<&str>) -> Result<ReadFile> {
-        on_driver!(self, driver => driver.read_range(path, range).await)
-            .map_err(|error| self.failed("read", path, error))
+    pub(crate) async fn read_range(
+        &self,
+        path: &str,
+        #[cfg_attr(target_arch = "wasm32", allow(unused_variables))] range: Option<&str>,
+    ) -> Result<ReadFile> {
+        on_driver!(
+            self,
+            driver => driver.read_range(path, range).await,
+            Self::Custom(driver) => driver.read(path).await
+        )
+        .map_err(|error| self.failed("read", path, error))
     }
 
     async fn write(&self, path: &str, stream: ByteStream) -> Result<()> {
-        on_driver!(self, driver => driver.write(path, stream).await).map_err(|error| self.failed("write", path, error))
+        on_driver!(
+            self,
+            driver => driver.write(path, stream).await,
+            Self::Custom(driver) => driver.write(path, stream).await
+        )
+        .map_err(|error| self.failed("write", path, error))
     }
 
     async fn metadata(&self, path: &str) -> Result<Metadata> {
-        on_driver!(self, driver => driver.metadata(path).await).map_err(|error| self.failed("read", path, error))
+        on_driver!(
+            self,
+            driver => driver.metadata(path).await,
+            Self::Custom(driver) => driver.metadata(path).await
+        )
+        .map_err(|error| self.failed("read", path, error))
     }
 
     async fn delete(&self, path: &str) -> Result<()> {
-        on_driver!(self, driver => driver.delete(path).await).map_err(|error| self.failed("delete", path, error))
+        on_driver!(
+            self,
+            driver => driver.delete(path).await,
+            Self::Custom(driver) => driver.delete(path).await
+        )
+        .map_err(|error| self.failed("delete", path, error))
     }
 
     async fn make_directory(&self, path: &str) -> Result<()> {
-        on_driver!(self, driver => driver.make_directory(path).await)
-            .map_err(|error| self.failed("create", path, error))
+        on_driver!(
+            self,
+            driver => driver.make_directory(path).await,
+            Self::Custom(_) => Err(error::unsupported("directory operations on custom disks"))
+        )
+        .map_err(|error| self.failed("create", path, error))
     }
 
+    #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
     async fn directory_exists(&self, path: &str) -> Result<bool> {
-        on_driver!(self, driver => driver.directory_exists(path).await)
+        on_driver!(
+            self,
+            driver => driver.directory_exists(path).await,
+            Self::Custom(_) => Err(error::unsupported("directory operations on custom disks"))
+        )
     }
 
     async fn delete_directory(&self, path: &str) -> Result<()> {
-        on_driver!(self, driver => driver.delete_directory(path).await)
-            .map_err(|error| self.failed("delete", path, error))
+        on_driver!(
+            self,
+            driver => driver.delete_directory(path).await,
+            Self::Custom(_) => Err(error::unsupported("directory operations on custom disks"))
+        )
+        .map_err(|error| self.failed("delete", path, error))
     }
 
+    #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
     fn list(&self, path: String, recursive: bool, directories: bool) -> EntryStream {
-        on_driver!(self, driver => driver.clone().list(path, recursive, directories))
+        on_driver!(
+            self,
+            driver => driver.clone().list(path, recursive, directories),
+            Self::Custom(_) => Box::pin(futures_util::stream::once(async {
+                Err(error::unsupported("listing on custom disks"))
+            }))
+        )
     }
 
     /// Adds the operation and the file's location to `error`, unless it's a
@@ -900,9 +1021,12 @@ impl Store {
             return error;
         }
         let location = match self {
+            Self::Custom(_) => path.to_owned(),
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Local(local) => local.root.join(path).display().to_string(),
-            #[cfg(feature = "s3")]
+            #[cfg(all(feature = "s3", not(target_arch = "wasm32")))]
             Self::S3(s3) => format!("s3://{}/{path}", s3.config.bucket),
+            #[cfg(not(target_arch = "wasm32"))]
             Self::LaravelCloud(cloud) => format!("laravel-cloud://{}/{path}", cloud.config.bucket),
         };
 
@@ -911,10 +1035,12 @@ impl Store {
 
     /// Copies an object between buckets on the bucket's side. Returns `false` when the stores
     /// can't, so the caller streams the bytes instead.
+    #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
     async fn copy_from(&self, source: &Store, path: &str, destination: &str) -> Result<bool> {
         match (source, self) {
-            #[cfg(feature = "s3")]
+            #[cfg(all(feature = "s3", not(target_arch = "wasm32")))]
             (Self::S3(source), Self::S3(target)) => target.copy_from(source, path, destination).await,
+            #[cfg(not(target_arch = "wasm32"))]
             (Self::LaravelCloud(source), Self::LaravelCloud(target)) => {
                 target.copy_from(source, path, destination).await
             }
@@ -924,15 +1050,19 @@ impl Store {
 
     pub(crate) fn local_mount(&self) -> Option<&str> {
         match self {
+            Self::Custom(_) => None,
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Local(local) => local.mount.as_deref(),
-            #[cfg(feature = "s3")]
+            #[cfg(all(feature = "s3", not(target_arch = "wasm32")))]
             Self::S3(_) => None,
+            #[cfg(not(target_arch = "wasm32"))]
             Self::LaravelCloud(_) => None,
         }
     }
 
     pub(crate) fn fake_without_mount(&self) -> Option<&str> {
         match self {
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Local(local) if local.mount.is_none() => local.fake.as_ref().map(|fake| fake.name.as_str()),
             _ => None,
         }
@@ -940,22 +1070,29 @@ impl Store {
 
     pub(crate) fn public_url(&self) -> Result<Option<String>> {
         match self {
+            Self::Custom(_) => Ok(None),
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Local(local) => Ok(if local.public { local.mount.clone() } else { None }),
-            #[cfg(feature = "s3")]
+            #[cfg(all(feature = "s3", not(target_arch = "wasm32")))]
             Self::S3(s3) => s3.public_url().map(Some),
+            #[cfg(not(target_arch = "wasm32"))]
             Self::LaravelCloud(cloud) => Ok(cloud.public_url()),
         }
     }
 
     async fn same_backend(&self, other: &Store) -> Result<bool> {
         match (self, other) {
+            (Self::Custom(a), Self::Custom(b)) => Ok(Arc::ptr_eq(a, b)),
+            #[cfg(not(target_arch = "wasm32"))]
             (Self::Local(a), Self::Local(b)) => a.same_root(b).await,
-            #[cfg(feature = "s3")]
+            #[cfg(all(feature = "s3", not(target_arch = "wasm32")))]
             // Different endpoints and signing regions may still address the same bucket...
             (Self::S3(a), Self::S3(b)) => Ok(a.config.bucket == b.config.bucket),
+            #[cfg(not(target_arch = "wasm32"))]
             (Self::LaravelCloud(a), Self::LaravelCloud(b)) => {
                 Ok(a.config.bucket == b.config.bucket && a.config.endpoint == b.config.endpoint)
             }
+            #[cfg(not(target_arch = "wasm32"))]
             _ => Ok(false),
         }
     }
@@ -964,10 +1101,11 @@ impl Store {
         if path == destination && self.same_backend(other).await? {
             return Ok(true);
         }
-        match (self, other) {
-            (Self::Local(a), Self::Local(b)) => a.same_file(path, b, destination).await,
-            _ => Ok(false),
+        #[cfg(not(target_arch = "wasm32"))]
+        if let (Self::Local(a), Self::Local(b)) = (self, other) {
+            return a.same_file(path, b, destination).await;
         }
+        Ok(false)
     }
 }
 

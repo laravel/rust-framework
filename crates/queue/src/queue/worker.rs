@@ -2,8 +2,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::task::JoinHandle;
-use tokio::time::Instant;
 use tracing::Instrument;
 
 #[cfg(feature = "database")]
@@ -12,6 +12,7 @@ use super::events::{JobFailed, JobInfo, JobOutcome, JobProcessed};
 use super::job::__Registration;
 use super::payload::{ContextValues, Outcome, Payload, Place, Ran, unix_now};
 use super::{ErasedDriver, ErasedJob, Failed, HEARTBEAT, JobId, JobOptions, JobTimedOut, QueueManager, Reservation};
+use crate::clock::Instant;
 use crate::context::{Context, Internals};
 use crate::errors::panic;
 use crate::foundation::telemetry::untraced;
@@ -216,10 +217,32 @@ impl Run<'_> {
             return (Outcome::Failed { error, retry: false }, None);
         }
         let renewals = heartbeat(Arc::clone(self.job)).instrument(untraced());
-        let heartbeat = AbortOnDrop(crate::task::spawn(renewals));
+        let attempt = self.run_attempt();
+        #[cfg(not(target_arch = "wasm32"))]
+        let ran = {
+            let heartbeat = AbortOnDrop(crate::task::spawn(renewals));
+            let ran = attempt.await;
+            drop(heartbeat);
+            ran
+        };
+        #[cfg(target_arch = "wasm32")]
+        let ran = {
+            tokio::pin!(attempt);
+            tokio::select! {
+                result = &mut attempt => result,
+                () = renewals => attempt.await,
+            }
+        };
+        if let Some(errors) = &self.errors {
+            errors.finished().instrument(untraced()).await;
+        }
 
-        let ran = match tokio::time::timeout(self.timeout, self.payload.attempt(self.place)).await {
-            Ok(Ran {
+        ran
+    }
+
+    async fn run_attempt(&self) -> (Outcome, Option<ContextValues>) {
+        match crate::task::timeout_duration(self.timeout, self.payload.attempt(self.place)).await {
+            Some(Ran {
                 outcome,
                 chain,
                 batch,
@@ -236,20 +259,14 @@ impl Run<'_> {
                 };
                 (outcome, context)
             }
-            Err(_) => (
+            None => (
                 Outcome::Failed {
                     error: JobTimedOut::new(self.timeout).into(),
                     retry: true,
                 },
                 None,
             ),
-        };
-        drop(heartbeat);
-        if let Some(errors) = &self.errors {
-            errors.finished().instrument(untraced()).await;
         }
-
-        ran
     }
 
     async fn settle(&self, outcome: Outcome, context: Option<&ContextValues>) -> Result<JobOutcome> {
@@ -361,9 +378,9 @@ impl Run<'_> {
             }
             Failed::Kept => {}
         }
-        if tokio::time::timeout(self.timeout, payload.run_failed_hook(place, &error, context))
+        if crate::task::timeout_duration(self.timeout, payload.run_failed_hook(place, &error, context))
             .await
-            .is_err()
+            .is_none()
         {
             payload.report(JobTimedOut::new(self.timeout).into(), context).await;
         }
@@ -383,9 +400,14 @@ impl Run<'_> {
 }
 
 async fn heartbeat(job: Reserved) {
-    let mut interval = tokio::time::interval_at(Instant::now() + HEARTBEAT, HEARTBEAT);
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + HEARTBEAT, HEARTBEAT);
     loop {
+        #[cfg(not(target_arch = "wasm32"))]
         interval.tick().await;
+        #[cfg(target_arch = "wasm32")]
+        crate::task::sleep(HEARTBEAT).await;
+
         match job.renew().await {
             Ok(Reservation::Held) => {}
             Ok(Reservation::Lost) => {
@@ -403,8 +425,10 @@ async fn heartbeat(job: Reserved) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct AbortOnDrop<T>(JoinHandle<T>);
 
+#[cfg(not(target_arch = "wasm32"))]
 impl<T> Drop for AbortOnDrop<T> {
     fn drop(&mut self) {
         self.0.abort();

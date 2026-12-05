@@ -22,12 +22,15 @@
 
 pub mod middleware;
 
-pub(crate) use laravel_http::http::*;
 #[doc(hidden)]
+#[cfg(not(target_arch = "wasm32"))]
+pub use laravel_http::http::File;
+pub(crate) use laravel_http::http::*;
+
 pub use laravel_http::http::{__MiddlewareResult, __extract};
 #[doc(inline)]
 pub use laravel_http::http::{
-    ClientGone, Created, Download, File, HeaderMap, HeaderValue, IntoMiddleware, IntoResponse, IntoStatusCode, Json,
+    ClientGone, Created, Download, HeaderMap, HeaderValue, IntoMiddleware, IntoResponse, IntoStatusCode, Json,
     JsonStream, Layer, Method, Middleware, MiddlewareConfig, MiddlewareGroup, Next, NoContent, PendingStore, Redirect,
     Request, RequestId, Response, Sender, StatusCode, Streamed, UploadedFile, client, header, layer, redirect, sse,
 };

@@ -11,12 +11,19 @@
 //! and the [package development guide](https://github.com/laravel/rust-framework/blob/0.x/docs/packages.md).
 
 mod boot;
+#[cfg(not(target_arch = "wasm32"))]
 mod commands;
+#[cfg(not(target_arch = "wasm32"))]
 mod connections;
+#[cfg(not(target_arch = "wasm32"))]
 mod console;
 mod inspiring;
 pub(crate) use crate::console::signals::shutdown_signal;
 mod kernel;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod logging;
+#[cfg(target_arch = "wasm32")]
+#[path = "worker_logging.rs"]
 pub(crate) mod logging;
 #[cfg(feature = "opentelemetry")]
 pub(crate) mod opentelemetry;
@@ -38,7 +45,9 @@ pub(crate) use self::boot::Boot;
 pub use self::inspiring::Inspiring;
 use self::kernel::Kernel;
 pub(crate) use self::kernel::RecordRoot;
-pub use self::logging::{LogGuard, LogLayers, LoggingError};
+pub use self::logging::LogLayers;
+#[cfg(not(target_arch = "wasm32"))]
+pub use self::logging::{LogGuard, LoggingError};
 pub use self::provider::{Providers, ServiceProvider};
 pub(crate) use self::shutdown::Shutdown;
 use crate::cache::CacheManager;
@@ -935,6 +944,7 @@ impl ApplicationBuilder {
     /// When the application can't be built, `run` prints the [`StartupError`], and the process
     /// exits with status `1`.
     #[must_use = "return the exit code from `main`, or the process exits with status 0 when startup fails"]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn run(self) -> ExitCode {
         match self.try_create() {
             Ok(application) => application.run(),
@@ -1186,12 +1196,16 @@ fn assemble(
 
     let health_path = routing.health.clone();
     let assets = Arc::new(Assets::new(std::mem::take(&mut routing.assets), config.app.debug));
+    #[cfg(not(target_arch = "wasm32"))]
     crate::storage::web::validate(&config.filesystems).map_err(StartupError::Routes)?;
     routing.routes(crate::workflow::routes);
     let files = routing.collect();
     let serving = table::Serving {
         boundary: boundary.clone(),
         leaf_boundary: boundary.for_leaf(),
+        #[cfg(target_arch = "wasm32")]
+        unmatched: |request| Box::pin(async move { Err(request) }),
+        #[cfg(not(target_arch = "wasm32"))]
         unmatched: |request| {
             Box::pin(async move {
                 crate::storage::web::serve(request)

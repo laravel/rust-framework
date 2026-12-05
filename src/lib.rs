@@ -111,6 +111,7 @@ pub mod notification;
 pub mod numeric;
 pub mod pagination;
 pub mod prelude;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod process;
 pub mod queue;
 pub mod rate_limit;
@@ -127,7 +128,12 @@ pub mod storage;
 pub mod str;
 pub mod stream;
 pub mod task;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod testing;
+#[cfg(target_arch = "wasm32")]
+mod testing {
+    pub(crate) use laravel_core::testing::fake_stack::{FakeGuard, FakeStack};
+}
 pub mod time;
 pub mod url;
 pub mod validation;

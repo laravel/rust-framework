@@ -13,7 +13,7 @@ use super::body::Outgoing;
 use super::request::SentBody;
 use super::sending::Prepared;
 use super::stream::StreamedResponse;
-use super::{Error, InvalidRequest, PendingRequest, Request, Response};
+use super::{Error, HttpTransport, InvalidRequest, PendingRequest, Request, Response};
 use crate::clock::exact_duration;
 use crate::context::{Context, Internals};
 
@@ -67,6 +67,7 @@ pub struct Client {
     before_sending: Vec<BeforeSending>,
     pub(super) after_response: Vec<AfterResponse>,
     configure_transport: Vec<ConfigureTransport>,
+    pub(super) custom_transport: Option<Arc<dyn HttpTransport>>,
     transport: Arc<OnceLock<Result<reqwest::Client, InvalidRequest>>>,
 }
 
@@ -83,14 +84,29 @@ impl Client {
             before_sending: Vec::new(),
             after_response: Vec::new(),
             configure_transport: Vec::new(),
+            custom_transport: None,
             transport: Arc::new(OnceLock::new()),
         }
+    }
+
+    /// Use a custom HTTP transport for requests with an in-memory body.
+    ///
+    /// Transport-specific Reqwest callbacks and connection timeouts are unavailable for this
+    /// transport. Request deadlines, fakes, retries, hooks, and response decoding still apply.
+    #[must_use]
+    pub fn with_transport(mut self, transport: impl HttpTransport) -> Self {
+        self.custom_transport = Some(Arc::new(transport));
+        self
     }
 
     /// A client for a provider's API that follows no redirects, so credentials only reach the
     /// provider, and that the transport never retries, so a queued delivery's tries are the only ones.
     #[doc(hidden)]
     pub fn for_provider() -> Self {
+        #[cfg(target_arch = "wasm32")]
+        return Self::new();
+
+        #[cfg(not(target_arch = "wasm32"))]
         Self::new().configure_transport(|transport| {
             transport
                 .redirect(reqwest::redirect::Policy::none())
@@ -307,10 +323,16 @@ impl Client {
             retry: pending.retry,
             retry_when: pending.retry_when,
             configure_transport: pending.configure_transport,
+            #[cfg(not(target_arch = "wasm32"))]
             transport: OnceLock::new(),
         })
     }
 
+    pub(super) fn has_transport_configuration(&self) -> bool {
+        !self.configure_transport.is_empty()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn transport<'a>(&'a self, request: &'a Prepared) -> Result<&'a reqwest::Client, &'a InvalidRequest> {
         let cache = if request.configure_transport.is_empty() {
             &*self.transport

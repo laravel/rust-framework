@@ -137,12 +137,10 @@ anyhow.workspace = true
 aws-sdk-s3 = { workspace = true, optional = true }
 aws-sdk-sqs = { workspace = true, optional = true }
 aws-smithy-http-client = { workspace = true, optional = true }
-axum.workspace = true
 base64.workspace = true
 bcrypt.workspace = true
 bytes.workspace = true
 clap.workspace = true
-comfy-table.workspace = true
 console.workspace = true
 cookie.workspace = true
 fake = { workspace = true, optional = true }
@@ -164,7 +162,6 @@ opentelemetry-otlp = { workspace = true, optional = true }
 opentelemetry_sdk = { workspace = true, optional = true }
 percent-encoding.workspace = true
 regex.workspace = true
-rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_urlencoded.workspace = true
@@ -174,10 +171,8 @@ shlex.workspace = true
 sqlx = { workspace = true, optional = true }
 subtle.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
 tower.workspace = true
 tracing.workspace = true
-tracing-appender.workspace = true
 tracing-log.workspace = true
 tracing-opentelemetry = { workspace = true, optional = true }
 tracing-subscriber.workspace = true
@@ -190,6 +185,18 @@ signal-hook.workspace = true
 
 [package.metadata.docs.rs]
 all-features = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+axum.workspace = true
+comfy-table.workspace = true
+rustls.workspace = true
+tokio.workspace = true
+tracing-appender.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+axum = { version = "0.8", features = ["original-uri", "matched-path", "form", "json", "query"], default-features = false }
+comfy-table = { version = "7.2", default-features = false }
+tokio = { version = "1", features = ["rt", "io-util", "macros", "sync", "time"] }
 
 [dev-dependencies]
 laravel_workflow = { workspace = true, features = ["testing"] }

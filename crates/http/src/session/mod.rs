@@ -25,6 +25,7 @@ use serde_json::{Map, Value};
 pub use self::drivers::Drivers;
 pub use self::forgery::PreventRequestForgery;
 pub use self::middleware::StartSession;
+#[cfg(not(target_arch = "wasm32"))]
 use self::store::FileStore;
 pub use self::store::{Identity, MemoryStore, SessionStore, Write};
 use crate::config::Config;

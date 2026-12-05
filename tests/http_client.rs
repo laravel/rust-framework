@@ -7,9 +7,10 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::routing::{any, get};
+use futures_util::future::BoxFuture;
 use laravel::Application;
 use laravel::config::Env;
-use laravel::http::client::{self, Backoff, Client, Error, Request};
+use laravel::http::client::{self, Backoff, Client, ConnectionError, Error, HttpTransport, Request, TransportBody};
 use laravel::http::sse::EventStream;
 use laravel::stream::StreamExt;
 use laravel::testing::MakesHttpRequests;
@@ -483,6 +484,64 @@ async fn the_applications_client_sets_defaults_and_hooks() {
             .await
             .unwrap();
         assert_eq!(responses.load(Ordering::SeqCst), 5, "every attempt's response is seen");
+    })
+    .await;
+}
+
+struct FixtureTransport;
+
+impl HttpTransport for FixtureTransport {
+    fn send(
+        &self,
+        request: axum::http::Request<Bytes>,
+    ) -> BoxFuture<'static, Result<axum::http::Response<TransportBody>, ConnectionError>> {
+        Box::pin(async move {
+            assert_eq!(request.method(), Method::POST);
+            assert_eq!(request.uri(), "https://example.test/events?limit=2");
+            assert_eq!(request.headers()["x-tenant"], "demo");
+            assert_eq!(request.headers()["content-type"], "application/octet-stream");
+            assert_eq!(request.body(), "request bytes");
+
+            let body: TransportBody = Box::pin(laravel::stream::iter([
+                Ok(Bytes::from_static(b"first")),
+                Ok(Bytes::from_static(b"second")),
+            ]));
+            Ok(axum::http::Response::builder()
+                .status(StatusCode::ACCEPTED)
+                .header("x-fixture", "transport")
+                .body(body)
+                .unwrap())
+        })
+    }
+}
+
+#[tokio::test]
+async fn custom_transport_receives_prepared_requests_and_streams_responses() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_services(|app| {
+            app.instance(
+                Client::new()
+                    .with_transport(FixtureTransport)
+                    .before_sending(|request| request.header("x-tenant", "demo")),
+            );
+        })
+        .create();
+
+    app.scope(async || {
+        let response = client::post("https://example.test/events")
+            .query([("limit", 2)])
+            .body("request bytes", "application/octet-stream")
+            .stream()
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        assert_eq!(response.header("x-fixture"), Some("transport"));
+        let mut chunks = response.chunks();
+        assert_eq!(chunks.next().await.unwrap().unwrap(), "first");
+        assert_eq!(chunks.next().await.unwrap().unwrap(), "second");
+        assert!(chunks.next().await.is_none());
     })
     .await;
 }

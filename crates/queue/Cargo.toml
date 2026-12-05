@@ -39,7 +39,6 @@ aws-config = { workspace = true, optional = true }
 aws-sdk-sqs = { workspace = true, optional = true }
 aws-smithy-http-client = { workspace = true, optional = true }
 clap.workspace = true
-comfy-table.workspace = true
 futures-util.workspace = true
 inventory.workspace = true
 jiff.workspace = true
@@ -49,10 +48,17 @@ reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+comfy-table.workspace = true
+tokio.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+comfy-table = { version = "7.2", default-features = false }
+tokio = { version = "1", features = ["rt", "io-util", "macros", "sync", "time"] }
 
 [dev-dependencies]
 # The examples in this crate's docs use the whole framework, as an application does. `scripts/rustdoc` compiles them
