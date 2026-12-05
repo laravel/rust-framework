@@ -1695,3 +1695,64 @@ mod database {
         the_database_store_keeps_runs(application(url).await).await;
     }
 }
+
+#[tokio::test]
+async fn external_workflow_can_recreate_a_step_with_an_active_laravel_context() {
+    use futures_util::future::BoxFuture;
+    use laravel::workflow::{StepExecutor, StepOptions, StepWork};
+    use std::sync::Arc;
+
+    struct RetryOnce;
+    impl StepExecutor for RetryOnce {
+        fn execute(
+            &self,
+            name: String,
+            options: StepOptions,
+            work: StepWork,
+        ) -> BoxFuture<'_, laravel::Result<String>> {
+            Box::pin(async move {
+                assert_eq!(name, "read report");
+                assert_eq!(options.tries, 2);
+                assert_eq!(work(1).await.unwrap_err().to_string(), "report pending");
+                work(2).await
+            })
+        }
+    }
+
+    #[derive(Queueable)]
+    struct Report;
+    #[workflow(name = "test.external.report")]
+    impl Report {
+        async fn handle(self, run: &Run) -> laravel::Result<String> {
+            run.step_with(
+                "read report",
+                StepOptions {
+                    tries: 2,
+                    ..StepOptions::default()
+                },
+                || async {
+                    let step = workflow::current_step();
+                    let records = laravel::resolve::<Records>().await?;
+                    records.push(step.key());
+                    if step.attempt() == 1 {
+                        return Err(laravel::Error::msg("report pending"));
+                    }
+
+                    Ok("report ready".into())
+                },
+            )
+            .await
+        }
+    }
+
+    let app = app();
+    let id = "0198c3a0-7d6e-7c41-9a55-2f1f6f2f7a10".parse().unwrap();
+    let time = laravel::time::Timestamp::from_millisecond(0).unwrap();
+    let output = app
+        .scope(async || workflow::execute(Report, id, time, Arc::new(RetryOnce)).await)
+        .await
+        .unwrap();
+
+    assert_eq!(output, "report ready");
+    assert_eq!(records(&app).await, vec![format!("{id}:read report"); 2]);
+}

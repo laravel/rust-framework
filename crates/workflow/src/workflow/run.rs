@@ -15,6 +15,7 @@ use super::ErasedStore;
 use super::advance::now;
 use super::store::{Entry, EntryStatus, Kind, Lease, Waited};
 use super::{RunId, Token};
+use crate::context::Internals;
 use crate::errors::panic;
 use crate::time::Moment;
 use crate::{Error, Result};
@@ -40,13 +41,58 @@ const INBOX_READS: u32 = 1000;
 /// ends, and a later advance continues from there.
 pub struct Run {
     id: RunId,
-    lease: Lease,
     started_at: Timestamp,
-    store: Arc<dyn ErasedStore>,
+    backend: Backend,
     workflow: &'static str,
     replacements: HashMap<String, String>,
     state: Mutex<State>,
     attributes: Mutex<BTreeMap<String, String>>,
+}
+
+enum Backend {
+    Journal { store: Arc<dyn ErasedStore>, lease: Lease },
+    External(Arc<dyn StepExecutor>),
+}
+
+/// Retry and timeout settings for a step that can recreate its work.
+#[derive(Clone, Debug)]
+pub struct StepOptions {
+    /// Total attempts, including the first one.
+    pub tries: u32,
+    /// Time before retrying. The last delay repeats as needed.
+    pub backoff: Vec<Duration>,
+    /// Maximum time for one attempt.
+    pub timeout: Option<Duration>,
+}
+
+impl Default for StepOptions {
+    fn default() -> Self {
+        Self {
+            tries: TRIES,
+            backoff: BACKOFF.to_vec(),
+            timeout: None,
+        }
+    }
+}
+
+/// One attempt the external execution engine can invoke. The result is a JSON value
+/// encoded as a string and must be persisted by the engine before the step returns.
+pub type StepWork = Box<dyn Fn(u32) -> BoxFuture<'static, Result<String>> + Send + Sync>;
+
+/// An external durable engine's step journal and retry policy.
+pub trait StepExecutor: Send + Sync + 'static {
+    /// Replay the recorded result or execute and persist an attempt using the given settings.
+    fn execute(&self, name: String, options: StepOptions, work: StepWork) -> BoxFuture<'_, Result<String>>;
+
+    /// Wait for a signal addressed to this workflow instance. The engine is responsible for
+    /// persisting the result and returning it again on replay.
+    fn wait_for_event(&self, _token: String, _timeout: Option<Duration>) -> BoxFuture<'_, Result<Option<String>>> {
+        Box::pin(async {
+            Err(crate::error::fail(
+                "this external workflow executor does not support signals",
+            ))
+        })
+    }
 }
 
 #[derive(Default)]
@@ -102,9 +148,8 @@ impl Run {
 
         Self {
             id,
-            lease,
             started_at,
-            store,
+            backend: Backend::Journal { store, lease },
             workflow,
             replacements,
             state: Mutex::new(State {
@@ -113,6 +158,65 @@ impl Run {
             }),
             attributes: Mutex::new(attributes),
         }
+    }
+
+    pub(super) fn external(
+        id: RunId,
+        workflow: &'static str,
+        started_at: Timestamp,
+        executor: Arc<dyn StepExecutor>,
+    ) -> Self {
+        Self {
+            id,
+            started_at,
+            backend: Backend::External(executor),
+            workflow,
+            replacements: HashMap::new(),
+            state: Mutex::default(),
+            attributes: Mutex::default(),
+        }
+    }
+
+    /// Run a step whose work can be recreated on each attempt. A workflow hosted by an
+    /// external step executor uses this method so its engine can retry the operation.
+    pub async fn step_with<F, W, T>(&self, name: impl Into<String>, options: StepOptions, work: F) -> Result<T>
+    where
+        F: Fn() -> W + Send + Sync + 'static,
+        W: Future<Output = Result<T>> + Send + 'static,
+        T: Serialize + DeserializeOwned + Send + 'static,
+    {
+        let name = name.into();
+        let Backend::External(executor) = &self.backend else {
+            return Step {
+                run: self,
+                name,
+                work: async move { work().await },
+                tries: options.tries,
+                backoff: options.backoff,
+                timeout: options.timeout,
+            }
+            .await;
+        };
+
+        self.reach(Kind::Step, &name, false)?;
+        let context = crate::context::Context::expect("external workflow step");
+        let id = self.id;
+        let step_name = name.clone();
+        let work = Arc::new(work);
+        let work: StepWork = Box::new(move |attempt| {
+            let context = context.clone();
+            let work = Arc::clone(&work);
+            Box::pin(context.scope(CURRENT_STEP.scope(
+                CurrentStep {
+                    key: format!("{id}:{step_name}"),
+                    name: step_name.clone(),
+                    attempt,
+                },
+                async move { Ok(serde_json::to_string(&panic::catch(async { work().await }).await?)?) },
+            )))
+        });
+        let value = executor.execute(name.clone(), options, work).await?;
+        decode(self, &name, &value)
     }
 
     /// The run's labels, set with [`PendingStart::attribute`](super::PendingStart::attribute) and
@@ -372,6 +476,10 @@ impl Run {
     /// the name was already used, or an unnamed sleep overlaps another operation.
     fn reach(&self, kind: Kind, name: &str, unnamed_sleep: bool) -> Result<Option<Entry>> {
         let mut state = self.state();
+        if matches!(self.backend, Backend::External(_)) && !matches!(kind, Kind::Step | Kind::Wait) {
+            let error = crate::error::fail("this external workflow executor only supports steps and waits");
+            return Err(state.break_with(error));
+        }
         if let Some(Ending::Broken(error)) = &state.ending {
             return Err(error.clone());
         }
@@ -404,10 +512,18 @@ impl Run {
 
     /// Save an entry. Ends the advance when the store fails or the advance lost its lease.
     async fn record(&self, entry: Entry) -> Result<()> {
-        self.leased(self.store.record(self.id, &self.lease, entry.clone()).await)?;
+        let (store, lease) = self.journal()?;
+        self.leased(store.record(self.id, lease, entry.clone()).await)?;
         self.state().journal.insert((entry.kind, entry.name.clone()), entry);
 
         Ok(())
+    }
+
+    fn journal(&self) -> Result<(&dyn ErasedStore, &Lease)> {
+        match &self.backend {
+            Backend::Journal { store, lease } => Ok((store.as_ref(), lease)),
+            Backend::External(_) => Err(crate::error::fail("no Laravel journal for an external workflow")),
+        }
     }
 
     /// Check a write under the run's lease. Ends the advance when the store failed or the advance
@@ -582,6 +698,11 @@ where
             backoff,
             timeout,
         } = self;
+        if matches!(run.backend, Backend::External(_)) {
+            return Err(run.end(Ending::Broken(crate::error::fail(
+                "an external workflow requires Run::step_with so the step can be retried",
+            ))));
+        }
         let recorded = run.reach(Kind::Step, &name, false)?;
         let mut tried = 0;
         if let Some(recorded) = &recorded {
@@ -974,6 +1095,10 @@ async fn wait<T>(wait: &Wait<'_, T>, timeout: Option<Duration>) -> Result<Option
     } = wait;
     let (run, kind) = (*run, *kind);
     let recorded = run.reach(kind, name, false)?;
+    if let Backend::External(executor) = &run.backend {
+        return executor.wait_for_event(token.as_str().to_owned(), timeout).await;
+    }
+
     if let Some(recorded) = recorded
         .as_ref()
         .filter(|recorded| recorded.status == EntryStatus::Completed)
@@ -994,7 +1119,8 @@ async fn wait<T>(wait: &Wait<'_, T>, timeout: Option<Duration>) -> Result<Option
         }
     };
     let token = token.as_str();
-    let value = match run.store.wait(run.id, &run.lease, token, *number).await {
+    let (store, lease) = run.journal()?;
+    let value = match store.wait(run.id, lease, token, *number).await {
         Ok(Waited::Value(value)) => Some(value),
         Ok(Waited::Waiting) => None,
         Ok(Waited::Lost) => return Err(run.end(Ending::Lost)),
@@ -1013,7 +1139,7 @@ async fn wait<T>(wait: &Wait<'_, T>, timeout: Option<Duration>) -> Result<Option
             drop(active);
             return run.suspend(wake_at, false).await;
         }
-        run.leased(run.store.stop_waiting(run.id, &run.lease, token).await)?;
+        run.leased(store.stop_waiting(run.id, lease, token).await)?;
     }
 
     let mut entry = entry(kind, name, EntryStatus::Completed, started_at);
