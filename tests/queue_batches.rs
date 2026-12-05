@@ -1065,6 +1065,30 @@ async fn prune_batches_deletes_old_batches_with_their_jobs() {
     assert_eq!(stored_batches(&app).await, [(ids[1].to_string(), 2)]);
 }
 
+#[tokio::test]
+async fn batches_are_listed_newest_first_a_page_at_a_time() {
+    let directory = crate::support::TempDir::new("queue-batches-list");
+    let app = sqlite(&directory, "database").await;
+    let mut ids = Vec::new();
+    for name in ["first", "second", "third"] {
+        ids.push(dispatch(&app, queue::batch([item(name), item(name)]).name(name)).await);
+        // A batch ID holds the millisecond the batch was dispatched in...
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let listed = |jobs: Vec<Batch>| jobs.iter().map(Batch::id).collect::<Vec<_>>();
+
+    let batches = app.scope(async || queue::batches().await).await.unwrap();
+    assert_eq!(listed(batches.clone()), [ids[2], ids[1], ids[0]]);
+    assert_eq!(batches[0], find(&app, ids[2]).await);
+    let page = app.scope(async || queue::batches().limit(2).await).await.unwrap();
+    assert_eq!(listed(page), [ids[2], ids[1]]);
+    let next = app
+        .scope(async || queue::batches().limit(2).before(ids[1]).await)
+        .await
+        .unwrap();
+    assert_eq!(listed(next), [ids[0]]);
+}
+
 async fn statement(app: &Application, sql: &str) {
     app.scope(async || {
         db::default_connection()?

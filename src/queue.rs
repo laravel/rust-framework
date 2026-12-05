@@ -94,11 +94,12 @@ pub use laravel_queue::queue::{__CallbackRegistration, __Registration, __queueab
 #[doc(inline)]
 pub use laravel_queue::queue::{
     Attempt, Batch, BatchId, Callback, CallbackList, Catch, ChainCatch, ChainDispatched, ConnectionDefinition, Driver,
-    Drivers, Failed, Finally, HEARTBEAT, IntoBatchJob, IntoBatchJobs, IntoJobs, IntoMiddleware, Job, JobId, JobList,
-    JobOptions, JobResult, JobTimedOut, JobTypes, LEASE, Middleware, MiddlewareGroup, MissingModels, Next,
-    ParseIdError, PendingBatch, PendingBulk, PendingChain, PendingDispatch, Pushed, PushedBatch, QueueFake,
-    QueueManager, QueueSizes, Queueable, Reservation, ReservedJob, Then, batch, bulk, callback, cancel_batch, chain,
-    dispatch, dispatch_sync, events, fake, find_batch, job, manager, middleware,
+    Drivers, Failed, FailedJob, Finally, HEARTBEAT, IntoBatchJob, IntoBatchJobs, IntoJobs, IntoMiddleware, Job, JobId,
+    JobList, JobOptions, JobResult, JobTimedOut, JobTypes, LEASE, Middleware, MiddlewareGroup, MissingModels, Next,
+    ParseIdError, PendingBatch, PendingBatches, PendingBulk, PendingChain, PendingDispatch, PendingFailedJobs, Pushed,
+    PushedBatch, QueueFake, QueueManager, QueueSizes, Queueable, Reservation, ReservedJob, Then, batch, batches, bulk,
+    callback, cancel_batch, chain, dispatch, dispatch_sync, events, failed_jobs, fake, find_batch, find_failed_job,
+    forget_failed_job, job, manager, middleware, retry_failed_job,
 };
 
 /// Define a migration's `migrate` function to create the `database` queue driver's tables.

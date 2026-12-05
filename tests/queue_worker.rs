@@ -1009,6 +1009,14 @@ mod sqlite {
             .assert_error_output_contains(&format!("Failed job `{id}` retried."));
         assert_eq!(rows(&app).await.len(), 1);
         assert_eq!(failed(&app).await.len(), 1);
+        let names: Vec<_> = app
+            .scope(async || laravel::queue::failed_jobs().await)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|job| job.name)
+            .collect();
+        assert_eq!(names, [None], "an unreadable job has no name");
     }
 
     #[tokio::test]
@@ -1077,6 +1085,86 @@ mod sqlite {
     }
 
     #[tokio::test]
+    async fn failed_jobs_can_be_listed_found_retried_and_forgotten_from_code() {
+        let (_directory, url) = sqlite("queue-failed-functions");
+        let app = application(url).await;
+        let first = dispatch(&app, Flaky { id: 1, failures: 9 }).await;
+        let second = dispatch(&app, Flaky { id: 2, failures: 9 }).await;
+        let urgent = app
+            .scope(async || {
+                laravel::queue::dispatch(Flaky { id: 3, failures: 9 })
+                    .on_queue("urgent")
+                    .await
+            })
+            .await
+            .unwrap();
+        statement(&app, "UPDATE jobs SET attempts = 2").await;
+        work(&app, "--queue=default,urgent").await.assert_successful();
+
+        let ids = |jobs: Vec<laravel::queue::FailedJob>| jobs.into_iter().map(|job| job.id).collect::<Vec<_>>();
+        let all = app.scope(async || laravel::queue::failed_jobs().await).await.unwrap();
+        assert_eq!(
+            ids(all.clone()),
+            [urgent, second, first],
+            "the newest failure comes first"
+        );
+        assert_eq!(
+            (
+                all[2].connection.as_str(),
+                all[2].queue.as_str(),
+                all[2].name.as_deref()
+            ),
+            ("database", "default", Some(<Flaky as laravel::queue::Job>::NAME))
+        );
+        assert_eq!((all[2].error.as_str(), all[2].failed_at), ("flaky 1 broke", at(NOW)));
+        let on_urgent = app
+            .scope(async || laravel::queue::failed_jobs().queue("urgent").await)
+            .await
+            .unwrap();
+        assert_eq!(ids(on_urgent), [urgent]);
+        let newest_default = app
+            .scope(async || laravel::queue::failed_jobs().queue("default").limit(1).await)
+            .await
+            .unwrap();
+        assert_eq!(ids(newest_default), [second]);
+        let found = app
+            .scope(async || laravel::queue::find_failed_job(first).await)
+            .await
+            .unwrap();
+        assert_eq!(found.as_ref(), Some(&all[2]));
+
+        assert!(
+            app.scope(async || laravel::queue::retry_failed_job(first).await)
+                .await
+                .unwrap()
+        );
+        assert_eq!(rows(&app).await, [row("default", 0, 0)], "the job is back on its queue");
+        assert!(
+            !app.scope(async || laravel::queue::retry_failed_job(first).await)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            app.scope(async || laravel::queue::find_failed_job(first).await)
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(
+            app.scope(async || laravel::queue::forget_failed_job(second).await)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !app.scope(async || laravel::queue::forget_failed_job(second).await)
+                .await
+                .unwrap()
+        );
+        let left = app.scope(async || laravel::queue::failed_jobs().await).await.unwrap();
+        assert_eq!(ids(left), [urgent]);
+    }
+
+    #[tokio::test]
     async fn without_a_failed_jobs_table_failures_are_discarded() {
         let (_directory, url) = sqlite("queue-discard");
         drop(application(url.clone()).await);
@@ -1110,6 +1198,22 @@ mod sqlite {
             .await
             .assert_exit_code(1)
             .assert_error_output_contains("failed jobs aren't kept; `config.queue.failed` is `FailedJobs::Discard`");
+        let listed = app
+            .scope(async || laravel::queue::failed_jobs().await)
+            .await
+            .unwrap_err();
+        let retried = app
+            .scope(async || {
+                laravel::queue::retry_failed_job("0199f3c2-0000-7000-8000-000000000000".parse().unwrap()).await
+            })
+            .await
+            .unwrap_err();
+        for error in [listed, retried] {
+            assert_eq!(
+                error.to_string(),
+                "failed jobs aren't kept; `config.queue.failed` is `FailedJobs::Discard`"
+            );
+        }
     }
 
     #[tokio::test]

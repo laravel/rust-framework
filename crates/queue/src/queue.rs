@@ -16,6 +16,7 @@ pub mod delivery;
 mod dispatch;
 mod driver;
 pub mod events;
+mod failed;
 mod fake;
 mod job;
 mod middleware;
@@ -43,7 +44,9 @@ use crate::config::queue::{ConnectionConfig, FailedJobs, Queue as QueueConfig};
 use crate::container::{self, Container, Inject, LazyDriver, Services};
 
 pub use self::attempt::Attempt;
-pub use self::batch::{Batch, BatchId, IntoBatchJob, IntoBatchJobs, PendingBatch, cancel_batch, find_batch};
+pub use self::batch::{
+    Batch, BatchId, IntoBatchJob, IntoBatchJobs, PendingBatch, PendingBatches, batches, cancel_batch, find_batch,
+};
 #[doc(hidden)]
 pub use self::callback::__CallbackRegistration;
 pub use self::callback::{Callback, Catch, ChainCatch, Finally, Then};
@@ -62,6 +65,9 @@ pub use self::driver::{
 };
 #[doc(hidden)]
 pub use self::driver::{ErasedDriver, ErasedJob, Factories};
+pub use self::failed::{
+    FailedJob, PendingFailedJobs, failed_jobs, find_failed_job, forget_failed_job, retry_failed_job,
+};
 pub use self::fake::{CallbackList, JobList, JobTypes, Pushed, PushedBatch, QueueFake, fake};
 #[doc(hidden)]
 pub use self::job::__Registration;

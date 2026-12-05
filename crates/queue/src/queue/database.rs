@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 
-use super::{Driver, JobId, LEASE, QueueSizes, Reservation, ReservedJob};
+use super::failed::requeue;
+use super::{Driver, FailedJob, JobId, LEASE, QueueManager, QueueSizes, Reservation, ReservedJob};
 use crate::clock::system_timestamp;
 use crate::config::queue::{DatabaseFailedJobs, DatabaseQueue};
 use crate::container::{Container, ContainerInternals as _};
@@ -244,8 +245,9 @@ impl ReservedJob for Reserved {
     }
 }
 
+/// A job that failed for good, as the worker records it.
 #[derive(Debug)]
-pub(crate) struct FailedJob {
+pub(crate) struct Failure {
     pub(crate) id: JobId,
     pub(crate) connection: String,
     pub(crate) queue: String,
@@ -271,7 +273,7 @@ impl Failed {
         self.0.clone().filter(col("job_id").eq(id.to_string()))
     }
 
-    pub(crate) async fn record(&self, job: &FailedJob) -> Result<()> {
+    pub(crate) async fn record(&self, job: &Failure) -> Result<()> {
         self.forget(job.id).await?;
         self.0
             .insert(values! {
@@ -287,19 +289,22 @@ impl Failed {
         Ok(())
     }
 
-    pub(crate) async fn all(&self) -> Result<Vec<FailedJob>> {
-        let rows: Vec<FailedRow> = self
+    pub(crate) async fn list(&self, queue: Option<&str>, limit: Option<u64>) -> Result<Vec<FailedJob>> {
+        let mut jobs = self
             .0
             .clone()
             .select(Self::COLUMNS)
-            .order_by(col("id").desc())
-            .get()
-            .await?;
+            .filter(queue.map(|queue| col("queue").eq(queue)))
+            .order_by(col("id").desc());
+        if let Some(limit) = limit {
+            jobs = jobs.limit(limit);
+        }
+        let rows: Vec<FailedRow> = jobs.get().await?;
 
-        rows.into_iter().map(failed_job).collect()
+        rows.into_iter().map(|row| failure(row).map(FailedJob::from)).collect()
     }
 
-    pub(crate) async fn find(&self, id: JobId) -> Result<Option<FailedJob>> {
+    async fn failure(&self, id: JobId) -> Result<Option<Failure>> {
         let row: Option<FailedRow> = self
             .job(id)
             .select(Self::COLUMNS)
@@ -307,7 +312,21 @@ impl Failed {
             .first()
             .await?;
 
-        row.map(failed_job).transpose()
+        row.map(failure).transpose()
+    }
+
+    pub(crate) async fn find(&self, id: JobId) -> Result<Option<FailedJob>> {
+        Ok(self.failure(id).await?.map(FailedJob::from))
+    }
+
+    pub(crate) async fn retry(&self, manager: &QueueManager, id: JobId) -> Result<bool> {
+        let Some(failure) = self.failure(id).await? else {
+            return Ok(false);
+        };
+        requeue(manager, &failure.connection, &failure.queue, &failure.payload).await?;
+        self.forget(id).await?;
+
+        Ok(true)
     }
 
     pub(crate) async fn forget(&self, id: JobId) -> Result<bool> {
@@ -323,8 +342,8 @@ impl Failed {
     }
 }
 
-fn failed_job((id, connection, queue, payload, error, failed_at): FailedRow) -> Result<FailedJob> {
-    Ok(FailedJob {
+fn failure((id, connection, queue, payload, error, failed_at): FailedRow) -> Result<Failure> {
+    Ok(Failure {
         id: id
             .parse()
             .map_err(|error| crate::error::fail(format!("the failed job ID `{id}` isn't a job ID: {error}")))?,
@@ -334,6 +353,25 @@ fn failed_job((id, connection, queue, payload, error, failed_at): FailedRow) -> 
         error,
         failed_at,
     })
+}
+
+impl From<Failure> for FailedJob {
+    fn from(failure: Failure) -> Self {
+        let payload = serde_json::from_str::<serde_json::Value>(&failure.payload).ok();
+        let name = payload.as_ref().and_then(|payload| {
+            let name = payload.get("display_name").or_else(|| payload.get("job"))?;
+            Some(name.as_str()?.to_owned())
+        });
+
+        Self {
+            id: failure.id,
+            connection: failure.connection,
+            queue: failure.queue,
+            name,
+            error: failure.error,
+            failed_at: failure.failed_at,
+        }
+    }
 }
 
 pub(crate) fn manager(services: &Container) -> Result<Arc<DatabaseManager>> {

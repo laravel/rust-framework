@@ -1,16 +1,14 @@
 use crate::console::ConsoleInternals as _;
-use std::time::Duration;
 
 use comfy_table::Cell;
-use serde_json::Value;
 
 use crate::Result;
 use crate::console::markup::clean;
+use crate::console::theme::type_label;
 use crate::console::{Commands, Console, clap};
 use crate::container::Inject;
-use crate::queue::QueueManager;
-use crate::queue::database::{Failed, FailedJob};
-use crate::queue::payload::{Payload, unix_now};
+use crate::queue::failed::not_kept;
+use crate::queue::{FailedJob, JobId, QueueManager, failed_jobs, forget_failed_job, retry_failed_job};
 
 pub(super) fn register(commands: &mut Commands) {
     commands
@@ -28,11 +26,11 @@ struct ListFailed;
 #[crate::console::command]
 impl ListFailed {
     async fn handle(self, manager: Inject<QueueManager>, console: &mut Console) -> Result<()> {
-        let Some(failed) = manager.failed()? else {
+        if manager.failed()?.is_none() {
             console.warn(NOT_KEPT);
             return Ok(());
-        };
-        let jobs = failed.all().await?;
+        }
+        let jobs = failed_jobs().await?;
         if jobs.is_empty() {
             console.info("No failed jobs found.");
             return Ok(());
@@ -44,7 +42,7 @@ impl ListFailed {
                 vec![
                     Cell::new(job.id),
                     Cell::new(format!("{}:{}", job.connection, job.queue)),
-                    Cell::new(job_name(job)),
+                    Cell::new(job.name.as_deref().map(type_label).unwrap_or_default()),
                     Cell::new(failed_at(job)),
                 ]
             }),
@@ -79,36 +77,24 @@ impl Retry {
             return Ok(u8::from(failing));
         }
 
-        let Some(failed) = manager.failed()? else {
+        if manager.failed()?.is_none() {
             return Err(not_kept());
-        };
-        let jobs: Vec<_> = if ids.iter().any(|id| id == "all") {
-            let jobs = failed.all().await?;
+        }
+        let ids: Vec<_> = if ids.iter().any(|id| id == "all") {
+            let jobs = failed_jobs().await?;
             if jobs.is_empty() {
                 console.info("No failed jobs found.");
             }
-            jobs.into_iter().rev().map(Ok).collect()
+            jobs.iter().rev().map(|job| Ok(job.id)).collect()
         } else {
-            let mut jobs = Vec::new();
-            for id in &ids {
-                jobs.push(match id.parse() {
-                    Ok(parsed) => failed.find(parsed).await?.ok_or_else(|| id.clone()),
-                    Err(_) => Err(id.clone()),
-                });
-            }
-            jobs
+            ids.into_iter().map(|id| id.parse::<JobId>().map_err(|_| id)).collect()
         };
 
-        for job in jobs {
-            let job = match job {
-                Ok(job) => job,
-                Err(id) => {
-                    console.error(format!("no failed job has the ID `{id}`"));
-                    failing = true;
-                    continue;
-                }
+        for id in ids {
+            failing |= !match id {
+                Ok(id) => retry_and_report(id, console).await,
+                Err(id) => report_missing(&id, console),
             };
-            failing |= !retry_and_report(&manager, &failed, &job, console).await;
         }
 
         Ok(u8::from(failing))
@@ -118,6 +104,7 @@ impl Retry {
 #[cfg(feature = "sqs")]
 async fn retry_from_cloud(manager: &QueueManager, url: &str, console: &mut Console) -> bool {
     use crate::queue::cloud::{Events, dashboard};
+    use crate::queue::failed::requeue;
 
     let Some(cloud) = manager.cloud() else {
         console.error(format!("no failed job has the ID `{url}`"));
@@ -148,18 +135,13 @@ async fn retry_from_cloud(manager: &QueueManager, url: &str, console: &mut Conso
     retried
 }
 
-pub(super) async fn retry_job(manager: &QueueManager, failed: &Failed, job: &FailedJob) -> Result<()> {
-    requeue(manager, &job.connection, &job.queue, &job.payload).await?;
-    failed.forget(job.id).await.map(drop)
-}
-
-pub(super) async fn retry_and_report(
-    manager: &QueueManager,
-    failed: &Failed,
-    job: &FailedJob,
-    console: &mut Console,
-) -> bool {
-    report_retry(job.id, &retry_job(manager, failed, job).await, console)
+/// Retry the failed job `id`, and say whether it was retried.
+async fn retry_and_report(id: JobId, console: &mut Console) -> bool {
+    match retry_failed_job(id).await {
+        Ok(true) => report_retry(id, &Ok(()), console),
+        Ok(false) => report_missing(id, console),
+        Err(error) => report_retry(id, &Err(error), console),
+    }
 }
 
 fn report_retry(id: impl std::fmt::Display, retried: &Result<()>, console: &mut Console) -> bool {
@@ -174,13 +156,10 @@ fn report_retry(id: impl std::fmt::Display, retried: &Result<()>, console: &mut 
     retried.is_ok()
 }
 
-/// Push a failed job's payload back to its queue as though it were just dispatched.
-async fn requeue(manager: &QueueManager, connection: &str, queue: &str, payload: &str) -> Result<()> {
-    let mut payload = Payload::decode(payload)?;
-    payload.dispatched_at = unix_now();
-    payload.deduplication_id = None;
+fn report_missing(id: impl std::fmt::Display, console: &mut Console) -> bool {
+    console.error(format!("no failed job has the ID `{id}`"));
 
-    manager.push(connection, queue, &payload, Duration::ZERO).await
+    false
 }
 
 /// Delete a failed queue job.
@@ -194,15 +173,15 @@ struct Forget {
 #[crate::console::command]
 impl Forget {
     async fn handle(self, manager: Inject<QueueManager>, console: &mut Console) -> Result<u8> {
-        let Some(failed) = manager.failed()? else {
+        if manager.failed()?.is_none() {
             return Err(not_kept());
-        };
+        }
         let forgotten = match self.id.parse() {
-            Ok(id) => failed.forget(id).await?,
+            Ok(id) => forget_failed_job(id).await?,
             Err(_) => false,
         };
         if !forgotten {
-            console.error(format!("no failed job has the ID `{}`", self.id));
+            report_missing(&self.id, console);
             return Ok(1);
         }
 
@@ -239,21 +218,6 @@ impl Flush {
 }
 
 const NOT_KEPT: &str = "Failed jobs aren't kept. `config.queue.failed` is `FailedJobs::Discard`.";
-
-/// The failure of a command that needs a failed job when none are kept.
-pub(super) fn not_kept() -> crate::Error {
-    crate::error::fail("failed jobs aren't kept; `config.queue.failed` is `FailedJobs::Discard`")
-}
-
-fn job_name(job: &FailedJob) -> String {
-    serde_json::from_str::<Value>(&job.payload)
-        .ok()
-        .and_then(|payload| {
-            let name = payload.get("display_name").or_else(|| payload.get("job"))?;
-            Some(crate::console::theme::type_label(name.as_str()?).to_owned())
-        })
-        .unwrap_or_default()
-}
 
 fn failed_at(job: &FailedJob) -> String {
     job.failed_at

@@ -526,6 +526,80 @@ pub async fn cancel_batch(id: BatchId) -> Result<()> {
     Store::open(&manager)?.cancel(id).await
 }
 
+/// List batches, most recently dispatched first.
+///
+/// The list holds at most 50 batches unless you set a [`limit`](PendingBatches::limit). To read
+/// the next page, pass the last batch's ID to [`before`](PendingBatches::before):
+///
+/// ```no_run
+/// use laravel::queue;
+///
+/// # async fn example() -> laravel::Result<()> {
+/// let batches = queue::batches().limit(25).await?;
+///
+/// if let Some(last) = batches.last() {
+///     let older = queue::batches().limit(25).before(last.id()).await?;
+/// }
+/// # Ok(()) }
+/// ```
+///
+/// The list reads the batches table, so it doesn't hold the batches that a
+/// [queue fake](super::fake) recorded.
+///
+/// # Panics
+///
+/// Panics outside a request, a command, or an [`Application::scope`](crate::Application::scope).
+#[track_caller]
+pub fn batches() -> PendingBatches {
+    PendingBatches {
+        context: Context::expect("laravel::queue::batches()"),
+        limit: 50,
+        before: None,
+    }
+}
+
+/// A list of batches that [`batches`] builds. Await it to read the batches.
+///
+/// # Errors
+///
+/// Awaiting the list fails when the batches table can't be read.
+#[derive(Debug)]
+#[must_use = "batches are read only when the list is awaited"]
+pub struct PendingBatches {
+    context: Context,
+    limit: usize,
+    before: Option<BatchId>,
+}
+
+impl PendingBatches {
+    /// List at most this many batches.
+    pub const fn limit(mut self, limit: usize) -> Self {
+        self.limit = limit;
+        self
+    }
+
+    /// Only list batches dispatched before the batch with this ID.
+    pub const fn before(mut self, id: BatchId) -> Self {
+        self.before = Some(id);
+        self
+    }
+}
+
+impl IntoFuture for PendingBatches {
+    type Output = Result<Vec<Batch>>;
+    type IntoFuture = BoxFuture<'static, Result<Vec<Batch>>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            let limit = u64::try_from(self.limit).unwrap_or(u64::MAX);
+
+            Store::open(&QueueManager::of(self.context.services()))?
+                .list(limit, self.before)
+                .await
+        })
+    }
+}
+
 /// A snapshot of a batch at the time it was read, with its job counts and the times it was
 /// created, cancelled, and finished.
 ///
@@ -961,6 +1035,10 @@ mod unsupported {
         }
 
         pub(crate) async fn find(&self, _id: BatchId) -> Result<Option<Batch>> {
+            match self.0 {}
+        }
+
+        pub(crate) async fn list(&self, _limit: u64, _before: Option<BatchId>) -> Result<Vec<Batch>> {
             match self.0 {}
         }
     }

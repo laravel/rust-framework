@@ -7,7 +7,7 @@ use tokio::time::Instant;
 use tracing::Instrument;
 
 #[cfg(feature = "database")]
-use super::database::{self, FailedJob};
+use super::database::{self, Failure};
 use super::events::{JobFailed, JobInfo, JobOutcome, JobProcessed};
 use super::job::__Registration;
 use super::payload::{ContextValues, Outcome, Payload, Place, Ran, unix_now};
@@ -165,7 +165,7 @@ impl Worker {
         let Some(failed) = &self.failed else {
             return;
         };
-        let record = FailedJob {
+        let record = Failure {
             id,
             connection: self.connection.clone(),
             queue: job.queue().to_owned(),

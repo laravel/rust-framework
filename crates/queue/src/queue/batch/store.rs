@@ -25,6 +25,7 @@ pub(crate) struct Store {
 }
 
 type BatchRow = (
+    String,
     Option<String>,
     i64,
     i64,
@@ -35,6 +36,17 @@ type BatchRow = (
 );
 
 impl Store {
+    const COLUMNS: [&str; 8] = [
+        "id",
+        "name",
+        "total_jobs",
+        "pending_jobs",
+        "failed_jobs",
+        "created_at",
+        "cancelled_at",
+        "finished_at",
+    ];
+
     pub(crate) fn open(manager: &QueueManager) -> Result<Self> {
         let database = database::manager(&manager.services)?;
         let config = &manager.config.batches;
@@ -308,34 +320,40 @@ impl Store {
     pub(crate) async fn find(&self, id: BatchId) -> Result<Option<Batch>> {
         let row: Option<BatchRow> = self
             .batch(&id.to_string())
-            .select([
-                "name",
-                "total_jobs",
-                "pending_jobs",
-                "failed_jobs",
-                "created_at",
-                "cancelled_at",
-                "finished_at",
-            ])
+            .select(Self::COLUMNS)
             .use_write_connection()
             .first()
             .await?;
 
-        Ok(row.map(|row| batch(id, row)))
+        row.map(batch).transpose()
+    }
+
+    pub(crate) async fn list(&self, limit: u64, before: Option<BatchId>) -> Result<Vec<Batch>> {
+        let rows: Vec<BatchRow> = self
+            .batches()
+            .select(Self::COLUMNS)
+            .filter(before.map(|before| col("id").lt(before.to_string())))
+            .order_by(col("id").desc())
+            .limit(limit)
+            .get()
+            .await?;
+
+        rows.into_iter().map(batch).collect()
     }
 }
 
-fn batch(id: BatchId, (name, total, pending, failed, created_at, cancelled_at, finished_at): BatchRow) -> Batch {
+fn batch((id, name, total, pending, failed, created_at, cancelled_at, finished_at): BatchRow) -> Result<Batch> {
     let unsigned = |value: i64| u64::try_from(value).unwrap_or(0);
 
-    Batch::new(
-        id,
+    Ok(Batch::new(
+        id.parse()
+            .map_err(|error| crate::error::fail(format!("the batch ID `{id}` isn't a batch ID: {error}")))?,
         name,
         (unsigned(total), unsigned(pending), unsigned(failed)),
         created_at,
         cancelled_at,
         finished_at,
-    )
+    ))
 }
 
 fn decode_options(options: &str) -> Result<Options> {

@@ -1,11 +1,11 @@
-use super::failed::{not_kept, retry_job};
 use crate::Result;
 use crate::console::markup::clean;
 use crate::console::{Commands, Console, clap};
 use crate::container::Inject;
-use crate::queue::QueueManager;
 use crate::queue::batch::BatchId;
 use crate::queue::batch::store::{Prune, Store};
+use crate::queue::failed::not_kept;
+use crate::queue::{QueueManager, retry_failed_job};
 
 pub(super) fn register(commands: &mut Commands) {
     commands.add::<RetryBatch>().add::<PruneBatches>();
@@ -23,9 +23,9 @@ struct RetryBatch {
 #[crate::console::command]
 impl RetryBatch {
     async fn handle(self, manager: Inject<QueueManager>, console: &mut Console) -> Result<u8> {
-        let Some(failed) = manager.failed()? else {
+        if manager.failed()?.is_none() {
             return Err(not_kept());
-        };
+        }
         let store = Store::open(&manager)?;
 
         let mut failing = false;
@@ -54,19 +54,17 @@ impl RetryBatch {
             }
             let mut retried = 0usize;
             for job_id in jobs {
-                match failed.find(job_id).await? {
-                    Some(job) => match retry_job(&manager, &failed, &job).await {
-                        Ok(()) => retried += 1,
-                        Err(error) => {
-                            console.error(format!(
-                                "failed job `{job_id}` couldn't be retried: {}",
-                                clean(&error.to_string())
-                            ));
-                            failing = true;
-                        }
-                    },
-                    None => {
+                match retry_failed_job(job_id).await {
+                    Ok(true) => retried += 1,
+                    Ok(false) => {
                         console.error(format!("no failed job has the ID `{job_id}`"));
+                        failing = true;
+                    }
+                    Err(error) => {
+                        console.error(format!(
+                            "failed job `{job_id}` couldn't be retried: {}",
+                            clean(&error.to_string())
+                        ));
                         failing = true;
                     }
                 }
