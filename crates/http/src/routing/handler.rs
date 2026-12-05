@@ -122,6 +122,73 @@ handler!(a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, a6: A6, a7: A7, a8: A8, a9: A9,
 handler!(a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, a6: A6, a7: A7, a8: A8, a9: A9, a10: A10, a11: A11, a12: A12, a13: A13, a14: A14; a15: A15);
 handler!(a1: A1, a2: A2, a3: A3, a4: A4, a5: A5, a6: A6, a7: A7, a8: A8, a9: A9, a10: A10, a11: A11, a12: A12, a13: A13, a14: A14, a15: A15; a16: A16);
 
+/// A [Tower service](tower::Service) that handles a route's requests, made with [`service`].
+#[derive(Clone)]
+pub struct Service<S> {
+    service: S,
+}
+
+impl<S> std::fmt::Debug for Service<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Service").finish_non_exhaustive()
+    }
+}
+
+/// Handle a route with a Tower service, such as another library's HTTP server: an MCP server, a gRPC service, or an
+/// `axum::Router`. Route middleware, guards, and route groups apply to it as they do to a handler.
+///
+/// ```
+/// use laravel::routing::{Router, service};
+/// use std::convert::Infallible;
+///
+/// fn routes(route: &mut Router) {
+///     let echo = tower::service_fn(|request: axum::extract::Request| async move {
+///         Ok::<_, Infallible>(axum::response::Response::new(request.into_body()))
+///     });
+///     route.any("/echo", service(echo));
+/// }
+/// ```
+///
+/// The service runs in the request's [context](crate::context::Context), so helpers such as `config` and database
+/// queries work where it's called. A task the service spawns itself with `tokio::spawn` starts without that context,
+/// so the request's extensions also carry it: take the request's `Context` from its extensions and run the task's work
+/// in [`Context::scope`](crate::context::Context::scope).
+pub fn service<S>(service: S) -> Service<S> {
+    Service { service }
+}
+
+/// The marker type for a [`Service`]'s [`Handler`] implementation.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct ServiceMarker;
+
+impl<S, B> Handler<ServiceMarker> for Service<S>
+where
+    S: tower::Service<axum::extract::Request, Response = axum::http::Response<B>, Error = std::convert::Infallible>
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+    S::Future: Send + 'static,
+    B: http_body::Body<Data = bytes::Bytes> + Send + 'static,
+    B::Error: Into<axum::BoxError>,
+{
+    fn into_method_router(self, filter: MethodFilter) -> MethodRouter {
+        let inner = self.service;
+        let with_context = tower::service_fn(move |mut request: axum::extract::Request| {
+            if let Some(context) = crate::context::Context::current() {
+                request.extensions_mut().insert(context);
+            }
+            let inner = inner.clone();
+            async move {
+                let response = tower::ServiceExt::oneshot(inner, request).await?;
+                Ok::<_, std::convert::Infallible>(response.map(axum::body::Body::new))
+            }
+        });
+        axum::routing::on_service(filter, with_context)
+    }
+}
+
 #[doc(hidden)]
 pub mod __debug {
     use axum::extract::{FromRequest, FromRequestParts};

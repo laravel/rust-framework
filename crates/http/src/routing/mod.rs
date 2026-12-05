@@ -26,7 +26,7 @@ pub mod url;
 pub use self::files::Routing;
 #[doc(hidden)]
 pub use self::handler::HandlerId;
-pub use self::handler::{__debug, Handler, RouteHandler};
+pub use self::handler::{__debug, Handler, RouteHandler, Service, service};
 pub use self::middleware::{ValidateSignature, ValidateSignatureIgnoring};
 #[doc(hidden)]
 pub use self::model::__Parameter;

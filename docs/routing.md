@@ -22,6 +22,7 @@
     - [Mark a resource as single](#single-resources)
     - [Add middleware to some actions](#resource-middleware)
 - [Fallback routes](#fallback-routes)
+- [Tower services](#tower-services)
 - [Form method spoofing](#form-method-spoofing)
 - [Accessing the current route](#accessing-the-current-route)
 - [CORS](#cors)
@@ -633,6 +634,34 @@ Your application's fallback, `async || laravel::abort(404)`, renders unknown pag
 
 <a name="static-files"></a>
 Before a request reaches your fallback, Laravel serves a matching file from your `public` directory, if there is one.
+
+<a name="tower-services"></a>
+## Tower services
+
+To serve a route with another library's HTTP server, such as an MCP server or a gRPC service, wrap its [Tower](https://docs.rs/tower) service with `routing::service`. Route groups, middleware, and authentication guards apply to it as they do to a handler:
+
+```rust
+use laravel::auth::Authenticate;
+use laravel::prelude::*;
+use laravel::routing::service;
+
+use crate::mcp;
+
+pub fn routes(route: &mut Router) {
+    route.middleware(Authenticate).group(|route| {
+        // An MCP server's Tower service, such as rmcp's `StreamableHttpService`...
+        route.any("/mcp", service(mcp::server()));
+    });
+}
+```
+
+The service is called in the request's [context](context.md), so helpers such as `config` and database queries work in it. A task the service spawns with `tokio::spawn` starts without the context, so the request's extensions also carry it. Take it from the request and run the task's work in `Context::scope`:
+
+```rust
+use laravel::context::Context;
+
+let context = request.extensions().get::<Context>().cloned();
+```
 
 <a name="form-method-spoofing"></a>
 ## Form method spoofing
