@@ -19,7 +19,7 @@ use crate::config::config_of;
 use crate::context::Internals;
 use crate::crypt::Encrypter;
 use crate::error::{Error, Result};
-use crate::http::middleware::{TrustedClient, limits};
+use crate::http::middleware::{FromTrustedProxy, TrustedClient, limits};
 
 /// The input of a request that hasn't loaded any, which each middleware's `Request` shares until one changes it.
 static NO_INPUT: LazyLock<Arc<InputObject>> = LazyLock::new(Arc::default);
@@ -593,6 +593,18 @@ impl Request {
                     .map(|info| info.0.ip().to_canonical())
             })
             .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+    }
+
+    /// Whether the peer that sent this request is one of the
+    /// [trusted proxies](crate::http::MiddlewareConfig::trust_proxies).
+    ///
+    /// Use this before you believe a header only a proxy would set, such as a CDN's country or
+    /// bot category. A client that reaches the application directly can send those headers too.
+    ///
+    /// Returns `false` when no proxies are trusted, when the peer isn't in the list, or when the
+    /// request was built by hand and has no peer.
+    pub fn is_from_trusted_proxy(&self) -> bool {
+        self.extension::<FromTrustedProxy>().is_some()
     }
 
     /// A cookie's value as the browser sent it. On routes in the `web` group, the value is already

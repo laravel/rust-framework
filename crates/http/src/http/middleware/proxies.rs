@@ -29,6 +29,10 @@ pub enum TrustProxies {
 #[derive(Debug, Clone, Copy)]
 pub struct TrustedClient(pub(crate) IpAddr);
 
+/// Marker that the peer that sent this request is one of the trusted proxies.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FromTrustedProxy;
+
 const FORWARDED_HEADERS: [&str; 6] = [
     "forwarded",
     "x-forwarded-for",
@@ -106,6 +110,8 @@ impl TrustProxies {
             }
             return;
         }
+
+        request.extensions_mut().insert(FromTrustedProxy);
 
         let forwarded: Vec<IpAddr> = request
             .headers()
@@ -279,5 +285,70 @@ mod tests {
     #[should_panic(expected = "isn't an IP address or network")]
     fn invalid_proxies_are_rejected() {
         let _ = TrustProxies::at(["not-an-ip"]);
+    }
+
+    fn after_apply(proxies: &TrustProxies, peer: Option<&str>, forwarded_for: Option<&str>) -> crate::http::Request {
+        let mut request = http::Request::get("/").body(Body::empty()).unwrap();
+        if let Some(peer) = peer {
+            request
+                .extensions_mut()
+                .insert(ConnectInfo(SocketAddr::new(peer.parse().unwrap(), 4000)));
+        }
+        if let Some(forwarded_for) = forwarded_for {
+            request
+                .headers_mut()
+                .insert("x-forwarded-for", forwarded_for.parse().unwrap());
+        }
+        proxies.apply(&mut request);
+        crate::http::Request::from_http(request)
+    }
+
+    #[test]
+    fn a_trusted_peer_is_from_a_trusted_proxy_with_or_without_forwarded_headers() {
+        let proxies = TrustProxies::at(["10.0.0.0/8"]);
+
+        assert!(after_apply(&proxies, Some("10.0.0.1"), Some("203.0.113.7")).is_from_trusted_proxy());
+        assert!(after_apply(&proxies, Some("10.0.0.1"), None).is_from_trusted_proxy());
+    }
+
+    #[test]
+    fn an_untrusted_peer_is_not_from_a_trusted_proxy_even_with_forwarded_headers() {
+        let request = after_apply(
+            &TrustProxies::at(["10.0.0.0/8"]),
+            Some("198.51.100.1"),
+            Some("203.0.113.7"),
+        );
+
+        assert!(!request.is_from_trusted_proxy());
+    }
+
+    #[test]
+    fn any_caller_is_from_a_trusted_proxy() {
+        assert!(after_apply(&TrustProxies::at(["*"]), Some("198.51.100.1"), None).is_from_trusted_proxy());
+    }
+
+    #[test]
+    fn laravel_cloud_treats_the_caller_as_a_trusted_proxy() {
+        let request = after_apply(
+            &TrustProxies::default().on_laravel_cloud(true),
+            Some("10.0.0.1"),
+            Some("203.0.113.7"),
+        );
+
+        assert!(request.is_from_trusted_proxy());
+    }
+
+    #[test]
+    fn a_request_without_a_peer_is_not_from_a_trusted_proxy() {
+        assert!(!after_apply(&TrustProxies::at(["*"]), None, Some("203.0.113.7")).is_from_trusted_proxy());
+        assert!(
+            !crate::http::Request::from_http(http::Request::get("/").body(Body::empty()).unwrap())
+                .is_from_trusted_proxy()
+        );
+    }
+
+    #[test]
+    fn nothing_is_from_a_trusted_proxy_by_default() {
+        assert!(!after_apply(&TrustProxies::default(), Some("10.0.0.1"), None).is_from_trusted_proxy());
     }
 }
