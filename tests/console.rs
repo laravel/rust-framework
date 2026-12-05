@@ -9,7 +9,7 @@ use laravel::container::{Inject, Registrar};
 use laravel::foundation::ServiceProvider;
 use laravel::testing::MakesConsoleRequests;
 
-use crate::support::failure;
+use crate::support::{TempDir, failure};
 
 struct Mailer {
     from: String,
@@ -459,7 +459,25 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
         "mail",
         "mail:send",
         "make",
+        "make:command",
+        "make:event",
+        "make:factory",
+        "make:handler",
+        "make:job",
+        "make:listener",
+        "make:mail",
+        "make:middleware",
         "make:migration",
+        "make:model",
+        "make:notification",
+        "make:policy",
+        "make:provider",
+        "make:request",
+        "make:resource",
+        "make:rule",
+        "make:seeder",
+        "make:test",
+        "make:workflow",
         "migrate",
         "migrate:fresh",
         "migrate:status",
@@ -508,8 +526,11 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
             || ![
                 "db",
                 "db:seed",
-                "make",
+                "make:factory",
                 "make:migration",
+                "make:model",
+                "make:policy",
+                "make:seeder",
                 "migrate",
                 "migrate:fresh",
                 "migrate:status",
@@ -519,6 +540,8 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
                 "queue:prune-batches",
                 "queue:retry",
                 "queue:retry-batch",
+                "schema",
+                "schema:dump",
             ]
             .contains(name)
     });
@@ -535,6 +558,7 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
             .collect();
         assert_eq!(names, expected, "{invocation}");
         assert!(listing.contains("Refresh cached reports [aliases: refresh-reports]"));
+        assert!(listing.contains("[aliases: make:controller]"));
         assert!(!listing.contains("reports:private"));
         assert!(!result.output().contains('\x1b'));
         assert!(result.error_output().is_empty());
@@ -552,6 +576,7 @@ async fn builtin_arguments_are_typed_and_validated() {
         "route:list --json=yes",
         "key:generate --unknown",
         "key:generate --show=yes",
+        "make:handler",
         "serve --port=invalid",
         "serve --port=65536",
         "serve --host",
@@ -565,6 +590,343 @@ async fn builtin_arguments_are_typed_and_validated() {
         assert!(result.output().is_empty(), "{command}");
         assert!(!result.error_output().is_empty(), "{command}");
     }
+}
+
+#[tokio::test]
+async fn make_handler_creates_a_module_without_replacing_existing_code() -> laravel::Result<()> {
+    let root = TempDir::new("make-handler");
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .create();
+    let path = "src/http/handlers/blog_posts.rs";
+
+    app.command("make:handler BlogPosts")
+        .await
+        .assert_successful()
+        .assert_error_output_contains(&format!("Handler created at `{path}`."))
+        .assert_error_output_contains(
+            "Declare `pub mod blog_posts;` in your handlers module (usually `src/http/handlers/mod.rs`).",
+        );
+    assert_eq!(
+        std::fs::read_to_string(root.join(path))?,
+        "pub async fn index() -> &'static str {\n    \"Hello, world!\"\n}\n"
+    );
+    assert!(!root.join("src/http/handlers/mod.rs").exists());
+
+    root.write(path, "// edited");
+    app.command("make:handler blog_posts")
+        .await
+        .assert_failed()
+        .assert_error_output_contains(path);
+    assert_eq!(std::fs::read_to_string(root.join(path))?, "// edited");
+    Ok(())
+}
+
+#[tokio::test]
+async fn make_handler_rejects_invalid_module_names_before_writing() {
+    let root = TempDir::new("make-handler-invalid");
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .create();
+
+    for name in ["../posts", "nested/posts", r"'..\posts'", "1post", "type", "Mod", "Gen"] {
+        app.command(&format!("make:handler {name}"))
+            .await
+            .assert_exit_code(2)
+            .assert_error_output_contains("a module name");
+    }
+    assert!(!root.join("src").exists());
+}
+
+#[tokio::test]
+async fn make_handler_does_not_conflict_with_an_existing_directory_module() -> laravel::Result<()> {
+    let root = TempDir::with_files(
+        "make-handler-directory-module",
+        &[("src/http/handlers/posts/mod.rs", "// existing module")],
+    );
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .create();
+
+    app.command("make:handler Posts")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("module `posts/mod.rs` already exists");
+    assert!(!root.join("src/http/handlers/posts.rs").exists());
+    assert_eq!(
+        std::fs::read_to_string(root.join("src/http/handlers/posts/mod.rs"))?,
+        "// existing module"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn make_handler_refuses_symlinks_to_files_and_directories_outside_the_app() -> laravel::Result<()> {
+    use std::os::unix::fs::symlink;
+
+    let root = TempDir::new("make-handler-links");
+    let outside = TempDir::with_files("make-handler-outside", &[("existing.rs", "// keep")]);
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .create();
+    let directory = root.join("src/http/handlers");
+    std::fs::create_dir_all(&directory)?;
+
+    let target = directory.join("existing.rs");
+    symlink(outside.join("existing.rs"), &target)?;
+    app.command("make:handler existing").await.assert_failed();
+    assert!(std::fs::symlink_metadata(&target)?.is_symlink());
+    assert_eq!(std::fs::read_to_string(outside.join("existing.rs"))?, "// keep");
+
+    std::fs::remove_file(target)?;
+    std::fs::remove_dir(&directory)?;
+    symlink(outside.as_ref(), &directory)?;
+    app.command("make:handler posts").await.assert_failed();
+    assert!(std::fs::symlink_metadata(&directory)?.is_symlink());
+    assert!(!outside.join("posts.rs").exists());
+    Ok(())
+}
+
+async fn assert_scaffold(
+    app: &Application,
+    root: &TempDir,
+    command: &str,
+    path: &str,
+    fragments: &[&str],
+) -> laravel::Result<()> {
+    app.command(command)
+        .await
+        .assert_successful()
+        .assert_error_output_contains(path);
+    let source = std::fs::read_to_string(root.join(path))?;
+    for fragment in fragments {
+        assert!(source.contains(fragment), "{path} is missing `{fragment}`:\n{source}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn make_commands_scaffold_application_modules() -> laravel::Result<()> {
+    let root = TempDir::new("make-application");
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .create();
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            "make:command PruneReports",
+            "src/console/prune_reports.rs",
+            &["#[command(\"prune-reports\")]", "pub async fn prune_reports("],
+        ),
+        (
+            "make:event PostPublished",
+            "src/events/post_published.rs",
+            &["#[derive(laravel::event::Event)]", "pub struct PostPublished;"],
+        ),
+        (
+            "make:job PublishPost",
+            "src/jobs/publish_post.rs",
+            &["#[job]", "impl PublishPost"],
+        ),
+        (
+            "make:listener NotifySubscribers --event PostPublished",
+            "src/listeners/notify_subscribers.rs",
+            &[
+                "#[listener]",
+                "_event: laravel::event::Event<crate::events::PostPublished>",
+            ],
+        ),
+        (
+            "make:mail PostPublishedMail",
+            "src/mail/post_published_mail.rs",
+            &["impl laravel::mail::Mailable for PostPublishedMail"],
+        ),
+        (
+            "make:notification PostPublishedNotice",
+            "src/notifications/post_published_notice.rs",
+            &[
+                "#[notification]",
+                "impl<__Recipient: laravel::notification::ReceivesMail> PostPublishedNotice",
+            ],
+        ),
+        (
+            "make:provider ReportsServiceProvider",
+            "src/providers/reports_service_provider.rs",
+            &["impl laravel::foundation::ServiceProvider for ReportsServiceProvider"],
+        ),
+        (
+            "make:rule Slug",
+            "src/rules/slug.rs",
+            &["impl laravel::validation::ValidationRule for Slug", "field.reject("],
+        ),
+        ("make:event Self_", "src/events/self_.rs", &["pub struct Self_;"]),
+        ("make:test Posts", "tests/posts.rs", &["#[laravel::test]", "fn posts("]),
+        (
+            "make:workflow PublishWorkflow",
+            "src/workflows/publish_workflow.rs",
+            &["#[workflow]", "_run: &laravel::workflow::Run"],
+        ),
+    ];
+    for &(command, path, fragments) in cases {
+        assert_scaffold(&app, &root, command, path, fragments).await?;
+    }
+
+    let provider = "src/providers/reports_service_provider.rs";
+    root.write(provider, "// edited provider");
+    app.command("make:provider reports_service_provider")
+        .await
+        .assert_failed()
+        .assert_error_output_contains(provider);
+    assert_eq!(std::fs::read_to_string(root.join(provider))?, "// edited provider");
+    assert!(!root.join("src/providers/mod.rs").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn make_commands_scaffold_http_modules() -> laravel::Result<()> {
+    let root = TempDir::new("make-http");
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .create();
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            "make:controller BlogPosts --resource",
+            "src/http/handlers/blog_posts.rs",
+            &[
+                "pub async fn index(",
+                "pub async fn create(",
+                "pub async fn store(",
+                "pub async fn show(",
+                "pub async fn edit(",
+                "pub async fn update(",
+                "pub async fn destroy(",
+                "StatusCode::NOT_IMPLEMENTED",
+            ],
+        ),
+        (
+            "make:middleware EnsureAdmin",
+            "src/http/middleware/ensure_admin.rs",
+            &[
+                "#[middleware]",
+                "pub async fn ensure_admin(request: Request, next: Next) -> Response",
+                "next.run(request).await",
+            ],
+        ),
+        (
+            "make:request StorePost",
+            "src/http/requests/store_post.rs",
+            &[
+                "#[laravel::input]",
+                "#[validate(authenticated)]",
+                "pub struct StorePost",
+                "pub title: std::string::String",
+            ],
+        ),
+        (
+            "make:resource PostResource",
+            "src/http/resources/post_resource.rs",
+            &["#[derive(serde::Serialize)]", "pub struct PostResource", "pub id: i64"],
+        ),
+    ];
+    for &(command, path, fragments) in cases {
+        assert_scaffold(&app, &root, command, path, fragments).await?;
+    }
+    app.command("make:handler NewsItems --resource")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("Add `resource!(news_items);` in the function that takes `route: &mut Router`.");
+    Ok(())
+}
+
+#[cfg(feature = "database")]
+#[tokio::test]
+async fn make_commands_scaffold_database_modules() -> laravel::Result<()> {
+    let root = TempDir::new("make-database");
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .create();
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            "make:model BlogPost",
+            "src/models/blog_post.rs",
+            &["#[model]", "pub struct BlogPost", "pub id: i64"],
+        ),
+        (
+            "make:factory BlogPost",
+            "src/models/blog_post_factory.rs",
+            &[
+                "use super::BlogPost;",
+                "#[factory(BlogPost)]",
+                "pub struct BlogPostFactory;",
+            ],
+        ),
+        (
+            "make:factory DraftFactory --model BlogPost",
+            "src/models/draft_factory.rs",
+            &["#[factory(BlogPost)]", "pub struct DraftFactory;"],
+        ),
+        (
+            "make:policy PostPolicy --model Post",
+            "src/policies/post_policy.rs",
+            &[
+                "#[policy]",
+                "pub fn view(_user: &crate::models::User, _model: &crate::models::Post)",
+            ],
+        ),
+        (
+            "make:policy DraftPolicy --model Post --user Admin",
+            "src/policies/draft_policy.rs",
+            &["pub fn view(_user: &crate::models::Admin, _model: &crate::models::Post)"],
+        ),
+        (
+            "make:seeder BlogPostsSeeder",
+            "database/seeders/blog_posts_seeder.rs",
+            &["#[seeder]", "pub async fn blog_posts_seeder() -> laravel::Result<()>"],
+        ),
+    ];
+    for &(command, path, fragments) in cases {
+        assert_scaffold(&app, &root, command, path, fragments).await?;
+    }
+    app.command("make:factory BlogPostFactory --model BlogPost")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("src/models/blog_post_factory.rs");
+    app.command("make:factory BlogPost --model BlogPost")
+        .await
+        .assert_failed();
+    assert!(std::fs::read_to_string(root.join("src/models/blog_post.rs"))?.contains("#[model]"));
+    assert!(!root.join("src/models/mod.rs").exists());
+    assert!(!root.join("database/seeders/mod.rs").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn make_commands_reject_bad_names_and_options_before_writing() {
+    let root = TempDir::new("make-invalid-options");
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .create();
+    for command in [
+        "make:listener NotifySubscribers",
+        "make:listener NotifySubscribers --event ../PostPublished",
+        "make:request '../StorePost'",
+        "make:test nested/posts",
+    ] {
+        app.command(command).await.assert_exit_code(2);
+    }
+    #[cfg(feature = "database")]
+    for command in [
+        "make:model ../Post",
+        "make:factory PostFactory --model ../Post",
+        "make:policy PostPolicy",
+        "make:policy PostPolicy --model Post --user ../User",
+        "make:seeder ../PostsSeeder",
+    ] {
+        app.command(command).await.assert_exit_code(2);
+    }
+    assert!(!root.join("src").exists());
+    assert!(!root.join("database").exists());
+    assert!(!root.join("tests").exists());
 }
 
 async fn users() -> &'static str {

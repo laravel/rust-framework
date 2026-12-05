@@ -12,6 +12,8 @@ use crate::container::Registrar;
 use crate::crypt::Encrypter;
 use crate::routing::RouteInfo;
 
+mod generators;
+
 pub(super) struct ConsoleServiceProvider;
 
 impl ServiceProvider for ConsoleServiceProvider {
@@ -24,6 +26,7 @@ impl ServiceProvider for ConsoleServiceProvider {
         commands.add::<KeyGenerate>();
         commands.add::<List>();
         commands.add::<Help>();
+        generators::register(commands);
         crate::schedule::commands::register(commands);
         crate::queue::commands::register(commands);
         crate::workflow::commands::register(commands);

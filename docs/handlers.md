@@ -15,6 +15,14 @@ Instead of writing all of your request handling as closures in your route files,
 <a name="writing-handlers"></a>
 ## Writing handlers
 
+Use `make:handler` to create a handler module with an `index` function:
+
+```shell
+laravel make:handler BlogPosts
+```
+
+This creates `src/http/handlers/blog_posts.rs` in your application. Declare the module with `pub mod blog_posts;` in `src/http/handlers/mod.rs`, then point a route at `blog_posts::index`.
+
 <a name="basic-handlers"></a>
 ### Basic handlers
 

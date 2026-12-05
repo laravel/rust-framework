@@ -1,6 +1,7 @@
 # Console
 
 - [Introduction](#introduction)
+- [Generating application code](#generating-application-code)
 - [Writing commands](#writing-commands)
     - [Arguments and options](#arguments-and-options)
     - [Exit status](#exit-status)
@@ -39,6 +40,35 @@ laravel help route:list      # show a command's help
 In production, you run the binary you built with the same arguments (`./app migrate --force`).
 
 Every command boots your application and executes inside an [application context](context.md), so `config`, `resolve`, URL helpers, and your [log channels](logging.md) work as they do in HTTP handlers. Because there is no incoming HTTP request, session and request helpers are not available.
+
+<a name="generating-application-code"></a>
+## Generating application code
+
+Run a `make:*` command from your application to generate a starter file. These commands create the destination directory when needed, refuse to overwrite existing files, and print the module declarations to add when applicable. Use `laravel help make:model` or `laravel help make:handler` to see the available arguments.
+
+| Command | Generated code |
+| --- | --- |
+| `laravel make:model BlogPost` | A [model](models.md) with an `id` in `src/models/`. Add the fields from your table. |
+| `laravel make:factory BlogPost` | A [factory](factories.md) in `src/models/blog_post_factory.rs`. Use `make:factory CustomFactory --model BlogPost` to choose another factory name. |
+| `laravel make:migration create_blog_posts_table` | A [migration](migrations.md) in `database/migrations/`. |
+| `laravel make:seeder BlogPostsSeeder` | A [seeder](seeding.md) in `database/seeders/`. |
+| `laravel make:handler BlogPosts` | A [handler module](handlers.md) in `src/http/handlers/`. `make:controller` is an alias. Add `--resource` for the seven [resource actions](routing.md#resource-routes), which return HTTP 501 until implemented. |
+| `laravel make:middleware LogRequest` | A [middleware](middleware.md) in `src/http/middleware/` that passes the request to the next middleware. |
+| `laravel make:request StorePost` | A [validated input](validation.md) in `src/http/requests/` that requires an authenticated user. |
+| `laravel make:resource PostResource` | A serializable response type in `src/http/resources/`. It derives `serde::Serialize` and can be returned with [`Json`](responses.md). |
+| `laravel make:rule Slug` | A custom [validation rule](validation.md#custom-rules) in `src/rules/`. Implement its validation before using it. |
+| `laravel make:command PruneReports` | A console command in `src/console/`. After declaring the module, run it with `laravel prune-reports`. |
+| `laravel make:event PostPublished` | An [event](events.md) in `src/events/`. Re-export it from the events module to use it with `make:listener`. |
+| `laravel make:listener NotifySubscribers --event PostPublished` | A [listener](events.md#defining-listeners) in `src/listeners/` for an event exported by `crate::events`. |
+| `laravel make:job PublishPost` | A queued [job](queues.md) in `src/jobs/`. |
+| `laravel make:workflow PublishWorkflow` | A [workflow](workflows.md) in `src/workflows/`. |
+| `laravel make:mail PostPublishedMail` | A plain-text [mailable](mail.md) in `src/mail/`. |
+| `laravel make:notification PostPublishedNotice` | An email [notification](notifications.md) in `src/notifications/` for recipients implementing `ReceivesMail`. |
+| `laravel make:policy PostPolicy --model Post` | A model [policy](authorization.md) in `src/policies/` that starts by denying access. Pass `--user` to choose a model other than `User`. |
+| `laravel make:provider ReportsServiceProvider` | A [service provider](packages.md#service-providers) in `src/providers/`. |
+| `laravel make:test Posts` | A [test](testing.md) in `tests/posts.rs`, marked ignored until you add an assertion and remove the attribute. |
+
+Models, factories, migrations, seeders, and model policies require the `database` feature, enabled by choosing a [database driver](database.md#drivers). A model can have one factory. Add the generated factory to a model that still needs one, then set the model's required attributes in the factory definition.
 
 <a name="writing-commands"></a>
 ## Writing commands
