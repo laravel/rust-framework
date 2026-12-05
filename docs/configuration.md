@@ -18,6 +18,8 @@ Your application needs settings that differ between your machine and your server
 
 When a setting needs more than a variable, like a second database connection, you update one of the configuration files in `src/config/`, or add one of your own. Every setting is a typed field, so a misspelled setting is a compile error instead of a silent mistake.
 
+To inspect your application's environment, configured drivers, and enabled features at a glance, run `laravel about` (pass `--only=environment,drivers` to filter sections or `--json` for machine-readable output).
+
 <a name="environment-configuration"></a>
 ## Environment configuration
 

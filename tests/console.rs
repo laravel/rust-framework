@@ -354,6 +354,7 @@ async fn builtins_and_custom_commands_share_help_and_listings() {
         let result = app.command(invocation).await;
         result
             .assert_successful()
+            .assert_output_contains("about")
             .assert_output_contains("mail:send")
             .assert_output_contains("Send marketing emails to a user")
             .assert_output_contains("route:list")
@@ -379,6 +380,7 @@ async fn builtins_and_custom_commands_share_help_and_listings() {
         );
     }
     for name in [
+        "about",
         "mail:send",
         "email:send",
         "route:list",
@@ -441,6 +443,7 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
         .create();
 
     let mut expected = vec![
+        "about",
         "alpha",
         "help",
         "list",
@@ -547,6 +550,9 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
 async fn builtin_arguments_are_typed_and_validated() {
     let app = configure().create();
     for command in [
+        "about --unknown",
+        "about --only",
+        "about --json=yes",
         "route:list --unknown",
         "route:list --path",
         "route:list --json=yes",

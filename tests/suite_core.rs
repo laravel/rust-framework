@@ -2,6 +2,7 @@
 
 mod support;
 
+mod about;
 mod base_path;
 mod boot;
 mod cache;

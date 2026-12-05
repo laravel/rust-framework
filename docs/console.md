@@ -31,6 +31,7 @@ Running your application binary with no command starts the HTTP server. Passing 
 
 ```shell
 laravel serve                # serve the application
+laravel about                # display application overview
 laravel route:list           # run a command
 laravel list                 # list every command
 laravel help route:list      # show a command's help
