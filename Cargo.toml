@@ -83,6 +83,26 @@ path = "tests/feature_names.rs"
 
 [features]
 default = ["inertia", "minijinja"]
+## OpenDAL in-memory storage service (`services-memory`).
+opendal-memory = ["opendal/services-memory"]
+## OpenDAL local filesystem service (`services-fs`).
+opendal-fs = ["opendal/services-fs", "opendal/executors-tokio"]
+## OpenDAL S3-compatible object storage service (`services-s3`).
+opendal-s3 = ["opendal/services-s3", "opendal/http-transport-reqwest-rustls-no-provider", "opendal/executors-tokio", "laravel_http/opendal-http"]
+## OpenDAL Google Cloud Storage service (`services-gcs`).
+opendal-gcs = ["opendal/services-gcs", "opendal/http-transport-reqwest-rustls-no-provider", "opendal/executors-tokio", "laravel_http/opendal-http"]
+## OpenDAL Azure Blob Storage service (`services-azblob`).
+opendal-azblob = ["opendal/services-azblob", "opendal/http-transport-reqwest-rustls-no-provider", "opendal/executors-tokio", "laravel_http/opendal-http"]
+## OpenDAL Aliyun OSS service (`services-oss`).
+opendal-oss = ["opendal/services-oss", "opendal/http-transport-reqwest-rustls-no-provider", "opendal/executors-tokio", "laravel_http/opendal-http"]
+## OpenDAL Tencent COS service (`services-cos`).
+opendal-cos = ["opendal/services-cos", "opendal/http-transport-reqwest-rustls-no-provider", "opendal/executors-tokio", "laravel_http/opendal-http"]
+## OpenDAL WebDAV storage service (`services-webdav`).
+opendal-webdav = ["opendal/services-webdav", "opendal/http-transport-reqwest-rustls-no-provider", "opendal/executors-tokio", "laravel_http/opendal-http"]
+## OpenDAL SFTP storage service (`services-sftp`).
+opendal-sftp = ["opendal/services-sftp", "opendal/executors-tokio"]
+## OpenDAL FTP/FTPS storage service (`services-ftp`).
+opendal-ftp = ["opendal/services-ftp", "opendal/executors-tokio"]
 ## S3-compatible object storage, with the AWS default credential chain.
 s3 = ["dep:aws-sdk-s3", "dep:aws-smithy-http-client", "laravel_http/s3", "laravel_queue/s3", "laravel_notifications/s3"]
 ## First-party Inertia support: `laravel::inertia`.
@@ -111,6 +131,7 @@ search = ["dep:laravel_search", "database", "laravel-rust-model-macros/search"]
 opentelemetry = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry", "laravel_core/opentelemetry", "laravel_client/opentelemetry", "laravel_http/opentelemetry", "laravel_queue/opentelemetry"]
 
 [dependencies]
+opendal.workspace = true
 laravel_feature.workspace = true
 laravel_schedule.workspace = true
 laravel_workflow.workspace = true
@@ -192,6 +213,7 @@ signal-hook.workspace = true
 all-features = true
 
 [dev-dependencies]
+opendal = { workspace = true, features = ["services-memory", "services-fs"] }
 laravel_workflow = { workspace = true, features = ["testing"] }
 async-stream.workspace = true
 async-trait.workspace = true
@@ -303,6 +325,8 @@ mime_guess = "2"
 minijinja = { version = "2", features = ["loader", "json", "urlencode", "loop_controls", "preserve_order"] }
 multer = "=4.0.0-rc.1"
 num-bigint = "0.5"
+opendal = { version = "0.59", default-features = false }
+opendal-http-transport-reqwest = { version = "0.59", default-features = false, features = ["rustls-no-provider"] }
 opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
 # The exporter sends from the batch processor's own thread, so it needs the blocking client.
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client", "internal-logs"] }

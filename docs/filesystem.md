@@ -5,6 +5,7 @@
     - [The public disk](#the-public-disk)
     - [Laravel Cloud Object Storage](#laravel-cloud-object-storage)
     - [S3-compatible disks](#s3-compatible-disks)
+    - [Apache OpenDAL disks](#apache-opendal-disks)
     - [Read-through disks](#read-through-disks)
 - [Obtaining disk instances](#obtaining-disk-instances)
     - [On-demand disks](#on-demand-disks)
@@ -158,6 +159,28 @@ filesystems.add_disk(
         .public_url("https://documents.example.com"),
 );
 ```
+
+<a name="apache-opendal-disks"></a>
+### Apache OpenDAL disks
+
+Register a configured [Apache OpenDAL](https://opendal.apache.org/) operator as a disk. Enable the Laravel feature for the service your application uses. For example, to store files in Google Cloud Storage:
+
+```toml
+[dependencies]
+laravel-rust = { version = "0.1", features = ["opendal-gcs"] }
+```
+
+```rust
+use laravel::config::filesystems::OpendalDisk;
+use laravel::storage::opendal::{Operator, services::Gcs};
+
+let operator = Operator::new(Gcs::default().bucket("acme-assets"))?;
+filesystems.add_disk("gcs", OpendalDisk::new(operator).public_url("https://cdn.example.com"));
+```
+
+Available services are `opendal-memory`, `opendal-fs`, `opendal-s3`, `opendal-gcs`, `opendal-azblob`, `opendal-oss`, `opendal-cos`, `opendal-webdav`, `opendal-sftp`, and `opendal-ftp`. The SFTP service uses the OpenSSH client at runtime.
+
+Set `public_url` when an HTTP or HTTPS endpoint serves files from the operator's root. Temporary download and upload URLs require a service that supports signing the corresponding request. To use an operator without registering a name, pass `OpendalDisk::new(operator)` to `storage::build`.
 
 <a name="read-through-disks"></a>
 ### Read-through disks

@@ -82,6 +82,6 @@ pub use laravel_http::storage::{
     ByteStream, Bytes, Contents, Disk, EntryStream, FakeDisk, FileResponse, InvalidPath, Metadata, NotFound, ReadFile,
     SignedRequest, StorageManager, TooLarge, all_directories, all_files, build, copy, default_disk, delete,
     delete_directory, directories, directory_exists, disk, download, exists, fake, files, get, get_with_limit, json,
-    last_modified, make_directory, manager, metadata, mime_type, missing, move_to, put, put_file, put_file_as,
+    last_modified, make_directory, manager, metadata, mime_type, missing, move_to, opendal, put, put_file, put_file_as,
     read_stream, response, size, temporary_upload_url, temporary_url, url, write_stream,
 };

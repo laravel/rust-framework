@@ -59,6 +59,7 @@
 //! | `database-sqlite`, `database-postgres`, `database-mysql` | Database connections for each driver, in `laravel::db`, and models in `laravel::model` |
 //! | `redis` | Redis connections, in `laravel::redis`, and the `redis` cache store, session driver, and queue driver |
 //! | `s3` | S3-compatible file storage |
+//! | `opendal-memory`, `opendal-fs`, `opendal-s3`, `opendal-gcs`, `opendal-azblob`, `opendal-oss`, `opendal-cos`, `opendal-webdav`, `opendal-sftp`, `opendal-ftp` | Storage services for Apache OpenDAL disks, in `laravel::storage::opendal` |
 //! | `sqs` | The `sqs` and `cloud` queue drivers |
 //! | `ses` | The `ses` mail transport |
 //! | `opentelemetry` | Trace export over OTLP, configured by the `OTEL_*` variables |

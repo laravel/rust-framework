@@ -17,6 +17,7 @@ name = "laravel"
 doc = false
 
 [features]
+opendal-http = ["dep:opendal-http-transport-reqwest"]
 database = ["laravel_core/database", "laravel_cache/database"]
 database-mysql = ["database", "laravel_core/database-mysql", "laravel_cache/database-mysql"]
 database-postgres = ["database", "laravel_core/database-postgres", "laravel_cache/database-postgres"]
@@ -28,6 +29,8 @@ redis = ["dep:redis", "laravel_redis/redis", "laravel_cache/redis"]
 s3 = ["dep:aws-sdk-s3", "dep:aws-config", "dep:aws-smithy-http-client"]
 
 [dependencies]
+opendal.workspace = true
+opendal-http-transport-reqwest = { workspace = true, optional = true }
 laravel_core.workspace = true
 laravel_redis.workspace = true
 laravel_cache.workspace = true

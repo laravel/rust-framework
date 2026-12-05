@@ -34,6 +34,7 @@ mod sse;
 mod storage;
 mod storage_http;
 mod storage_laravel_cloud;
+mod storage_opendal;
 #[cfg(feature = "s3")]
 mod storage_s3;
 mod streamed;

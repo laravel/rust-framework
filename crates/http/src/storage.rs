@@ -5,6 +5,8 @@ mod disk;
 mod error;
 mod laravel_cloud;
 mod local;
+#[path = "storage/opendal.rs"]
+mod opendal_driver;
 #[cfg(feature = "s3")]
 mod s3;
 mod testing;
@@ -27,6 +29,7 @@ use crate::{
 /// The contents of a file, as [`get`] and [`Disk::get`] return them. `Bytes` is a cheaply cloned,
 /// reference-counted byte buffer that dereferences to `[u8]`.
 pub use bytes::Bytes;
+pub use opendal;
 use std::{
     collections::BTreeMap,
     panic::Location,
@@ -146,6 +149,10 @@ impl StorageManager {
                     self.base_path.join(&config.root),
                     config,
                 ))))
+            }
+            DiskConfig::Opendal(config) => {
+                require_http_urls("OpenDAL", config.public_url.iter())?;
+                Backend::Store(Store::Opendal(opendal_driver::Opendal::new(config)))
             }
             DiskConfig::S3(config) => {
                 if config.bucket.is_empty() || config.region.is_empty() {

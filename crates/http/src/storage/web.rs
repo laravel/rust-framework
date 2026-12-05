@@ -310,6 +310,7 @@ async fn signed_request(store: &Store, path: &str, expires: SystemTime, upload: 
             #[cfg(feature = "s3")]
             Store::S3(s3) => s3.presign(path, expires, upload).await,
             Store::LaravelCloud(cloud) => cloud.presign(path, expires, upload),
+            Store::Opendal(opendal) => opendal.presign(path, expires, upload).await,
             Store::Local(_) => Err(error::unsupported("local disks use application-signed URLs")),
         };
     };

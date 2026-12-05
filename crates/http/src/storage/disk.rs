@@ -78,6 +78,7 @@ pub(crate) enum Backend {
 /// A backend that holds files. Writes and promotions always go to a `Store`.
 pub(crate) enum Store {
     Local(Arc<Local>),
+    Opendal(super::opendal_driver::Opendal),
     #[cfg(feature = "s3")]
     S3(super::s3::S3),
     LaravelCloud(super::laravel_cloud::LaravelCloud),
@@ -109,6 +110,7 @@ impl fmt::Debug for Store {
                 .field("root", &local.root)
                 .field("fake", &local.fake.as_ref().map(|fake| &fake.name))
                 .finish_non_exhaustive(),
+            Self::Opendal(opendal) => opendal.fmt(f),
             #[cfg(feature = "s3")]
             Self::S3(s3) => f.debug_struct("S3").field("config", &s3.config).finish_non_exhaustive(),
             Self::LaravelCloud(cloud) => f
@@ -667,19 +669,18 @@ impl Disk {
                 "can't transfer a file onto itself",
             ));
         }
+        if delete
+            && let Backend::Store(source) = &*self.0
+            && source.rename_to(destination_store, &path, &destination_path).await?
+        {
+            return Ok(());
+        }
         if let Backend::Store(source) = &*self.0
             && destination_store.copy_from(source, &path, &destination_path).await?
         {
             if delete {
                 self.delete(&path).await?;
             }
-            return Ok(());
-        }
-        if delete
-            && let (Backend::Store(Store::Local(source)), Store::Local(target)) = (&*self.0, destination_store)
-            && source.same_root(target).await?
-            && source.rename(&path, &destination_path).await?
-        {
             return Ok(());
         }
         let read = self.read_stream(&path).await?;
@@ -850,6 +851,7 @@ macro_rules! on_driver {
     ($store:expr, $driver:ident => $call:expr) => {
         match $store {
             Store::Local($driver) => $call,
+            Store::Opendal($driver) => $call,
             #[cfg(feature = "s3")]
             Store::S3($driver) => $call,
             Store::LaravelCloud($driver) => $call,
@@ -901,6 +903,7 @@ impl Store {
         }
         let location = match self {
             Self::Local(local) => local.root.join(path).display().to_string(),
+            Self::Opendal(opendal) => format!("opendal://{}/{path}", opendal.operator().info().scheme()),
             #[cfg(feature = "s3")]
             Self::S3(s3) => format!("s3://{}/{path}", s3.config.bucket),
             Self::LaravelCloud(cloud) => format!("laravel-cloud://{}/{path}", cloud.config.bucket),
@@ -913,6 +916,11 @@ impl Store {
     /// can't, so the caller streams the bytes instead.
     async fn copy_from(&self, source: &Store, path: &str, destination: &str) -> Result<bool> {
         match (source, self) {
+            (Self::Opendal(source), Self::Opendal(target))
+                if Arc::ptr_eq(source.operator().service(), target.operator().service()) =>
+            {
+                source.copy(path, destination).await
+            }
             #[cfg(feature = "s3")]
             (Self::S3(source), Self::S3(target)) => target.copy_from(source, path, destination).await,
             (Self::LaravelCloud(source), Self::LaravelCloud(target)) => {
@@ -922,9 +930,24 @@ impl Store {
         }
     }
 
+    async fn rename_to(&self, target: &Store, path: &str, destination: &str) -> Result<bool> {
+        match (self, target) {
+            (Self::Local(source), Self::Local(target)) if source.same_root(target).await? => {
+                source.rename(path, destination).await
+            }
+            (Self::Opendal(source), Self::Opendal(target))
+                if Arc::ptr_eq(source.operator().service(), target.operator().service()) =>
+            {
+                source.rename(path, destination).await
+            }
+            _ => Ok(false),
+        }
+    }
+
     pub(crate) fn local_mount(&self) -> Option<&str> {
         match self {
             Self::Local(local) => local.mount.as_deref(),
+            Self::Opendal(_) => None,
             #[cfg(feature = "s3")]
             Self::S3(_) => None,
             Self::LaravelCloud(_) => None,
@@ -941,6 +964,7 @@ impl Store {
     pub(crate) fn public_url(&self) -> Result<Option<String>> {
         match self {
             Self::Local(local) => Ok(if local.public { local.mount.clone() } else { None }),
+            Self::Opendal(opendal) => Ok(opendal.public_url()),
             #[cfg(feature = "s3")]
             Self::S3(s3) => s3.public_url().map(Some),
             Self::LaravelCloud(cloud) => Ok(cloud.public_url()),
@@ -950,6 +974,15 @@ impl Store {
     async fn same_backend(&self, other: &Store) -> Result<bool> {
         match (self, other) {
             (Self::Local(a), Self::Local(b)) => a.same_root(b).await,
+            (Self::Opendal(a), Self::Opendal(b)) => {
+                let source = a.operator().info();
+                let target = b.operator().info();
+                Ok(Arc::ptr_eq(a.operator().service(), b.operator().service())
+                    || (!source.scheme().eq_ignore_ascii_case("memory")
+                        && source.scheme() == target.scheme()
+                        && source.name() == target.name()
+                        && source.root() == target.root()))
+            }
             #[cfg(feature = "s3")]
             // Different endpoints and signing regions may still address the same bucket...
             (Self::S3(a), Self::S3(b)) => Ok(a.config.bucket == b.config.bucket),

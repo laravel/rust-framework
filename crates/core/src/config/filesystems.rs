@@ -102,6 +102,8 @@ impl Filesystems {
 pub enum DiskConfig {
     /// Stores files in a directory on the server. Paths can't reach outside the disk's root.
     Local(LocalDisk),
+    /// Stores files through an Apache OpenDAL operator.
+    Opendal(OpendalDisk),
     /// Stores files in an S3-compatible bucket. Needs the `s3` feature.
     S3(S3Disk),
     /// Stores files in a Laravel Cloud Object Storage bucket.
@@ -109,6 +111,32 @@ pub enum DiskConfig {
     /// Stores files on a primary disk, and reads from a fallback disk for files that the primary
     /// doesn't have.
     ReadThrough(ReadThroughDisk),
+}
+
+/// A disk backed by an Apache OpenDAL operator, including its configured layers.
+#[derive(Debug, Clone)]
+#[must_use]
+pub struct OpendalDisk {
+    /// The operator used for all storage operations.
+    pub operator: opendal::Operator,
+    /// The HTTP or HTTPS base URL serving files from this operator's root.
+    pub public_url: Option<String>,
+}
+
+impl OpendalDisk {
+    /// Creates a disk using the given operator.
+    pub fn new(operator: opendal::Operator) -> Self {
+        Self {
+            operator,
+            public_url: None,
+        }
+    }
+
+    /// Sets the base URL for public file URLs, such as a CDN domain.
+    pub fn public_url(mut self, url: impl Into<String>) -> Self {
+        self.public_url = Some(url.into());
+        self
+    }
 }
 
 /// A disk that stores files in a directory on the server.
@@ -432,6 +460,11 @@ pub enum Promotion {
 impl From<LocalDisk> for DiskConfig {
     fn from(value: LocalDisk) -> Self {
         Self::Local(value)
+    }
+}
+impl From<OpendalDisk> for DiskConfig {
+    fn from(value: OpendalDisk) -> Self {
+        Self::Opendal(value)
     }
 }
 impl From<S3Disk> for DiskConfig {

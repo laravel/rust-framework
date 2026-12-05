@@ -25,6 +25,7 @@ inertia = []
 opentelemetry = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:tracing-opentelemetry"]
 
 [dependencies]
+opendal.workspace = true
 aes.workspace = true
 aes-gcm.workspace = true
 anyhow.workspace = true
