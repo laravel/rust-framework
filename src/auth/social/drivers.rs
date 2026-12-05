@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use super::{CLIENT, Email, Error, Provider, TokenResponse, providers};
 use crate::config::Config;
+use crate::config::social::Credentials;
 
 /// How users log in with one provider: where to send them, where to exchange the callback's
 /// code, and how to read their profile. Register a driver under a provider name with
@@ -18,8 +19,9 @@ use crate::config::Config;
 /// Social login runs the rest of the login for every driver. It sends the user to
 /// [`authorize_url`](Self::authorize_url) with a random state and a PKCE challenge, checks the
 /// callback against the session, and exchanges the code at [`token_url`](Self::token_url),
-/// sending the client ID and secret in the form. Then it calls [`user`](Self::user) with the
-/// tokens, and adds the provider's name and the token to the profile it returns.
+/// sending the client ID and secret as [`client_authentication`](Self::client_authentication)
+/// says. Then it calls [`user`](Self::user) with the tokens, and adds the provider's name and the
+/// token to the profile it returns.
 ///
 /// ```
 /// use laravel::auth::social::{self, Driver, Profile, Tokens};
@@ -63,6 +65,50 @@ pub trait Driver: Send + Sync + 'static {
     /// Fails with [`Error::Provider`] when the provider can't be reached or its response can't be
     /// trusted. A profile without an ID fails the login the same way.
     fn user(&self, tokens: &Tokens<'_>) -> impl Future<Output = Result<Profile, Error>> + Send;
+
+    /// Whether the provider sends the user back with a form that it posts to the callback, as
+    /// `response_mode=form_post` asks, instead of with a redirect. Apple does this whenever a login
+    /// asks for the user's name or email address. The default is `false`.
+    ///
+    /// When it's `true`, social login adds `response_mode=form_post` to the authorization URL, and
+    /// the application receives the form with [`forward_form_post`](super::forward_form_post).
+    fn form_post(&self) -> bool {
+        false
+    }
+
+    /// The client secret that social login sends to the token endpoint. The default is the
+    /// configured `{PROVIDER}_CLIENT_SECRET`.
+    ///
+    /// Override it for a provider whose secret is made for each request, such as Apple's, which is
+    /// a short-lived JWT that the application signs with its private key. The configured secret
+    /// can then hold that key.
+    ///
+    /// # Errors
+    ///
+    /// Fails the login with the error it returns, such as an [`Error::Provider`] when the key
+    /// can't sign the secret.
+    fn client_secret(&self, credentials: &Credentials) -> Result<String, Error> {
+        Ok(credentials.client_secret.clone())
+    }
+
+    /// How the token endpoint expects the client ID and secret. The default is
+    /// [`ClientAuthentication::Form`].
+    fn client_authentication(&self) -> ClientAuthentication {
+        ClientAuthentication::Form
+    }
+}
+
+/// How a [`Driver`]'s token endpoint expects the application's client ID and secret.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ClientAuthentication {
+    /// The ID and secret go in the form, as `client_id` and `client_secret`. OAuth calls this
+    /// `client_secret_post`.
+    #[default]
+    Form,
+    /// The ID and secret go in an HTTP Basic `Authorization` header, and the form holds only the
+    /// `client_id`. OAuth calls this `client_secret_basic`. X requires it, for example.
+    Basic,
 }
 
 trait ErasedDriver: Send + Sync + 'static {
@@ -70,6 +116,9 @@ trait ErasedDriver: Send + Sync + 'static {
     fn token_url(&self) -> String;
     fn scopes(&self) -> &[&str];
     fn user<'a>(&'a self, tokens: &'a Tokens<'a>) -> BoxFuture<'a, Result<Profile, Error>>;
+    fn form_post(&self) -> bool;
+    fn client_secret(&self, credentials: &Credentials) -> Result<String, Error>;
+    fn client_authentication(&self) -> ClientAuthentication;
 }
 
 impl<D: Driver> ErasedDriver for D {
@@ -87,6 +136,18 @@ impl<D: Driver> ErasedDriver for D {
 
     fn user<'a>(&'a self, tokens: &'a Tokens<'a>) -> BoxFuture<'a, Result<Profile, Error>> {
         Box::pin(Driver::user(self, tokens))
+    }
+
+    fn form_post(&self) -> bool {
+        Driver::form_post(self)
+    }
+
+    fn client_secret(&self, credentials: &Credentials) -> Result<String, Error> {
+        Driver::client_secret(self, credentials)
+    }
+
+    fn client_authentication(&self) -> ClientAuthentication {
+        Driver::client_authentication(self)
     }
 }
 
@@ -223,6 +284,18 @@ impl Registration {
     pub(super) async fn user(&self, tokens: &Tokens<'_>) -> Result<Profile, Error> {
         self.driver.user(tokens).await
     }
+
+    pub(super) fn form_post(&self) -> bool {
+        self.driver.form_post()
+    }
+
+    pub(super) fn client_secret(&self, credentials: &Credentials) -> Result<String, Error> {
+        self.driver.client_secret(credentials)
+    }
+
+    pub(super) fn client_authentication(&self) -> ClientAuthentication {
+        self.driver.client_authentication()
+    }
 }
 
 /// The tokens that the provider issued for a login, which [`Driver::user`] reads the profile
@@ -231,6 +304,7 @@ pub struct Tokens<'a> {
     pub(super) label: &'a str,
     pub(super) client_id: &'a str,
     pub(super) response: &'a TokenResponse,
+    pub(super) callback: &'a HashMap<String, String>,
 }
 
 impl fmt::Debug for Tokens<'_> {
@@ -246,6 +320,14 @@ impl Tokens<'_> {
     #[must_use]
     pub fn access_token(&self) -> &str {
         &self.response.access_token
+    }
+
+    /// A parameter that the provider sent to the callback along with the code, such as the `user`
+    /// that Apple posts the first time someone logs in. Nothing signs these parameters, so treat
+    /// them like any other input from the browser.
+    #[must_use]
+    pub fn callback(&self, name: &str) -> Option<&str> {
+        self.callback.get(name).map(String::as_str)
     }
 
     /// The claims of the OpenID Connect ID token that came with the access token, after checking
