@@ -437,6 +437,15 @@ async fn columns_of_application_types_read_write_and_filter(app: Application) ->
                 Customer::locale.starts_with("en_"),
                 vec!["taylor@laravel.com", "abigail@example.com", "jess@laravel.com"],
             ),
+            (
+                Customer::locale.starts_with_case_sensitive("en_"),
+                vec!["taylor@laravel.com", "abigail@example.com", "jess@laravel.com"],
+            ),
+            (Customer::locale.starts_with_case_sensitive("EN_"), vec![]),
+            (Customer::email.ends_with_case_sensitive("@laravel.com"), vec!["taylor@laravel.com", "jess@laravel.com"]),
+            (Customer::email.ends_with_case_sensitive("@LARAVEL.COM"), vec![]),
+            (Customer::email.contains_case_sensitive("laravel"), vec!["taylor@laravel.com", "jess@laravel.com"]),
+            (Customer::email.contains_case_sensitive("LARAVEL"), vec![]),
             (Customer::plan.eq(Plan::Pro), vec!["taylor@laravel.com"]),
             (!Customer::billing_address.is_null(), vec!["taylor@laravel.com"]),
         ];
