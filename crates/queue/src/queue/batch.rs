@@ -139,7 +139,7 @@ impl BatchSpec {
                         cancelled: false,
                         options: self.options,
                     };
-                    fire(id, reached, None, &context).await;
+                    fire(&store, id, reached, None, &context).await;
                     return Ok(id);
                 }
                 Created::Pending => {}
@@ -375,62 +375,68 @@ fn record<'a>(
     Box::pin(async move {
         let store = Store::open(&QueueManager::of(context.services()))?;
         if let Some(reached) = store.record(id, member, ended, &rest, &joined).await? {
-            fire(id, reached, error, &context).await;
+            fire(&store, id, reached, error, &context).await;
         }
 
         Ok(())
     })
 }
 
-async fn fire(id: BatchId, reached: Reached, error: Option<&Error>, context: &Context) {
-    let Reached {
-        then,
-        catch,
-        finally,
-        cancelled,
-        options,
-    } = reached;
-    let batch = match Store::open(&QueueManager::of(context.services())) {
-        Ok(store) => store.find(id).await,
-        Err(error) => Err(error),
-    };
-
-    match batch {
-        Ok(Some(batch)) => {
-            if catch {
-                let fallback;
-                let error = match error {
-                    Some(error) => error,
-                    None => {
-                        fallback = crate::error::fail(format!("a batch in a chain of the batch `{id}` was cancelled"));
-                        &fallback
-                    }
-                };
-                for callback in &options.catch {
-                    callback.call(Point::Catch(Some(&batch), error), context).await;
-                }
-                if !options.allow_failures
-                    && let Some(continuation) = &options.continuation
-                {
-                    continuation.chain.call_catch(error, context).await;
-                }
-            }
-            for callback in options.then.iter().filter(|_| then) {
-                callback.call(Point::Then(&batch), context).await;
-            }
-            for callback in options.finally.iter().filter(|_| finally) {
-                callback.call(Point::Finally(&batch), context).await;
-            }
-        }
-        Ok(None) => {}
-        Err(error) => context.report(error),
+async fn fire(store: &Store, id: BatchId, reached: Reached, error: Option<&Error>, context: &Context) {
+    if let Err(error) = reached.call_callbacks(store, id, error, context).await {
+        context.report(error);
     }
 
-    if finally
-        && let Some(continuation) = options.continuation
-        && let Err(error) = go_on(id, continuation, cancelled, context).await
+    if reached.finally
+        && let Some(continuation) = reached.options.continuation
+        && let Err(error) = go_on(id, continuation, reached.cancelled, context).await
     {
         context.report(error);
+    }
+}
+
+impl Reached {
+    async fn call_callbacks(&self, store: &Store, id: BatchId, error: Option<&Error>, context: &Context) -> Result<()> {
+        let options = &self.options;
+        let needs_batch = (self.then && !options.then.is_empty())
+            || (self.catch && !options.catch.is_empty())
+            || (self.finally && !options.finally.is_empty());
+        let batch = if needs_batch {
+            let Some(batch) = store.find(id).await? else {
+                return Ok(());
+            };
+            Some(batch)
+        } else {
+            None
+        };
+
+        if self.catch {
+            let fallback;
+            let error = match error {
+                Some(error) => error,
+                None => {
+                    fallback = crate::error::fail(format!("a batch in a chain of the batch `{id}` was cancelled"));
+                    &fallback
+                }
+            };
+            for callback in &options.catch {
+                callback.call(Point::Catch(batch.as_ref(), error), context).await;
+            }
+            if !options.allow_failures
+                && let Some(continuation) = &options.continuation
+            {
+                continuation.chain.call_catch(error, context).await;
+            }
+        }
+        if let Some(batch) = &batch {
+            for callback in options.then.iter().filter(|_| self.then) {
+                callback.call(Point::Then(batch), context).await;
+            }
+            for callback in options.finally.iter().filter(|_| self.finally) {
+                callback.call(Point::Finally(batch), context).await;
+            }
+        }
+        Ok(())
     }
 }
 
