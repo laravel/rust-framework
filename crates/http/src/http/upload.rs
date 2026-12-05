@@ -301,7 +301,7 @@ pub async fn read(
                 text.extend_from_slice(&chunk);
             }
             read += text.len();
-            fields.push((name, String::from_utf8_lossy(&text).into_owned()));
+            fields.push((name, String::from_utf8_lossy_owned(text)));
             continue;
         };
         // As with a text field, a file without a name, such as `[x]`, or nested too deeply is dropped...

@@ -290,7 +290,7 @@ fn percent_decode(input: &str) -> String {
         index += 1;
     }
 
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8_lossy_owned(out)
 }
 
 const fn hex(byte: u8) -> Option<u8> {

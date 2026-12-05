@@ -187,11 +187,11 @@ impl ConsoleInternals for Console {
     fn into_output(self) -> (String, String) {
         match self.output {
             Output::Captured { stdout, stderr } => (
-                String::from_utf8_lossy(&stdout).into_owned(),
-                String::from_utf8_lossy(&stderr).into_owned(),
+                String::from_utf8_lossy_owned(stdout),
+                String::from_utf8_lossy_owned(stderr),
             ),
             Output::Terminal => (String::new(), String::new()),
-            Output::ClosedStdout { stderr } => (String::new(), String::from_utf8_lossy(&stderr).into_owned()),
+            Output::ClosedStdout { stderr } => (String::new(), String::from_utf8_lossy_owned(stderr)),
         }
     }
 
