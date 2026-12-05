@@ -11,8 +11,9 @@ use std::process::Stdio;
 use tokio::io::AsyncWriteExt as _;
 
 use crate::Result;
-use crate::db::sqlx::{self, ConnectOptions as _};
-use crate::db::{AnyConnection, Backend as _, Driver};
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+use crate::db::sqlx::ConnectOptions as _;
+use crate::db::{AnyConnection, Backend as _, Driver, sqlx};
 
 /// The schema dumps compiled into the application, one per connection, built by
 /// [`schema!`](crate::db::schema!).
@@ -277,13 +278,8 @@ pub async fn load(connection: &AnyConnection, dump: &SchemaFile) -> Result<()> {
         }
         #[cfg(feature = "database-sqlite")]
         Driver::Sqlite => {
-            let client = Client::sqlite(connection)?;
-            if client.in_memory {
-                let sql = String::from_utf8_lossy(dump.contents()).into_owned();
-                connection.query(sqlx::AssertSqlSafe(sql)).unprepared().await?;
-            } else {
-                client.run("sqlite3", &[], Some(dump.contents())).await?;
-            }
+            let sql = String::from_utf8_lossy(dump.contents()).into_owned();
+            connection.query(sqlx::AssertSqlSafe(sql)).unprepared().await?;
         }
         #[cfg_attr(
             all(
@@ -323,8 +319,6 @@ struct Client {
     database: String,
     #[cfg(feature = "database-mysql")]
     mariadb: bool,
-    #[cfg(feature = "database-sqlite")]
-    in_memory: bool,
 }
 
 impl Client {
@@ -338,8 +332,6 @@ impl Client {
             database: String::new(),
             #[cfg(feature = "database-mysql")]
             mariadb: false,
-            #[cfg(feature = "database-sqlite")]
-            in_memory: false,
         }
     }
 
@@ -411,10 +403,7 @@ impl Client {
     #[cfg(feature = "database-sqlite")]
     fn sqlite(connection: &AnyConnection) -> Result<Self> {
         let options = sqlx::Sqlite::options(&connection.writer_source(), &connection.base_path(), None)?;
-        let mut client = Self::new(vec![options.get_filename().into()], Vec::new());
-        client.in_memory =
-            options.get_filename() == Path::new(":memory:") || options.to_url_lossy().as_str().contains("mode=memory");
-        Ok(client)
+        Ok(Self::new(vec![options.get_filename().into()], Vec::new()))
     }
 
     /// `mysqldump` with the flags every dump uses, retried without `--column-statistics=0` or
