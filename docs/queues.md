@@ -26,6 +26,7 @@
 - [Job middleware](#job-middleware)
     - [Defining middleware](#defining-middleware)
     - [Assigning middleware to jobs](#assigning-middleware-to-jobs)
+    - [Preventing job overlaps](#preventing-job-overlaps)
 - [Job chains](#job-chains)
     - [Adding jobs to the chain](#adding-jobs-to-the-chain)
     - [Chain failures](#chain-failures)
@@ -726,7 +727,7 @@ impl ProcessPodcast {
 <a name="job-middleware"></a>
 ## Job middleware
 
-When multiple jobs share the same guard or rate-limiting logic, such as staying within a mail provider's sending limit or skipping unverified users, extract it into job middleware instead of repeating it in every `handle` method. To stop a job from overlapping with itself, build a middleware around a [cache lock](cache.md#atomic-locks).
+When multiple jobs share the same guard or rate-limiting logic, such as staying within a mail provider's sending limit or skipping unverified users, extract it into job middleware instead of repeating it in every `handle` method. To stop a job from overlapping with itself, use the built-in [`WithoutOverlapping`](#preventing-job-overlaps) middleware.
 
 <a name="defining-middleware"></a>
 ### Defining middleware
@@ -846,6 +847,77 @@ impl SendNewsletter {
 ```
 
 A job's [`timeout`](#job-options) applies to its middleware and `handle` method together. Middleware runs wherever the job executes, including on the `sync` connection and in [test attempts](#testing-a-job).
+
+<a name="preventing-job-overlaps"></a>
+### Preventing job overlaps
+
+The `WithoutOverlapping` middleware prevents job overlaps based on an arbitrary key. This can be helpful when a queued job modifies a resource that should only be modified by one job at a time.
+
+For example, imagine you have a queued job that updates a user's credit score, and you want to prevent credit score update jobs for the same user ID from overlapping. To accomplish this, return the `WithoutOverlapping` middleware from your job's `middleware` method:
+
+```rust
+use laravel::queue::{IntoMiddleware, WithoutOverlapping, job};
+
+#[job]
+impl UpdateCreditScore {
+    fn middleware(&self) -> impl IntoMiddleware {
+        WithoutOverlapping::new(self.user_id)
+    }
+
+    async fn handle(self) -> laravel::Result<()> {
+        // Update the user's credit score...
+
+        Ok(())
+    }
+}
+```
+
+Jobs with different keys run concurrently. To prevent any two attempts of the job from running at once, pass an empty key, as in `WithoutOverlapping::new("")`.
+
+When an attempt finds the lock taken, the middleware releases it back onto the queue right away, without running `handle`. A release counts toward the job's `tries`, as any other release does. To release the job after a delay instead, call `release_after`:
+
+```rust
+WithoutOverlapping::new(self.user_id).release_after(10.seconds())
+```
+
+If you would rather remove an overlapping job from the queue so that it is not retried, call `dont_release`:
+
+```rust
+WithoutOverlapping::new(self.user_id).dont_release()
+```
+
+The middleware is built on Laravel's [atomic locks](cache.md#atomic-locks) and uses your application's default cache store. The lock is released when the attempt ends, even if the job fails, panics, or times out. Because every cache lock needs a duration, the lock expires after 24 hours by default, so a worker that dies while holding it doesn't block the job forever. You may choose a different duration with `expire_after`. Choose a duration longer than the job takes, since another attempt may start once the lock expires:
+
+```rust
+WithoutOverlapping::new(self.user_id).expire_after(3.minutes())
+```
+
+> [!WARNING]
+> The `WithoutOverlapping` middleware requires a cache store that supports [locks](cache.md#atomic-locks). To prevent overlaps across workers on different servers, use a shared store such as `database` or `redis`; locks on the `memory` store only coordinate jobs within a single process.
+
+By default, the lock's name includes the job's name, so different job types with the same key run independently. Call `shared` to have different jobs with the same key wait for each other:
+
+```rust
+use laravel::queue::{IntoMiddleware, WithoutOverlapping, job};
+
+#[job]
+impl ProviderIsDown {
+    fn middleware(&self) -> impl IntoMiddleware {
+        WithoutOverlapping::new(&self.provider).shared()
+    }
+
+    // ...
+}
+
+#[job]
+impl ProviderIsUp {
+    fn middleware(&self) -> impl IntoMiddleware {
+        WithoutOverlapping::new(&self.provider).shared()
+    }
+
+    // ...
+}
+```
 
 <a name="job-chains"></a>
 ## Job chains

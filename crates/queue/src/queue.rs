@@ -22,6 +22,7 @@ mod middleware;
 #[cfg(feature = "database")]
 #[doc(hidden)]
 pub mod models;
+mod overlap;
 mod payload;
 mod queueable;
 #[cfg(feature = "redis")]
@@ -69,6 +70,7 @@ pub use self::job::__Registration;
 pub use self::job::duplicate_names;
 pub use self::job::{Job, JobId, JobOptions, JobResult, JobTimedOut, ParseIdError};
 pub use self::middleware::{IntoMiddleware, Middleware, MiddlewareGroup, Next};
+pub use self::overlap::WithoutOverlapping;
 #[doc(hidden)]
 pub use self::payload::{Outcome, Payload, Place, Ran};
 pub use self::queueable::{MissingModels, Queueable};
