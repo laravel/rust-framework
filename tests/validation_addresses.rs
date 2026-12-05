@@ -151,6 +151,23 @@ async fn address_errors_use_classic_wording_labels_and_each_message_keys() {
     );
 }
 
+#[test]
+fn valid_email_is_re_exported_from_validation() {
+    use laravel::validation::valid_email;
+
+    for email in [
+        "taylor@example.com",
+        "Taylor+News@例子.广告",
+        "\"first last\"@example.com",
+    ] {
+        assert!(valid_email(email), "{email} should be valid");
+    }
+
+    for email in ["", "not-an-email", "Taylor <taylor@example.com>", "taylor@example..com"] {
+        assert!(!valid_email(email), "{email} should be invalid");
+    }
+}
+
 #[tokio::test]
 async fn manual_url_schemes_are_case_insensitive_and_empty_lists_accept_nothing() {
     let input = json!({"contact": "HTTPS://example.com"});
