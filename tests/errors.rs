@@ -810,6 +810,82 @@ async fn debug_pages_select_the_application_frame_for_async_database_errors() {
         .assert_see("syntax error");
 }
 
+/// An application whose database pool has one connection and gives up on acquiring it after 100
+/// milliseconds, with a route that queries it.
+#[cfg(feature = "database-sqlite")]
+fn app_with_a_pool_of_one() -> laravel::foundation::ApplicationBuilder {
+    async fn query() -> laravel::Result<()> {
+        laravel::db::query!("SELECT 1").select().await?;
+        Ok(())
+    }
+
+    Application::configure()
+        .replace_env(Env::from_iter([("APP_DEBUG", "false")]))
+        .with_config(|config, _| {
+            let mut pool_of_one = laravel::config::database::ConnectionConfig::new("sqlite::memory:");
+            pool_of_one.max_connections = 1;
+            pool_of_one.acquire_timeout = std::time::Duration::from_millis(100).into();
+            config.database.default = "pool-of-one".into();
+            config.database.add_connection("pool-of-one", pool_of_one);
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/query", query);
+            });
+        })
+}
+
+/// Take the only connection of the application's pool, so its queries time out waiting for it.
+#[cfg(feature = "database-sqlite")]
+async fn hold_the_only_connection(
+    app: &Application,
+) -> laravel::Result<laravel::db::sqlx::pool::PoolConnection<laravel::db::sqlx::Sqlite>> {
+    app.resolve::<laravel::db::DatabaseManager>()
+        .await
+        .default_connection()?
+        .typed::<laravel::db::sqlx::Sqlite>()?
+        .acquire()
+        .await
+}
+
+#[cfg(feature = "database-sqlite")]
+#[tokio::test]
+async fn a_pool_timeout_responds_503_without_its_message() -> laravel::Result<()> {
+    let app = app_with_a_pool_of_one().create();
+    let _held = hold_the_only_connection(&app).await?;
+
+    let page = app.get("/query").await;
+    page.assert_status(503);
+    assert!(
+        !page.text().contains("couldn't acquire a connection"),
+        "{}",
+        page.text()
+    );
+
+    let json = app.get("/query").header("accept", "application/json").await;
+    json.assert_status(503);
+    assert!(
+        !json.text().contains("couldn't acquire a connection"),
+        "{}",
+        json.text()
+    );
+    Ok(())
+}
+
+#[cfg(feature = "database-sqlite")]
+#[tokio::test]
+async fn an_applications_status_for_sqlx_errors_decides_a_pool_timeouts_response() -> laravel::Result<()> {
+    let app = app_with_a_pool_of_one()
+        .with_errors(|errors, _| {
+            errors.status::<laravel::db::sqlx::Error>(504);
+        })
+        .create();
+    let _held = hold_the_only_connection(&app).await?;
+
+    app.get("/query").await.assert_status(504);
+    Ok(())
+}
+
 #[tokio::test]
 async fn anyhow_errors_convert_with_the_question_mark() {
     let response = quiet_app().post("/dispatch").await;

@@ -435,3 +435,78 @@ async fn mysql_replicas_and_writer_follow_the_environment() -> laravel::Result<(
     let url = std::env::var("LARAVEL_TEST_MYSQL_URL")?;
     replicas_and_writer_follow_the_environment(&url, "information_schema", "SELECT DATABASE()").await
 }
+
+/// A connection whose pool has one connection and gives up on acquiring it after 100 milliseconds.
+fn pool_of_one() -> ConnectionConfig {
+    let mut config = ConnectionConfig::new("sqlite::memory:");
+    config.max_connections = 1;
+    config.acquire_timeout = Duration::from_millis(100).into();
+    config
+}
+
+#[tokio::test]
+async fn a_pool_timeout_has_the_status_503() -> laravel::Result<()> {
+    let connection = manager().connect(pool_of_one())?.typed::<Sqlite>()?;
+    let _held = connection.acquire().await?;
+
+    let error = connection.query("SELECT 1").select().await.unwrap_err();
+
+    assert_eq!(error.status(), 503);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_pool_timeout_keeps_its_message_type_and_cause() -> laravel::Result<()> {
+    let connection = manager().connect(pool_of_one())?.typed::<Sqlite>()?;
+    let _held = connection.acquire().await?;
+
+    let error = connection.query("SELECT 1").select().await.unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "couldn't acquire a connection to database `on-demand`"
+    );
+    assert!(error.is::<sqlx::Error>());
+    assert!(matches!(
+        error.downcast_ref::<sqlx::Error>(),
+        Some(sqlx::Error::PoolTimedOut)
+    ));
+    Ok(())
+}
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+async fn a_server_that_never_answers_has_the_status_503() -> laravel::Result<()> {
+    // The listener accepts the connection and never reads it.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let mut config = ConnectionConfig::new(format!("postgres://postgres@127.0.0.1:{port}/laravel"));
+    config.acquire_timeout = Duration::from_millis(100).into();
+    let connection = manager().connect(config)?;
+
+    let error = connection.query("SELECT 1").select().await.unwrap_err();
+
+    assert_eq!(error.status(), 503);
+    Ok(())
+}
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+async fn a_server_that_refuses_the_connection_keeps_the_status_500() -> laravel::Result<()> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    drop(listener);
+    // The default acquire timeout leaves the framework the 3 seconds it takes to recognise a refused server.
+    let connection = manager().connect(ConnectionConfig::new(format!(
+        "postgres://postgres@127.0.0.1:{port}/laravel"
+    )))?;
+
+    let error = connection.query("SELECT 1").select().await.unwrap_err();
+
+    assert!(
+        error.to_string().contains("make sure the database server is running"),
+        "{error}"
+    );
+    assert_eq!(error.status(), 500);
+    Ok(())
+}

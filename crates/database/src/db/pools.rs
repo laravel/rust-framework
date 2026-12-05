@@ -575,6 +575,16 @@ fn is_connection_refused(error: &sqlx::Error) -> bool {
     matches!(error, sqlx::Error::Io(io) if io.kind() == std::io::ErrorKind::ConnectionRefused)
 }
 
+/// A pool that gave no connection in time is out of capacity for now, not broken, so its error responds with a
+/// `503`. An application's own status for `sqlx::Error` comes first, as it does for a type's `#[status(..)]`.
+fn pool_timeout_status(error: &Error) -> Option<(http::StatusCode, &(dyn std::error::Error + 'static))> {
+    let timed_out = error.downcast_ref::<sqlx::Error>()?;
+
+    matches!(timed_out, sqlx::Error::PoolTimedOut).then_some((http::StatusCode::SERVICE_UNAVAILABLE, timed_out as _))
+}
+
+inventory::submit! { crate::errors::__Status { of: pool_timeout_status } }
+
 fn host_endpoint<DB: Backend>(options: &<DB::Connection as sqlx::Connection>::Options) -> Option<String> {
     let options: &dyn Any = options;
     #[cfg(feature = "database-postgres")]
