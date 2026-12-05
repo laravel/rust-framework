@@ -5,7 +5,9 @@
 - [Writing translations](#writing-translations)
 - [Translating text](#translating-text)
     - [Replacing placeholders](#replacing-placeholders)
+    - [Pluralization](#pluralization)
     - [Translating in templates](#translating-in-templates)
+    - [Translating in the browser](#translating-in-the-browser)
 - [Choosing the language of a request](#choosing-the-language-of-a-request)
 - [Validation messages](#validation-messages)
 - [Queued jobs and emails](#queued-jobs-and-emails)
@@ -96,6 +98,40 @@ A placeholder written with a capital, such as `:Name`, capitalizes the value's f
 }
 ```
 
+<a name="pluralization"></a>
+### Pluralization
+
+Text that depends on a count holds its forms separated by `|`. Pass it to `lang::choice!` with the count, and the language's plural rule picks the form:
+
+```rust
+let label = lang::choice!("apple|apples", count);
+```
+
+English uses the first form for one and the second for every other count, while French also uses the first form for zero. Languages such as Russian and Polish have three forms, which their translations list in order:
+
+```json
+{
+    "apple|apples": "яблоко|яблока|яблок"
+}
+```
+
+The rule is the one of the language whose file translated the text. When no file translates it, the English text is shown with English's rule.
+
+A form may start with a condition that picks it for an exact count, such as `{0}`, or for a range, such as `[2,19]`, or `[20,*]` for twenty and up. Conditions are checked before the plural rule:
+
+```rust
+let cart = lang::choice!(
+    "{0} Your cart is empty|{1} :count item|[2,*] :count items",
+    items.len(),
+);
+```
+
+`:count` is replaced by the count, unless you give it a value of your own. The count may be any integer or float, or a collection such as an array, `Vec` or map, whose length is used, and you may pass other placeholder values after it:
+
+```rust
+let owned = lang::choice!(":name has one apple|:name has :count apples", &apples, name = user.name);
+```
+
 <a name="translating-in-templates"></a>
 ### Translating in templates
 
@@ -105,7 +141,37 @@ In a [template](templates.md), translate text with `__`, passing placeholder val
 <h1>{{ __("Welcome back, :name!", name=user.name) }}</h1>
 ```
 
+Use `trans_choice` for text with plural forms. The count may be a number or a list, whose length is used:
+
+```html
+<p>{{ trans_choice("{0} Your cart is empty|{1} :count item|[2,*] :count items", cart.items) }}</p>
+```
+
 Like other values in a template, the translated text is escaped, so a user's name can't add HTML to the page.
+
+<a name="translating-in-the-browser"></a>
+### Translating in the browser
+
+An [Inertia](inertia.md) page can translate its own text in the browser with the same files. `lang::translations` returns every translation a language shows, keyed by English text, including those it falls back to. Share it with every page from your `HandleInertiaRequests` middleware:
+
+```rust
+use laravel::http::Request;
+use laravel::inertia::{self, Props, props};
+use laravel::lang;
+
+pub struct HandleInertiaRequests;
+
+impl inertia::Middleware for HandleInertiaRequests {
+    async fn share(&self, _request: &Request) -> laravel::Result<Props> {
+        Ok(props! {
+            "locale" => lang::locale(),
+            "translations" => lang::translations(&lang::locale()),
+        })
+    }
+}
+```
+
+The page then looks up its text in the `translations` prop, and uses the English text when it's missing. Text with plural forms is shared as written, such as `"pomme|pommes"`, so the page picks the form itself. Each language's translations are merged once and shared after that, but every page response still includes all of them, so keep shared text to what your pages show.
 
 <a name="choosing-the-language-of-a-request"></a>
 ## Choosing the language of a request

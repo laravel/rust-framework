@@ -10,9 +10,10 @@
 //! lang::set_locale("es");
 //!
 //! let title = lang::get!("Dashboard");
+//! let apples = lang::choice!("apple|apples", 3);
 //! ```
 //!
 //! See [Localization](https://github.com/laravel/rust-framework/blob/0.x/docs/localization.md).
 
 pub(crate) use laravel_core::lang::*;
-pub use laravel_core::lang::{get, locale, set_locale};
+pub use laravel_core::lang::{Count, Lines, choice, get, locale, set_locale, translations};

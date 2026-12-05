@@ -49,6 +49,10 @@ path = "tests/testing_attribute.rs"
 name = "feature_names"
 path = "tests/feature_names.rs"
 
+[[bench]]
+name = "lang"
+harness = false
+
 [features]
 default = ["inertia", "minijinja"]
 ## S3-compatible object storage, with the AWS default credential chain.

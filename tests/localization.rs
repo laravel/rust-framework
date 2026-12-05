@@ -216,6 +216,218 @@ async fn templates_translate_text_and_escape_the_replacements() {
     );
 }
 
+const FRENCH_PLURALS: (&str, &str) = (
+    "lang/fr.json",
+    r#"{
+        "apple|apples": "pomme|pommes",
+        "{0} Your cart is empty|{1} :count item|[2,*] :count items": "{0} Votre panier est vide|{1} :count article|[2,*] :count articles",
+        ":name has one apple|:name has :count apples": ":name a une pomme|:name a :count pommes"
+    }"#,
+);
+
+const RUSSIAN_PLURALS: (&str, &str) = ("lang/ru.json", r#"{"apple|apples": "яблоко|яблока|яблок"}"#);
+
+#[tokio::test]
+async fn choice_picks_the_form_by_the_rule_of_the_language_that_translated_the_text() {
+    let root = root("choice", &[FRENCH_PLURALS, RUSSIAN_PLURALS]);
+
+    configure(&root)
+        .create()
+        .scope(async || {
+            assert_eq!(
+                lang::choice!("apple|apples", 0),
+                "pomme",
+                "English falls back to French, and French's rule counts zero as one"
+            );
+
+            for locale in ["fr", "fr-CA", "fr_CA"] {
+                lang::set_locale(locale);
+                assert_eq!(lang::choice!("apple|apples", 0), "pomme", "{locale}");
+                assert_eq!(lang::choice!("apple|apples", 1), "pomme", "{locale}");
+                assert_eq!(lang::choice!("apple|apples", 2), "pommes", "{locale}");
+            }
+
+            lang::set_locale("ru");
+            assert_eq!(
+                [1, 3, 5, 21, 22, 25].map(|count| lang::choice!("apple|apples", count)),
+                ["яблоко", "яблока", "яблок", "яблоко", "яблока", "яблок"]
+            );
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn choice_uses_english_rules_for_text_no_file_translates() {
+    let root = root("choice-source", &[FRENCH_PLURALS]);
+
+    configure(&root)
+        .create()
+        .scope(async || {
+            lang::set_locale("fr");
+
+            assert_eq!(
+                lang::choice!("pear|pears", 0),
+                "pears",
+                "French's rule would pick `pear`, but the English text is shown"
+            );
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn choice_fills_in_the_count_and_other_placeholders() {
+    let root = root("choice-placeholders", &[FRENCH_PLURALS]);
+    let cart = "{0} Your cart is empty|{1} :count item|[2,*] :count items";
+
+    configure(&root)
+        .create()
+        .scope(async || {
+            lang::set_locale("en");
+            assert_eq!(lang::choice!(cart, 0_usize), "Votre panier est vide");
+
+            lang::set_locale("fr-CA");
+            assert_eq!(lang::choice!(cart, 1), "1 article");
+            assert_eq!(lang::choice!(cart, vec!["mug", "shirt", "hat"]), "3 articles");
+            assert_eq!(lang::choice!(cart, ["mug", "shirt"]), "2 articles");
+            assert_eq!(lang::choice!(cart, 2.1_f32), "2.1 articles");
+            assert_eq!(lang::choice!(cart, 2.5), "2.5 articles");
+            assert_eq!(lang::choice!(cart, 7, count = "seven"), "seven articles");
+            assert_eq!(
+                lang::choice!(":name has one apple|:name has :count apples", 4, name = "Taylor"),
+                "Taylor a 4 pommes"
+            );
+        })
+        .await;
+}
+
+#[cfg(feature = "minijinja")]
+#[tokio::test]
+async fn templates_choose_the_form_for_a_count_or_a_list() {
+    let root = root(
+        "views-choice",
+        &[
+            FRENCH_PLURALS,
+            (
+                "resources/views/cart.html",
+                r#"{{ trans_choice("{0} Your cart is empty|{1} :count item|[2,*] :count items", items) }} / {{ trans_choice(":name has one apple|:name has :count apples", "1", name=name) }}"#,
+            ),
+        ],
+    );
+
+    let html = configure(&root)
+        .create()
+        .scope(async || {
+            lang::set_locale("fr");
+
+            laravel::view::view(
+                "cart",
+                laravel::view::data! { items => vec!["mug", "hat"], name => "<b>Taylor</b>" },
+            )
+            .render()
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(html.into_string(), "2 articles / &lt;b&gt;Taylor&lt;/b&gt; a une pomme");
+}
+
+#[tokio::test]
+async fn translations_merge_a_locale_over_the_locales_it_falls_back_to() {
+    let root = root("translations", &[SPANISH, FRENCH]);
+
+    configure(&root)
+        .create()
+        .scope(async || {
+            let mexican = lang::translations("es-MX");
+            assert_eq!(mexican.get("Previous").map(String::as_str), Some("Anterior"));
+            assert_eq!(
+                mexican.get("Settings").map(String::as_str),
+                Some("Paramètres"),
+                "Spanish has no translation, so French's is shared"
+            );
+            assert_eq!(mexican.len(), 13);
+
+            let spanish = lang::translations("es");
+            assert_eq!(*spanish, *mexican);
+            assert!(
+                std::ptr::eq(&*spanish, &*mexican),
+                "every locale that reaches `es` first shares its lines"
+            );
+
+            assert_eq!(*lang::translations("de"), *lang::translations("fr"));
+            assert_eq!(
+                serde_json::to_string(&lang::translations("fr")).unwrap(),
+                r#"{"Dashboard":"Tableau de bord","Settings":"Paramètres"}"#,
+                "sorted by English text, so every server sends the same JSON"
+            );
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn translations_are_empty_without_translation_files() {
+    let root = root("translations-none", &[]);
+
+    configure(&root)
+        .create()
+        .scope(async || assert!(lang::translations("fr").is_empty()))
+        .await;
+}
+
+#[cfg(feature = "inertia")]
+struct ShareTranslations;
+
+#[cfg(feature = "inertia")]
+impl laravel::inertia::Middleware for ShareTranslations {
+    async fn share(&self, _request: &Request) -> laravel::Result<laravel::inertia::Props> {
+        Ok(laravel::inertia::props! {
+            "locale" => lang::locale(),
+            "translations" => lang::translations(&lang::locale()),
+        })
+    }
+}
+
+#[cfg(feature = "inertia")]
+#[tokio::test]
+async fn inertia_middleware_can_share_the_translations_of_the_request_locale() {
+    use laravel::crypt::{Cipher, Encrypter};
+    use laravel::inertia::{self, Inertia, props};
+
+    let root = root("translations-inertia", &[FRENCH]);
+    let app = Application::configure()
+        .replace_env(Env::from_iter([
+            ("APP_BASE_PATH", root.to_str().unwrap()),
+            ("APP_LOCALE", "fr-CA"),
+        ]))
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = laravel::config::session::Driver::Memory;
+        })
+        .with_middleware(|middleware, _| {
+            middleware.web(|web| {
+                web.append(inertia::middleware(ShareTranslations));
+            });
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route: &mut Router| {
+                route.get("/", |inertia: Inertia| async move { inertia.render("Home", props! {}) });
+            });
+        })
+        .create();
+
+    app.get("/")
+        .header("x-inertia", "true")
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Home")
+        .equals("locale", "fr-CA")
+        .equals(
+            "translations",
+            json!({ "Settings": "Paramètres", "Dashboard": "Tableau de bord" }),
+        );
+}
+
 #[derive(Default)]
 struct Locales(Mutex<Vec<String>>);
 
