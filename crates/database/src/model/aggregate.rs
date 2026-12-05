@@ -130,7 +130,7 @@ pub trait Numeric {
 
 /// A column type that `with_max` and `with_min` pick a value from.
 ///
-/// Numbers, text, dates, and times implement it, as do a `Newtype`
+/// Numbers, text, dates, and times implement it, as do a `Newtype` or `Cast` type
 /// over one of them and an `Option` of any of these.
 #[diagnostic::on_unimplemented(
     message = "`with_max` and `with_min` can't compare `{Self}` values",

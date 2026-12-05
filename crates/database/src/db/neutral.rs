@@ -60,9 +60,9 @@ use super::{Backend, Connection, Entry, Literal, QueryInfo, sqlx};
 pub use json::JsonElement;
 pub(crate) use query::RowReader;
 pub use query::{AnyQuery, AnyQueryResult, AnyResultSet};
-#[doc(hidden)]
-pub use row::__decode_enum;
 pub(crate) use row::read;
+#[doc(hidden)]
+pub use row::{__decode_cast, __decode_enum};
 pub use row::{AnyRow, ColumnIndex, Decode, FromRow};
 pub(crate) use temporal::truncate_timestamp;
 pub use transaction::AnyTransaction;

@@ -40,7 +40,7 @@ The prelude includes the types most handlers and route files use:
 - `Valid` for [validated input](validation.md#validation-quickstart), and `Authenticated` for [the logged-in user](authentication.md#retrieving-the-logged-in-user)
 - The `route!` and `redirect!` macros for [route URLs](urls.md#urls-for-routes) and [redirects](responses.md#redirecting-to-routes)
 - The `view` function and `data!` macro for [views](views.md)
-- The `Enum` and `Newtype` derives, for your own enums and single-field structs in [model columns](models.md#enum-columns) and [form fields](validation.md#enum-and-id-fields)
+- The `Enum` and `Newtype` derives, for your own enums and single-field structs in [model columns](models.md#enum-columns) and [form fields](validation.md#enum-and-id-fields), and the `Cast` derive for [custom column types](models.md#custom-column-types)
 
 It also adds methods to types you already use:
 

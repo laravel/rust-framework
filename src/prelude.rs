@@ -44,6 +44,6 @@ pub use crate::time::{Dates, ToSpan};
 pub use crate::validation::DatabaseRules;
 pub use crate::validation::Valid;
 pub use crate::view::{data, view};
-pub use crate::{Enum, ErrorContext, Newtype, OrAbort};
+pub use crate::{Cast, Enum, ErrorContext, Newtype, OrAbort};
 #[doc(inline)]
 pub use laravel_http::__route as route;

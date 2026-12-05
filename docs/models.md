@@ -9,6 +9,7 @@
     - [Enum columns](#enum-columns)
     - [JSON columns](#json-columns)
     - [Values over several columns](#values-over-several-columns)
+    - [Custom column types](#custom-column-types)
 - [Retrieving models](#retrieving-models)
     - [Filtering with typed columns](#filtering-with-typed-columns)
     - [Aggregates](#aggregates)
@@ -198,6 +199,7 @@ Laravel supports the following field types out of the box (any of them may be wr
 | `Encrypted<T>` | `laravel::crypt::Encrypted` | [Encrypted columns](encryption.md#encrypting-model-columns) |
 | `PasswordHash` | `laravel::hash::PasswordHash` | Hashed passwords |
 | `RememberToken` | `laravel::auth::RememberToken` | Authentication remember tokens |
+| Your own types | `laravel::Cast` | [Custom column types](#custom-column-types) |
 
 <a name="timestamps"></a>
 ### Timestamps
@@ -391,6 +393,90 @@ let others = Order::query().filter(Order::total.ne(&price)).get().await?;
 ```
 
 Updates only write the sub-columns that actually changed, and JSON serialization represents the field as a nested object (`"total": { "amount": 1500, "currency": "USD" }`).
+
+<a name="custom-column-types"></a>
+### Custom column types
+
+Sometimes your application represents a column with a type of its own, while the database stores it as one of the types Laravel already supports: an enum stored as an integer code, an email address or a version number stored as text, a set of flags stored as an integer. To use such a type as a model field, derive `Cast` on it, name the stored type with `#[cast(..)]`, and convert between the two with the standard library's traits:
+
+- `TryFrom<Stored>` for your type reads a value from the column.
+- `From<&YourType>` for the stored type writes one.
+
+For example, a `Priority` enum may be stored as an integer code instead of [by name](#enum-columns):
+
+```rust
+// src/models/task.rs
+use laravel::prelude::*;
+use laravel::model::model;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Cast)]
+#[cast(i32)]
+pub enum Priority {
+    Low,
+    Normal,
+    Urgent,
+}
+
+impl TryFrom<i32> for Priority {
+    type Error = laravel::Error;
+
+    fn try_from(code: i32) -> laravel::Result<Self> {
+        match code {
+            1 => Ok(Self::Low),
+            2 => Ok(Self::Normal),
+            3 => Ok(Self::Urgent),
+            _ => Err(laravel::Error::msg(format!("{code} is not a priority"))),
+        }
+    }
+}
+
+impl From<&Priority> for i32 {
+    fn from(priority: &Priority) -> Self {
+        match priority {
+            Priority::Low => 1,
+            Priority::Normal => 2,
+            Priority::Urgent => 3,
+        }
+    }
+}
+
+#[model]
+pub struct Task {
+    pub id: i64,
+    pub title: String,
+    pub priority: Priority,
+}
+```
+
+The stored type may be any of the [field types](#defining-fields) Laravel supports, such as `String`, `i32`, `i64`, `Decimal`, or `Vec<u8>`, and the column in your migration should match it. Wrap the field in `Option<T>` for a nullable column.
+
+Laravel converts the value on every write and every read, so the type works in `create!`, `update!`, the [update builder](#building-an-update-in-steps), the typed filters of its column, and [raw queries](database.md#mapping-rows-to-structs), where it binds and decodes as its stored type:
+
+```rust
+use laravel::model::{create, update};
+
+let mut task = create!(Task { title: "Deploy", priority: Priority::Urgent }).await?;
+
+let urgent = Task::query()
+    .filter(Task::priority.eq(Priority::Urgent))
+    .get()
+    .await?;
+
+update!(task { priority: Priority::Normal }).await?;
+```
+
+What the column supports beyond equality follows the stored type, since the database only ever sees stored values:
+
+- Comparisons such as `lt`, `gt`, and `between`, and ordering by the column, compare the stored values. `Task::priority.ge(Priority::Normal)` matches `Normal` and `Urgent` tasks because their codes are 2 and 3, while a type stored as text compares as text.
+- A type stored as text also gets the `like`, `starts_with`, `ends_with`, and `contains` filters, which match against the stored text, such as `User::email.ends_with("@laravel.com")` for an email address type.
+- `with_max` and `with_min` work when the stored type is a number, text, date, or time, and your type implements `Serialize` and `Deserialize`.
+
+Because Laravel runs `TryFrom` on every value it reads, a stored value your type rejects fails the query with the conversion's error instead of producing a wrong value. The error type of `TryFrom` may be `laravel::Error`, or any error type that converts into it, which every `std::error::Error + Send + Sync + 'static` type does. When serializing a model, Laravel uses your type's own `Serialize` implementation, not the stored value.
+
+A `Cast` type can't be a model's key, and it doesn't support `sum`, `+=` in `update!`, form fields, or route parameters. When your type wraps a single value and needs those, derive [`Newtype`](database.md#mapping-rows-to-structs) instead.
+
+For the common cases, Laravel has a more specific derive: [`Enum`](#enum-columns) for enums stored by name, [`db::Json`](#json-columns) for structured values in a JSON column, [`Newtype`](database.md#mapping-rows-to-structs) for a struct with a single field stored as that field, and [`db::Embed`](#values-over-several-columns) for values over several columns.
 
 <a name="retrieving-models"></a>
 ## Retrieving models

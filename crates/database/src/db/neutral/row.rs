@@ -337,6 +337,18 @@ pub fn __decode_enum<T: serde::de::DeserializeOwned>(row: &AnyRow, index: usize)
     Ok(serde_json::from_value(serde_json::Value::String(value))?)
 }
 
+/// Decodes a `Cast` type: the stored type `V`, then `TryFrom<V>`. Generic here so the conversion
+/// error's `?` isn't linted in the application that derives `Cast`.
+#[doc(hidden)]
+pub fn __decode_cast<T, V>(row: &AnyRow, index: usize) -> Result<T>
+where
+    V: Decode,
+    T: TryFrom<V>,
+    crate::Error: From<T::Error>,
+{
+    Ok(T::try_from(V::decode(row, index)?)?)
+}
+
 /// The cause of a native decoding error, without the column `try_get` adds itself.
 pub(super) fn native(error: sqlx::Error) -> crate::Error {
     match error {

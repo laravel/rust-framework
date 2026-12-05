@@ -329,3 +329,72 @@ fn binding(name: &Ident, mut generics: Generics, encode: Ident, null: Ident) -> 
         }
     }
 }
+
+/// A type stored as another column type: `TryFrom<Stored>` reads it, `From<&Self> for Stored` writes it.
+pub(crate) fn expand_cast(input: DeriveInput) -> syn::Result<TokenStream> {
+    let name = &input.ident;
+    if !input.generics.params.is_empty() {
+        return Err(syn::Error::new_spanned(
+            &input.generics,
+            "`Cast` doesn't support generic types",
+        ));
+    }
+    let mut stored = None;
+    for attribute in &input.attrs {
+        if attribute.path().is_ident("cast") {
+            if stored.is_some() {
+                return Err(syn::Error::new_spanned(
+                    attribute,
+                    "`#[cast(..)]` is given more than once",
+                ));
+            }
+            stored = Some(attribute.parse_args::<syn::Type>()?);
+        }
+    }
+    let Some(stored) = stored else {
+        return Err(syn::Error::new_spanned(
+            name,
+            "`Cast` requires the stored type, such as `#[cast(String)]`",
+        ));
+    };
+
+    Ok(quote! {
+        ::laravel::__database! {
+        impl ::laravel::db::Nullable for #name {
+            fn null() -> ::laravel::db::Value<'static> {
+                <#stored as ::laravel::db::Nullable>::null()
+            }
+        }
+        impl ::core::convert::From<#name> for ::laravel::db::Value<'_> {
+            fn from(__laravel_value: #name) -> Self {
+                <Self as ::core::convert::From<#stored>>::from(<#stored as ::core::convert::From<&#name>>::from(&__laravel_value))
+            }
+        }
+        impl<'__laravel> ::core::convert::From<&'__laravel #name> for ::laravel::db::Value<'__laravel> {
+            fn from(__laravel_value: &'__laravel #name) -> Self {
+                <Self as ::core::convert::From<#stored>>::from(<#stored as ::core::convert::From<&#name>>::from(__laravel_value))
+            }
+        }
+        impl<'__laravel> ::core::convert::From<&&'__laravel #name> for ::laravel::db::Value<'__laravel> {
+            fn from(__laravel_value: &&'__laravel #name) -> Self {
+                <Self as ::core::convert::From<&'__laravel #name>>::from(*__laravel_value)
+            }
+        }
+        impl ::laravel::db::Decode for #name {
+            fn decode(__laravel_row: &::laravel::db::AnyRow, __laravel_index: usize) -> ::laravel::Result<Self> {
+                ::laravel::db::__decode_cast::<#name, #stored>(__laravel_row, __laravel_index)
+            }
+        }
+        impl ::laravel::model::__Text for #name where for<'__laravel> #stored: ::laravel::model::__Text {}
+        impl ::laravel::model::Ordered for #name
+        where
+            for<'__laravel> #stored: ::laravel::model::Ordered,
+            for<'__laravel> #name: ::laravel::db::__Serialize
+                + ::laravel::db::__DeserializeOwned
+                + ::core::marker::Send,
+        {
+            type Value = #name;
+        }
+        }
+    })
+}
