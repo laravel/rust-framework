@@ -602,6 +602,8 @@ impl<U: Authenticatable> Auth<U> {
         };
 
         self.start_session(state, &user)?;
+        #[cfg(feature = "passkeys")]
+        super::passkeys::mark_recent(&state.session);
         state
             .session
             .destroy_other_sessions(serde_json::to_value(user.auth_id())?);
@@ -616,6 +618,8 @@ impl<U: Authenticatable> Auth<U> {
     async fn log_in(&self, user: &U, remember: bool) -> Result<()> {
         let state = self.stateful("login")?;
         self.start_session(state, user)?;
+        #[cfg(feature = "passkeys")]
+        super::passkeys::mark_recent(&state.session);
 
         if remember {
             let token = match user.remember_token().filter(|token| !token.is_empty()) {

@@ -4,6 +4,8 @@ mod guard;
 mod middleware;
 #[doc(hidden)]
 pub mod pages;
+#[cfg(feature = "passkeys")]
+pub mod passkeys;
 mod policy;
 mod redirect;
 mod request;
@@ -507,6 +509,8 @@ pub trait RequestGuard: Send + Sync + 'static {
 #[derive(Default)]
 pub struct AuthConfig {
     guard: Option<Arc<dyn ErasedGuard>>,
+    #[cfg(feature = "passkeys")]
+    passkeys: Option<Arc<dyn passkeys::ErasedDefinition>>,
     marks: pages::Marks,
 }
 
@@ -574,9 +578,27 @@ impl AuthConfig {
         }
         let verifies_emails = self.guard.as_ref().is_some_and(|guard| guard.verifies_emails());
         let problems = self.marks.pages.check_verification(verifies_emails);
+        #[cfg(feature = "passkeys")]
+        let mut problems = problems;
+        #[cfg(feature = "passkeys")]
+        if let Some(passkeys) = &self.passkeys {
+            match &self.guard {
+                None => {
+                    problems.push("passkeys need a session guard: register one with `auth.session::<Users>()`".into())
+                }
+                Some(guard) if guard.user_type() != passkeys.user_type() => problems.push(format!(
+                    "the passkey user `{}` does not match the session guard's `{}`",
+                    passkeys.user_type(),
+                    guard.user_type()
+                )),
+                Some(_) => {}
+            }
+        }
 
         let registry = Registry {
             guard: self.guard,
+            #[cfg(feature = "passkeys")]
+            passkeys: self.passkeys,
             pages: self.marks.pages,
         };
 
@@ -588,6 +610,16 @@ impl fmt::Debug for AuthConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AuthConfig")
             .field("session", &self.guard.as_ref().map(|guard| guard.user_type()))
+            .field("passkeys", &{
+                #[cfg(feature = "passkeys")]
+                {
+                    self.passkeys.as_ref().map(|passkeys| passkeys.user_type())
+                }
+                #[cfg(not(feature = "passkeys"))]
+                {
+                    Option::<&str>::None
+                }
+            })
             .field("pages", &self.marks.pages)
             .finish()
     }
@@ -596,7 +628,26 @@ impl fmt::Debug for AuthConfig {
 /// The session guard, if the application has one, and the marked pages, as the container holds them.
 pub struct Registry {
     guard: Option<Arc<dyn ErasedGuard>>,
+    #[cfg(feature = "passkeys")]
+    passkeys: Option<Arc<dyn passkeys::ErasedDefinition>>,
     pub pages: Pages,
+}
+
+#[cfg(feature = "passkeys")]
+impl Registry {
+    pub(super) fn passkeys<U: passkeys::PasskeyUser>(&self) -> Result<Arc<passkeys::Definition<U>>> {
+        let definition =
+            Arc::clone(self.passkeys.as_ref().ok_or_else(|| {
+                crate::error::fail("passkeys are not registered: call `auth.passkeys::<Store>(config)`")
+            })?);
+        if !passkeys::user_types_match::<U>(&definition) {
+            return Err(no_session_guard::<U>());
+        }
+        definition
+            .as_any()
+            .downcast()
+            .map_err(|_| crate::error::fail("the registered passkey user type could not be resolved"))
+    }
 }
 
 impl std::fmt::Debug for Registry {

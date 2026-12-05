@@ -18,6 +18,15 @@
 - [Logging out](#logging-out)
     - [Logging out other devices](#logging-out-other-devices)
 - [Changing a password](#changing-a-password)
+- [Passkeys](#passkeys)
+    - [Configuration](#configuring-passkeys)
+    - [Credential storage](#credential-storage)
+    - [Registration](#registering-passkeys)
+    - [Passwordless login](#passwordless-login-with-passkeys)
+    - [Identity confirmation](#confirming-identity-with-a-passkey)
+    - [Managing credentials](#managing-passkeys)
+    - [Browser integration](#passkey-browser-integration)
+    - [Security and deployment](#passkey-security-and-deployment)
 - [Stateless authentication](#request-guards)
 - [Testing](#testing)
 
@@ -470,6 +479,221 @@ pub async fn update(
 ```
 
 Changing a password logs the user out of every other session and "remember me" cookie, including any an attacker is using. This happens whenever the stored hash changes, even when you store it another way (for instance, from a console command).
+
+<a name="passkeys"></a>
+## Passkeys
+
+Passkeys use WebAuthn public-key credentials to authenticate a person without sending a shared secret to the server. Laravel's optional `passkeys` feature performs the WebAuthn ceremonies with [`webauthn-rs`](https://docs.rs/webauthn-rs), keeps pending ceremonies on the server, and integrates verified users with the existing session guard. Your application owns its credential table and HTTP routes, so the same backend works with templates, Inertia, Leptos, or another browser client.
+
+Enable the feature:
+
+```toml
+[dependencies]
+laravel-rust = { version = "0.1", features = ["passkeys"] }
+```
+
+Implement `PasskeyUser` for the session guard's user. These names are shown by the browser or authenticator; neither is a primary key:
+
+```rust
+use laravel::auth::passkeys::PasskeyUser;
+
+impl PasskeyUser for User {
+    fn passkey_username(&self) -> &str {
+        &self.email
+    }
+
+    fn passkey_display_name(&self) -> &str {
+        &self.name
+    }
+}
+```
+
+<a name="configuring-passkeys"></a>
+### Configuration
+
+Register the credential store beside the existing session guard:
+
+```rust
+use laravel::auth::passkeys::PasskeyConfig;
+
+Application::configure().with_auth(|auth, config| {
+    auth.session::<Users>();
+
+    let secret = config.app.key.as_deref().expect("APP_KEY is required");
+    let passkeys = PasskeyConfig::new(
+        "example.com",             // stable RP ID
+        &config.app.name,           // name shown by authenticators
+        "https://example.com",     // exact browser origin
+        secret,
+    ).expect("valid passkey configuration")
+        .allow_origin("https://www.example.com")
+        .expect("valid additional origin");
+
+    auth.passkeys::<Credentials>(passkeys);
+});
+```
+
+The user-handle secret derives an opaque, stable WebAuthn user handle from each authentication ID. Prefer a dedicated secret of at least 32 random bytes when application keys are rotated. Changing this secret prevents existing discoverable credentials from identifying their users.
+
+`PasskeyConfig` also configures:
+
+- `timeout`: the browser ceremony and server-side state lifetime; the default is five minutes.
+- `recent_authentication`: how recently a user must have authenticated before enrollment or revocation; the default is fifteen minutes.
+- `authentication_limit` and `registration_limit`: shared-cache rate limits.
+- `cache_store`: a named cache store for pending ceremonies.
+
+Origins must be exact HTTPS origins without credentials, paths, queries, or fragments. `http://localhost` is allowed for local development. Changing an RP ID breaks every credential registered under the previous ID.
+
+<a name="credential-storage"></a>
+### Credential storage
+
+Implement `PasskeyStore` on a [container service](container.md). Laravel resolves it for each request. A typical table has these columns:
+
+| Column | Purpose |
+| --- | --- |
+| `user_id` | Credential owner, indexed and constrained to the users table |
+| `name` | User-assigned device or credential name |
+| `credential_id` | Base64url credential ID with a global unique constraint |
+| `credential` | JSON-serialized `webauthn_rs::Passkey` |
+| `last_used_at` | Optional successful-authentication timestamp |
+| timestamps | Optional creation and update timestamps |
+
+The contract lists and finds `StoredPasskey` values, creates globally unique credentials, updates authentication counters and backup state, and performs owner-scoped rename and revocation. `create` returns `None` for a duplicate credential. `update_after_authentication` should lock or conditionally update the row, call `Passkey::update_credential` on its latest value, and return `false` if the credential disappeared. Database failures remain server errors; missing, duplicate, and wrong-owner credentials become the same generic invalid-passkey response.
+
+<a name="registering-passkeys"></a>
+### Registration
+
+Registration requires a logged-in user and recent authentication. A password or explicit `Auth::login` records recent authentication automatically. After verifying another trusted factor yourself, call `record_recent_authentication`.
+
+Thin JSON handlers start and finish registration:
+
+```rust
+use laravel::auth::passkeys::{Passkeys, RegisterPublicKeyCredential};
+use laravel::axum::Json;
+use laravel::http::NoContent;
+
+async fn registration_options(
+    passkeys: Passkeys<User>,
+) -> laravel::Result<Json<serde_json::Value>> {
+    let options = passkeys.start_registration("MacBook Pro").await?;
+    Ok(Json(serde_json::to_value(options)?))
+}
+
+async fn register(
+    passkeys: Passkeys<User>,
+    Json(response): Json<RegisterPublicKeyCredential>,
+) -> laravel::Result<NoContent> {
+    passkeys.finish_registration(&response).await?;
+    Ok(NoContent)
+}
+```
+
+Take the credential name from validated application input rather than hard-coding it. Laravel excludes the user's existing credential IDs and the store's unique constraint prevents one credential from being attached to two accounts.
+
+<a name="passwordless-login-with-passkeys"></a>
+### Passwordless login
+
+Discoverable authentication starts without a username, preventing account enumeration. Finishing it returns a verified user but deliberately does not create a session. This lets an application preserve any additional authentication pipeline before calling the existing guard:
+
+```rust
+use laravel::auth::{Auth, passkeys::{Passkeys, PublicKeyCredential}};
+use laravel::axum::Json;
+use laravel::http::NoContent;
+
+async fn authentication_options(
+    passkeys: Passkeys<User>,
+) -> laravel::Result<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(passkeys.start_authentication().await?)?))
+}
+
+async fn authenticate(
+    auth: Auth<User>,
+    passkeys: Passkeys<User>,
+    Json(response): Json<PublicKeyCredential>,
+) -> laravel::Result<NoContent> {
+    let verified = passkeys.finish_authentication(&response).await?;
+
+    // Run any application-defined additional authentication here.
+    auth.login(verified.user()).await?;
+
+    Ok(NoContent)
+}
+```
+
+`Auth::login` retains its normal behavior: it rotates the session ID and CSRF token and can create a remember cookie with `.remember(true)`.
+
+<a name="confirming-identity-with-a-passkey"></a>
+### Identity confirmation
+
+`start_confirmation` limits authentication to the logged-in user's credentials. `finish_confirmation` verifies ownership and starts a new recent-authentication window:
+
+```rust
+let options = passkeys.start_confirmation().await?;
+// Send options to the browser and receive its assertion...
+passkeys.finish_confirmation(&assertion).await?;
+```
+
+An application that verifies a password or another trusted factor can call `passkeys.record_recent_authentication().await?` instead. Do not call it until verification succeeds.
+
+<a name="managing-passkeys"></a>
+### Managing credentials
+
+The service exposes persistence-neutral management operations:
+
+```rust
+let credentials = passkeys.credentials().await?;
+passkeys.rename(&credential_id, "Work laptop").await?;
+passkeys.revoke(&credential_id).await?;
+```
+
+Listing and renaming require authentication. Revocation additionally requires recent authentication. Rename and revoke are always scoped to the current user's ID; another user's credential receives the same generic response as an unknown credential.
+
+<a name="passkey-browser-integration"></a>
+### Browser integration
+
+Modern browsers can convert WebAuthn's base64url JSON directly. The completion requests must include the same CSRF header as other `web` routes:
+
+```js
+const csrf = document.querySelector('meta[name="csrf-token"]').content;
+
+const options = await fetch('/passkeys/register').then(response => response.json());
+const credential = await navigator.credentials.create({
+    publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options.publicKey),
+});
+
+await fetch('/passkeys/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf },
+    body: JSON.stringify(credential.toJSON()),
+});
+```
+
+Authentication uses the corresponding request-options converter:
+
+```js
+const options = await fetch('/passkeys/authenticate').then(response => response.json());
+const credential = await navigator.credentials.get({
+    publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options.publicKey),
+    mediation: options.mediation,
+});
+
+await fetch('/passkeys/authenticate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrf },
+    body: JSON.stringify(credential.toJSON()),
+});
+```
+
+Use `autocomplete="username webauthn"` on the username field when enabling conditional UI. Applications supporting browsers without the JSON conversion methods can perform the same base64url conversion in their frontend adapter; no backend changes are necessary.
+
+<a name="passkey-security-and-deployment"></a>
+### Security and deployment
+
+Pending `webauthn-rs` state stays in Laravel's server-side cache and the session stores only a random opaque reference. Completion atomically claims that reference before verification, so replayed or concurrent requests have at most one winner. State expires with the configured timeout and is bound to the initiating session and, for registration or confirmation, the authenticated user.
+
+Use a database, Redis, or another shared cache in a multi-process deployment. The memory cache is suitable only for a single process: separate processes cannot consume each other's ceremony state or replay claims. The cache is a trusted server-side security boundary and must not be writable by browser clients. Ceremony state, credentials, assertions, session IDs, and user-handle secrets must not be logged.
+
+Laravel requires user verification and delegates challenge, signature, RP ID, origin, and counter checks to `webauthn-rs`. Synchronized passkeys may not maintain meaningful signature counters; the store must still apply every `AuthenticationResult` so counter and backup-state changes are preserved. The initial integration does not enforce authenticator attestation or provide frontend starter kits.
 
 <a name="request-guards"></a>
 ## Stateless authentication
