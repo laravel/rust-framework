@@ -137,7 +137,7 @@ impl Next {
 }
 
 /// A [`Middleware`] with its type erased, which renders its error as the response.
-trait Chained: Send + Sync {
+trait Chained: Any + Send + Sync {
     fn call(&self, request: Request, next: Next) -> BoxFuture<'static, axum::response::Response>;
 
     /// Fast synchronous step used by [`ChainService`] for built-in global middleware to avoid
@@ -597,6 +597,24 @@ struct Entry {
     router: ApplyToRouter,
 }
 
+impl Entry {
+    fn middleware(middleware: Arc<dyn Chained>, ids: [TypeId; 2], name: &'static str) -> Self {
+        let for_route: Arc<[Arc<dyn Chained>]> = Arc::new([Arc::clone(&middleware)]);
+        Self {
+            ids,
+            name,
+            limits: Limits::default(),
+            route: Arc::new(move |route| {
+                route.route_layer(ChainLayer {
+                    chain: Arc::clone(&for_route),
+                    sole_global: false,
+                })
+            }),
+            router: ApplyToRouter::Middleware(middleware),
+        }
+    }
+}
+
 /// An ordered list of middleware. The first middleware runs first and wraps the rest.
 ///
 /// You may attach a group anywhere that middleware may go, such as a route, a route group, or
@@ -671,6 +689,48 @@ impl MiddlewareGroup {
         if let Some(index) = self.entries.iter().position(is_replaced) {
             self.entries.retain(|entry| !is_replaced(entry));
             self.entries.splice(index..index, replacement);
+        }
+        self
+    }
+
+    /// Add dot-notation field paths to the exceptions of every installed [`TrimStrings`].
+    /// If this group has no `TrimStrings` middleware, it stays as it is.
+    pub fn trim_strings_except<I, S>(&mut self, fields: I) -> &mut Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let fields: Vec<String> = fields.into_iter().map(Into::into).collect();
+        self.update_input_middleware(|builtin| match builtin {
+            BuiltinSync::TrimStrings(trim) => Some(BuiltinSync::TrimStrings(Arc::new(trim.also_except(&fields)))),
+            _ => None,
+        })
+    }
+
+    /// Add dot-notation field paths to the exceptions of every installed
+    /// [`ConvertEmptyStringsToNull`]. If this group has no such middleware, it stays as it is.
+    pub fn convert_empty_strings_to_null_except<I, S>(&mut self, fields: I) -> &mut Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let fields: Vec<String> = fields.into_iter().map(Into::into).collect();
+        self.update_input_middleware(|builtin| match builtin {
+            BuiltinSync::ConvertEmptyStringsToNull(convert) => Some(BuiltinSync::ConvertEmptyStringsToNull(Arc::new(
+                convert.also_except(&fields),
+            ))),
+            _ => None,
+        })
+    }
+
+    fn update_input_middleware(&mut self, update: impl Fn(&BuiltinSync) -> Option<BuiltinSync>) -> &mut Self {
+        for entry in &mut self.entries {
+            if let ApplyToRouter::Middleware(middleware) = &entry.router
+                && let Some(builtin) = (middleware.as_ref() as &dyn Any).downcast_ref::<BuiltinSync>()
+                && let Some(updated) = update(builtin)
+            {
+                *entry = Entry::middleware(Arc::new(updated), entry.ids, entry.name);
+            }
         }
         self
     }
@@ -845,21 +905,8 @@ impl MiddlewareGroup {
             Err(middleware) => Arc::new(Erased(Arc::new(middleware))),
         };
 
-        let for_route: Arc<[Arc<dyn Chained>]> = Arc::new([Arc::clone(&middleware)]);
-
         Self {
-            entries: vec![Entry {
-                ids,
-                name,
-                limits: Limits::default(),
-                route: Arc::new(move |route| {
-                    route.route_layer(ChainLayer {
-                        chain: Arc::clone(&for_route),
-                        sole_global: false,
-                    })
-                }),
-                router: ApplyToRouter::Middleware(middleware),
-            }],
+            entries: vec![Entry::middleware(middleware, ids, name)],
         }
     }
 }
@@ -1087,6 +1134,26 @@ impl MiddlewareConfig {
         for group in [&mut self.global, &mut self.web, &mut self.api] {
             group.replace(replacement.clone());
         }
+        self
+    }
+
+    /// Add field paths to the global [`TrimStrings`] exceptions.
+    pub fn trim_strings_except<I, S>(&mut self, fields: I) -> &mut Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.global.trim_strings_except(fields);
+        self
+    }
+
+    /// Add field paths to the global [`ConvertEmptyStringsToNull`] exceptions.
+    pub fn convert_empty_strings_to_null_except<I, S>(&mut self, fields: I) -> &mut Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.global.convert_empty_strings_to_null_except(fields);
         self
     }
 

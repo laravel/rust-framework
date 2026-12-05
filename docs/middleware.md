@@ -296,6 +296,8 @@ use laravel::http::middleware::{ConvertEmptyStringsToNull, PreventRequestForgery
 
 Your `with_middleware` closure runs after every [package](packages.md#service-providers) adds its middleware, so you may use `replace` and `remove` on a package's middleware too.
 
+When adding a field to the existing global exception lists, call `middleware.trim_strings_except(["signature"])` or `middleware.convert_empty_strings_to_null_except(["signature"])`. Calls from several packages accumulate and preserve existing exceptions. These methods also work on a `MiddlewareGroup` and only affect middleware already present in that group.
+
 <a name="trusting-proxies"></a>
 ### Trusting proxies
 
