@@ -1,5 +1,6 @@
 //! `laravel::workflow`, which the `laravel-rust` package documents.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -398,6 +399,96 @@ impl std::future::IntoFuture for PendingCancel {
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(async move { advance::cancel(&self.context, self.id, self.reason).await })
+    }
+}
+
+/// List runs and their steps, newest first, matching the `workflow:list` command.
+///
+/// Narrow the list by [`status`](PendingList::status), [`workflow`](PendingList::workflow), and
+/// [`attribute`](PendingList::attribute). The list holds at most 50 runs unless you set a
+/// [`limit`](PendingList::limit):
+///
+/// ```no_run
+/// use laravel::workflow::{self, Status};
+///
+/// # async fn example() -> laravel::Result<()> {
+/// let failed = workflow::list()
+///     .status(Status::Failed)
+///     .attribute("tenant", "acme")
+///     .limit(10)
+///     .await?;
+/// # Ok(()) }
+/// ```
+///
+/// # Panics
+///
+/// Panics if called outside an application context.
+#[track_caller]
+pub fn list() -> PendingList {
+    PendingList {
+        context: Context::expect("laravel::workflow::list()"),
+        filter: store::Filter {
+            status: None,
+            workflow: None,
+            attributes: BTreeMap::new(),
+            limit: 50,
+        },
+    }
+}
+
+/// A list of runs that [`list`] builds. Await it to read the runs.
+///
+/// # Errors
+///
+/// Awaiting the list returns an error if the store fails.
+#[derive(Debug)]
+#[must_use = "runs are read only when the list is awaited"]
+pub struct PendingList {
+    context: Context,
+    filter: store::Filter,
+}
+
+impl PendingList {
+    /// Only list runs with this status.
+    pub const fn status(mut self, status: Status) -> Self {
+        self.filter.status = Some(status);
+        self
+    }
+
+    /// Only list runs of the workflow with this registered name.
+    pub fn workflow(mut self, name: impl Into<String>) -> Self {
+        self.filter.workflow = Some(name.into());
+        self
+    }
+
+    /// Only list runs with this attribute. Call it again to require several.
+    pub fn attribute(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.filter.attributes.insert(name.into(), value.into());
+        self
+    }
+
+    /// List at most this many runs.
+    pub const fn limit(mut self, limit: usize) -> Self {
+        self.filter.limit = limit;
+        self
+    }
+}
+
+impl std::future::IntoFuture for PendingList {
+    type Output = Result<Vec<RunInfo>>;
+    type IntoFuture = futures_util::future::BoxFuture<'static, Result<Vec<RunInfo>>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            let store = Manager::of(self.context.services()).store()?;
+            let mut runs = Vec::new();
+            for run in store.list(self.filter).await? {
+                let entries = store.entries(run.id).await?;
+                runs.push(RunInfo::new(run, entries));
+            }
+
+            Ok(runs)
+        })
     }
 }
 
