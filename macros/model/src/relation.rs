@@ -693,6 +693,14 @@ impl Relation {
         }
     }
 
+    /// The relation as `model:show` lists it: its field, kind, and related model.
+    pub(crate) fn described(&self) -> TokenStream {
+        let field = self.ident.unraw().to_string();
+        let kind = self.kind.field_type();
+        let related = &self.related_name;
+        quote!((#field, #kind, #related))
+    }
+
     pub(crate) fn ident(&self) -> &Ident {
         &self.ident
     }

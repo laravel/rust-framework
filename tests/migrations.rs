@@ -682,3 +682,92 @@ async fn migrate_fails_fast_when_the_database_server_is_not_running() -> laravel
     );
     Ok(())
 }
+
+mod showcase {
+    use laravel::model::{HasMany, model};
+
+    #[model(table = "users")]
+    pub struct ShowcaseMember {
+        pub id: i64,
+        #[column("email")]
+        pub address: String,
+        pub nickname: Option<String>,
+        #[has_many]
+        pub notes: HasMany<ShowcaseNote>,
+    }
+
+    #[model]
+    pub struct ShowcaseNote {
+        pub id: i64,
+        pub showcase_member_id: i64,
+    }
+}
+
+#[tokio::test]
+async fn model_show_describes_a_model_against_its_table() -> laravel::Result<()> {
+    let app = application("local", [users()]);
+
+    let before = app.command("model:show ShowcaseMember").await;
+    before
+        .assert_successful()
+        .assert_output_contains("migrations::showcase::ShowcaseMember")
+        .assert_output_contains("Morph name  showcase_member")
+        .assert_output_contains("Option<String>")
+        .assert_error_output_contains("table `users` doesn't exist on connection `primary`");
+    assert!(!before.output().contains("Database type"));
+
+    app.command("migrate").await.assert_successful();
+    let after = app.command("model:show showcasemember").await;
+    after
+        .assert_successful()
+        .assert_output_contains("Database type")
+        .assert_output_contains("address")
+        .assert_output_contains("missing")
+        .assert_output_contains("notes     HasMany  ShowcaseNote");
+    assert!(after.error_output().is_empty());
+
+    let json = app
+        .command("model:show migrations::showcase::ShowcaseMember --json")
+        .await;
+    json.assert_successful();
+    let model: serde_json::Value = serde_json::from_str(json.output()).unwrap();
+    assert_eq!(model["table"], "users");
+    assert_eq!(model["connection"], "primary");
+    assert_eq!(model["key"], "id");
+    assert_eq!(model["created_at"], serde_json::Value::Null);
+    let columns = model["columns"].as_array().unwrap();
+    let names: Vec<_> = columns
+        .iter()
+        .map(|column| column["column"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["id", "email", "nickname"]);
+    assert_eq!(columns[0]["key"], true);
+    assert_eq!(columns[1]["field"], "address");
+    assert_eq!(columns[1]["rust_type"], "String");
+    assert_eq!(columns[1]["required"], true);
+    assert!(columns[1]["database_type"].is_string());
+    assert_eq!(columns[2]["rust_type"], "Option<String>");
+    assert_eq!(columns[2]["database_type"], serde_json::Value::Null);
+    assert_eq!(
+        model["relations"],
+        serde_json::json!([{"name": "notes", "type": "HasMany", "related": "ShowcaseNote"}])
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn model_show_explains_a_name_that_matches_no_model_or_several() {
+    let app = application("local", [users()]);
+
+    app.command("model:show Nobody")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("there's no model named `Nobody`; the application's models are")
+        .assert_error_output_contains("ShowcaseNote");
+    app.command("model:show User")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("`User` names")
+        .assert_error_output_contains("pass the one you mean by its path");
+}
