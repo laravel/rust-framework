@@ -10,7 +10,10 @@ use ulid::Ulid;
 use uuid::Uuid;
 
 use crate::Result;
-use crate::numeric::{Decimal, DecimalInternals as _};
+use crate::numeric::Decimal;
+// Only Postgres and MySQL decode decimals through `BigDecimal`; SQLite parses them from text.
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+use crate::numeric::DecimalInternals as _;
 
 use super::super::Json;
 use super::temporal;
