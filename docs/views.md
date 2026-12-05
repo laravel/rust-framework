@@ -312,6 +312,8 @@ impl ServiceProvider for MarkdownServiceProvider {
 
 Any view with that extension is then rendered by your engine, so `view("about", ())` renders `resources/views/about.md`.
 
+The extension can have more than one dot. The community package [`laravel-rust-blade`](https://github.com/RicardoAugustoTulio/laravel-rust-blade) uses this to render existing Laravel `.blade.php` views next to your `.html` views, which lets a Laravel PHP application move its handlers to Rust before it rewrites its templates. It reads Blade's syntax and a subset of PHP expressions, and it doesn't run PHP: a template that calls models or `@php` blocks has to get its data from the handler instead.
+
 <a name="testing-views"></a>
 ## Testing views
 
