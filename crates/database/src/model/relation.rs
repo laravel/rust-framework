@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures_util::future::BoxFuture;
 
-use super::aggregate::{Aggregate, Function, Numeric, Ordered, RelationCount};
+use super::aggregate::{AGGREGATE, Aggregate, Function, Numeric, Ordered, RelationCount};
 use super::join_row::{JoinColumn, JoinItem, JoinRow};
 use super::loaded::Slot;
 use super::morph::{JoinMorphPath, MorphPair, MorphType, Variant, fill_morph};
@@ -23,7 +23,7 @@ use super::write::attributes;
 use super::{Column, CreateBuilder, Creates, Entries, Loader, ManyToMany, Model, ModelKey, Parent, QueryTable};
 use crate::Result;
 use crate::db::identifier::TableName;
-use crate::db::{AnyRow, Builder, Condition, Decode, Expr, FromRow, IntoCondition, IntoExpr, Requalify, Source};
+use crate::db::{AnyRow, Builder, Condition, Decode, Expr, FromRow, IntoCondition, IntoExpr, On, Requalify, Source};
 use crate::db::{Direction, SourceKind, col, exists, row_number, sub};
 
 /// The most keys that one eager-loading query binds. Larger key lists run as several queries, so
@@ -2017,8 +2017,9 @@ where
         self.distribute(parents, rows).map_err(|error| error.at(location))
     }
 
-    /// Computes `aggregate` from the related rows of `parents`, with one grouped query for each
-    /// chunk of their keys.
+    /// Computes `aggregate` from the related rows of `parents`, with one query for each chunk of
+    /// their keys. The query groups the related rows, or computes `exists`, `max`, and `min` with
+    /// a subquery per parent, which stops at the first row or index entry it needs.
     async fn aggregate_into(
         &self,
         parents: &mut [&mut P],
@@ -2027,22 +2028,44 @@ where
         location: &'static Location<'static>,
     ) -> Result<()> {
         let through = self.through_column();
-        let mut grouped = self
-            .joined(on_parents(query, parents), self.intermediate())
-            .retyped::<()>()
-            .called_at(location);
+        let mut related = self.joined(on_parents(query, parents), self.intermediate());
+        related.select.order_by.clear();
+        related.select.limit = None;
+        related.select.offset = None;
+        let mut owners = on_parents(__query::<P>(), parents).retyped::<()>().called_at(location);
+        owners.select.group_by = vec![self.parent_column()];
+        // A `#[belongs_to]` relation's grouped query already reads one related row per key, while
+        // a subquery per parent would read every parent row that holds one of the keys.
+        let correlates = aggregate.correlates()
+            && !matches!(self.kind, Kind::BelongsTo(_))
+            && same_connection(&related.on, &owners.on);
+        let mut grouped = related.clone().retyped::<()>().called_at(location);
         grouped.select.columns = vec![through.clone().alias(THROUGH), aggregate.select()];
         grouped.select.group_by = vec![through.clone()];
-        grouped.select.order_by.clear();
-        grouped.select.limit = None;
-        grouped.select.offset = None;
 
         let mut rows = HashMap::new();
         for keys in self.keys(parents).chunks(CHUNK) {
-            let chunk = grouped
-                .clone()
-                .filter(through.clone().is_in(keys.iter().cloned()))
-                .filter(self.picked(Some(keys)));
+            let chunk = if correlates {
+                let mut related = related.clone().filter(self.picked(Some(keys)));
+                let exists_only = matches!(aggregate, Aggregate::Exists);
+                if !exists_only {
+                    related.select.columns = vec![aggregate.select()];
+                }
+                let related = correlate(related, through.clone(), P::META.table, self.parent_column());
+                let value = if exists_only {
+                    exists(related).into_expr()
+                } else {
+                    related.into_expr()
+                };
+                let mut chunk = owners.clone().filter(self.parent_column().is_in(keys.iter().cloned()));
+                chunk.select.columns = vec![self.parent_column().alias(THROUGH), value.alias(AGGREGATE)];
+                chunk
+            } else {
+                grouped
+                    .clone()
+                    .filter(through.clone().is_in(keys.iter().cloned()))
+                    .filter(self.picked(Some(keys)))
+            };
             for row in chunk.into_query().select().await? {
                 rows.insert(row.try_get::<K>(THROUGH)?, row);
             }
@@ -2330,6 +2353,14 @@ fn ranked<N: Model>(mut query: Builder, through: Expr) -> Builder {
         .filter(row.clone().gt(offset))
         .filter(limit.map(|limit| row.clone().le(offset.saturating_add(limit))))
         .order_by(row)
+}
+
+fn same_connection(on: &On, other: &On) -> bool {
+    match (on, other) {
+        (On::Default, On::Default) => true,
+        (On::Named(name), On::Named(other)) => name == other,
+        _ => false,
+    }
 }
 
 /// Moves `query`, a query of the related models of `parents`, onto the connection the parents
