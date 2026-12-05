@@ -6,6 +6,7 @@
 - [Managing Cargo build artifacts and disk space](#managing-cargo-build-artifacts-and-disk-space)
     - [The shared build cache](#the-shared-build-cache)
     - [Faster, smaller development builds](#faster-smaller-development-builds)
+    - [Faster restarts on macOS](#faster-restarts-on-macos)
     - [Cleaning up build artifacts](#cleaning-up-build-artifacts)
     - [Keeping Cargo caches lean](#keeping-cargo-caches-lean)
 - [Developing with AI agents](#developing-with-ai-agents)
@@ -110,6 +111,22 @@ debug = false
 `debug = "line-tables-only"` keeps file names and line numbers in panics and backtraces for your application without writing full variable debug tables. Setting `debug = false` for `[profile.dev.package."*"]` omits debug symbols for third-party crates altogether.
 
 If you attach a native debugger such as `lldb` or `gdb` and want to inspect local variables inside your application, change `debug = "line-tables-only"` to `debug = true` while you debug, then switch it back when you're done.
+
+<a name="faster-restarts-on-macos"></a>
+### Faster restarts on macOS
+
+On macOS, the first launch of every newly built binary pauses while the system's malware check scans it. Because `laravel dev` rebuilds your binary on every save, each restart pays that pause, which can take as long as the build itself. Later launches of the same binary start immediately.
+
+You may exempt programs started from your terminal from this check by adding the terminal to macOS's developer tools. First, make the developer tools list available:
+
+```shell
+sudo spctl developer-mode enable-terminal
+```
+
+Then open **System Settings > Privacy & Security > Developer Tools**, turn on your terminal app (and your editor, if you run `laravel dev` from its terminal), and restart it.
+
+> [!WARNING]
+> Programs started from an app on the developer tools list skip macOS's malware check, including programs you download and run from that terminal. Only add apps you use for development.
 
 <a name="cleaning-up-build-artifacts"></a>
 ### Cleaning up build artifacts
