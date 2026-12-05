@@ -9,12 +9,14 @@ use syn::{Attribute, Field, Fields, Ident, ItemStruct, LitStr, Meta, Path, Token
 use crate::relation::{Marker, Relation, Rename, Serde};
 use crate::syntax;
 
-/// `#[model(table = "..", connection = "..", route_key = "..", morph = "..", hooks)]`.
+/// `#[model(table = "..", connection = "..", route_key = "..", route_scope = "..", morph = "..", hooks)]`.
 #[derive(Default)]
 pub(crate) struct Options {
     table: Option<LitStr>,
     connection: Option<LitStr>,
     route_key: Option<LitStr>,
+    /// The path of an async function that narrows the query that finds the model for a route.
+    route_scope: Option<LitStr>,
     /// The name that a polymorphic relation's type column stores for the model.
     morph: Option<LitStr>,
     /// The application implements `Hooks` for the model.
@@ -46,7 +48,7 @@ impl Parse for Options {
                 option => {
                     return Err(syn::Error::new_spanned(
                         option,
-                        "expected an option such as `table = \"people\"`: `table`, `connection`, `route_key`, `morph`, `hooks` or `searchable`",
+                        "expected an option such as `table = \"people\"`: `table`, `connection`, `route_key`, `route_scope`, `morph`, `hooks` or `searchable`",
                     ));
                 }
             };
@@ -55,11 +57,12 @@ impl Parse for Options {
                 "table" => &mut options.table,
                 "connection" => &mut options.connection,
                 "route_key" => &mut options.route_key,
+                "route_scope" => &mut options.route_scope,
                 "morph" => &mut options.morph,
                 _ => {
                     return Err(syn::Error::new_spanned(
                         &option.path,
-                        "`#[model]` takes `table`, `connection`, `route_key`, `morph`, `hooks` and `searchable`",
+                        "`#[model]` takes `table`, `connection`, `route_key`, `route_scope`, `morph`, `hooks` and `searchable`",
                     ));
                 }
             };
@@ -497,6 +500,13 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             }
         });
     let route_key_field = route_key_ident.unraw().to_string();
+    let route_scope = match &options.route_scope {
+        Some(path) => {
+            let path: syn::Path = path.parse()?;
+            quote!(|__laravel_query| #path(__laravel_query))
+        }
+        None => quote!(::laravel::model::__no_route_scope),
+    };
     let field_params = columns
         .iter()
         .zip(&field_names)
@@ -965,7 +975,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             type Key = #route_key_ty;
 
             fn find(__laravel_key: #route_key_ty) -> #future<Output = #result<::core::option::Option<Self>>> + #send {
-                ::laravel::model::__find_by_route_key(__laravel_key)
+                ::laravel::model::__find_by_route_key(__laravel_key, #route_scope)
             }
 
             fn __find_in_route<'a>(
@@ -985,7 +995,12 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                     )),
                 };
 
-                ::laravel::model::__find_in_route::<Self>(__laravel_condition, __laravel_param, __laravel_parents)
+                ::laravel::model::__find_in_route::<Self, _, _>(
+                    __laravel_condition,
+                    __laravel_param,
+                    __laravel_parents,
+                    #route_scope,
+                )
             }
         }
 
@@ -1692,7 +1707,7 @@ mod tests {
             (
                 "tables = \"users\"",
                 "struct User { id: i64 }",
-                "takes `table`, `connection`, `route_key`, `morph`, `hooks` and `searchable`",
+                "takes `table`, `connection`, `route_key`, `route_scope`, `morph`, `hooks` and `searchable`",
             ),
             (
                 "table = \"a\", table = \"b\"",
@@ -1703,7 +1718,7 @@ mod tests {
             (
                 "hooks = true",
                 "struct User { id: i64 }",
-                "takes `table`, `connection`, `route_key`, `morph`, `hooks` and `searchable`",
+                "takes `table`, `connection`, `route_key`, `route_scope`, `morph`, `hooks` and `searchable`",
             ),
             (
                 "route_key = \"slug\"",

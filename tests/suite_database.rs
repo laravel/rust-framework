@@ -41,6 +41,8 @@ mod model_queries;
 #[cfg(feature = "database-sqlite")]
 mod model_relations;
 #[cfg(feature = "database-sqlite")]
+mod model_route_scope;
+#[cfg(feature = "database-sqlite")]
 mod model_through;
 #[cfg(feature = "database-sqlite")]
 mod models;

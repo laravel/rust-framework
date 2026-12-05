@@ -21,6 +21,7 @@
 - [Route model binding](#route-model-binding)
     - [Customizing the key](#customizing-the-key)
     - [Nested models](#nested-models)
+    - [Scoping route binding](#scoping-route-binding)
 - [Creating models](#creating-models)
     - [Fill structs](#fill-structs)
     - [Required columns](#required-columns)
@@ -119,6 +120,7 @@ Laravel infers table, primary key, and column names by convention, so most model
 | Key | The `id` field | `#[key]` on another field |
 | Column | The field's name | `#[column("is_admin")]` on the field |
 | Route key | The key | `#[model(route_key = "slug")]` |
+| Route scope | None | `#[model(route_scope = "Self::in_current_team")]` |
 
 ```rust
 use laravel::model::model;
@@ -884,6 +886,40 @@ route.get("/users/{user}/blog/{post:slug}", blog::show).without_scoped_bindings(
 ```
 
 A route-level call overrides its group's setting, so an individual route inside a `scope_bindings` group can opt out with `without_scoped_bindings` and vice versa.
+
+<a name="scoping-route-binding"></a>
+### Scoping route binding
+
+Some models belong to something that isn't in the URL, such as the team the user is currently working in. To find only those models on every route that binds them, name an async function in `route_scope`. It receives the query that finds the model and returns it narrowed. A record outside the scope responds with a `404`, as a record that doesn't exist does:
+
+```rust
+use laravel::db::Builder;
+use laravel::model::model;
+use laravel::prelude::*;
+
+#[model(route_scope = "Self::in_current_team")]
+pub struct Task {
+    pub id: i64,
+    pub team_id: i64,
+    pub title: String,
+}
+
+impl Task {
+    async fn in_current_team(query: Builder<Self>) -> laravel::Result<Builder<Self>> {
+        let team: i64 = laravel::context::get("team_id").or_abort(404)?;
+
+        Ok(query.filter(Task::team_id.eq(team)))
+    }
+}
+```
+
+The function reads the current team from the request's [context](context.md), so a middleware that runs earlier has to add it:
+
+```rust
+laravel::context::add("team_id", team.id);
+```
+
+The scope applies wherever Laravel finds the model for a route: a handler argument, `request.model`, a [nested](#nested-models) child or parent, and `RouteModel::find`. It doesn't change queries you write yourself, such as `Task::find(id)`.
 
 <a name="creating-models"></a>
 ## Creating models

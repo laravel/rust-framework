@@ -13,10 +13,26 @@ use crate::db::{Builder, Condition, IntoExpr, col};
 use crate::routing::{__Parameter, RouteModel};
 use crate::str::Str;
 
+/// The scope of a model without `#[model(route_scope = "..")]`, which leaves the query as it is.
 #[doc(hidden)]
-pub fn __find_by_route_key<M: Model>(key: impl IntoExpr) -> impl Future<Output = Result<Option<M>>> + Send {
+pub async fn __no_route_scope<M: Model>(query: Builder<M>) -> Result<Builder<M>> {
+    Ok(query)
+}
+
+#[doc(hidden)]
+pub fn __find_by_route_key<M, S, F>(
+    key: impl IntoExpr,
+    route_scope: S,
+) -> impl Future<Output = Result<Option<M>>> + Send
+where
+    M: Model,
+    S: FnOnce(Builder<M>) -> F + Send,
+    F: Future<Output = Result<Builder<M>>> + Send,
+{
     let route_key = col(format!("{}.{}", M::META.table, M::META.route_key));
-    __query::<M>().filter(route_key.eq(key)).first()
+    let query = __query::<M>().filter(route_key.eq(key));
+
+    async move { route_scope(query).await?.first().await }
 }
 
 #[doc(hidden)]
@@ -67,12 +83,19 @@ pub enum __Side {
 /// previous parameter owns.
 ///
 /// When there are no `parents`, or no relationship connects the two models, it finds any `M`.
+/// `route_scope` narrows the query further, as the model's `route_scope` does.
 #[doc(hidden)]
-pub async fn __find_in_route<M: Model>(
+pub async fn __find_in_route<M, S, F>(
     condition: Result<Condition>,
     param: &__Parameter,
     parents: &[__Parameter],
-) -> Result<Option<M>> {
+    route_scope: S,
+) -> Result<Option<M>>
+where
+    M: Model,
+    S: FnOnce(Builder<M>) -> F + Send,
+    F: Future<Output = Result<Builder<M>>> + Send,
+{
     let condition = condition?;
     let query = match parents.split_last() {
         Some((parent, grandparents)) => match scope(TypeId::of::<M>(), param, parent)? {
@@ -85,7 +108,7 @@ pub async fn __find_in_route<M: Model>(
         None => __query::<M>(),
     };
 
-    query.filter(condition).first().await
+    route_scope(query.filter(condition)).await?.first().await
 }
 
 /// Returns the relationship that scopes the child model, bound by `param`, to the model that
