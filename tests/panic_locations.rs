@@ -66,6 +66,10 @@ async fn helpers_panic_at_the_callers_line() {
             panics_at(|| _ = Allowed::<HeaderName>::only(["not a header"])),
         ),
         ("TestResponse::json", panics_at(|| _ = response.json())),
+        (
+            "TestResponse::assert_body",
+            panics_at(|| _ = response.assert_body(b"a different body")),
+        ),
     ];
     panic::set_hook(default);
 
