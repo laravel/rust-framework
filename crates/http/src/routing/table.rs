@@ -785,6 +785,8 @@ fn compile_paths<B: BoundaryLayer>(
     let unmatched = serving.unmatched;
     let static_files = ServeDir::new(public_path)
         .call_fallback_on_method_not_allowed(true)
+        .precompressed_br()
+        .precompressed_gzip()
         .fallback(ServeAssets { assets, fallback });
 
     router

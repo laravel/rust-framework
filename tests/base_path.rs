@@ -79,6 +79,33 @@ async fn routes_match_with_a_trailing_slash_but_public_directories_keep_theirs()
 }
 
 #[tokio::test]
+async fn static_files_are_sent_precompressed_to_clients_that_accept_them() {
+    let root = root("precompressed");
+    root.write("public/robots.txt.br", "brotli robots");
+    root.write("public/robots.txt.gz", "gzip robots");
+    let app = app(&root);
+
+    app.get("/robots.txt")
+        .header("accept-encoding", "gzip, br")
+        .await
+        .assert_ok()
+        .assert_header("content-encoding", "br")
+        .assert_header("vary", "accept-encoding")
+        .assert_see("brotli robots");
+    app.get("/robots.txt")
+        .header("accept-encoding", "gzip")
+        .await
+        .assert_ok()
+        .assert_header("content-encoding", "gzip")
+        .assert_see("gzip robots");
+    app.get("/robots.txt")
+        .await
+        .assert_ok()
+        .assert_header_missing("content-encoding")
+        .assert_see("User-agent: *");
+}
+
+#[tokio::test]
 async fn static_files_are_in_its_public_directory() {
     let root = root("public");
 
