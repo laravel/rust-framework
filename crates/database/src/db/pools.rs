@@ -604,6 +604,9 @@ fn format_host_port(host: &str, port: u16) -> String {
     }
 }
 
+/// Laravel's strict mode, which every new MySQL or MariaDB connection runs before its `init_sql`.
+const MYSQL_STRICT_MODE: &str = "SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION,PIPES_AS_CONCAT'";
+
 fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mode) -> Result<Vec<Host<DB>>> {
     let config = &entry.config;
     // A test's own database replaces the connection's, on its own host.
@@ -634,7 +637,10 @@ fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mo
         .into_iter()
         .map(|(source, host)| {
             let options = DB::options(&source, &entry.base_path, host)?;
-            let statements = Arc::new(config.init_sql.clone());
+            let strict =
+                matches!(DB::DRIVER, Driver::MySql | Driver::MariaDb).then(|| SqlStr::from_static(MYSQL_STRICT_MODE));
+            let statements: Arc<Vec<SqlStr>> =
+                Arc::new(strict.into_iter().chain(config.init_sql.iter().cloned()).collect());
             let pool = match mode {
                 Mode::Configured => PoolOptions::<DB>::new()
                     .max_connections(config.max_connections)
