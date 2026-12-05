@@ -28,6 +28,15 @@ pub struct SignedRequest {
     pub headers: HeaderMap,
 }
 
+impl SignedRequest {
+    /// Creates a signed request, for a custom [`DiskDriver`](super::DiskDriver) to return from
+    /// `presign`.
+    #[must_use]
+    pub const fn new(url: String, method: Method, headers: HeaderMap) -> Self {
+        Self { url, method, headers }
+    }
+}
+
 /// A response that sends a file from a disk, which [`Disk::download`] and [`Disk::response`] return.
 ///
 /// Return it from a handler. The response reads the file after the handler returns, and a missing
@@ -187,6 +196,9 @@ impl Disk {
         crate::error::returned_here(async move {
             let path = normalize(path, false)?;
             let store = self.read_store(&path).await?;
+            if let Store::Custom(custom) = store {
+                return custom.public_url(&path).await;
+            }
             if let Some(name) = store.fake_without_mount() {
                 return Ok(crate::url::to(&format!("{}/{}", encode_segment(name), encode(&path))));
             }
@@ -310,6 +322,7 @@ async fn signed_request(store: &Store, path: &str, expires: SystemTime, upload: 
             #[cfg(feature = "s3")]
             Store::S3(s3) => s3.presign(path, expires, upload).await,
             Store::LaravelCloud(cloud) => cloud.presign(path, expires, upload),
+            Store::Custom(custom) => custom.presign(path, expires, upload).await,
             Store::Local(_) => Err(error::unsupported("local disks use application-signed URLs")),
         };
     };

@@ -1,7 +1,7 @@
 //! The `filesystems` configuration section, which holds the named local, S3, Laravel Cloud, and
 //! read-through disks.
 
-use super::Env;
+use super::{DriverSettings, Env};
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::PathBuf, str::FromStr};
 
@@ -99,6 +99,7 @@ impl Filesystems {
 
 /// Where a named disk stores its files.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum DiskConfig {
     /// Stores files in a directory on the server. Paths can't reach outside the disk's root.
     Local(LocalDisk),
@@ -109,6 +110,55 @@ pub enum DiskConfig {
     /// Stores files on a primary disk, and reads from a fallback disk for files that the primary
     /// doesn't have.
     ReadThrough(ReadThroughDisk),
+    /// Stores files with a driver that the application or a package registers by name. To learn
+    /// more, read [`CustomDisk`].
+    Custom(CustomDisk),
+}
+
+/// A disk that uses a driver the application or a package registers by name, with
+/// `app.storage().extend(..)`.
+///
+/// ```
+/// use laravel::config::filesystems::{CustomDisk, Filesystems};
+///
+/// #[derive(Debug)]
+/// struct WebDavSettings {
+///     url: String,
+/// }
+///
+/// let mut filesystems = Filesystems::default();
+/// filesystems.add_disk(
+///     "archive",
+///     CustomDisk::new("webdav").settings(WebDavSettings {
+///         url: "https://dav.example.com".into(),
+///     }),
+/// );
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
+pub struct CustomDisk {
+    /// The driver's name, matched case-insensitively.
+    pub driver: String,
+    /// The disk's own settings, which the driver's factory reads with
+    /// [`DiskDefinition::settings`](crate::storage::DiskDefinition::settings).
+    pub settings: Option<DriverSettings>,
+}
+
+impl CustomDisk {
+    /// Returns a disk that uses the named driver, without settings.
+    pub fn new(driver: impl Into<String>) -> Self {
+        Self {
+            driver: driver.into(),
+            settings: None,
+        }
+    }
+
+    /// Gives the disk settings of a type that the driver defines, for a driver that several
+    /// disks use with different options.
+    pub fn settings<T: std::fmt::Debug + Send + Sync + 'static>(mut self, settings: T) -> Self {
+        self.settings = Some(DriverSettings::new(settings));
+        self
+    }
 }
 
 /// A disk that stores files in a directory on the server.
@@ -442,6 +492,11 @@ impl From<S3Disk> for DiskConfig {
 impl From<LaravelCloudDisk> for DiskConfig {
     fn from(value: LaravelCloudDisk) -> Self {
         Self::LaravelCloud(value)
+    }
+}
+impl From<CustomDisk> for DiskConfig {
+    fn from(value: CustomDisk) -> Self {
+        Self::Custom(value)
     }
 }
 impl From<ReadThroughDisk> for DiskConfig {

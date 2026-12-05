@@ -19,6 +19,8 @@
     - [File uploads](#file-uploads)
 - [Deleting files](#deleting-files)
 - [Directories](#directories)
+- [Custom disks](#custom-disks)
+    - [Using OpenDAL](#using-opendal)
 - [Testing](#testing)
 
 <a name="introduction"></a>
@@ -492,6 +494,119 @@ storage::make_directory("reports/2026").await?;
 
 storage::delete_directory("reports/2025").await?;
 ```
+
+<a name="custom-disks"></a>
+## Custom disks
+
+To store files somewhere without a built-in disk, such as WebDAV or an SFTP server, implement the `laravel::storage::DiskDriver` trait. Your driver only reads, writes, and lists paths; Laravel validates paths, streams uploads and downloads, serves byte ranges, resolves read-through disks, and copies files between disks for you:
+
+```rust
+use std::ops::Range;
+
+use laravel::storage::{ByteStream, DiskDriver, EntryStream, Metadata, NotFound, ReadFile};
+
+pub struct WebDavDisk {
+    pub url: String,
+}
+
+impl DiskDriver for WebDavDisk {
+    async fn read_range(&self, path: &str, range: Option<Range<u64>>) -> laravel::Result<ReadFile> {
+        // Fetch the file, sending a `Range` header when `range` is set. Return
+        // `NotFound::new(path).into()` when the file doesn't exist...
+        todo!()
+    }
+
+    async fn write(&self, path: &str, contents: ByteStream) -> laravel::Result<()> {
+        // Store the streamed contents at the path, replacing any file there...
+        todo!()
+    }
+
+    async fn metadata(&self, path: &str) -> laravel::Result<Metadata> {
+        // Return the file's size, MIME type, and modification time...
+        todo!()
+    }
+
+    async fn delete(&self, path: &str) -> laravel::Result<()> {
+        // Delete the file, succeeding when it's already missing...
+        todo!()
+    }
+
+    async fn make_directory(&self, path: &str) -> laravel::Result<()> {
+        // Create the directory and its parents...
+        todo!()
+    }
+
+    async fn directory_exists(&self, path: &str) -> laravel::Result<bool> {
+        // Whether the directory exists...
+        todo!()
+    }
+
+    async fn delete_directory(&self, path: &str) -> laravel::Result<()> {
+        // Delete the directory and everything in it...
+        todo!()
+    }
+
+    fn list(&self, path: &str, recursive: bool, directories: bool) -> EntryStream {
+        // Stream the paths of the files, or with `directories`, the directories, below `path`...
+        todo!()
+    }
+}
+```
+
+Paths always arrive normalized and relative to the disk's root. A missing file must fail with `NotFound`, because `exists`, `missing`, and read-through disks depend on it. `NotFound::new` and `InvalidPath::new` create the errors, and `SignedRequest::new` creates the result of `presign`.
+
+The remaining methods are optional, and each defaults to "not supported". Without them, copying or moving a file streams its bytes through your application, and the disk has no URLs:
+
+| Method | Purpose |
+| --- | --- |
+| `copy` and `rename` | Copy or move a file within the disk on the backend's side. Return `false` to have Laravel stream the bytes. |
+| `public_url` | Return the URL for `Disk::url`, or `None` when the disk has none. |
+| `presign` | Return a signed request for `Disk::temporary_url` and `Disk::temporary_upload_url`, or `None` when the disk can't sign. |
+| `location` | Describe where a file lives in error messages, such as `webdav://host/path`. |
+
+Register your driver by name in `src/app.rs`. Laravel calls the factory the first time your application uses a disk with that driver, and calls it again on the next use if it fails:
+
+```rust
+Application::configure()
+    .with_services(|app| {
+        app.storage().extend("webdav", async |_app, definition| {
+            Ok(WebDavDisk {
+                url: definition.settings::<WebDavSettings>()?.url.clone(),
+            })
+        });
+    })
+```
+
+A package can register its driver inside its [service provider's](packages.md#service-providers) `register` method. Next, add a disk that names your driver. The application doesn't start if a configured disk uses a driver that nobody registered:
+
+```rust
+use laravel::config::filesystems::CustomDisk;
+
+#[derive(Debug)]
+pub struct WebDavSettings {
+    pub url: String,
+}
+
+filesystems.add_disk(
+    "archive",
+    CustomDisk::new("webdav").settings(WebDavSettings {
+        url: "https://dav.example.com".into(),
+    }),
+);
+```
+
+When several disks share one driver with different options, give each disk its own settings and read them in your factory with `definition.settings::<T>()`.
+
+Read-through disks, file responses, uploads, and copies between disks all work with custom disks. `storage::fake` replaces a custom disk with a local temporary directory, as it does an S3 disk, and the driver's factory never runs. To test your driver itself, register the in-memory `laravel::storage::MemoryDisk` under its name:
+
+```rust
+app.storage().extend("webdav", |_app, _definition| async { Ok(MemoryDisk::default()) });
+```
+
+<a name="using-opendal"></a>
+### Using OpenDAL
+
+[Apache OpenDAL](https://opendal.apache.org) reads and writes dozens of storage services through one API, so one adapter could provide many disks. Laravel for Rust doesn't depend on OpenDAL, and it doesn't need to: a package can implement `DiskDriver` on top of an OpenDAL `Operator`, and register it with `app.storage().extend("opendal", ..)` from its service provider. Keep such an adapter in its own package, so that applications that don't use it don't compile OpenDAL, and so that OpenDAL's release schedule doesn't constrain the framework's. Each of the trait's required methods has a direct OpenDAL counterpart, and OpenDAL's range reads, `copy`, `rename`, and presigned requests map to `read_range`, `copy`, `rename`, and `presign`.
 
 <a name="testing"></a>
 ## Testing

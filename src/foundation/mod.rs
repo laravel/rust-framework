@@ -1074,6 +1074,8 @@ fn register(
     let cache_drivers = std::mem::take(&mut registrar.cache)
         .register(&registrar.services)
         .map_err(|error| StartupError::Cache(error.to_string()))?;
+    let storage_drivers = crate::storage::register(std::mem::take(&mut registrar.storage), &registrar.services)
+        .map_err(|error| StartupError::Storage(error.to_string()))?;
     #[cfg(feature = "search")]
     {
         let settings = config
@@ -1116,6 +1118,7 @@ fn register(
         auth_pages,
         auth_problems,
         cache: cache_drivers,
+        storage: storage_drivers,
         mail: mail_drivers,
         queue: queue_drivers,
         workflow: workflow_drivers,
@@ -1161,6 +1164,7 @@ fn assemble(
         auth_pages,
         mut auth_problems,
         cache,
+        storage,
         mail,
         queue,
         workflow,
@@ -1245,6 +1249,15 @@ fn assemble(
         );
         shared.services.insert(Arc::new(manager));
     }
+    if let Some(factories) = storage {
+        let manager = crate::storage::with_drivers(
+            &shared.config.filesystems,
+            &shared.config.app.base_path,
+            factories,
+            shared.services.container(),
+        );
+        shared.services.insert(Arc::new(manager));
+    }
     let mail = crate::mail::MailManager::new(&shared.config.mail, &mail, &shared.services.container());
     shared.services.insert(Arc::new(mail));
     if !queue_bound {
@@ -1304,6 +1317,7 @@ struct Registered {
     auth_pages: crate::auth::Pages,
     auth_problems: Vec<String>,
     cache: Option<crate::cache::Factories>,
+    storage: Option<crate::storage::Factories>,
     mail: crate::mail::Factories,
     queue: crate::queue::Factories,
     workflow: crate::workflow::Factories,
@@ -1333,6 +1347,9 @@ pub enum StartupError {
     /// A cache store uses a driver that isn't registered.
     #[error("the application's cache stores are invalid: {0}")]
     Cache(String),
+    /// A custom storage disk uses a driver that isn't registered.
+    #[error("the application's storage disks are invalid: {0}")]
+    Storage(String),
     /// The configured search engine names a driver that isn't registered.
     #[error("the application's search engine is invalid: {0}")]
     Search(String),

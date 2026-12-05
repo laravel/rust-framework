@@ -2,9 +2,11 @@
 
 mod bucket;
 mod disk;
+mod drivers;
 mod error;
 mod laravel_cloud;
 mod local;
+mod memory;
 #[cfg(feature = "s3")]
 mod s3;
 mod testing;
@@ -14,14 +16,16 @@ pub mod web;
 
 use self::disk::{Backend, Store};
 pub use self::disk::{ByteStream, Contents, Disk, EntryStream, Metadata, ReadFile};
+pub use self::drivers::{DiskDefinition, DiskDriver, Drivers, Factories, register};
 pub use self::error::{InvalidPath, NotFound, TooLarge};
 use self::local::{Fake, Local};
+pub use self::memory::MemoryDisk;
 pub use self::testing::{FakeDisk, fake};
 pub use self::web::{FileResponse, SignedRequest};
 use crate::{
     Result,
     config::filesystems::{DiskConfig, Filesystems},
-    container::Inject,
+    container::{Container, Inject},
     error::ErrorInternals as _,
 };
 /// The contents of a file, as [`get`] and [`Disk::get`] return them. `Bytes` is a cheaply cloned,
@@ -34,15 +38,35 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
+/// Creates a manager whose custom disks use `drivers`, and whose drivers' factories receive
+/// `services`. A manager from [`StorageManager::new`] fails to open a custom disk.
+#[doc(hidden)]
+pub fn with_drivers(config: &Filesystems, base_path: &Path, drivers: Factories, services: Container) -> StorageManager {
+    let mut manager = StorageManager::new(config, base_path);
+    manager.drivers = Some((drivers, services));
+    manager
+}
+
 /// The application's disks, by name. Looking up a disk checks its configuration but opens no
 /// connection.
 ///
 /// Resolve the manager with [`manager`] or inject it with `Inject<StorageManager>`.
-#[derive(Debug)]
 pub struct StorageManager {
     config: Filesystems,
     base_path: PathBuf,
     registry: Mutex<Registry>,
+    /// The custom disk drivers, and the services that their factories receive.
+    drivers: Option<(Factories, Container)>,
+}
+
+impl std::fmt::Debug for StorageManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StorageManager")
+            .field("config", &self.config)
+            .field("base_path", &self.base_path)
+            .field("registry", &self.registry)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -59,6 +83,7 @@ impl StorageManager {
             config: config.clone(),
             base_path: base_path.into(),
             registry: Mutex::new(Registry::default()),
+            drivers: None,
         }
     }
 
@@ -91,7 +116,7 @@ impl StorageManager {
         let config = self.config.disks.get(name).ok_or_else(|| error::unknown_disk(name))?;
 
         visiting.push(name.into());
-        let disk = self.open(config, |name| self.resolve(name, disks, visiting))?;
+        let disk = self.open(Some(name), config, |name| self.resolve(name, disks, visiting))?;
         visiting.pop();
 
         disks.insert(name.into(), disk.clone());
@@ -132,11 +157,16 @@ impl StorageManager {
     pub fn build(&self, config: impl Into<DiskConfig>) -> Result<Disk> {
         let caller = Location::caller();
 
-        self.open(&config.into(), |name| self.disk(name))
+        self.open(None, &config.into(), |name| self.disk(name))
             .map_err(|error| error.returned_at(caller))
     }
 
-    fn open(&self, config: &DiskConfig, mut named: impl FnMut(&str) -> Result<Disk>) -> Result<Disk> {
+    fn open(
+        &self,
+        name: Option<&str>,
+        config: &DiskConfig,
+        mut named: impl FnMut(&str) -> Result<Disk>,
+    ) -> Result<Disk> {
         let backend = match config {
             DiskConfig::Local(config) => {
                 if config.root.as_os_str().is_empty() {
@@ -176,6 +206,20 @@ impl StorageManager {
                 fallback: named(&config.fallback)?,
                 promotion: config.promotion,
             },
+            DiskConfig::Custom(config) => {
+                let custom = self
+                    .drivers
+                    .as_ref()
+                    .and_then(|(drivers, services)| drivers.open(name, config, services))
+                    .ok_or_else(|| {
+                        error::config(format!(
+                            "the storage driver `{}` isn't registered; register it with `app.storage().extend(..)`",
+                            config.driver
+                        ))
+                    })?;
+                Backend::Store(Store::Custom(custom))
+            }
+            _ => return Err(error::unsupported("this kind of disk configuration")),
         };
         Ok(Disk(Arc::new(backend)))
     }

@@ -24,6 +24,12 @@ pub struct NotFound {
 }
 
 impl NotFound {
+    /// Creates the error for a missing file, for a custom [`DiskDriver`](super::DiskDriver) to
+    /// return as `NotFound::new(path).into()`.
+    pub fn new(path: impl Into<String>) -> Self {
+        Self { path: path.into() }
+    }
+
     /// The file's path on its disk.
     #[must_use]
     pub fn path(&self) -> &str {
@@ -49,6 +55,15 @@ pub struct InvalidPath {
 }
 
 impl InvalidPath {
+    /// Creates the error for a path that a custom [`DiskDriver`](super::DiskDriver) can't use,
+    /// to return as `InvalidPath::new(path, reason).into()`.
+    pub fn new(path: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            reason: reason.into(),
+        }
+    }
+
     /// The path exactly as it was given.
     #[must_use]
     pub fn path(&self) -> &str {
@@ -101,7 +116,7 @@ impl std::error::Error for TooLarge {}
 
 #[track_caller]
 pub(crate) fn not_found(path: &str) -> Error {
-    Error::new(500, NotFound { path: path.to_owned() })
+    Error::new(500, NotFound::new(path))
 }
 
 #[track_caller]

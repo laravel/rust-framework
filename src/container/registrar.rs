@@ -69,6 +69,7 @@ pub struct Registrar {
     pub(crate) sessions: Drivers,
     pub(crate) features: crate::feature::Drivers,
     pub(crate) cache: crate::cache::Drivers,
+    pub(crate) storage: crate::storage::Drivers,
     pub(crate) mail: crate::mail::Drivers,
     pub(crate) queue: crate::queue::Drivers,
     pub(crate) workflow: crate::workflow::Drivers,
@@ -104,6 +105,7 @@ impl Registrar {
             sessions: Drivers::default(),
             features: crate::feature::Drivers::default(),
             cache: crate::cache::Drivers::default(),
+            storage: crate::storage::Drivers::default(),
             mail: crate::mail::Drivers::default(),
             queue: crate::queue::Drivers::default(),
             workflow: crate::workflow::Drivers::default(),
@@ -182,6 +184,24 @@ impl Registrar {
     /// ```
     pub const fn cache(&mut self) -> &mut crate::cache::Drivers {
         &mut self.cache
+    }
+
+    /// Returns the storage drivers, to register a named driver. The driver's factory creates each
+    /// custom disk that uses the driver when the disk is first used.
+    ///
+    /// ```
+    /// use laravel::{container::Registrar, foundation::ServiceProvider, storage::MemoryDisk};
+    ///
+    /// struct Package;
+    ///
+    /// impl ServiceProvider for Package {
+    ///     fn register(&self, app: &mut Registrar) {
+    ///         app.storage().extend("package", |_app, _definition| async { Ok(MemoryDisk::default()) });
+    ///     }
+    /// }
+    /// ```
+    pub const fn storage(&mut self) -> &mut crate::storage::Drivers {
+        &mut self.storage
     }
 
     /// Returns the search engine drivers, to register a named engine. `SEARCH_ENGINE` set to the

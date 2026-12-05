@@ -81,6 +81,7 @@ pub(crate) enum Store {
     #[cfg(feature = "s3")]
     S3(super::s3::S3),
     LaravelCloud(super::laravel_cloud::LaravelCloud),
+    Custom(super::drivers::Custom),
 }
 
 impl fmt::Debug for Backend {
@@ -115,6 +116,7 @@ impl fmt::Debug for Store {
                 .debug_struct("LaravelCloud")
                 .field("config", &cloud.config)
                 .finish_non_exhaustive(),
+            Self::Custom(custom) => custom.fmt(f),
         }
     }
 }
@@ -667,6 +669,13 @@ impl Disk {
                 "can't transfer a file onto itself",
             ));
         }
+        if delete
+            && let (Backend::Store(Store::Custom(source)), Store::Custom(target)) = (&*self.0, destination_store)
+            && source.same_disk(target)
+            && source.rename(&path, &destination_path).await?
+        {
+            return Ok(());
+        }
         if let Backend::Store(source) = &*self.0
             && destination_store.copy_from(source, &path, &destination_path).await?
         {
@@ -853,6 +862,7 @@ macro_rules! on_driver {
             #[cfg(feature = "s3")]
             Store::S3($driver) => $call,
             Store::LaravelCloud($driver) => $call,
+            Store::Custom($driver) => $call,
         }
     };
 }
@@ -900,6 +910,8 @@ impl Store {
             return error;
         }
         let location = match self {
+            // A custom disk adds its own context, using its driver's location...
+            Self::Custom(_) => return error,
             Self::Local(local) => local.root.join(path).display().to_string(),
             #[cfg(feature = "s3")]
             Self::S3(s3) => format!("s3://{}/{path}", s3.config.bucket),
@@ -918,6 +930,7 @@ impl Store {
             (Self::LaravelCloud(source), Self::LaravelCloud(target)) => {
                 target.copy_from(source, path, destination).await
             }
+            (Self::Custom(source), Self::Custom(target)) => target.copy_from(source, path, destination).await,
             _ => Ok(false),
         }
     }
@@ -928,6 +941,7 @@ impl Store {
             #[cfg(feature = "s3")]
             Self::S3(_) => None,
             Self::LaravelCloud(_) => None,
+            Self::Custom(_) => None,
         }
     }
 
@@ -944,6 +958,8 @@ impl Store {
             #[cfg(feature = "s3")]
             Self::S3(s3) => s3.public_url().map(Some),
             Self::LaravelCloud(cloud) => Ok(cloud.public_url()),
+            // A custom disk builds its URLs itself, in `Disk::url`...
+            Self::Custom(_) => Ok(None),
         }
     }
 
@@ -956,6 +972,7 @@ impl Store {
             (Self::LaravelCloud(a), Self::LaravelCloud(b)) => {
                 Ok(a.config.bucket == b.config.bucket && a.config.endpoint == b.config.endpoint)
             }
+            (Self::Custom(a), Self::Custom(b)) => Ok(a.same_disk(b)),
             _ => Ok(false),
         }
     }
