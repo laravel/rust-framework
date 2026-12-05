@@ -1322,6 +1322,174 @@ async fn reset_links_expire_after_an_hour() {
     assert_eq!(reset_error(&expired).as_deref(), Some(INVALID_TOKEN));
 }
 
+/// An application with Taylor whose reset tokens `configure` sets up through `auth.passwords()`.
+async fn with_reset_config(
+    configure: impl FnOnce(&mut laravel::auth::PasswordsConfig) + 'static,
+) -> (Application, Arc<Users>) {
+    let users = Arc::new(Users::default());
+    let app = configure_users(&users, configure).create();
+    users.add("taylor@example.com", None);
+
+    (app, users)
+}
+
+fn configure_users(
+    users: &Arc<Users>,
+    configure_passwords: impl FnOnce(&mut laravel::auth::PasswordsConfig) + 'static,
+) -> ApplicationBuilder {
+    configure(users).with_auth(move |auth, _| {
+        configure_passwords(auth.passwords());
+    })
+}
+
+#[tokio::test]
+async fn reset_links_last_as_long_as_the_configured_lifetime() {
+    let (app, _) = with_reset_config(|passwords| {
+        passwords.lifetime(Duration::from_secs(10 * 60));
+    })
+    .await;
+
+    let (token, email) = reset_link(&app, "taylor@example.com").await.expect("a link is sent");
+    app.travel(9.minutes());
+    assert_eq!(reset_error(&reset(&app, &token, &email, "new-password").await), None);
+
+    let (token, email) = reset_link(&app, "taylor@example.com").await.expect("a link is sent");
+    app.travel(11.minutes());
+    let expired = reset(&app, &token, &email, "newer-password").await;
+    assert_eq!(reset_error(&expired).as_deref(), Some(INVALID_TOKEN));
+}
+
+#[tokio::test]
+async fn reset_emails_show_the_configured_lifetime() {
+    let (app, _) = with_reset_config(|passwords| {
+        passwords.lifetime(Duration::from_secs(10 * 60));
+    })
+    .await;
+    let mail = app.scope(async || mail::fake()).await;
+
+    app.post("/forgot-password")
+        .form(json!({ "email": "taylor@example.com" }))
+        .await
+        .assert_redirect();
+
+    mail.assert_queued_where::<ResetPasswordEmail>(|email| {
+        email.text().unwrap().contains("This link expires in 10 minutes.")
+    });
+}
+
+#[tokio::test]
+async fn a_longer_lifetime_keeps_links_working_past_an_hour() {
+    let (app, _) = with_reset_config(|passwords| {
+        passwords.lifetime(Duration::from_secs(3 * 60 * 60));
+    })
+    .await;
+
+    let (token, email) = reset_link(&app, "taylor@example.com").await.expect("a link is sent");
+    app.travel(2.hours());
+    assert_eq!(reset_error(&reset(&app, &token, &email, "new-password").await), None);
+}
+
+#[tokio::test]
+async fn the_resend_window_is_configurable() {
+    let (app, _) = with_reset_config(|passwords| {
+        passwords.resend_window(Duration::from_secs(5 * 60));
+    })
+    .await;
+    app.travel_to("2026-10-12T12:00:00Z".parse::<Timestamp>().unwrap());
+    reset_link(&app, "taylor@example.com").await.expect("a link is sent");
+
+    app.travel(4.minutes());
+    assert_eq!(
+        reset_link(&app, "taylor@example.com").await,
+        None,
+        "no link inside the window, which a minute doesn't end"
+    );
+
+    app.travel(2.minutes());
+    reset_link(&app, "taylor@example.com")
+        .await
+        .expect("a new link is sent once the window ends");
+}
+
+#[tokio::test]
+async fn a_zero_resend_window_sends_a_link_for_every_request() {
+    let (app, _) = with_reset_config(|passwords| {
+        passwords.resend_window(Duration::ZERO);
+    })
+    .await;
+    app.freeze_time();
+
+    let (first, email) = reset_link(&app, "taylor@example.com").await.expect("a link is sent");
+    let (second, _) = reset_link(&app, "taylor@example.com")
+        .await
+        .expect("a second link is sent at once");
+
+    assert_ne!(first, second);
+    let old = reset(&app, &first, &email, "new-password").await;
+    assert_eq!(reset_error(&old).as_deref(), Some(INVALID_TOKEN));
+    assert_eq!(reset_error(&reset(&app, &second, &email, "new-password").await), None);
+}
+
+#[tokio::test]
+async fn tokens_live_in_the_named_cache_store_instead_of_the_default_one() {
+    let users = Arc::new(Users::default());
+    let named = MemoryStore::default();
+    let app = configure_users(&users, |passwords| {
+        passwords.cache_store("resets");
+    })
+    .booted({
+        let named = named.clone();
+        |app| async move {
+            app.resolve::<CacheManager>().await?.add_store("resets", named);
+            laravel::Result::Ok(())
+        }
+    })
+    .create();
+    users.add("taylor@example.com", None);
+
+    let (token, email) = reset_link(&app, "taylor@example.com").await.expect("a link is sent");
+    app.scope(async || app.resolve::<CacheManager>().await.default_store()?.flush().await)
+        .await
+        .unwrap();
+    app.scope(async || {
+        let caches = app.resolve::<CacheManager>().await;
+        caches.store("resets")?.flush().await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        reset_error(&reset(&app, &token, &email, "new-password").await).as_deref(),
+        Some(INVALID_TOKEN),
+        "clearing the named store deletes the token"
+    );
+
+    let (token, email) = reset_link(&app, "taylor@example.com").await.expect("a link is sent");
+    app.scope(async || app.resolve::<CacheManager>().await.default_store()?.flush().await)
+        .await
+        .unwrap();
+    assert_eq!(
+        reset_error(&reset(&app, &token, &email, "new-password").await),
+        None,
+        "clearing the default store keeps a token that lives in the named store"
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_cache_store_is_an_error() {
+    let (app, _) = with_reset_config(|passwords| {
+        passwords.cache_store("nowhere");
+    })
+    .await;
+
+    app.post("/forgot-password")
+        .header("accept", "application/json")
+        .form(json!({ "email": "taylor@example.com" }))
+        .await
+        .assert_internal_server_error()
+        .assert_json_path("message", "cache store `nowhere` isn't defined");
+}
+
 #[tokio::test]
 async fn a_token_works_only_with_its_own_email_and_wrong_tokens_dont_spend_it() {
     let (app, users) = with_taylor().await;

@@ -98,6 +98,19 @@ pub(crate) fn session() -> TokenStream {
     })
 }
 
+/// The table of the `database` password reset token store, in the shape of Laravel PHP's.
+pub(crate) fn password_reset() -> TokenStream {
+    migration(quote! {
+        tx.schema()
+            .create("password_reset_tokens", |table| {
+                table.string("email").primary();
+                table.string("token");
+                table.timestamp("created_at").nullable();
+            })
+            .await
+    })
+}
+
 /// The table of the `database` feature flag store.
 pub(crate) fn feature() -> TokenStream {
     migration(quote! {

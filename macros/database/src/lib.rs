@@ -4,7 +4,7 @@
 //!
 //! - `laravel::db::{query!, raw!, migrations!, schema!, seeder, FromRow, Json, Enum, Newtype, Embed}`
 //! - `laravel::cache::tables!`, `laravel::feature::table!`, `laravel::queue::tables!`,
-//!   `laravel::session::table!`, and `laravel::workflow::tables!`
+//!   `laravel::session::table!`, `laravel::auth::password_reset_table!`, and `laravel::workflow::tables!`
 
 mod binding;
 mod embeddable;
@@ -72,6 +72,11 @@ pub fn queue_tables(input: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn session_table(input: TokenStream) -> TokenStream {
     expand(input, |Nothing| Ok(tables::session()))
+}
+
+#[proc_macro]
+pub fn password_reset_table(input: TokenStream) -> TokenStream {
+    expand(input, |Nothing| Ok(tables::password_reset()))
 }
 
 #[proc_macro]

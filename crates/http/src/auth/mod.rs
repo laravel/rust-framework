@@ -13,6 +13,7 @@ use std::any::{Any, type_name};
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use serde::Serialize;
@@ -508,6 +509,143 @@ pub trait RequestGuard: Send + Sync + 'static {
 pub struct AuthConfig {
     guard: Option<Arc<dyn ErasedGuard>>,
     marks: pages::Marks,
+    passwords: PasswordsConfig,
+}
+
+/// How long a password reset link works unless [`PasswordsConfig::lifetime`] changes it.
+pub const DEFAULT_RESET_LIFETIME: Duration = Duration::from_secs(60 * 60);
+
+/// How long after a link is sent that another request for a link does nothing, unless
+/// [`PasswordsConfig::resend_window`] changes it.
+pub const DEFAULT_RESET_RESEND_WINDOW: Duration = Duration::from_secs(60);
+
+/// The table that holds password reset tokens in the `database` driver, unless
+/// [`PasswordsConfig::table`] changes it. It's the table Laravel PHP uses.
+pub const DEFAULT_RESET_TABLE: &str = "password_reset_tokens";
+
+/// Where password reset tokens are kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResetTokenDriver {
+    /// A cache store: [`PasswordsConfig::cache_store`]'s, or the default store.
+    Cache,
+    /// A database table, `password_reset_tokens` unless [`PasswordsConfig::table`] changes it.
+    #[cfg(feature = "database")]
+    Database,
+}
+
+/// Where password reset tokens live, how long their links work, and how often a user can ask for
+/// one. [`AuthConfig::passwords`] returns it.
+///
+/// By default, tokens live in the cache's default store, a link works for 60 minutes, and a user
+/// who was sent a link in the last 60 seconds is sent nothing.
+#[derive(Clone, Debug)]
+pub struct PasswordsConfig {
+    driver: ResetTokenDriver,
+    cache_store: Option<String>,
+    connection: Option<String>,
+    table: String,
+    lifetime: Duration,
+    resend_window: Duration,
+}
+
+impl Default for PasswordsConfig {
+    fn default() -> Self {
+        Self {
+            driver: ResetTokenDriver::Cache,
+            cache_store: None,
+            connection: None,
+            table: DEFAULT_RESET_TABLE.to_owned(),
+            lifetime: DEFAULT_RESET_LIFETIME,
+            resend_window: DEFAULT_RESET_RESEND_WINDOW,
+        }
+    }
+}
+
+impl PasswordsConfig {
+    /// Keeps reset tokens in the cache store named `store`, instead of the default store. This is
+    /// the default driver.
+    pub fn cache_store(&mut self, store: impl Into<String>) -> &mut Self {
+        self.driver = ResetTokenDriver::Cache;
+        self.cache_store = Some(store.into());
+        self
+    }
+
+    /// Keeps reset tokens in a database table, so clearing the cache doesn't delete them. The table
+    /// has the shape of Laravel PHP's `password_reset_tokens` table, which
+    /// `laravel::auth::password_reset_table!` creates.
+    /// Use [`connection`](Self::connection) and [`table`](Self::table) to pick another connection
+    /// or table.
+    #[cfg(feature = "database")]
+    pub fn database(&mut self) -> &mut Self {
+        self.driver = ResetTokenDriver::Database;
+        self
+    }
+
+    /// Uses the database connection named `connection` for the `database` driver, instead of the
+    /// default connection.
+    #[cfg(feature = "database")]
+    pub fn connection(&mut self, connection: impl Into<String>) -> &mut Self {
+        self.connection = Some(connection.into());
+        self
+    }
+
+    /// Uses `table` for the `database` driver, instead of `password_reset_tokens`. The name may be
+    /// schema-qualified and holds only letters, digits and underscores.
+    #[cfg(feature = "database")]
+    pub fn table(&mut self, table: impl Into<String>) -> &mut Self {
+        self.table = table.into();
+        self
+    }
+
+    /// Sets how long a reset link works, 60 minutes by default. The reset email shows it in whole
+    /// minutes.
+    pub fn lifetime(&mut self, lifetime: Duration) -> &mut Self {
+        self.lifetime = lifetime;
+        self
+    }
+
+    /// Sets how long after a link is sent that another request for a link sends nothing, 60 seconds
+    /// by default. A zero window sends a new link for every request.
+    pub fn resend_window(&mut self, window: Duration) -> &mut Self {
+        self.resend_window = window;
+        self
+    }
+
+    /// The driver that keeps the tokens.
+    #[must_use]
+    pub const fn driver(&self) -> ResetTokenDriver {
+        self.driver
+    }
+
+    /// The cache store name, or `None` for the default store.
+    #[must_use]
+    pub fn cache_store_name(&self) -> Option<&str> {
+        self.cache_store.as_deref()
+    }
+
+    /// The database connection name, or `None` for the default connection.
+    #[must_use]
+    pub fn connection_name(&self) -> Option<&str> {
+        self.connection.as_deref()
+    }
+
+    /// The table of the `database` driver.
+    #[must_use]
+    pub fn table_name(&self) -> &str {
+        &self.table
+    }
+
+    /// How long a reset link works.
+    #[must_use]
+    pub const fn reset_lifetime(&self) -> Duration {
+        self.lifetime
+    }
+
+    /// How long after a link is sent that another request for a link does nothing.
+    #[must_use]
+    pub const fn reset_resend_window(&self) -> Duration {
+        self.resend_window
+    }
 }
 
 /// Resolves a guard's provider from the container.
@@ -537,6 +675,19 @@ impl AuthConfig {
             verified: verification::verified_of::<P::User>(),
         }));
         self
+    }
+
+    /// Configures password resets: where `Passwords` keeps its tokens, how long a link works, and how often a user can ask for one.
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    ///
+    /// laravel::Application::configure().with_auth(|auth, _| {
+    ///     auth.passwords().cache_store("redis").lifetime(Duration::from_secs(30 * 60));
+    /// });
+    /// ```
+    pub fn passwords(&mut self) -> &mut PasswordsConfig {
+        &mut self.passwords
     }
 
     /// Adds the handlers that [`#[laravel::auth::page(..)]`](macro@page) marks in another crate,
@@ -578,6 +729,7 @@ impl AuthConfig {
         let registry = Registry {
             guard: self.guard,
             pages: self.marks.pages,
+            passwords: self.passwords,
         };
 
         Ok((registry, problems))
@@ -597,6 +749,8 @@ impl fmt::Debug for AuthConfig {
 pub struct Registry {
     guard: Option<Arc<dyn ErasedGuard>>,
     pub pages: Pages,
+    /// How password resets keep their tokens.
+    pub passwords: PasswordsConfig,
 }
 
 impl std::fmt::Debug for Registry {

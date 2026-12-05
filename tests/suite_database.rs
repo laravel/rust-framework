@@ -46,6 +46,8 @@ mod model_through;
 mod models;
 #[cfg(feature = "database-sqlite")]
 mod pagination;
+#[cfg(feature = "database-sqlite")]
+mod password_reset_tokens;
 #[cfg(all(feature = "database-sqlite", feature = "database-postgres"))]
 #[path = "fixtures/postgres_proxy.rs"]
 mod postgres_proxy;

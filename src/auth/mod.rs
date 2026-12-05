@@ -60,9 +60,24 @@ pub use laravel_http::auth::{__Page, __PageKind, __VerifiedUser, __authenticated
 #[doc(inline)]
 pub use laravel_http::auth::{
     Ability, Access, Auth, AuthConfig, Authenticatable, Authenticate, AuthenticateVia, Authenticated, Authorizable,
-    Decision, MustVerifyEmail, PendingAttempt, PendingLogin, RedirectIfAuthenticated, RememberToken, RequestGuard,
-    RequireVerifiedEmail, UserProvider, page, policy,
+    Decision, MustVerifyEmail, PasswordsConfig, PendingAttempt, PendingLogin, RedirectIfAuthenticated, RememberToken,
+    RequestGuard, RequireVerifiedEmail, ResetTokenDriver, UserProvider, page, policy,
 };
+
+/// Define a migration's `migrate` function to create the table of the `database` password reset
+/// token store.
+///
+/// Put the macro alone in a migration file, and it creates the `password_reset_tokens` table, in
+/// the shape of Laravel PHP's: a primary `email`, the token's `token` hash, and a nullable
+/// `created_at`. To change the table, replace the macro with a migration of your own, then name the
+/// table with [`PasswordsConfig::table`].
+///
+/// ```
+/// // database/migrations/0001_01_01_000003_create_password_reset_tokens_table.rs
+/// laravel::auth::password_reset_table!();
+/// ```
+#[cfg(feature = "database")]
+pub use laravel_rust_database_macros::password_reset_table;
 
 pub use self::passwords::{Passwords, ResetPasswordEmail};
 pub use self::verification::{EmailVerification, InvalidVerificationLink, VerificationEmail};

@@ -2,6 +2,8 @@
 
 - [Introduction](#introduction)
 - [Preparing your application](#preparing-your-application)
+- [Configuring reset tokens](#configuring-reset-tokens)
+    - [Storing tokens in the database](#storing-tokens-in-the-database)
 - [Routing](#routing)
 - [Sending reset links](#sending-reset-links)
 - [Resetting the password](#resetting-the-password)
@@ -34,9 +36,58 @@ impl From<&User> for Address {
 
 Reset emails are [queued](mail.md#queueing-mail) so the response doesn't wait for your mail provider, which means a [queue worker](queues.md#running-the-worker) must be running to deliver them.
 
-Laravel keeps reset tokens in your default [cache](cache.md) store. When you run more than one server, use a store that every server shares, such as `database` or `redis`, not `memory`.
+By default, Laravel keeps reset tokens in your default [cache](cache.md) store. When you run more than one server, use a store that every server shares, such as `database` or `redis`, not `memory`. [Clearing the cache](cache.md) deletes every outstanding token, so to keep tokens when the cache is cleared, [configure the token store](#configuring-reset-tokens).
 
 Reset links start with the request's host. In production, Laravel answers only requests for the host in your `APP_URL` and its subdomains, so a forged `Host` header can't point a link at another site. If you serve other domains too, add them to your [trusted hosts](middleware.md#trusting-hosts).
+
+<a name="configuring-reset-tokens"></a>
+## Configuring reset tokens
+
+Configure password resets with `passwords` on the `AuthConfig` that `with_auth` gives you. Each option is optional, and the defaults are the cache's default store, a lifetime of 60 minutes, and a resend window of 60 seconds:
+
+```rust
+use std::time::Duration;
+
+Application::configure().with_auth(|auth, _| {
+    auth.session::<Users>();
+    auth.passwords()
+        .cache_store("redis")
+        .lifetime(Duration::from_secs(30 * 60))
+        .resend_window(Duration::from_secs(5 * 60));
+});
+```
+
+| Method | Default | Description |
+| --- | --- | --- |
+| `cache_store(name)` | the default cache store | Keeps tokens in the cache store with this name. |
+| `database()` | off | Keeps tokens in a [database table](#storing-tokens-in-the-database) instead of the cache. |
+| `connection(name)` | the default connection | The connection of the `database` driver. |
+| `table(name)` | `password_reset_tokens` | The table of the `database` driver. |
+| `lifetime(duration)` | 60 minutes | How long a reset link works. The reset email shows it in whole minutes. |
+| `resend_window(duration)` | 60 seconds | How long after a link is sent that another request for a link sends nothing. A zero window sends a new link for every request. |
+
+`cache_store` fails the request that uses it when no store has that name. `database`, `connection` and `table` need a database driver feature.
+
+<a name="storing-tokens-in-the-database"></a>
+### Storing tokens in the database
+
+The `database` driver keeps tokens in a `password_reset_tokens` table, so clearing the cache doesn't invalidate the links your users were just sent. The table has the shape of Laravel PHP's, so an application that moves from Laravel PHP can keep its table. Each row has the user's `email` as its primary key, the keyed `token` hash, and a nullable `created_at`.
+
+Create the table with a migration that holds only the `auth::password_reset_table!` macro (see [migrations](migrations.md)), then turn the driver on:
+
+```rust
+// database/migrations/0001_01_01_000003_create_password_reset_tokens_table.rs
+laravel::auth::password_reset_table!();
+```
+
+```rust
+Application::configure().with_auth(|auth, _| {
+    auth.session::<Users>();
+    auth.passwords().database();
+});
+```
+
+The table keeps one row per email, and a new link replaces the row. A link works once and expires after the configured lifetime, and Laravel treats a row without a `created_at` as expired. Expired rows stay in the table until the user asks for a new link or resets the password, so delete old rows with a [scheduled](scheduling.md) task if you want the table to stay small. Because the table is keyed by the email you pass to `send_reset_link`, give the form's email the same spelling every time.
 
 <a name="routing"></a>
 ## Routing
@@ -88,7 +139,7 @@ pub async fn send_reset_link(
 }
 ```
 
-When no user matches the email, `send_reset_link` sends nothing and returns the same outcome so the response never reveals whether an account exists. Keep your status message identical in both cases. If the user requests another link within 60 seconds, `send_reset_link` skips sending; otherwise, the new link replaces the previous one.
+When no user matches the email, `send_reset_link` sends nothing and returns the same outcome so the response never reveals whether an account exists. Keep your status message identical in both cases. If the user requests another link within the resend window, which is 60 seconds unless you [configure it](#configuring-reset-tokens), `send_reset_link` skips sending; otherwise, the new link replaces the previous one.
 
 <a name="resetting-the-password"></a>
 ## Resetting the password
@@ -143,7 +194,7 @@ pub async fn reset_password(
 
 Make the email field read-only, with `autocomplete="username"`, so a password manager saves the new password for that account.
 
-`reset` verifies the reset token, stores the new password, and returns the user. Each reset token is single-use and valid for 60 minutes. If a reset token is invalid or expired, `reset` returns a validation error on the `email` field with the message `"This password reset token is invalid."`, so display errors for that field. Like [changing a password](authentication.md#changing-a-password), a reset logs the user out on every device.
+`reset` verifies the reset token, stores the new password, and returns the user. Each reset token is single-use and valid for 60 minutes, or for the [configured lifetime](#configuring-reset-tokens). If a reset token is invalid or expired, `reset` returns a validation error on the `email` field with the message `"This password reset token is invalid."`, so display errors for that field. Like [changing a password](authentication.md#changing-a-password), a reset logs the user out on every device.
 
 <a name="logging-in-after-a-reset"></a>
 ### Logging the user in after a reset
@@ -199,7 +250,7 @@ pub async fn show_reset_password(
 
 By default, Laravel sends password reset links using the built-in `laravel::auth::ResetPasswordEmail` mailable, which uses the subject "Reset your password" and renders with Laravel's [mail components](mail.md#mail-components).
 
-To customize the email's wording or layout without writing a custom mailable, copy `resources/views/auth/reset-password.html` to `resources/views/vendor/laravel/auth/reset-password.html` in your application and edit it to fit your brand. The template receives `url` for the reset link and `minutes` for the expiration window.
+To customize the email's wording or layout without writing a custom mailable, copy `resources/views/auth/reset-password.html` to `resources/views/vendor/laravel/auth/reset-password.html` in your application and edit it to fit your brand. The template receives `url` for the reset link and `minutes` for the expiration window. When you build a `ResetPasswordEmail` yourself, set its `minutes` field to the lifetime you configured, in whole minutes.
 
 To send a custom [mailable](mail.md#writing-mailables), such as a `ResetYourPassword` email greeting the user by name, call `send_reset_link_with`. It generates a reset token and passes both the user and reset token to your closure so you can build the link and queue the email. Because each reset token is bound to the email address passed in, include that same email address in the link:
 
