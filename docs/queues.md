@@ -26,6 +26,7 @@
 - [Job middleware](#job-middleware)
     - [Defining middleware](#defining-middleware)
     - [Assigning middleware to jobs](#assigning-middleware-to-jobs)
+    - [Throttling exceptions](#throttling-exceptions)
 - [Job chains](#job-chains)
     - [Adding jobs to the chain](#adding-jobs-to-the-chain)
     - [Chain failures](#chain-failures)
@@ -846,6 +847,54 @@ impl SendNewsletter {
 ```
 
 A job's [`timeout`](#job-options) applies to its middleware and `handle` method together. Middleware runs wherever the job executes, including on the `sync` connection and in [test attempts](#testing-a-job).
+
+<a name="throttling-exceptions"></a>
+### Throttling exceptions
+
+A job that calls a service which is down fails on every attempt, and can use up its tries within seconds while the service needs minutes to recover. The `ThrottlesExceptions` middleware gives the service that time. An attempt that ends in an error is released back onto the queue rather than failed, and once the job has failed a number of times within a span, further attempts are released without running the job at all:
+
+```rust
+use laravel::queue::{IntoMiddleware, ThrottlesExceptions, job};
+use laravel::time::ToSpan;
+
+#[job(retry_for = 1.hours())]
+impl SyncInventory {
+    fn middleware(&self) -> impl IntoMiddleware {
+        ThrottlesExceptions::new(10, 10.minutes()).backoff(1.minutes())
+    }
+
+    async fn handle(self) -> laravel::Result<()> {
+        // Call the warehouse's API...
+
+        Ok(())
+    }
+}
+```
+
+Here the job is throttled after 10 errors within 10 minutes. `backoff` sets how long an attempt that failed waits before the next one; without it, the job is released right away. An attempt that succeeds clears the count.
+
+Every release counts toward the job's `tries`, so give a throttled job a `retry_for` window, or enough tries to outlast the span.
+
+The errors are counted with the [rate limiter](rate-limiting.md), which gives back one error every `span / max` rather than all of them when the span ends. With the limit above, a job that failed 10 times in a row runs again after about a minute, and is throttled again if that attempt fails too. The count lives in your default cache store, so workers on more than one server need a store they share, like `database` or `redis`.
+
+By default every job of one type shares a count. When several jobs call the same service, give them one key with `by`, so an outage that one job runs into holds back the others too. To count each queued job on its own, use `by_job`:
+
+```rust
+ThrottlesExceptions::new(10, 10.minutes()).by("warehouse-api")
+```
+
+> [!WARNING]
+> Each distinct key takes an entry in the cache for up to the span. If a key comes from outside your application, like a hostname a customer entered, bound or scope it first.
+
+Not every error is worth waiting for. Use `when` to throttle only the errors it returns `true` for; any other error fails the attempt as it would without the middleware. `delete_when` deletes the job and `fail_when` fails it for good, and neither counts the error:
+
+```rust
+ThrottlesExceptions::new(10, 10.minutes())
+    .when(|error| error.is::<WarehouseUnavailable>())
+    .delete_when(|error| error.is::<WarehouseClosed>())
+```
+
+An error that releases or deletes the job isn't reported. Call `report` to [report](errors.md) each of those errors, or `report_when` to choose which. An error that `fail_when` fails is reported once, by the worker, when the job fails.
 
 <a name="job-chains"></a>
 ## Job chains
