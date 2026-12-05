@@ -450,7 +450,7 @@ impl Commands {
     }
 }
 
-/// What Laravel's own crates validate and execute on [`Commands`].
+/// What Laravel's own crates validate, execute, and read on [`Commands`].
 ///
 /// The `laravel` crate doesn't export this trait, so applications can't call these methods.
 pub trait CommandsInternals {
@@ -475,9 +475,21 @@ pub trait CommandsInternals {
         arguments: Vec<OsString>,
         console: &mut Console,
     ) -> impl Future<Output = Result<u8>> + Send;
+
+    /// The crate and full path of each command function in a crate these commands never
+    /// discovered.
+    fn undiscovered(&self) -> Vec<(&'static str, &'static str)>;
 }
 
 impl CommandsInternals for Commands {
+    fn undiscovered(&self) -> Vec<(&'static str, &'static str)> {
+        inventory::iter::<__Registration>
+            .into_iter()
+            .filter(|command| !self.discovered_crates.contains(command.crate_name))
+            .map(|command| (command.crate_name, (command.name)()))
+            .collect()
+    }
+
     fn definition(&self) -> clap::Command {
         let colors = Colors::stdout();
         let heading = clap::builder::styling::Style::new().bold();

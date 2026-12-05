@@ -99,12 +99,16 @@ pub struct __Registration {
 }
 inventory::collect!(__Registration);
 
-/// What Laravel's own crates discover and validate on a [`Schedule`].
+/// What Laravel's own crates discover, validate, and read on a [`Schedule`].
 ///
 /// The `laravel` crate doesn't export this trait, so applications can't call these methods.
 pub trait ScheduleInternals {
     /// Add the tasks of a crate's [`macro@tasks`] functions, once per crate.
     fn discover(&mut self, crate_name: &str, config: &Config);
+
+    /// The crate and full path of each [`macro@tasks`] function in a crate this schedule never
+    /// discovered.
+    fn undiscovered(&self) -> Vec<(&'static str, &'static str)>;
 
     /// Validate all scheduled tasks and their injected dependencies against `app`.
     ///
@@ -128,6 +132,14 @@ impl ScheduleInternals for Schedule {
         for function in functions {
             (function.define)(self, config);
         }
+    }
+
+    fn undiscovered(&self) -> Vec<(&'static str, &'static str)> {
+        inventory::iter::<__Registration>
+            .into_iter()
+            .filter(|function| !self.discovered_crates.contains(function.crate_name))
+            .map(|function| (function.crate_name, (function.name)()))
+            .collect()
     }
 
     fn check(&self, app: &App) -> Result<(), String> {

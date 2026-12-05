@@ -259,6 +259,8 @@ fn register(&self, app: &mut Registrar) {
 }
 ```
 
+If your crate defines any of these but nothing discovers it, they never run. Laravel logs a warning naming each of them when the application boots, so a missing `app.discover` call doesn't go unnoticed.
+
 Applications can inject your service with `Inject<Quotes>` or replace it in `with_services`.
 
 <a name="routes"></a>

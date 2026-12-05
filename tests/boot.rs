@@ -151,3 +151,57 @@ fn a_route_at_the_health_checks_path_stops_the_application() {
         ])
     );
 }
+
+mod undiscovered {
+    use laravel::event::{Event, listener};
+
+    #[derive(Event)]
+    pub(super) struct Probed;
+
+    #[listener]
+    pub(super) async fn note_the_probe(_event: Event<Probed>) {}
+}
+
+/// The warning the application logs at boot about this test crate, if any.
+async fn warning_about_this_crate(app: Application) -> Option<serde_json::Value> {
+    let (lines, _guard) = crate::support::Lines::capture();
+    app.boot().await.unwrap();
+    let start = format!("nothing discovered the `{}` crate", env!("CARGO_CRATE_NAME"));
+
+    lines.json().into_iter().find(|line| {
+        line["fields"]["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with(&start))
+    })
+}
+
+#[tokio::test]
+async fn booting_warns_about_the_items_of_a_crate_that_nothing_discovered() {
+    let app = Application::configure().replace_env(Env::default()).create();
+
+    let line = warning_about_this_crate(app).await.expect("a warning about this crate");
+
+    assert_eq!(line["level"], "WARN");
+    let message = line["fields"]["message"].as_str().unwrap();
+    let listener = format!("listener `{}::undiscovered::note_the_probe`", module_path!());
+    assert!(message.contains(&listener), "{message}");
+    assert!(message.ends_with("in its service provider"), "{message}");
+}
+
+#[tokio::test]
+async fn discovering_a_crates_listeners_leaves_them_out_of_the_warning() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_events(|events, _| {
+            events.discover(env!("CARGO_CRATE_NAME"));
+        })
+        .create();
+
+    let warning = warning_about_this_crate(app).await;
+
+    let message = warning.as_ref().and_then(|line| line["fields"]["message"].as_str());
+    assert!(
+        !message.is_some_and(|message| message.contains("note_the_probe")),
+        "{message:?}"
+    );
+}

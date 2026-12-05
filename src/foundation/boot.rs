@@ -6,6 +6,7 @@ use std::sync::{Arc, Weak};
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
 
+use super::discovery::Undiscovered;
 use super::provider::Providers;
 use crate::cache::CacheManager;
 use crate::container::Container;
@@ -25,10 +26,15 @@ pub struct Boot {
 }
 
 impl Boot {
-    pub(crate) fn new(app: Weak<context::App>, providers: Providers, booted: Vec<Booted>) -> Self {
+    pub(crate) fn new(
+        app: Weak<context::App>,
+        providers: Providers,
+        booted: Vec<Booted>,
+        undiscovered: Undiscovered,
+    ) -> Self {
         let ready = Arc::new(AtomicBool::new(false));
         let ready_flag = Arc::clone(&ready);
-        let boot = panic::catch(boot(app, providers, booted).map(Ok)).map(move |caught| {
+        let boot = panic::catch(boot(app, providers, booted, undiscovered).map(Ok)).map(move |caught| {
             let result = caught.unwrap_or_else(|error| Err(error.for_boot("booting the application failed")));
             if result.is_ok() {
                 ready_flag.store(true, Ordering::Release);
@@ -54,7 +60,12 @@ impl Boot {
     }
 }
 
-async fn boot(app: Weak<context::App>, providers: Providers, booted: Vec<Booted>) -> Result<()> {
+async fn boot(
+    app: Weak<context::App>,
+    providers: Providers,
+    booted: Vec<Booted>,
+    undiscovered: Undiscovered,
+) -> Result<()> {
     let app = app
         .upgrade()
         .ok_or_else(|| crate::error::fail("the application was dropped before it booted"))?;
@@ -62,6 +73,8 @@ async fn boot(app: Weak<context::App>, providers: Providers, booted: Vec<Booted>
 
     Context::new(app, None)
         .scope(async move {
+            undiscovered.warn();
+
             for provider in providers.iter() {
                 run_hook(|| provider.provider.boot(&container))
                     .await

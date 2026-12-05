@@ -14,6 +14,7 @@ mod boot;
 mod commands;
 mod connections;
 mod console;
+mod discovery;
 mod inspiring;
 pub(crate) use crate::console::signals::shutdown_signal;
 mod kernel;
@@ -35,6 +36,7 @@ use std::sync::{Arc, Mutex, Weak};
 use futures_util::FutureExt;
 
 pub(crate) use self::boot::Boot;
+use self::discovery::Undiscovered;
 pub use self::inspiring::Inspiring;
 use self::kernel::Kernel;
 pub(crate) use self::kernel::RecordRoot;
@@ -1049,6 +1051,7 @@ fn register(
     for register in registrations {
         register(&mut registrar, config);
     }
+    let undiscovered = Undiscovered::find(&registrar);
     if !registrar.services.conflicts.is_empty() {
         return Err(StartupError::Services(std::mem::take(
             &mut registrar.services.conflicts,
@@ -1115,6 +1118,7 @@ fn register(
         registrar,
         auth_pages,
         auth_problems,
+        undiscovered,
         cache: cache_drivers,
         mail: mail_drivers,
         queue: queue_drivers,
@@ -1160,6 +1164,7 @@ fn assemble(
         registrar,
         auth_pages,
         mut auth_problems,
+        undiscovered,
         cache,
         mail,
         queue,
@@ -1214,7 +1219,7 @@ fn assemble(
     let shared = Arc::new_cyclic(|shared| {
         parts.insert(commands);
         parts.insert(table);
-        parts.insert(Boot::new(Weak::clone(shared), providers, booted));
+        parts.insert(Boot::new(Weak::clone(shared), providers, booted, undiscovered));
         parts.insert(views);
         parts.insert_shared(assets);
         parts.insert(head);
@@ -1303,6 +1308,7 @@ struct Registered {
     registrar: Registrar,
     auth_pages: crate::auth::Pages,
     auth_problems: Vec<String>,
+    undiscovered: Undiscovered,
     cache: Option<crate::cache::Factories>,
     mail: crate::mail::Factories,
     queue: crate::queue::Factories,

@@ -706,6 +706,16 @@ impl Registrar {
         self.services.provider = provider;
     }
 
+    /// The crate and full path of each discoverable service in a crate whose services were never
+    /// discovered.
+    pub(crate) fn undiscovered_services(&self) -> Vec<(&'static str, &'static str)> {
+        inventory::iter::<__Registration>
+            .into_iter()
+            .filter(|service| !self.discovered_crates.contains(service.crate_name))
+            .map(|service| (service.crate_name, (service.name)()))
+            .collect()
+    }
+
     /// Register a discovered service's factory, returning a handle to add its contracts.
     #[doc(hidden)]
     pub fn __service<T, F, Fut>(&mut self, factory: F, transient: bool) -> __Service<'_, T>

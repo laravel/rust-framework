@@ -666,3 +666,22 @@ pub struct __Registration {
     pub register: fn(&mut Dispatcher),
 }
 inventory::collect!(__Registration);
+
+/// What Laravel's own crates read from a [`Dispatcher`].
+///
+/// The `laravel` crate doesn't export this trait, so applications can't call these methods.
+pub trait DispatcherInternals {
+    /// The crate and full path of each `#[listener]` function in a crate this dispatcher never
+    /// discovered.
+    fn undiscovered(&self) -> Vec<(&'static str, &'static str)>;
+}
+
+impl DispatcherInternals for Dispatcher {
+    fn undiscovered(&self) -> Vec<(&'static str, &'static str)> {
+        inventory::iter::<__Registration>
+            .into_iter()
+            .filter(|listener| !self.discovered.contains(listener.crate_name))
+            .map(|listener| (listener.crate_name, (listener.name)()))
+            .collect()
+    }
+}
