@@ -50,7 +50,8 @@ async fn responses_carry_their_request_id() {
     let response = app(Env::default()).get("/users/1").await;
     let id = response.header("x-request-id").expect("a request ID");
 
-    assert_eq!(id.len(), 32);
+    let uuid = uuid::Uuid::parse_str(id).expect("a UUID");
+    assert_eq!(uuid.get_version_num(), 7);
     assert_eq!(response.text(), id, "the handler sees the same ID");
 }
 
