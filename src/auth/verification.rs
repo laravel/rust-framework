@@ -13,6 +13,7 @@ use crate::error::{Error, Result};
 use crate::http::Request;
 use crate::mail::{self, Address, Mailable, Message};
 use crate::routing::signed::temporary_signed_route_to;
+use crate::routing::{HandlerId, RouteHandler};
 use crate::view::{data, view};
 
 /// How long a verification link works.
@@ -137,10 +138,12 @@ impl<U: MustVerifyEmail> EmailVerification<U> {
     /// fills the route's `{id}` and `{hash}` parameters with the user's ID and a hash of their
     /// email address.
     ///
+    /// To link to another route, use [`url_for`](Self::url_for).
+    ///
     /// # Errors
     ///
-    /// Fails when no handler is marked `#[laravel::auth::page(verify_email)]`, when there's no
-    /// `APP_KEY` to sign the link with, or when the user's ID can't be serialized.
+    /// Fails when no handler is marked `#[laravel::auth::page(verify_email)]`, or as
+    /// [`url_for`](Self::url_for) does.
     pub fn url(&self, user: &U) -> Result<String> {
         let page = self.pages.verify_email.ok_or_else(|| {
             crate::error::fail(
@@ -149,19 +152,62 @@ impl<U: MustVerifyEmail> EmailVerification<U> {
             )
         })?;
 
-        temporary_signed_route_to(
-            page.handler,
-            LIFETIME,
-            [
-                ("id", super::id_string(&user.auth_id())?),
-                ("hash", hash(user.email_for_verification())),
-            ],
-        )
+        link(page.handler, user)
+    }
+
+    /// Returns the link that verifies the user's email address on the route that `handler`
+    /// handles, such as a package's own verification page. The link works for 60 minutes, as
+    /// [`url`](Self::url)'s does. The route needs the `{id}` and `{hash}` parameters, and its
+    /// handler calls [`verify`](Self::verify):
+    ///
+    /// ```no_run
+    /// # mod app {
+    /// # use laravel::auth::{Authenticatable, MustVerifyEmail};
+    /// # use laravel::hash::PasswordHash;
+    /// # use laravel::mail::Address;
+    /// # #[derive(Clone, Authenticatable, MustVerifyEmail)]
+    /// # pub struct User {
+    /// #     pub id: u64,
+    /// #     pub email: String,
+    /// #     pub email_verified_at: Option<laravel::time::Timestamp>,
+    /// #     pub password: Option<PasswordHash>,
+    /// #     pub remember_token: Option<laravel::auth::RememberToken>,
+    /// # }
+    /// # impl From<&User> for Address { fn from(user: &User) -> Self { Address::new(&user.email) } }
+    /// # }
+    /// # use app::*;
+    /// use laravel::auth::{Authenticated, EmailVerification, VerificationEmail};
+    /// use laravel::mail;
+    /// use laravel::prelude::*;
+    ///
+    /// async fn resend(user: Authenticated<User>, verification: EmailVerification<User>) -> laravel::Result<Redirect> {
+    ///     let url = verification.url_for(verify, &user)?;
+    ///     mail::to(&user).queue(VerificationEmail { url }).await?;
+    ///
+    ///     Ok(Redirect::back())
+    /// }
+    ///
+    /// // Routed as `/account/verify-email/{id}/{hash}`.
+    /// async fn verify(verification: EmailVerification<User>) -> laravel::Result<Redirect> {
+    ///     verification.verify().await?;
+    ///
+    ///     Ok(Redirect::to("/account"))
+    /// }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`url::route`](crate::url::route) does, such as when `handler` handles no route.
+    /// Also fails when there's no `APP_KEY` to sign the link with, or when the user's ID can't be
+    /// serialized.
+    pub fn url_for<H: RouteHandler<T>, T>(&self, handler: H, user: &U) -> Result<String> {
+        link(HandlerId::of(handler), user)
     }
 
     /// Verifies the logged-in user's email address with the link that the request opened, and
     /// returns the user. A user who already verified their email gets the same result, so opening
-    /// a link twice works.
+    /// a link twice works. It works on any route with the `{id}` and `{hash}` parameters, so it
+    /// verifies links from both [`url`](Self::url) and [`url_for`](Self::url_for).
     ///
     /// `verify` checks that the link is signed and hasn't expired, and that it was sent to the
     /// logged-in user at their current address. It then records the verification with the
@@ -211,7 +257,8 @@ impl<U: MustVerifyEmail> EmailVerification<U> {
 /// `resources/views/vendor/laravel/auth/verify-email.html` and edit the copy.
 #[derive(Debug, Clone)]
 pub struct VerificationEmail {
-    /// The link that verifies the address, from [`EmailVerification::url`].
+    /// The link that verifies the address, from [`EmailVerification::url`] or
+    /// [`EmailVerification::url_for`].
     pub url: String,
 }
 
@@ -223,6 +270,18 @@ impl Mailable for VerificationEmail {
             .subject("Verify your email address")
             .view(view("laravel::auth.verify-email", data! { url => self.url, minutes })))
     }
+}
+
+/// A verification link for `user` to the route that `handler` handles.
+fn link<U: MustVerifyEmail>(handler: HandlerId, user: &U) -> Result<String> {
+    temporary_signed_route_to(
+        handler,
+        LIFETIME,
+        [
+            ("id", super::id_string(&user.auth_id())?),
+            ("hash", hash(user.email_for_verification())),
+        ],
+    )
 }
 
 /// The `{hash}` in a verification link: the SHA-1 of the email address, in hex. The link's

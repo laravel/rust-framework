@@ -280,6 +280,20 @@ async fn verify_email(verification: EmailVerification<User>) -> laravel::Result<
     Ok(Redirect::intended(dashboard, ()))
 }
 
+/// Links to a verification route of its own, as a package's area would.
+async fn account_verification_link(
+    user: Authenticated<User>,
+    verification: EmailVerification<User>,
+) -> laravel::Result<String> {
+    verification.url_for(verify_account_email, &user)
+}
+
+async fn verify_account_email(verification: EmailVerification<User>) -> laravel::Result<String> {
+    let user = verification.verify().await?;
+
+    Ok(format!("Verified {}", user.email))
+}
+
 async fn me(user: Authenticated<User>) -> String {
     format!("Hello, {}", user.email)
 }
@@ -484,6 +498,8 @@ fn configure(users: &Arc<Users>) -> ApplicationBuilder {
                     route.post("/verify-email", resend_verification);
                 });
                 route.get("/verify-email/{id}/{hash}", verify_email);
+                route.post("/account/verify-email", account_verification_link);
+                route.get("/account/verify-email/{id}/{hash}", verify_account_email);
                 route.get("/whoami", whoami);
                 route.get("/logged-in", logged_in);
                 route.post("/logout-and-ask", logout_and_ask);
@@ -1642,6 +1658,97 @@ async fn verification_links_fail_when_changed_expired_or_not_for_this_user_and_a
     assert!(users.get("jess@example.com").email_verified_at.is_none());
 }
 
+#[tokio::test]
+async fn verification_links_open_the_route_the_caller_chooses() {
+    let (app, users) = with_taylor().await;
+    let session = log_in(&app, "secret-password", false).await;
+    let page_link = verification_link(&app, &session).await;
+    assert!(page_link.starts_with("/verify-email/1/"), "{page_link}");
+
+    let link = app
+        .post("/account/verify-email")
+        .with_cookies_from(&session)
+        .await
+        .text();
+    let link = link
+        .strip_prefix("http://localhost")
+        .expect("the link is the application's");
+    assert!(link.starts_with("/account/verify-email/1/"), "{link}");
+
+    for changed in [
+        link.replacen("/account/verify-email/", "/verify-email/", 1),
+        link.replacen("/account/verify-email/1/", "/account/verify-email/2/", 1),
+    ] {
+        app.get(&changed)
+            .with_cookies_from(&session)
+            .await
+            .assert_forbidden()
+            .assert_see("Invalid signature.");
+    }
+    assert!(users.get("taylor@example.com").email_verified_at.is_none());
+
+    app.get(link)
+        .with_cookies_from(&session)
+        .await
+        .assert_ok()
+        .assert_see("Verified taylor@example.com");
+    assert!(users.get("taylor@example.com").email_verified_at.is_some());
+
+    app.travel(61.minutes());
+    app.get(link)
+        .with_cookies_from(&session)
+        .await
+        .assert_forbidden()
+        .assert_see("This link has expired.");
+}
+
+#[tokio::test]
+async fn verification_links_to_other_routes_need_no_marked_page() {
+    let users = Arc::new(Users::default());
+    users.add("taylor@example.com", None);
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_services({
+            let users = Arc::clone(&users);
+            move |app| {
+                app.instance_as(users);
+            }
+        })
+        .with_auth(|auth, _| {
+            auth.session::<Users>();
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.post("/verify-email", resend_verification);
+                route.post("/account/verify-email", account_verification_link);
+                route.get("/account/verify-email/{id}/{hash}", verify_account_email);
+            });
+        })
+        .create();
+    let taylor = users.get("taylor@example.com");
+    let mail = app.scope(async || mail::fake()).await;
+
+    app.post("/verify-email")
+        .acting_as(&taylor)
+        .header("accept", "application/json")
+        .await
+        .assert_internal_server_error()
+        .assert_json_path(
+            "message",
+            "verification links need a page to open: mark the handler that verifies emails \
+             `#[laravel::auth::page(verify_email)]`",
+        );
+    mail.assert_nothing_sent();
+
+    let link = app.post("/account/verify-email").acting_as(&taylor).await.text();
+    app.get(&link)
+        .acting_as(&taylor)
+        .await
+        .assert_ok()
+        .assert_see("Verified taylor@example.com");
+    assert!(users.get("taylor@example.com").email_verified_at.is_some());
+}
+
 /// A user type that doesn't derive `MustVerifyEmail`.
 #[derive(Clone, Authenticatable)]
 struct Member {
@@ -1731,7 +1838,7 @@ async fn serving_problems(app: Application) -> String {
 }
 
 #[tokio::test]
-async fn verification_pages_and_the_derive_need_each_other_to_serve_requests() {
+async fn verification_pages_need_the_derive_to_serve_requests() {
     let routes = |verify_route: &'static str| {
         move |routing: &mut laravel::routing::Routing, _: &laravel::config::Config| {
             routing.web(|route| {
@@ -1781,25 +1888,6 @@ async fn verification_pages_and_the_derive_need_each_other_to_serve_requests() {
         "{missing_hash}"
     );
     assert_eq!(serving_problems(users("/verify-email/{id}/{hash}")).await, "");
-
-    let without_pages = Arc::new(Users::default());
-    let without_pages = Application::configure()
-        .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_services(move |app| {
-            app.instance_as(without_pages);
-        })
-        .with_auth(|auth, _| {
-            auth.session::<Users>();
-        })
-        .create();
-    without_pages.command("route:list").await.assert_successful();
-    let problems = serving_problems(without_pages).await;
-    assert!(
-        problems.contains(
-            "derives `MustVerifyEmail`, so verification links need a page to open: mark the handler of a route such as"
-        ),
-        "{problems}"
-    );
 }
 
 #[tokio::test]

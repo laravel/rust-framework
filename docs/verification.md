@@ -7,6 +7,7 @@
 - [Requiring a verified email](#requiring-a-verified-email)
 - [Changing a user's email](#changing-the-email)
 - [Customizing the verification email](#customizing-the-verification-email)
+- [Linking to another route](#linking-to-another-route)
 - [Testing](#testing)
 
 <a name="introduction"></a>
@@ -305,6 +306,44 @@ pub async fn resend(
 ```
 
 Unlike `send_link`, your own email goes out even to a user who has already verified their email, so check first, as this handler does.
+
+<a name="linking-to-another-route"></a>
+## Linking to another route
+
+`send_link` and `url` link to the handler marked `#[laravel::auth::page(verify_email)]`. To verify emails on another route, such as one that a package serves under its own prefix, pass that route's handler to `url_for`. It builds the same signed link, valid for 60 minutes, to the route that the handler handles:
+
+```rust
+use laravel::auth::{EmailVerification, MustVerifyEmail, VerificationEmail};
+use laravel::mail;
+use laravel::prelude::*;
+
+pub async fn resend(
+    user: Authenticated<User>,
+    verification: EmailVerification<User>,
+) -> laravel::Result<Redirect> {
+    if user.has_verified_email() {
+        return Ok(redirect!(account::dashboard));
+    }
+
+    let url = verification.url_for(account::verify, &user)?;
+
+    mail::to(&user).queue(VerificationEmail { url }).await?;
+
+    Ok(Redirect::back().with("status", "We've sent you a new verification link."))
+}
+```
+
+The route needs the `{id}` and `{hash}` parameters, such as `/account/verify-email/{id}/{hash}`, and its handler calls `verify`, which checks the link just as it does on the marked page:
+
+```rust
+pub async fn verify(verification: EmailVerification<User>) -> laravel::Result<Redirect> {
+    verification.verify().await?;
+
+    Ok(redirect!(account::dashboard).with("status", "Your email is verified."))
+}
+```
+
+An application whose links all go through `url_for` doesn't need to mark a `verify_email` page. Without one, `send_link` and `url` fail, saying which handler to mark.
 
 <a name="testing"></a>
 ## Testing
