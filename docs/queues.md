@@ -84,6 +84,7 @@ By default, Laravel uses the `database` queue connection and stores queued jobs 
 | `QUEUE_CONNECTION` | The default connection | `database` |
 | `DB_QUEUE_CONNECTION`, `DB_QUEUE_TABLE`, `DB_QUEUE` | The `database` connection's database connection, table, and default queue | The default database connection, `jobs`, and `default` |
 | `REDIS_QUEUE_CONNECTION`, `REDIS_QUEUE` | The `redis` connection's Redis connection and default queue | `default` and `default` |
+| `REDIS_QUEUE_RETRY_AFTER` | Fixed reservation lifetime in seconds for the `redis` queue connection | Unset (renewable) |
 | `DB_QUEUE_FAILED_CONNECTION`, `DB_QUEUE_FAILED_TABLE` | Where [failed jobs](#failed-jobs) are stored | The default database connection and `failed_jobs` |
 
 The [Amazon SQS](#amazon-sqs) and [Laravel Cloud](#laravel-cloud) connections have their own environment variables.
@@ -199,6 +200,16 @@ laravel-rust = { version = "0.1", features = ["database-postgres", "redis"] }
 ```
 
 Store queued jobs in a separate Redis database from your [cache](cache.md), since flushing the cache clears every key in that database. By default, the `default` Redis connection uses database 0 and the `cache` connection uses database 1. If your `REDIS_URL` specifies a database number, both connections share it, so you should configure a dedicated Redis connection for queues. Because Laravel does not prefix queue keys, separate applications should use their own Redis servers.
+
+By default, a worker reserves a Redis job for 60 seconds and extends the reservation every 15 seconds while the job runs. To make an unfinished job available again a fixed time after it was reserved, set `REDIS_QUEUE_RETRY_AFTER` to a number of seconds. You may also set the interval on a named connection:
+
+```rust
+use laravel::config::queue::RedisQueue;
+
+queue.add_connection("reports", RedisQueue::new().queue("reports").retry_after(90.seconds()));
+```
+
+With a fixed interval, another worker can take over even when the first worker is still running. Once that happens, the first worker can no longer delete or release the new reservation. Choose a job or worker timeout shorter than the interval to reduce overlapping attempts. Zero makes a reserved job immediately eligible for another attempt.
 
 <a name="blocking"></a>
 #### Blocking

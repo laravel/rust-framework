@@ -21,8 +21,9 @@ use crate::time::ExactDuration;
 /// | `failed` | `DB_QUEUE_FAILED_CONNECTION`, `DB_QUEUE_FAILED_TABLE` | The `failed_jobs` table |
 ///
 /// The `database` connection reads `DB_QUEUE_CONNECTION`, `DB_QUEUE_TABLE`, and `DB_QUEUE`. The
-/// `redis` connection reads `REDIS_QUEUE_CONNECTION` and `REDIS_QUEUE`, and the `sqs` connection
-/// reads the variables that [`SqsQueue::from_env`] lists. Laravel Cloud sets
+/// `redis` connection reads `REDIS_QUEUE_CONNECTION`, `REDIS_QUEUE`, and the optional fixed
+/// reservation lifetime `REDIS_QUEUE_RETRY_AFTER` in seconds. The `sqs` connection reads the
+/// variables that [`SqsQueue::from_env`] lists. Laravel Cloud sets
 /// `LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG` for an application with managed queues. When that
 /// variable is set, the `cloud` connection uses the managed queues it describes. Reading the
 /// configuration doesn't open any connection.
@@ -80,7 +81,12 @@ impl Queue {
         let mut queue = Self::default();
         queue.default = env.get("QUEUE_CONNECTION").unwrap_or(queue.default);
         queue.add_connection("database", DatabaseQueue::from_env(env));
-        queue.add_connection("redis", RedisQueue::from_env(env));
+        let redis = RedisQueue::from_env(env);
+        let connection = match env.get::<u64>("REDIS_QUEUE_RETRY_AFTER") {
+            Some(seconds) => redis.retry_after(std::time::Duration::from_secs(seconds)),
+            None => redis.into(),
+        };
+        queue.add_connection("redis", connection);
         queue.add_connection("sqs", SqsQueue::from_env(env));
         if let Some(mut cloud) = env.get::<CloudQueue>("LARAVEL_CLOUD_MANAGED_QUEUES_CONFIG") {
             cloud.events = env.get("LARAVEL_CLOUD_LOG_SOCKET").unwrap_or(cloud.events);
@@ -122,6 +128,13 @@ pub enum ConnectionConfig {
     Database(DatabaseQueue),
     /// Keeps jobs in Redis, through a named Redis connection. Needs the `redis` feature.
     Redis(RedisQueue),
+    /// Keeps jobs in Redis with a fixed reservation lifetime. See [`RedisQueue::retry_after`].
+    RedisWithRetryAfter {
+        /// The Redis connection and queue settings.
+        connection: RedisQueue,
+        /// How long an unfinished job stays reserved before another worker can take it.
+        retry_after: ExactDuration,
+    },
     /// Keeps jobs in Amazon SQS queues. Needs the `sqs` feature.
     Sqs(SqsQueue),
     /// Keeps jobs in Laravel Cloud's managed queues, which are SQS queues. Needs the `sqs`
@@ -166,7 +179,7 @@ impl ConnectionConfig {
     pub fn driver(&self) -> &str {
         match self {
             Self::Database(_) => "database",
-            Self::Redis(_) => "redis",
+            Self::Redis(_) | Self::RedisWithRetryAfter { .. } => "redis",
             Self::Sqs(_) => "sqs",
             Self::Cloud(_) => "cloud",
             Self::Sync => "sync",
@@ -181,7 +194,7 @@ impl ConnectionConfig {
     pub fn queue(&self) -> &str {
         match self {
             Self::Database(database) => &database.queue,
-            Self::Redis(redis) => &redis.queue,
+            Self::Redis(redis) | Self::RedisWithRetryAfter { connection: redis, .. } => &redis.queue,
             Self::Sqs(sqs) => &sqs.queue,
             Self::Cloud(cloud) => &cloud.connection.queue,
             Self::Sync | Self::Discard => "default",
@@ -411,6 +424,16 @@ impl RedisQueue {
     pub fn block_for(mut self, block_for: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.block_for = Some(crate::clock::exact_duration(block_for).into());
         self
+    }
+
+    /// Makes an unfinished job available again this long after it was reserved, even while its
+    /// worker is still running. A zero duration makes it immediately available to another worker.
+    #[must_use]
+    pub fn retry_after(self, duration: impl Into<ZonedDateTimeArithmetic>) -> ConnectionConfig {
+        ConnectionConfig::RedisWithRetryAfter {
+            connection: self,
+            retry_after: crate::clock::exact_duration(duration).into(),
+        }
     }
 }
 
@@ -936,6 +959,26 @@ mod tests {
             })
         );
         assert_eq!(Queue::from_env(&Env::default()), Queue::default());
+    }
+
+    #[test]
+    fn a_redis_queue_can_use_a_fixed_reservation_lifetime() {
+        use std::time::Duration;
+
+        assert_eq!(
+            Queue::from_env(&Env::default()).connections["redis"],
+            RedisQueue::new().into()
+        );
+        for seconds in [0, 90] {
+            let env = Env::from_iter([("REDIS_QUEUE_RETRY_AFTER", seconds.to_string())]);
+            let connection = RedisQueue::new().retry_after(Duration::from_secs(seconds));
+            assert_eq!(Queue::from_env(&env).connections["redis"], connection);
+            assert_eq!(connection.driver(), "redis");
+            assert_eq!(connection.queue(), "default");
+        }
+        let invalid = Env::from_iter([("REDIS_QUEUE_RETRY_AFTER", "later")]);
+        Queue::from_env(&invalid);
+        assert!(invalid.validate().is_err());
     }
 
     #[test]
