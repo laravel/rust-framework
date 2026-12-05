@@ -534,17 +534,27 @@ async fn input_a_handler_transforms_is_flashed_when_validation_fails() {
 
 #[tokio::test]
 async fn redirects_flash_nothing_without_a_session() {
+    let (lines, _guard) = crate::support::Lines::capture();
     let app = Application::configure()
         .replace_env(Env::default())
         .with_config(|config, _| configure(config, Driver::Memory))
         .with_routing(|routing, _| {
             routing.api(|route| {
                 route.get("/saved", || async { Redirect::to("/").with("status", "Lost") });
+                route.get("/shown", || async { Response::new("Shown").with("status", "Lost") });
             });
         })
         .create();
 
     app.get("/api/saved").await.assert_redirect_to("/");
+    app.get("/api/shown").await.assert_ok();
+
+    let warnings: Vec<_> = lines
+        .json()
+        .into_iter()
+        .filter(|line| line["level"] == "WARN" && line["fields"]["key"] == "status")
+        .collect();
+    assert_eq!(warnings.len(), 2, "each dropped value is logged as a warning");
 }
 
 #[rstest]
