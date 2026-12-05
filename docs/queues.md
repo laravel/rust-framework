@@ -400,6 +400,15 @@ impl ProcessPodcast {
 
 Pass the model directly when dispatching (`ProcessPodcast { podcast }.dispatch().await?`). `Option<Podcast>` and `Vec<Podcast>` fields also store keys and reload the models when the job runs. Relationships are not serialized, so load any relationships `handle` needs, for example `self.podcast.load(Podcast::episodes).await?`.
 
+The worker reloads a job's models before the job's [middleware](#job-middleware) runs, and always reads them from your default database connection. A [scoped default connection](database.md#scoped-default-connections) does not apply to them, whether it was active when you dispatched the job or a job middleware sets it. The same is true of the [`failed` hook](#handling-failures), of [callbacks](#chain-failures), and of the events of [queued listeners](events.md#queued-listeners). When a job's records live on another connection, store the record's ID instead and load the model inside `handle`, which runs inside the job's middleware:
+
+```rust
+#[derive(Queueable)]
+pub struct ProcessPodcast {
+    pub podcast_id: i64,
+}
+```
+
 If a model's row no longer exists when the job runs, the worker deletes the job without running it. For example, there's no reason to process a podcast that its author has since deleted, and retrying the job couldn't bring the record back anyway. The worker logs each job it deletes this way at the `info` level, naming the missing model and its keys, and the [`JobProcessed`](#events) event for the job reports the `MissingModels` outcome. For a `Vec<Podcast>` field, the worker leaves out the deleted records and runs the job with the remaining models.
 
 When the deleted job is part of a [chain](#job-chains), the rest of the chain doesn't run, and the [chain's `catch` callback](#chain-failures) isn't called, since no job failed. In a [batch](#job-batches), the job and the rest of its chain count as skipped, so the batch can still finish and run its `then` callbacks.
