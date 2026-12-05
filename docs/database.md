@@ -999,6 +999,18 @@ database.add_connection(
 
 `Endpoint::hosts` keeps the connection's credentials, database, and options, and changes only the host. To connect with other credentials, use `Endpoint::new(url)` instead. To read a list in the same format as `DB_READ_HOSTS` from a variable of your own, use `env.get::<Endpoint>("REPORTING_READ_HOSTS")`.
 
+If any of several PostgreSQL servers may become the primary, such as when your provider promotes a standby after a failure, list them all on the `write` endpoint and call `skip_read_only`. Laravel checks each new connection with `SHOW transaction_read_only` and skips servers whose sessions are read-only, so writes reach whichever server is the primary. When every server is read-only, acquiring a connection returns an error:
+
+```rust
+use laravel::config::database::{ConnectionConfig, Endpoint};
+
+database.add_connection(
+    "orders",
+    ConnectionConfig::new("postgres://app:password@db-1/app")
+        .write(Endpoint::hosts(["db-1", "db-2", "db-3"]).skip_read_only()),
+);
+```
+
 When you configure the default connection in code and call `apply_env`, each of these variables that's set replaces the setting it names, and the connection keeps the settings whose variables aren't set.
 
 Laravel routes each query by the method that runs it. `select`, `select_one`, `scalar`, and cursors read from a replica. Writes, the returning methods, and every query in a transaction use the writer: `DB_WRITE_URL` when it's set, and `DATABASE_URL` otherwise. Raw queries, the query builder, and models all follow these rules.

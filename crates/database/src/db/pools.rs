@@ -25,7 +25,7 @@ trait ManagedPools: Any + Send + Sync {
 
 impl<DB: Backend> ManagedPools for Vec<Host<DB>> {
     fn retire(&self) {
-        for Host { pool, parking } in self {
+        for Host { pool, parking, .. } in self {
             let closing = pool.is_closed();
             // Initiate closure even if there is no runtime available to await the drain...
             drop(pool.close());
@@ -62,6 +62,17 @@ pub(super) struct Host<DB: Backend> {
     pool: Pool<DB>,
     /// `None` for a test's pool, whose checkout and release hooks run on every query.
     parking: Option<Arc<Parking<DB>>>,
+    /// Whether the host's newest connection found its session read-only. `None` unless the
+    /// endpoint skips read-only hosts.
+    read_only: Option<Arc<AtomicBool>>,
+}
+
+impl<DB: Backend> Host<DB> {
+    fn is_read_only(&self) -> bool {
+        self.read_only
+            .as_ref()
+            .is_some_and(|read_only| read_only.load(Ordering::Acquire))
+    }
 }
 
 /// How long a connection stays parked before it goes back to `SQLx`, which closes it once it has been
@@ -433,6 +444,7 @@ impl Group {
         let start = self.preferred(state, pools.len())?;
         let mut last_error = sqlx::Error::PoolClosed;
         let mut last_host = None;
+        let mut read_only_hosts = 0;
         for offset in 0..pools.len() {
             let index = (start + offset) % pools.len();
             // SQLx's acquire future holds its whole connect and TLS handshake. `Backend::acquire_from` boxes
@@ -440,6 +452,12 @@ impl Group {
             // `Send` checks walk.
             let deadline = tokio::time::Instant::now() + *entry.config.acquire_timeout;
             match lease(&pools[index], deadline).await {
+                // A standby can't take the endpoint's writes, so its connection closes instead of
+                // going back to the pool.
+                Ok(mut connection) if pools[index].is_read_only() => {
+                    connection.close_on_drop();
+                    read_only_hosts += 1;
+                }
                 Ok(connection) => {
                     if let Some(state) = state {
                         *state.reader.lock().unwrap_or_else(PoisonError::into_inner) = Some((self.id, index));
@@ -456,6 +474,13 @@ impl Group {
             if self.retired.load(Ordering::Acquire) {
                 break;
             }
+        }
+
+        if read_only_hosts == pools.len() {
+            return Err(crate::error::fail(format!(
+                "couldn't connect to database `{}`: every host is read-only",
+                entry.name
+            )));
         }
 
         // A pool with no connection timed out connecting, not waiting for a connection in use.
@@ -630,38 +655,61 @@ fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mo
         )));
     }
 
+    // A test's pool connects to the test's own database, so only configured pools skip hosts.
+    let skip_read_only = matches!(mode, Mode::Configured) && endpoint.is_some_and(|endpoint| endpoint.skip_read_only);
+    if skip_read_only && !matches!(DB::DRIVER, Driver::Postgres) {
+        return Err(crate::error::fail(format!(
+            "database endpoint for `{}` can't skip read-only hosts: only PostgreSQL supports it",
+            entry.name
+        )));
+    }
+
     targets
         .into_iter()
         .map(|(source, host)| {
             let options = DB::options(&source, &entry.base_path, host)?;
             let statements = Arc::new(config.init_sql.clone());
+            let read_only = skip_read_only.then(|| Arc::new(AtomicBool::new(false)));
             let pool = match mode {
-                Mode::Configured => PoolOptions::<DB>::new()
-                    .max_connections(config.max_connections)
-                    .acquire_timeout(*config.acquire_timeout)
-                    .idle_timeout(config.idle_timeout.map(Duration::from))
-                    .max_lifetime(config.max_lifetime.map(Duration::from))
-                    // SQLx pings every connection it hands out by default, a round trip per query.
-                    // Ping only a connection that sat idle long enough for the server or a proxy to drop it.
-                    .test_before_acquire(false)
-                    .before_acquire(|connection, metadata| {
-                        Box::pin(async move {
-                            if metadata.idle_for > PING_IDLE_AFTER {
-                                connection.ping().await?;
-                            }
-                            Ok(true)
+                Mode::Configured => {
+                    let read_only = read_only.clone();
+                    PoolOptions::<DB>::new()
+                        .max_connections(config.max_connections)
+                        .acquire_timeout(*config.acquire_timeout)
+                        .idle_timeout(config.idle_timeout.map(Duration::from))
+                        .max_lifetime(config.max_lifetime.map(Duration::from))
+                        // SQLx pings every connection it hands out by default, a round trip per query.
+                        // Ping only a connection that sat idle long enough for the server or a proxy to drop it.
+                        .test_before_acquire(false)
+                        .before_acquire(|connection, metadata| {
+                            Box::pin(async move {
+                                if metadata.idle_for > PING_IDLE_AFTER {
+                                    connection.ping().await?;
+                                }
+                                Ok(true)
+                            })
                         })
-                    })
-                    .after_connect(move |connection, _| {
-                        let statements = Arc::clone(&statements);
-                        Box::pin(async move { DB::initialize(connection, &statements).await })
-                    }),
+                        .after_connect(move |connection, _| {
+                            let statements = Arc::clone(&statements);
+                            let read_only = read_only.clone();
+                            Box::pin(async move {
+                                DB::initialize(connection, &statements).await?;
+                                // Recording the session instead of failing the hook keeps SQLx from
+                                // retrying a standby until the acquire timeout. `Group::acquire` skips it.
+                                if let Some(read_only) = read_only {
+                                    read_only.store(DB::read_only(connection).await?, Ordering::Release);
+                                }
+                                Ok(())
+                            })
+                        })
+                }
                 Mode::Test { pinned, .. } => test_pool(config, statements, *pinned),
             };
             let parking = matches!(mode, Mode::Configured).then(|| Parking::new(config.max_connections));
             Ok(Host {
                 pool: pool.min_connections(0).connect_lazy_with(options),
                 parking,
+                read_only,
             })
         })
         .collect()
