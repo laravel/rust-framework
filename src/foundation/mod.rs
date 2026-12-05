@@ -22,6 +22,8 @@ pub(crate) mod logging;
 pub(crate) mod opentelemetry;
 mod provider;
 mod providers;
+#[cfg(unix)]
+mod reload;
 pub(crate) use laravel_core::foundation::{cloud, shutdown, telemetry};
 
 use crate::cache::CacheManagerInternals as _;

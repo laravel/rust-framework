@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use super::connections::LimitedListener;
+use super::connections::{Handover, LimitedListener, Stop};
 use super::{Application, LoggingError, shutdown_signal};
 use crate::config::dotenv;
 use crate::console::markup::clean;
@@ -57,6 +57,9 @@ impl Application {
             );
             return ExitCode::FAILURE;
         }
+
+        #[cfg(unix)]
+        super::reload::prepare();
 
         // Export `.env` for external libraries before the runtime and logging threads can read it...
         // SAFETY: the check above returned inside a runtime; the runtime and logging threads start later...
@@ -186,6 +189,13 @@ impl Application {
     /// server answers requests that are still running with a `503`, even if the runtime keeps
     /// running other work.
     ///
+    /// On Unix, `SIGUSR2` reloads the server. It starts the binary again on the same listening
+    /// socket, and once the new server has booted, this one stops accepting connections, closes
+    /// each one after its next response, and stops as it does on `SIGTERM`. The process stays
+    /// running, so a process manager keeps tracking the same process ID, and it stops the new
+    /// server when it receives Ctrl+C or `SIGTERM`. If the new server can't boot, this one keeps
+    /// serving.
+    ///
     /// # Errors
     ///
     /// Returns an error when the application fails to boot, or when the server can't bind its address.
@@ -205,19 +215,37 @@ impl Application {
                 .await
                 .map_err(|error| std::io::Error::other(error.for_boot("the application failed to boot")))?;
 
+            // A server that a reload started takes over the previous server's socket...
+            #[cfg(unix)]
+            if let Some(handoff) = super::reload::Handoff::take()? {
+                let (listener, stopped) = handoff.serve().await?;
+                return self
+                    .serve_on(listener, console, async {
+                        tokio::select! {
+                            () = shutdown_signal() => Stop::Now,
+                            stop = stopped => stop,
+                        }
+                    })
+                    .await;
+            }
+
             let listener = tokio::net::TcpListener::bind(address).await?;
-            self.serve_on(listener, console, shutdown_signal()).await
+            #[cfg(unix)]
+            let served = super::reload::serve(self, listener, console).await;
+            #[cfg(not(unix))]
+            let served = self.serve_on(listener, console, shutdown_signal()).await;
+            served
         }
         .await;
         finish(&shared, shutdown_signal()).await;
         result
     }
 
-    async fn serve_on(
+    pub(super) async fn serve_on(
         self,
         listener: tokio::net::TcpListener,
         console: &mut Console,
-        shutdown: impl Future<Output = ()> + Send + 'static,
+        shutdown: impl Future<Output: Into<Stop>> + Send + 'static,
     ) -> std::io::Result<()> {
         let address = listener.local_addr()?;
         let grace = self.config().server.shutdown_timeout;
@@ -231,14 +259,19 @@ impl Application {
         console.info(format!("Server running at `http://{address}`. Press Ctrl+C to stop."));
 
         let (stopping, stopped) = tokio::sync::oneshot::channel();
+        let handover = Handover::default();
         // axum gives any `TapIo` listener `ConnectInfo<SocketAddr>`, which our own listener can't implement...
-        let listener = LimitedListener::new(listener, max_connections).tap_io(|_| ());
+        let listener = LimitedListener::new(listener, max_connections, handover.clone()).tap_io(|_| ());
         let server = axum::serve(
             listener,
-            self.router.into_make_service_with_connect_info::<SocketAddr>(),
+            self.router
+                .layer(handover.layer())
+                .into_make_service_with_connect_info::<SocketAddr>(),
         )
         .with_graceful_shutdown(async move {
-            shutdown.await;
+            if let Stop::Handover = shutdown.await.into() {
+                handover.run().await;
+            }
             shared.shutdown.begin();
             let _ = stopping.send(());
         });

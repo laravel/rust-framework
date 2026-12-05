@@ -186,6 +186,7 @@ url.workspace = true
 uuid.workspace = true
 
 [target.'cfg(unix)'.dependencies]
+libc.workspace = true
 signal-hook.workspace = true
 
 [package.metadata.docs.rs]
@@ -207,9 +208,6 @@ sha2.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 uuid.workspace = true
-
-[target.'cfg(unix)'.dev-dependencies]
-libc.workspace = true
 
 [workspace]
 members = ["crates/*", "macros/*"]
