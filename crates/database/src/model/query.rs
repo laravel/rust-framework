@@ -16,9 +16,19 @@ use crate::db::{AnyRow, Builder, ColumnName, Condition, Decode, Expr, ExprKind, 
 use crate::db::{On, Source, read};
 use crate::pagination::{CursorPaginator, Paginate, Paginator, SimplePaginator};
 
-/// Returns a new query of `M` on the model's connection.
+/// Returns a new query of `M` on the model's connection, with the model's global scope.
 #[doc(hidden)]
 pub fn __query<M: Model>() -> Builder<M> {
+    let query = __unscoped::<M>();
+    match M::META.global_scope {
+        Some(scope) => query.filter(Condition::global(scope())),
+        None => query,
+    }
+}
+
+/// Returns a new query of `M` on the model's connection, without the model's global scope.
+#[doc(hidden)]
+pub fn __unscoped<M: Model>() -> Builder<M> {
     let mut query = Builder::new(on::<M>(), Source::from(M::META.table));
     query.timestamps = Timestamps::of::<M>();
     query.model_table = Some(M::META.table);
@@ -117,11 +127,75 @@ pub(crate) fn table_of<M: Model>() -> Builder {
 /// Returns a query of `M` on the connection that `model` was read from, for the model's own writes
 /// and reloads.
 pub fn query_of<M: Model>(model: &M) -> Builder<M> {
-    let mut query = __query::<M>();
+    let mut query = __unscoped::<M>();
     if let Some(name) = &model.__connection().0 {
         query.on = On::Named(name.to_string());
     }
     query
+}
+
+/// A filter that every query of a model applies.
+///
+/// Declare the model with `#[model(global_scope)]` and implement `GlobalScope` for it:
+///
+/// ```no_run
+/// use laravel::db::Condition;
+/// use laravel::model::{GlobalScope, model};
+///
+/// #[model(global_scope)]
+/// pub struct Project {
+///     pub id: i64,
+///     pub team_id: i64,
+///     pub name: String,
+/// }
+///
+/// impl GlobalScope for Project {
+///     fn global_scope() -> laravel::Result<Condition> {
+///         Ok(Project::team_id.eq(current_team()?))
+///     }
+/// }
+/// # fn current_team() -> laravel::Result<i64> { Ok(1) }
+/// ```
+///
+/// The scope runs when a query of the model is created, as `Project::query()`, `Project::find`, a
+/// relation to the model, and route model binding do. An `Err` fails the query when it runs, and
+/// the query sends no SQL. [`without_global_scope`](Builder::without_global_scope) removes the
+/// scope from one query.
+///
+/// The writes and reloads of a model that was already read, such as `update!`, `delete`, and
+/// `fresh`, don't apply the scope. Neither do creates, `insert`, and `upsert`.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is declared `#[model(global_scope)]` but doesn't implement `GlobalScope`",
+    label = "expected `impl GlobalScope for {Self}`",
+    note = "implement `laravel::model::GlobalScope` for `{Self}`, or remove `global_scope` from `#[model(..)]`"
+)]
+pub trait GlobalScope {
+    /// Returns the condition that every query of the model applies.
+    ///
+    /// # Errors
+    ///
+    /// An error fails every query that has the scope, and the query sends no SQL.
+    fn global_scope() -> Result<Condition>;
+}
+
+impl<M: Model> Builder<M> {
+    /// Removes the model's [global scope](GlobalScope) from the query.
+    ///
+    /// ```no_run
+    /// # use laravel::db::Condition;
+    /// # use laravel::model::{GlobalScope, model};
+    /// # #[model(global_scope)] pub struct Project { pub id: i64, pub team_id: i64 }
+    /// # impl GlobalScope for Project {
+    /// #     fn global_scope() -> laravel::Result<Condition> { Ok(Project::team_id.eq(1)) }
+    /// # }
+    /// # async fn example() -> laravel::Result<()> {
+    /// let projects = Project::query().without_global_scope().get().await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn without_global_scope(mut self) -> Self {
+        self.select.filter.retain(|condition| !condition.is_global());
+        self
+    }
 }
 
 /// Loads the relations of `loaders` into `models`.

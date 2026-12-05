@@ -18,7 +18,7 @@ use super::aggregate::{Aggregate, Function, Numeric, Ordered, RelationCount};
 use super::join_row::{JoinColumn, JoinItem, JoinRow};
 use super::loaded::Slot;
 use super::morph::{JoinMorphPath, MorphPair, MorphType, Variant, fill_morph};
-use super::query::__query;
+use super::query::{__query, __unscoped};
 use super::write::attributes;
 use super::{Column, CreateBuilder, Creates, Entries, Loader, ManyToMany, Model, ModelKey, Parent, QueryTable};
 use crate::Result;
@@ -1424,6 +1424,16 @@ struct Candidates<N> {
     column: Expr,
 }
 
+/// Returns the global scope that `query` holds, or `None` for a query that removed it.
+fn scope_of<N>(query: &Builder<N>) -> Option<Condition> {
+    query
+        .select
+        .filter
+        .iter()
+        .find(|condition| condition.is_global())
+        .cloned()
+}
+
 /// Returns a new alias for a table that a subquery reads again, so its columns don't clash with
 /// the outer query's columns.
 fn reserved_alias() -> String {
@@ -1817,7 +1827,9 @@ where
     /// Returns `query` with the joins and conditions that reach the related rows from the parent.
     /// For a relation with `of_many`, the query keeps only the row it picks for each parent.
     fn related(&self, query: Builder<N>) -> Builder<N> {
-        self.joined(query, self.intermediate()).filter(self.picked(None))
+        let scope = scope_of(&query);
+        self.joined(query, self.intermediate())
+            .filter(self.picked(None, scope.as_ref()))
     }
 
     /// Returns `query` joined to the table that links it to the parent.
@@ -1884,7 +1896,10 @@ where
     /// Ranking by key then breaks ties among the rows that hold that value, which works for keys
     /// such as PostgreSQL's `uuid` that have no `max`. A relation that picks by such a key ranks
     /// all of a parent's rows instead. Conditions that a caller adds apply after the pick.
-    fn picked(&self, keys: Option<&[K]>) -> Option<Condition> {
+    ///
+    /// `scope` is the related model's global scope, which a query that removed it doesn't pass, so
+    /// that query picks among every row.
+    fn picked(&self, keys: Option<&[K]>, scope: Option<&Condition>) -> Option<Condition> {
         let of_many = self.of_many?;
         let by_key = of_many.column == N::META.key.name();
         let only_keys = |query: Builder<N>, partition: &Expr| match keys {
@@ -1897,7 +1912,7 @@ where
             key,
             partition,
             column,
-        } = self.candidates(of_many);
+        } = self.candidates(of_many, scope);
         if by_key && !<N::Key as ModelKey>::AGGREGATES {
             query = only_keys(query, &partition);
         } else {
@@ -1906,7 +1921,7 @@ where
                 partition: group,
                 column: value,
                 ..
-            } = self.candidates(of_many);
+            } = self.candidates(of_many, scope);
             let value = match of_many.direction {
                 Direction::Desc => value.max(),
                 Direction::Asc => value.min(),
@@ -1932,10 +1947,10 @@ where
 
     /// Returns the related rows that `of_many` picks from, under aliases so they don't clash with
     /// an outer query's tables.
-    fn candidates(&self, of_many: OfMany) -> Candidates<N> {
+    fn candidates(&self, of_many: OfMany, scope: Option<&Condition>) -> Candidates<N> {
         let alias = reserved_alias();
         let intermediate = reserved_alias();
-        let mut query = self.joined(__query::<N>(), &intermediate);
+        let mut query = self.joined(__unscoped::<N>().filter(scope.cloned()), &intermediate);
         let table: Vec<String> = N::META.table.split('.').map(str::to_owned).collect();
         let requalify = Requalify {
             table: &table,
@@ -2011,8 +2026,9 @@ where
         location: &'static Location<'static>,
     ) -> Result<()> {
         let keys = self.keys(parents);
+        let scope = scope_of(&query);
         let query = self.joined(on_parents(query, parents), self.intermediate());
-        let pick = |keys: &[K]| self.picked(Some(keys));
+        let pick = |keys: &[K]| self.picked(Some(keys), scope.as_ref());
         let rows = related_rows::<N, K, S::Join>(query, self.through_column(), keys, pick, location).await?;
         self.distribute(parents, rows).map_err(|error| error.at(location))
     }
@@ -2027,6 +2043,7 @@ where
         location: &'static Location<'static>,
     ) -> Result<()> {
         let through = self.through_column();
+        let scope = scope_of(&query);
         let mut grouped = self
             .joined(on_parents(query, parents), self.intermediate())
             .retyped::<()>()
@@ -2042,7 +2059,7 @@ where
             let chunk = grouped
                 .clone()
                 .filter(through.clone().is_in(keys.iter().cloned()))
-                .filter(self.picked(Some(keys)));
+                .filter(self.picked(Some(keys), scope.as_ref()));
             for row in chunk.into_query().select().await? {
                 rows.insert(row.try_get::<K>(THROUGH)?, row);
             }
@@ -2089,9 +2106,10 @@ where
         }
         query.creates.extend(Creates::Sets(creates));
 
+        let scope = scope_of(&query);
         query
             .filter(self.through_column().eq(key.clone()))
-            .filter(self.picked(Some(std::slice::from_ref(key))))
+            .filter(self.picked(Some(std::slice::from_ref(key)), scope.as_ref()))
     }
 
     fn load<'a>(

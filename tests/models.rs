@@ -4,11 +4,11 @@ use std::sync::{Arc, Mutex};
 use laravel::auth::{Access, Authenticatable, RememberToken, UserProvider, policy};
 use laravel::config::database::{ConnectionConfig, Endpoint};
 use laravel::crypt::{Cipher, Encrypted, Encrypter};
-use laravel::db;
+use laravel::db::{self, Condition};
 use laravel::hash::{Password, PasswordHash};
 use laravel::http::Request;
 use laravel::model::{
-    BelongsTo, BelongsToMany, Draft, Fill, HasMany, Hooks, ModelNotFound, create, model, row, update,
+    BelongsTo, BelongsToMany, Draft, Fill, GlobalScope, HasMany, Hooks, ModelNotFound, create, model, row, update,
 };
 use laravel::str::Uuid;
 use laravel::testing::prelude::*;
@@ -103,6 +103,18 @@ pub struct Badge {
     pub person: BelongsTo<Person>,
 }
 
+#[model(global_scope)]
+pub struct Memo {
+    pub id: i64,
+    pub private: bool,
+}
+
+impl GlobalScope for Memo {
+    fn global_scope() -> laravel::Result<Condition> {
+        Ok(Memo::private.eq(false))
+    }
+}
+
 #[model]
 pub struct Team {
     pub id: i64,
@@ -167,6 +179,7 @@ fn app_on(connection: fn() -> ConnectionConfig) -> Application {
             routing.web(|route| {
                 route.get("/users/{user}", |user: User| async move { user.name });
                 route.get("/people/{person}", show_person);
+                route.get("/memos/{memo}", |memo: Memo| async move { memo.id.to_string() });
                 route.put("/blog-posts/{blog_post}", retitle);
                 route.get("/posts/{blog_post}", |post: BlogPost| async move { post.title });
                 route.get("/users/{user}/posts/{blog_post}", user_post).scope_bindings();
@@ -272,6 +285,13 @@ async fn create_tables() -> laravel::Result<()> {
             table.big_integer("user_id");
             table.big_integer("editor_id").nullable();
             table.string("title");
+        })
+        .await?;
+    db::default_connection()?
+        .schema()
+        .create("memos", |table| {
+            table.id();
+            table.boolean("private");
         })
         .await?;
     db::default_connection()?
@@ -2009,11 +2029,14 @@ async fn handlers_take_models_bound_by_their_route_key() -> laravel::Result<()> 
             admin: false
         })
         .await?;
+        Memo::insert(row!([Memo { private: false }, Memo { private: true }])).await?;
 
         Ok::<_, laravel::Error>(())
     })
     .await?;
 
+    app.get("/memos/1").await.assert_ok().assert_see("1");
+    app.get("/memos/2").await.assert_not_found();
     app.get("/users/1").await.assert_ok().assert_see("Taylor");
     app.get("/users/2").await.assert_not_found();
     app.get("/users/taylor").await.assert_not_found();

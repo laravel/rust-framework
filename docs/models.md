@@ -15,6 +15,7 @@
     - [Comparing with subqueries](#comparing-with-subqueries)
     - [Paginating results](#paginating-results)
     - [Scopes](#scopes)
+    - [Global scopes](#global-scopes)
     - [Chunking and streaming](#chunking-and-streaming)
     - [Ordering results](#ordering-results)
     - [Comparing models](#comparing-models)
@@ -671,6 +672,43 @@ let posts = Post::query()
     .get()
     .await?;
 ```
+
+<a name="global-scopes"></a>
+### Global scopes
+
+A scope applies only where you remember to call it. When a filter must apply to every query of a model, such as limiting projects to the current team, add `global_scope` to `#[model]` and implement `GlobalScope`:
+
+```rust
+use laravel::db::Condition;
+use laravel::model::{GlobalScope, model};
+
+#[model(global_scope)]
+pub struct Project {
+    pub id: i64,
+    pub team_id: i64,
+    pub name: String,
+}
+
+impl GlobalScope for Project {
+    fn global_scope() -> laravel::Result<Condition> {
+        Ok(Project::team_id.eq(current_team()?))
+    }
+}
+```
+
+Every query of the model now applies the condition, including finders such as `Project::find`, relationship queries, eager loads, and [route model binding](#route-model-binding), so a project of another team behaves as if it does not exist. Writes and reloads of a model you already hold, such as `update!` and `refresh`, skip the scope, as do `create!` and a [queued job](queues.md#models-in-jobs) that reads its models again.
+
+The scope runs when the query is created, not when it is awaited. If the scope returns an error, such as when no team is set, the query returns that error when it runs and sends nothing to the database. Because [authentication](authentication.md) retrieves users with a model query, a scoped user model blocks login when its scope fails.
+
+To run one query without the scope, call `without_global_scope`:
+
+```rust
+let projects = Project::query().without_global_scope().get().await?;
+```
+
+`without_global_scope` also works on a relationship query and in an eager load. A [has-one-of-many](model-relationships.md#has-one-of-many) relationship query such as `user.latest_project()` picks its row before you can remove the scope, so it still picks among the rows inside the scope.
+
+A global scope covers queries of the model, and nothing else. Raw `db::query!` and `db::table` queries carry no scope. `insert` and `upsert` carry no scope, and an `upsert` can update a row outside the scope on a conflict. `truncate` empties the whole table, so it returns an error on a query that still has its scope. A join to a scoped model's table carries no scope, and neither does the intermediate table of a through relationship or a join table. An external [search](search.md) engine does not receive the scope: Laravel applies it when it reads the hits from the database, so a page can come back short and the engine's total can count rows outside the scope. A scope must not query its own model.
 
 <a name="chunking-and-streaming"></a>
 ### Chunking and streaming

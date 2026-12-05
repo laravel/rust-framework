@@ -11,7 +11,7 @@ use super::factory::Scope;
 use super::lifecycle::{Created, Draft, fire};
 use super::loaded::Slot;
 use super::morph::{IntoMorphParent, Morph, MorphField, MorphParent, MorphSlot};
-use super::query::{__query, on};
+use super::query::{__unscoped, on};
 use super::relation::{Relation, RelationQuery};
 use super::update::UpdateBuilder;
 use super::write::{Assignments, Columns, FillValue};
@@ -822,7 +822,7 @@ async fn insert<M: Model>(
     location: &'static Location<'static>,
 ) -> Result<M> {
     let values = row(&draft, left_out, location)?;
-    let mut query = __query::<M>().called_at(location);
+    let mut query = __unscoped::<M>().called_at(location);
     query.on = on;
     let (row, reader) = insert_row(
         query.model_rows(),

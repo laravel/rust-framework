@@ -5,9 +5,9 @@ use laravel::Application;
 use laravel::config::Env;
 use laravel::config::database::ConnectionConfig;
 use laravel::container::Inject;
-use laravel::db;
+use laravel::db::{self, Condition};
 use laravel::event::{Event, listener};
-use laravel::model::{Created, HasMany, Updated, create, model, update};
+use laravel::model::{Created, GlobalScope, HasMany, Updated, create, model, update};
 use laravel::queue::events::JobProcessed;
 use laravel::queue::{self, Batch, Queueable, callback, job};
 use laravel::testing::{MakesConsoleRequests, RunsJobs, TestCommandResult};
@@ -447,6 +447,51 @@ async fn a_missing_row_deletes_the_job_by_default() {
     assert_eq!(failed_errors(&app).await, Vec::<String>::new());
     assert_eq!(processed(&app).await, ["models.forget missing models"]);
     app.job(forget()).await.assert_deleted();
+}
+
+#[model(global_scope)]
+pub struct Invoice {
+    pub id: i64,
+    pub number: String,
+}
+
+impl GlobalScope for Invoice {
+    fn global_scope() -> laravel::Result<Condition> {
+        Err(laravel::abort_with(403, "No tenant"))
+    }
+}
+
+#[derive(Queueable)]
+struct Bill {
+    invoice: Invoice,
+}
+
+#[job(name = "models.bill")]
+impl Bill {
+    async fn handle(self, records: Inject<Records>) {
+        records.push(format!("billed {}", self.invoice.number));
+    }
+}
+
+/// A worker has no request, so a scope that reads the current tenant would fail every job.
+#[tokio::test]
+async fn a_job_reads_its_models_again_without_their_global_scope() {
+    let (_directory, app) = application("queue-models-global-scope").await;
+    statement(
+        &app,
+        "CREATE TABLE invoices (id INTEGER PRIMARY KEY, number TEXT NOT NULL)",
+    )
+    .await;
+    app.scope(async || {
+        let invoice = create!(Invoice { number: "A-1" }).await?;
+        Bill { invoice }.dispatch().await
+    })
+    .await
+    .unwrap();
+
+    work(&app).await.assert_successful();
+
+    assert_eq!(records(&app).await, ["billed A-1"]);
 }
 
 #[tokio::test]

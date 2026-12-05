@@ -533,7 +533,8 @@ impl Requalify<'_> {
             }
             ConditionKind::Exists(query) => self.select(Arc::make_mut(query)),
             ConditionKind::Search(search) => self.search(search),
-            ConditionKind::Typed(condition, _) => self.condition(condition),
+            ConditionKind::Typed(condition, _) | ConditionKind::Global(Ok(condition)) => self.condition(condition),
+            ConditionKind::Global(Err(_)) => {}
         }
     }
 
@@ -1225,6 +1226,9 @@ pub(crate) enum ConditionKind {
     /// A condition on a model's column, with the Rust value it compares the column with, which a
     /// find-or-create's create reads.
     Typed(Box<Condition>, Arc<dyn Any + Send + Sync>),
+    /// What a model's global scope returned when the query was created. An error fails the query
+    /// when it compiles, so the query can't run without the scope.
+    Global(Result<Box<Condition>, crate::Error>),
 }
 
 /// A `column = value` comparison of a condition, with the comparison's Rust value when a typed
@@ -1278,7 +1282,9 @@ impl Condition {
             ConditionKind::All(conditions) | ConditionKind::Any(conditions) => {
                 conditions.iter().any(Self::has_subquery)
             }
-            ConditionKind::Not(condition) | ConditionKind::Typed(condition, _) => condition.has_subquery(),
+            ConditionKind::Not(condition)
+            | ConditionKind::Typed(condition, _)
+            | ConditionKind::Global(Ok(condition)) => condition.has_subquery(),
             ConditionKind::Compare(left, _, right)
             | ConditionKind::Distinct(left, right)
             | ConditionKind::Like(left, right, ..) => left.has_subquery() || right.has_subquery(),
@@ -1288,7 +1294,7 @@ impl Condition {
             | ConditionKind::JsonContains(expr, _)
             | ConditionKind::JsonHasKey(expr)
             | ConditionKind::Expr(expr) => expr.has_subquery(),
-            ConditionKind::Search(_) => false,
+            ConditionKind::Search(_) | ConditionKind::Global(Err(_)) => false,
         }
     }
 
@@ -1325,6 +1331,15 @@ impl Condition {
     /// This condition, with `value`, the Rust value that it compares a model's column with.
     pub(crate) fn typed(self, value: Arc<dyn Any + Send + Sync>) -> Self {
         Self(ConditionKind::Typed(Box::new(self), value))
+    }
+
+    /// What a model's global scope returned, as a condition that a query can remove.
+    pub(crate) fn global(scope: Result<Self, crate::Error>) -> Self {
+        Self(ConditionKind::Global(scope.map(Box::new)))
+    }
+
+    pub(crate) const fn is_global(&self) -> bool {
+        matches!(self.0, ConditionKind::Global(_))
     }
 
     const fn always() -> Self {

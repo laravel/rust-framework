@@ -72,8 +72,9 @@ pub use self::morph::{
     IntoMorph, IntoMorphParent, JoinMorphColumns, Morph, MorphEager, MorphKey, MorphOf, MorphQuery, MorphRelation,
     MorphTo, MorphType,
 };
+pub use self::query::GlobalScope;
 #[doc(hidden)]
-pub use self::query::{__Connection, __is, __query};
+pub use self::query::{__Connection, __is, __query, __unscoped};
 #[doc(hidden)]
 pub use self::queued::__Models;
 #[doc(hidden)]
@@ -177,6 +178,8 @@ pub struct Meta<M: Model> {
     /// Restores the previous ciphertext of each [`Encrypted`](crate::crypt::Encrypted) column
     /// whose update set the same value it already encrypted.
     pub keep_ciphertexts: fn(&mut M, &M),
+    /// The model's [`GlobalScope`], if it is declared with `#[model(global_scope)]`.
+    pub global_scope: Option<fn() -> crate::Result<crate::db::Condition>>,
 }
 
 /// A column of a [`Meta`], with a function that reads the column's value from a model.
