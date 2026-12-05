@@ -13,6 +13,7 @@
     - [File URLs](#file-urls)
     - [Temporary URLs](#temporary-urls)
     - [File metadata](#file-metadata)
+    - [File paths](#file-paths)
 - [Storing files](#storing-files)
     - [Streaming large files](#streaming-large-files)
     - [Copying and moving files](#copying-and-moving-files)
@@ -352,6 +353,23 @@ let last_modified = metadata.last_modified;
 ```
 
 Because MIME types are inferred from the filename or reported by the storage backend rather than inspecting file bytes, do not rely on `mime_type` for security validation.
+
+<a name="file-paths"></a>
+### File paths
+
+Some tools only work with a real file, such as an image library or a command-line program. On a local disk, a disk's `path` method returns where a file lives on the file system, and an empty path returns the disk's root. It returns `None` for a disk that isn't local, such as an S3 bucket, so read the file's bytes there instead:
+
+```rust
+use laravel::storage;
+
+if let Some(path) = storage::disk("local")?.path("imports/orders.csv")? {
+    // Hand `path` to a program that reads files...
+}
+```
+
+The `storage::path` function does the same for the default disk.
+
+A [read-through disk](#read-through-disks) returns its primary disk's path, even for a file that so far exists only on its fallback, and a [fake](#testing) disk returns a path inside its temporary directory. The file doesn't have to exist yet, so a program can also write to the path. Laravel's own reads and writes refuse a symbolic link that leads outside the disk's root, but a program you hand the path to follows it.
 
 <a name="storing-files"></a>
 ## Storing files
