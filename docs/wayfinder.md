@@ -330,18 +330,37 @@ form.submit(store());
 <a name="page-props-and-other-data"></a>
 ## Page props and other data
 
-Your frontend often receives data that isn't a model, such as the props of an Inertia page. To give that data a type, add `Wayfinder` next to `Serialize`:
+Your frontend often receives data that isn't a model, such as the props of an Inertia page. Props built with `props!` aren't typed, since Laravel can't know their shape until the page renders. Instead, [pass a struct](inertia.md#props) to `inertia::render`, and add `Wayfinder` next to `Serialize`:
 
 ```rust
+use laravel::inertia::{self, Page};
 use laravel::wayfinder::Wayfinder;
 
+use crate::models::Post;
+
 #[derive(Serialize, Wayfinder)]
-pub struct DashboardProps {
-    pub posts: u64,
-    pub drafts: u64,
-    pub latest: Option<Post>,
+#[serde(rename_all = "camelCase")]
+pub struct ShowProps {
+    pub post: Post,
+    pub can_edit: bool,
+}
+
+pub async fn show(post: Post) -> Page {
+    inertia::render("Posts/Show", ShowProps { post, can_edit: true })
 }
 ```
+
+`ShowProps` keeps its name, and since it's defined in `src/http/handlers/posts.rs`, your page component imports it from the same file as the handler's functions:
+
+```tsx
+import type { ShowProps } from "@/wayfinder/http/handlers/posts";
+
+export default function Show({ post, canEdit }: ShowProps) {
+    // ...
+}
+```
+
+We suggest naming each props struct after its handler, such as `IndexProps` or `ShowProps`, and keeping it next to the handler. When several handlers render the same page, such as `create` and `edit` sharing a form, name it after the page instead, such as `PostFormProps`. The same works for any other data your frontend receives: add `Wayfinder` next to `Serialize`, and the type is written next to where you define it.
 
 When a field holds something Laravel can't describe, its type is `unknown`, with a comment naming the field's Rust type, so your generated files always compile. You may also describe a type yourself by implementing the `TypeScript` trait, which returns its TypeScript type:
 
