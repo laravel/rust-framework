@@ -67,8 +67,16 @@ A slug keeps accented letters, so `"Café".slug()` is `café`. To drop the accen
 | `"BlogPost".plural()` | `BlogPosts` |
 | `"blog_posts".singular()` | `blog_post` |
 | `"people".singular()` | `person` |
+| `"comment".pluralize(1)` | `comment` |
+| `"comment".pluralize(3)` | `comments` |
 
 `plural` and `singular` use English rules. In a name such as `BlogPost`, they change the last word and keep its case.
+
+`pluralize` picks the form that agrees with a count: the singular for one, and the plural for any other count, zero included. To show the count too, format it in:
+
+```rust
+let label = format!("{} {}", comments.len(), "comment".pluralize(comments.len())); // 2 comments
+```
 
 <a name="substrings"></a>
 ### Substrings
