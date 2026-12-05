@@ -25,7 +25,34 @@ pub(crate) fn register(commands: &mut Commands) {
         .add::<Migrate>()
         .add::<Fresh>()
         .add::<Status>()
-        .add::<Dump>();
+        .add::<Dump>()
+        .add::<Wipe>();
+}
+
+/// Drop all tables, views, and types.
+#[derive(clap::Parser)]
+#[command(name = "db:wipe")]
+struct Wipe {
+    /// The database connection to use.
+    #[arg(long, value_name = "CONNECTION")]
+    database: Option<String>,
+    /// Run without asking for confirmation in production.
+    #[arg(long)]
+    force: bool,
+}
+
+#[crate::console::command]
+impl Wipe {
+    async fn handle(self, manager: Inject<DatabaseManager>, console: &mut Console) -> Result<u8> {
+        if !confirmed(self.force, console).await? {
+            return Ok(1);
+        }
+        let connection = connection(&manager, self.database.as_deref())?;
+        console.step("Dropping all tables...");
+        drop_all(&connection).await?;
+        console.success(format!("Database on connection `{}` wiped.", connection.name()));
+        Ok(0)
+    }
 }
 
 /// Create a migration.
