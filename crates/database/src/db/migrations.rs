@@ -166,6 +166,16 @@ pub struct Ran {
     pub batch: i64,
 }
 
+/// The outcome of running migrations with [`migrate`](crate::db::migrate).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MigrationReport {
+    /// Whether a schema dump was loaded before running pending migrations.
+    pub loaded_schema: bool,
+    /// The names of the migrations that ran, in execution order.
+    pub ran: Vec<String>,
+}
+
 /// Runs migrations on one connection and records them in its `migrations` table.
 pub struct Migrator<'m> {
     pub connection: AnyConnection,
@@ -211,13 +221,13 @@ impl<'m> Migrator<'m> {
     }
 
     /// Whether any migration has run, which a new database's `migrations` table doesn't record yet.
-    pub async fn has_run(&self) -> Result<bool> {
+    async fn has_run(&self) -> Result<bool> {
         Ok(!self.ran().await?.is_empty())
     }
 
     /// Load a schema dump, which creates the `migrations` table and records the migrations it
     /// squashed, so drop the table first.
-    pub async fn load_schema(&self, dump: &schema_dump::SchemaFile) -> Result<()> {
+    async fn load_schema(&self, dump: &schema_dump::SchemaFile) -> Result<()> {
         if self.table_exists().await? {
             self.connection.schema().drop("migrations").await?;
         }
@@ -227,18 +237,45 @@ impl<'m> Migrator<'m> {
         })
     }
 
-    /// Run the pending migrations in one new batch, and return how many migrations ran. Before
-    /// each migration runs, `migrate` calls `starting` with its name.
-    pub async fn migrate(&self, mut starting: impl FnMut(&str)) -> Result<usize> {
+    /// Load `dump` when no migration has run on the connection yet, calling `loading` beforehand.
+    /// Returns whether the dump was loaded.
+    pub async fn load_initial_schema(
+        &self,
+        dump: Option<&schema_dump::SchemaFile>,
+        loading: impl FnOnce(&schema_dump::SchemaFile),
+    ) -> Result<bool> {
+        let Some(dump) = dump else {
+            return Ok(false);
+        };
+        if self.has_run().await? {
+            return Ok(false);
+        }
+        loading(dump);
+        self.load_schema(dump).await?;
+        Ok(true)
+    }
+
+    /// Run the pending migrations in one new batch, returning the names that ran in execution
+    /// order. Before each migration runs, `migrate` calls `starting` with its name.
+    pub async fn migrate(&self, mut starting: impl FnMut(&str)) -> Result<Vec<String>> {
         self.create_table().await?;
         let ran = self.ran().await?;
         let pending = self.pending(&ran);
         let batch = ran.iter().map(|ran| ran.batch).max().unwrap_or(0) + 1;
+        let mut applied = Vec::with_capacity(pending.len());
         for migration in &pending {
             starting(migration.name);
-            self.run(migration, batch).await?;
+            self.run_migration(migration, batch).await?;
+            applied.push(migration.name.to_owned());
         }
-        Ok(pending.len())
+        Ok(applied)
+    }
+
+    /// Load `dump` when no migration has run yet, then run all pending migrations in one new batch.
+    pub async fn run(&self, dump: Option<&schema_dump::SchemaFile>) -> Result<MigrationReport> {
+        let loaded_schema = self.load_initial_schema(dump, |_| {}).await?;
+        let ran = self.migrate(|_| {}).await?;
+        Ok(MigrationReport { loaded_schema, ran })
     }
 
     /// Return the recorded migrations, oldest first. If there is no `migrations` table, no
@@ -275,7 +312,7 @@ impl<'m> Migrator<'m> {
     }
 
     /// Run a migration, then record it in `batch`. In a transaction step, both commit together.
-    async fn run(&self, migration: &Migration, batch: i64) -> Result<()> {
+    async fn run_migration(&self, migration: &Migration, batch: i64) -> Result<()> {
         let name = migration.name;
         let run = async {
             match migration.step {

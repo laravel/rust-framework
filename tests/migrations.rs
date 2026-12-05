@@ -753,3 +753,72 @@ async fn migrate_fails_fast_when_the_database_server_is_not_running() -> laravel
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn programmatic_migrate_runs_pending_migrations_on_default_and_named_connections() -> laravel::Result<()> {
+    let app = application("production", [users()]);
+
+    let first = app.scope(db::migrate).await?;
+    assert!(!first.loaded_schema);
+    assert_eq!(first.ran, [USERS, INDEX]);
+    assert_eq!(recorded(&app, "primary").await?, ran(&[(USERS, 1), (INDEX, 1)]));
+    assert!(schema(&app, "reporting").await?.is_empty());
+
+    // Running again is a no-op.
+    let second = app.scope(db::migrate).await?;
+    assert!(!second.loaded_schema);
+    assert!(second.ran.is_empty());
+
+    // Named connections can be migrated independently through `using_connection`, including when
+    // `db::migrate()` is passed directly as the future.
+    let reporting = app
+        .scope(async || db::using_connection("reporting", db::migrate()).await)
+        .await?;
+    assert!(!reporting.loaded_schema);
+    assert_eq!(reporting.ran, [USERS, INDEX]);
+    assert_eq!(recorded(&app, "reporting").await?, ran(&[(USERS, 1), (INDEX, 1)]));
+
+    let missing = app
+        .scope(async || db::using_connection("missing", db::migrate()).await)
+        .await
+        .expect_err("undefined connection should return an error");
+    assert!(missing.to_string().contains("`missing`"), "{missing}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn programmatic_migrate_loads_a_schema_dump_before_pending_migrations() -> laravel::Result<()> {
+    let root = TempDir::new("programmatic-migrate-schema");
+    let app = Application::configure()
+        .replace_env(Env::from_iter([
+            ("APP_ENV", "production"),
+            ("APP_BASE_PATH", root.to_str().unwrap()),
+        ]))
+        .with_config(|config, _| {
+            config.database.default = "primary".into();
+            config.database.connections.insert("primary".into(), memory());
+        })
+        .with_migrations(audits())
+        .with_schema(db::schema!("tests/fixtures/schema"))
+        .create();
+
+    let first = app.scope(db::migrate).await?;
+    assert!(first.loaded_schema);
+    assert_eq!(first.ran, [AUDITS]);
+    assert_eq!(
+        recorded(&app, "primary").await?,
+        ran(&[(USERS, 1), (INDEX, 1), (AUDITS, 2)])
+    );
+
+    // Running again neither reloads the schema dump nor re-runs migrations.
+    let second = app.scope(db::migrate).await?;
+    assert!(!second.loaded_schema);
+    assert!(second.ran.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+#[should_panic(expected = "laravel::db::migrate()")]
+async fn programmatic_migrate_panics_outside_an_application_context() {
+    let _ = db::migrate().await;
+}

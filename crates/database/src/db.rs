@@ -59,10 +59,10 @@ pub use self::diagnostics::{
     is_unique_violation,
 };
 pub use self::literal::Literal;
-pub use self::migrations::Migrations;
 pub use self::migrations::schema_dump::SchemaDumps;
 #[doc(hidden)]
 pub use self::migrations::{Migration as __Migration, Step as __Step, StepFuture as __StepFuture};
+pub use self::migrations::{MigrationReport, Migrations};
 #[doc(hidden)]
 pub use self::neutral::__decode_enum;
 pub use self::neutral::{
@@ -1068,4 +1068,51 @@ pub fn listen(callback: impl Fn(&QueryInfo) + Send + Sync + 'static) {
 /// Panics outside an application context.
 pub async fn using_connection<F: Future>(name: impl Into<String>, future: F) -> F::Output {
     manager().using_connection(name, future).await
+}
+
+/// Run pending migrations on the default database connection.
+///
+/// Loads the connection's [schema dump](crate::db::schema!) first if no migration has run on the
+/// connection yet, then applies each pending migration registered with
+/// [`ApplicationBuilder::with_migrations`](crate::foundation::ApplicationBuilder::with_migrations)
+/// in a single new batch.
+///
+/// To migrate a named connection (and route connection-free queries inside migrations to it), run
+/// `migrate` inside [`using_connection`]:
+///
+/// ```no_run
+/// # async fn example() -> laravel::Result<()> {
+/// use laravel::db;
+///
+/// let report = db::migrate().await?;
+/// tracing::info!(count = report.ran.len(), "migrations applied");
+///
+/// db::using_connection("reporting", db::migrate()).await?;
+/// # Ok(()) }
+/// ```
+///
+/// Unlike the `migrate` console command, `migrate` does not prompt for confirmation in production
+/// and does not create a missing PostgreSQL or MySQL database.
+///
+/// # Errors
+///
+/// Returns an error if the default connection isn't defined, loading its schema dump fails, or a
+/// migration fails.
+///
+/// # Panics
+///
+/// Panics outside an application context.
+pub async fn migrate() -> Result<MigrationReport> {
+    let manager = crate::container::built::<DatabaseManager>("laravel::db::migrate()");
+    let migrations = crate::container::built::<Migrations>("laravel::db::migrate()");
+    let dumps = crate::container::built::<SchemaDumps>("laravel::db::migrate()");
+
+    let connection = manager.default_connection()?;
+    let dump = dumps.for_connection(connection.name(), &connection.base_path())?;
+    migrations::Migrator {
+        connection,
+        migrations: &migrations,
+    }
+    .run(dump.as_ref())
+    .await
 }

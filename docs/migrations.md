@@ -239,6 +239,27 @@ When deploying across multiple servers, run `migrate` from a single server or de
 > [!NOTE]
 > When deploying on [Laravel Cloud](https://laravel.com/cloud), deployment commands automatically run once per deployment, so you do not need to coordinate this yourself.
 
+For single-instance deployments (such as a single container running SQLite) where you prefer to apply pending migrations programmatically before starting the server, call `laravel::db::migrate()` inside `Application::scope`:
+
+```rust
+use laravel::{Application, db};
+
+let app = Application::configure()
+    .with_migrations(db::migrations!("database/migrations"))
+    .create();
+
+app.scope(db::migrate).await?;
+app.serve("0.0.0.0:8000").await?;
+```
+
+To migrate a named connection (and route connection-free queries inside migrations to it), run `db::migrate()` inside `db::using_connection`:
+
+```rust
+app.scope(async || db::using_connection("reporting", db::migrate()).await).await?;
+```
+
+`db::migrate()` loads the connection's schema dump if no migration has run yet, runs pending migrations in a single batch, and returns a `MigrationReport` listing the migrations that ran. Unlike the `migrate` console command, it does not prompt for confirmation in production and does not create a missing PostgreSQL or MySQL database. Avoid running migrations automatically on startup when multiple instances start concurrently against a shared database.
+
 <a name="registering-migrations"></a>
 ## Registering migrations
 
