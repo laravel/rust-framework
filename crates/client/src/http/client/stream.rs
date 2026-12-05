@@ -10,7 +10,7 @@ use tracing::Instrument;
 use url::Url;
 
 use super::error::redact;
-use super::{ConnectionError, Error, Response};
+use super::{ConnectionError, Error, Response, TransportBody};
 
 /// A response whose body you read as it arrives, from
 /// [`PendingRequest::stream`](super::PendingRequest::stream).
@@ -48,6 +48,7 @@ pub struct StreamedResponse {
 
 pub(super) enum Body {
     Read(Bytes),
+    Transport(TransportBody, Duration, tracing::Span),
     /// The response, its idle timeout, and the request's span, which each read of the body
     /// enters so the span ends when the body does.
     Network(reqwest::Response, Duration, tracing::Span),
@@ -55,8 +56,9 @@ pub(super) enum Body {
 
 impl StreamedResponse {
     pub(super) fn attach_span(&mut self, span: tracing::Span) {
-        if let Body::Network(_, _, slot) = &mut self.body {
-            *slot = span;
+        match &mut self.body {
+            Body::Read(_) => {}
+            Body::Network(_, _, slot) | Body::Transport(_, _, slot) => *slot = span,
         }
     }
 
@@ -114,6 +116,20 @@ impl StreamedResponse {
     pub fn chunks(self) -> impl Stream<Item = Result<Bytes, Error>> + Send + Unpin + 'static {
         match self.body {
             Body::Read(body) => stream::iter(lines(&body).into_iter().map(Ok)).boxed(),
+            Body::Transport(body, idle, span) => stream::try_unfold((body, span), move |(mut body, span)| {
+                let url = self.url.clone();
+                async move {
+                    match transport_chunk(&mut body, idle, &url).instrument(span.clone()).await {
+                        Ok(Some(chunk)) => Ok(Some((chunk, (body, span)))),
+                        Ok(None) => Ok(None),
+                        Err(error) => {
+                            crate::foundation::telemetry::fail(&span, &error);
+                            Err(error)
+                        }
+                    }
+                }
+            })
+            .boxed(),
             Body::Network(response, idle, span) => stream::try_unfold((response, span), move |(mut response, span)| {
                 let url = self.url.clone();
                 async move {
@@ -185,6 +201,23 @@ impl StreamedResponse {
     pub async fn into_response(self) -> Result<Response, Error> {
         let body = match self.body {
             Body::Read(body) => body,
+            Body::Transport(mut stream, idle, span) => {
+                let mut body = BytesMut::new();
+                loop {
+                    match transport_chunk(&mut stream, idle, &self.url)
+                        .instrument(span.clone())
+                        .await
+                    {
+                        Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                        Ok(None) => break,
+                        Err(error) => {
+                            crate::foundation::telemetry::fail(&span, &error);
+                            return Err(error);
+                        }
+                    }
+                }
+                body.freeze()
+            }
             Body::Network(mut response, idle, span) => {
                 let mut body = BytesMut::new();
                 loop {
@@ -208,7 +241,7 @@ impl StreamedResponse {
     pub(super) fn so_far(&self) -> Response {
         let body = match &self.body {
             Body::Read(body) => body.clone(),
-            Body::Network(..) => Bytes::new(),
+            Body::Network(..) | Body::Transport(..) => Bytes::new(),
         };
 
         Response::new(self.status, self.headers.clone(), body, self.url.clone())
@@ -236,20 +269,37 @@ impl fmt::Debug for StreamedResponse {
     }
 }
 
+async fn transport_chunk(body: &mut TransportBody, idle: Duration, url: &Url) -> Result<Option<Bytes>, Error> {
+    within_limit(idle, url, async {
+        body.next().await.transpose().map_err(Error::Connection)
+    })
+    .await
+}
+
 pub(super) async fn within<T>(
     limit: Duration,
     url: &Url,
     operation: impl Future<Output = reqwest::Result<T>>,
 ) -> Result<T, Error> {
-    let outcome = if limit.is_zero() {
-        operation.await
-    } else {
-        tokio::time::timeout(limit, operation)
+    within_limit(limit, url, async {
+        operation
             .await
-            .map_err(|_| Error::Connection(ConnectionError::timed_out(url)))?
-    };
+            .map_err(|error| Error::Connection(ConnectionError::new(url, error)))
+    })
+    .await
+}
 
-    outcome.map_err(|error| Error::Connection(ConnectionError::new(url, error)))
+pub(super) async fn within_limit<T>(
+    limit: Duration,
+    url: &Url,
+    operation: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    if limit.is_zero() {
+        return operation.await;
+    }
+    tokio::time::timeout(limit, operation)
+        .await
+        .map_err(|_| Error::Connection(ConnectionError::timed_out(url)))?
 }
 
 fn lines(body: &Bytes) -> Vec<Bytes> {
