@@ -1,5 +1,6 @@
 //! `laravel::auth`, which the `laravel-rust` package documents.
 
+pub mod events;
 mod guard;
 mod middleware;
 #[doc(hidden)]
@@ -33,9 +34,9 @@ pub use self::pages::{__Page, __PageKind};
 pub use self::policy::{Ability, Access, Authorizable, Decision};
 #[doc(hidden)]
 pub use self::verification::__VerifiedUser;
-pub use self::verification::MustVerifyEmail;
 #[doc(hidden)]
 pub use self::verification::verify_of;
+pub use self::verification::{MustVerifyEmail, has_verified_email};
 use crate::container::{Container, Services};
 use crate::crypt::{Encrypter, hmac};
 use crate::error::Result;
