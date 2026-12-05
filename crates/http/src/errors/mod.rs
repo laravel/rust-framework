@@ -71,7 +71,58 @@ use self::report::{Find, Matches, Report};
 pub use self::report::{RecordReports, Reporter};
 
 type Renderer = Arc<dyn Fn(&Error, &Request, StatusCode) -> Option<Response> + Send + Sync>;
+type JsonRenderer = Arc<dyn Fn(&JsonError<'_>, &Request) -> Option<Response> + Send + Sync>;
 type Responder = Arc<dyn Fn(crate::http::Response, &Error, &Request) -> crate::http::Response + Send + Sync>;
+
+/// The framework-resolved details of an error being rendered as JSON, passed to
+/// [`Errors::render_json`].
+#[derive(Debug)]
+pub struct JsonError<'a> {
+    error: &'a Error,
+    status: StatusCode,
+    message: &'a str,
+    reason: &'static str,
+    debug: bool,
+}
+
+impl<'a> JsonError<'a> {
+    /// The underlying [`Error`], for inspecting its type, chain, or origin.
+    pub const fn error(&self) -> &'a Error {
+        self.error
+    }
+
+    /// The HTTP status code resolved for this error.
+    pub const fn status(&self) -> StatusCode {
+        self.status
+    }
+
+    /// The client-facing error message resolved by the framework.
+    ///
+    /// Outside debug mode, server failures (`5xx`) use `"Server Error"` unless raised with
+    /// [`abort_with`](crate::error::abort_with), and developer [context](Error::context) is
+    /// omitted on client errors.
+    pub const fn message(&self) -> &'a str {
+        self.message
+    }
+
+    /// The canonical HTTP reason phrase for [`status`](Self::status), such as `"Not Found"`.
+    pub const fn reason(&self) -> &'static str {
+        self.reason
+    }
+
+    /// Whether the application is running in debug mode (`APP_DEBUG=true`).
+    pub const fn debug(&self) -> bool {
+        self.debug
+    }
+
+    /// The validation field errors when this is a client-error
+    /// [`InvalidInput`](crate::validation::InvalidInput).
+    pub fn validation_errors(&self) -> Option<&'a crate::validation::InvalidInput> {
+        (!self.status.is_server_error())
+            .then(|| self.error.downcast_ref::<crate::validation::InvalidInput>())
+            .flatten()
+    }
+}
 
 /// How the application reports and renders errors. You configure it with
 /// [`ApplicationBuilder::with_errors`](crate::foundation::ApplicationBuilder::with_errors),
@@ -111,6 +162,7 @@ type Responder = Arc<dyn Fn(crate::http::Response, &Error, &Request) -> crate::h
 pub struct Errors {
     statuses: Vec<(Find, StatusCode)>,
     renderers: Vec<Renderer>,
+    json_renderers: Vec<JsonRenderer>,
     reporters: Vec<Report>,
     ignored: Vec<Matches>,
     responders: Vec<Responder>,
@@ -123,6 +175,7 @@ impl Errors {
         let mut errors = Self {
             statuses: Vec::new(),
             renderers: Vec::new(),
+            json_renderers: Vec::new(),
             reporters: Vec::new(),
             ignored: Vec::new(),
             responders: Vec::new(),
@@ -226,6 +279,52 @@ impl Errors {
         self
     }
 
+    /// Render JSON error responses with the given function when no typed [`render`](Self::render)
+    /// callback matched. The function only runs for requests that [expect JSON](Request::expects_json),
+    /// leaving browser redirects, HTML error views, and Inertia pages untouched.
+    ///
+    /// The callback receives a [`JsonError`] containing the resolved status, HTTP reason phrase,
+    /// client-safe message, debug flag, any validation field errors, and the underlying [`Error`],
+    /// alongside the [`Request`]. Returning `None` falls back to earlier JSON renderers and then
+    /// to Laravel's default JSON response.
+    ///
+    /// ```
+    /// # use laravel::errors::Errors;
+    /// # use laravel::http::{IntoResponse, Json, header};
+    /// fn configure(errors: &mut Errors) {
+    ///     errors.render_json(|error, request| {
+    ///         let mut body = serde_json::json!({
+    ///             "title": error.reason(),
+    ///             "status": error.status().as_u16(),
+    ///             "detail": error.message(),
+    ///             "instance": request.path(),
+    ///         });
+    ///
+    ///         if let Some(fields) = error.validation_errors() {
+    ///             body["errors"] = serde_json::json!(fields);
+    ///         }
+    ///
+    ///         Some((
+    ///             error.status(),
+    ///             [(header::CONTENT_TYPE, "application/problem+json")],
+    ///             Json(body),
+    ///         ))
+    ///     });
+    /// }
+    /// ```
+    pub fn render_json<R>(
+        &mut self,
+        render: impl Fn(&JsonError<'_>, &Request) -> Option<R> + Send + Sync + 'static,
+    ) -> &mut Self
+    where
+        R: crate::http::IntoResponse,
+    {
+        self.json_renderers.push(Arc::new(move |error, request| {
+            render(error, request).map(|response| response.into_response().into_http())
+        }));
+        self
+    }
+
     /// Report errors of a type with the given function, such as to an error tracker, in addition to
     /// logging them. The function receives only failures, which are errors with a `5xx` status.
     /// Errors with a client status, such as a `404`, are expected outcomes, so Laravel doesn't
@@ -310,6 +409,7 @@ impl fmt::Debug for Errors {
         f.debug_struct("Errors")
             .field("statuses", &self.statuses.len())
             .field("renderers", &self.renderers.len())
+            .field("json_renderers", &self.json_renderers.len())
             .field("reporters", &self.reporters.len())
             .field("ignored", &self.ignored.len())
             .field("responders", &self.responders.len())
@@ -393,7 +493,7 @@ impl ErrorHandler {
         record_status(status);
         self.reporter.report_with(failed, status, false);
 
-        self.render(failed, status, cause, request)
+        self.render_default(failed, status, cause, request)
     }
 
     pub(crate) fn render_panic(&self, panic: Error, request: &Request) -> Response {
@@ -421,38 +521,94 @@ impl ErrorHandler {
         cause: Option<&(dyn StdError + 'static)>,
         request: &Request,
     ) -> Response {
+        let message = self.client_message(error, status, cause);
+
+        if request.expects_json() {
+            if !self.errors.json_renderers.is_empty() {
+                let json_error = JsonError {
+                    error,
+                    status,
+                    message: &message,
+                    reason: crate::error::reason(status),
+                    debug: self.debug,
+                };
+                if let Some(mut rendered) = self
+                    .errors
+                    .json_renderers
+                    .iter()
+                    .rev()
+                    .find_map(|render| render(&json_error, request))
+                {
+                    return match rendered.extensions_mut().remove::<PendingError>() {
+                        Some(PendingError(failed)) => self.render_failed_renderer(&failed, request),
+                        None => rendered,
+                    };
+                }
+            }
+
+            return self.render_default_json(error, status, &message);
+        }
+
+        self.render_default_html(error, status, message, request)
+    }
+
+    fn render_default(
+        &self,
+        error: &Error,
+        status: StatusCode,
+        cause: Option<&(dyn StdError + 'static)>,
+        request: &Request,
+    ) -> Response {
+        let message = self.client_message(error, status, cause);
+
+        if request.expects_json() {
+            return self.render_default_json(error, status, &message);
+        }
+
+        self.render_default_html(error, status, message, request)
+    }
+
+    fn client_message(&self, error: &Error, status: StatusCode, cause: Option<&(dyn StdError + 'static)>) -> String {
         let is_failure = status.is_server_error();
         // As in Laravel Classic, an error raised for the user shows its message, and any other failure
         // doesn't. Context is for developers, so a client error shows the message of the error that set
         // its status...
-        let message = match (is_failure, cause) {
+        match (is_failure, cause) {
             (true, _) if !self.debug && error.is_abort() => error.without_context().to_string(),
             (true, _) if !self.debug => "Server Error".to_owned(),
             (true, _) => error.to_string(),
             (false, Some(cause)) => cause.to_string(),
             (false, None) => error.without_context().to_string(),
-        };
+        }
+    }
 
-        if request.expects_json() {
-            let mut body = json!({ "message": message });
-
-            if self.debug && is_failure {
-                body["error"] = Value::from(error.type_name());
-                if let Some((file, line)) = origin(error) {
-                    body["file"] = Value::from(file);
-                    body["line"] = Value::from(line);
-                }
-                body["causes"] = error
-                    .chain()
-                    .skip(1)
-                    .map(|cause| Value::from(crate::error::message(cause)))
-                    .collect();
-            }
-
+    fn render_default_json(&self, error: &Error, status: StatusCode, message: &str) -> Response {
+        let is_failure = status.is_server_error();
+        if !is_failure && let Some(invalid) = error.downcast_ref::<crate::validation::InvalidInput>() {
+            let body = json!({ "message": message, "errors": invalid });
             return (status, axum::Json(body)).into_response();
         }
 
+        let mut body = json!({ "message": message });
+
         if self.debug && is_failure {
+            body["error"] = Value::from(error.type_name());
+            if let Some((file, line)) = origin(error) {
+                body["file"] = Value::from(file);
+                body["line"] = Value::from(line);
+            }
+            body["causes"] = error
+                .chain()
+                .skip(1)
+                .map(|cause| Value::from(crate::error::message(cause)))
+                .collect();
+        }
+
+        (status, axum::Json(body)).into_response()
+    }
+
+    fn render_default_html(&self, error: &Error, status: StatusCode, message: String, request: &Request) -> Response {
+        if self.debug && status.is_server_error() {
             return (status, Html(page::debug(error, status, request))).into_response();
         }
 
