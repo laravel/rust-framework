@@ -89,6 +89,40 @@ fn tests_that_run_one_after_another_reuse_one_migrated_database() -> laravel::Re
 }
 
 #[test]
+fn a_test_that_cant_acquire_its_connection_hears_that_something_holds_it() -> laravel::Result<()> {
+    let root = TempDir::new("refresh-held");
+    let url = sqlite(&root);
+
+    test(async || {
+        let app = configure(&url)
+            .with_config(|config, _| {
+                let connection = config
+                    .database
+                    .connections
+                    .get_mut("primary")
+                    .expect("the default connection should be configured");
+                // A pool of one, so the pool is also full when the test's one connection is held.
+                connection.max_connections = 1;
+                connection.acquire_timeout = Duration::from_millis(100).into();
+            })
+            .with_migrations(users())
+            .refresh_database()
+            .create();
+        let connection = database(&app).await?;
+        let _held = connection.begin().await?;
+
+        let error = connection.query("SELECT 1").scalar::<i64>().await.unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "couldn't acquire a connection to database `primary`: a test that refreshes the database runs on one \
+             connection, and an unfinished transaction or query is holding it"
+        );
+        Ok(())
+    })
+}
+
+#[test]
 fn tests_that_run_at_the_same_time_get_databases_of_their_own() -> laravel::Result<()> {
     let root = TempDir::new("refresh-concurrent");
     let url = sqlite(&root);

@@ -126,6 +126,44 @@ async fn failed_initialization_never_leases_a_connection() -> laravel::Result<()
     Ok(())
 }
 
+#[tokio::test]
+async fn an_exhausted_pool_says_its_connections_were_in_use() -> laravel::Result<()> {
+    let mut config = ConnectionConfig::new("sqlite::memory:");
+    config.max_connections = 1;
+    config.acquire_timeout = Duration::from_millis(100).into();
+    let connection = manager().connect(config)?.typed::<Sqlite>()?;
+    let _held = connection.acquire().await?;
+
+    let error = connection.query("SELECT 1").scalar::<i64>().await.unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "couldn't acquire a connection to database `on-demand` in 100ms: all of its pool's connections were in use \
+         (`max_connections` is 1)"
+    );
+    Ok(())
+}
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+async fn a_server_that_never_answers_times_out_without_blaming_the_pool() -> laravel::Result<()> {
+    // The listener stays bound and never reads, so the connection opens and the server says nothing.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let mut config = ConnectionConfig::new(format!("postgres://postgres@127.0.0.1:{port}/laravel"));
+    config.acquire_timeout = Duration::from_millis(100).into();
+    let connection = manager().connect(config)?;
+
+    let error = connection.query("SELECT 1").scalar::<i64>().await.unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "couldn't acquire a connection to database `on-demand`"
+    );
+    drop(listener);
+    Ok(())
+}
+
 #[test]
 fn debug_redacts_native_options_and_initialization() {
     let config = ConnectionConfig::sqlite(SqliteConnectOptions::new().filename("secret-file"))

@@ -477,6 +477,15 @@ impl Group {
                  one connection, and an unfinished transaction or query is holding it",
                 entry.name
             )
+        } else if matches!(last_error, sqlx::Error::PoolTimedOut)
+            && last_host.is_some_and(|host| host.pool.size() >= entry.config.max_connections)
+        {
+            // The pool had opened every connection it may, so the wait was for one in use.
+            format!(
+                "couldn't acquire a connection to database `{}` in {}: all of its pool's connections were in use \
+                 (`max_connections` is {})",
+                entry.name, entry.config.acquire_timeout, entry.config.max_connections
+            )
         } else {
             format!("couldn't acquire a connection to database `{}`", entry.name)
         };
