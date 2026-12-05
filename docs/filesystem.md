@@ -159,6 +159,19 @@ filesystems.add_disk(
 );
 ```
 
+By default, an S3 disk gives up on opening a connection after the AWS SDK's 3.1 seconds, but once connected, it waits for a response without a limit, so a server that stops answering holds up the request indefinitely. Chain `timeout` to limit each attempt at a request, and `connect_timeout` to change the connect limit. The SDK retries an attempt that times out, as it retries other failed attempts. The limit includes uploading a file's contents, so allow enough time for your largest upload:
+
+```rust
+use laravel::time::ToSpan;
+
+filesystems.add_disk(
+    "documents",
+    S3Disk::new("acme-documents", "eu-west-1")
+        .connect_timeout(1.seconds())
+        .timeout(30.seconds()),
+);
+```
+
 <a name="read-through-disks"></a>
 ### Read-through disks
 
