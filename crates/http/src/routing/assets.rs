@@ -14,7 +14,7 @@ use http::{HeaderValue, Method, StatusCode, header};
 use percent_encoding::percent_decode_str;
 use tower::Service;
 
-use crate::embed::{self, Embedded, EmbeddedInternals as _};
+use crate::embed::{self, Embedded};
 
 const PREFIX: &str = "/vendor/";
 

@@ -41,35 +41,23 @@ impl Embedded {
             .ok()
             .map(|index| self.files[index].1)
     }
-}
 
-/// What Laravel's own crates read from an [`Embedded`] directory.
-///
-/// The `laravel` crate doesn't export this trait, so applications can't call these methods.
-pub trait EmbeddedInternals {
-    /// Every embedded file, as `(path, bytes)`.
-    fn files(&self) -> impl ExactSizeIterator<Item = (&'static str, &'static [u8])>;
-
-    /// Whether to read files from the source directory on disk instead of the embedded bytes.
-    fn on_disk(&self, debug: bool) -> bool;
-
-    /// Read a file from disk when `on_disk(debug)` is true, or from the embedded bytes.
-    fn read(&self, path: &str, debug: bool) -> Option<Cow<'static, [u8]>>;
-
-    /// The path to `path` inside the embedded source directory.
-    fn path(&self, path: &str) -> PathBuf;
-}
-
-impl EmbeddedInternals for Embedded {
-    fn files(&self) -> impl ExactSizeIterator<Item = (&'static str, &'static [u8])> {
+    /// Every embedded file, as `(path, bytes)`, sorted by path.
+    ///
+    /// This lists the embedded files only: a file added to the directory after the build shows up
+    /// after a rebuild, even when `debug` is on in [`read`](Self::read).
+    pub fn files(&self) -> impl ExactSizeIterator<Item = (&'static str, &'static [u8])> {
         self.files.iter().copied()
     }
 
-    fn on_disk(&self, debug: bool) -> bool {
-        debug && self.directory().is_dir()
-    }
-
-    fn read(&self, path: &str, debug: bool) -> Option<Cow<'static, [u8]>> {
+    /// Reads the file at `path` in the directory, such as `css/app.css`.
+    ///
+    /// When `debug` is true, as `config.app.debug` is while `APP_DEBUG` is on, and the original
+    /// directory still exists, it reads the file from that directory, so an edit shows without a
+    /// rebuild. Otherwise it returns the embedded bytes. It returns `None` when there's no such
+    /// file, or when `path` leaves the directory or names a hidden file.
+    #[must_use]
+    pub fn read(&self, path: &str, debug: bool) -> Option<Cow<'static, [u8]>> {
         if !is_plain_path(path) {
             return None;
         }
@@ -79,6 +67,23 @@ impl EmbeddedInternals for Embedded {
         }
 
         self.get(path).map(Cow::Borrowed)
+    }
+}
+
+/// What Laravel's own crates read from an [`Embedded`] directory.
+///
+/// The `laravel` crate doesn't export this trait, so applications can't call these methods.
+pub trait EmbeddedInternals {
+    /// Whether to read files from the source directory on disk instead of the embedded bytes.
+    fn on_disk(&self, debug: bool) -> bool;
+
+    /// The path to `path` inside the embedded source directory.
+    fn path(&self, path: &str) -> PathBuf;
+}
+
+impl EmbeddedInternals for Embedded {
+    fn on_disk(&self, debug: bool) -> bool {
+        debug && self.directory().is_dir()
     }
 
     fn path(&self, path: &str) -> PathBuf {
@@ -128,6 +133,27 @@ mod tests {
 
         std::fs::remove_dir_all(&directory).unwrap();
         assert_eq!(files.read("css/app.css", true).as_deref(), Some(&b"embedded"[..]));
+    }
+
+    #[test]
+    fn files_lists_every_embedded_file_sorted_by_path() {
+        let files = embedded("/nowhere");
+
+        assert_eq!(files.files().len(), 2);
+        assert_eq!(
+            files.files().collect::<Vec<_>>(),
+            [("css/app.css", &b"embedded"[..]), ("index.html", &b"<p>"[..])]
+        );
+    }
+
+    #[test]
+    fn read_returns_the_embedded_bytes_outside_debug_mode_and_none_for_unknown_files() {
+        let files = embedded("/nowhere");
+
+        assert_eq!(files.read("index.html", false).as_deref(), Some(&b"<p>"[..]));
+        assert_eq!(files.read("missing.html", false), None);
+        // The directory doesn't exist, so debug mode falls back to the embedded bytes.
+        assert_eq!(files.read("index.html", true).as_deref(), Some(&b"<p>"[..]));
     }
 
     #[test]

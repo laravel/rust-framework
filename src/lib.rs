@@ -156,6 +156,21 @@ pub use laravel_http::{__invalid, __view_data};
 /// Embed a directory's files in the binary as an [`Embedded`](embed::Embedded).
 ///
 /// The path is relative to the crate's `Cargo.toml`, as in `laravel::embed!("resources/views")`.
+///
+/// [`Embedded::get`](embed::Embedded::get) returns one file's embedded bytes,
+/// [`files`](embed::Embedded::files) lists every file, and [`read`](embed::Embedded::read) reads a
+/// file from the source directory while `config.app.debug` is on, so an edit shows without a
+/// rebuild, or from the embedded bytes otherwise.
+///
+/// ```ignore
+/// let svg = laravel::embed!("resources/svg");
+///
+/// for (path, _) in svg.files() {
+///     println!("{path}");
+/// }
+///
+/// let icon = svg.read("arrow.svg", config.app.debug);
+/// ```
 pub use laravel_rust_macros::embed;
 
 /// Run a synchronous or asynchronous unit test, or an application test.
