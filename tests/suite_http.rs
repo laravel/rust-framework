@@ -31,6 +31,7 @@ mod session_stores;
 mod signed;
 mod social;
 mod sse;
+mod stateful_handler;
 mod storage;
 mod storage_http;
 mod storage_laravel_cloud;
