@@ -3,6 +3,7 @@
 - [Introduction](#introduction)
 - [Environment configuration](#environment-configuration)
     - [Determining the current environment](#determining-the-current-environment)
+    - [Showing your application's settings](#showing-your-applications-settings)
 - [Configuration files](#config-files)
     - [Reading environment variables](#reading-environment-variables)
     - [Accessing configuration values](#accessing-configuration-values)
@@ -65,6 +66,17 @@ if matches!(environment, Environment::Local | Environment::Staging) {
     // The environment is either local or staging...
 }
 ```
+
+<a name="showing-your-applications-settings"></a>
+### Showing your application's settings
+
+The `about` command shows what your application is running with: its name, environment, debug mode, and URL, whether an encryption key is set, the driver behind each default connection, store, and mailer, and which of Laravel's Cargo features your application compiled in. It's a quick way to check that a variable in `.env` took effect, and worth pasting into a bug report:
+
+```shell
+laravel about
+```
+
+Pass `--only` to show one section, such as `--only drivers`, or `--json` to print the information as JSON for a script.
 
 <a name="config-files"></a>
 ## Configuration files

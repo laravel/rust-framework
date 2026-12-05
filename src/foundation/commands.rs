@@ -19,6 +19,7 @@ impl ServiceProvider for ConsoleServiceProvider {
         app.instance(super::Inspiring::default());
 
         let commands = app.commands();
+        commands.add::<super::about::About>();
         commands.add::<Serve>();
         commands.add::<RouteList>();
         commands.add::<KeyGenerate>();
