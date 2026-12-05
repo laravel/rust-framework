@@ -410,10 +410,10 @@ impl Client {
 
     #[cfg(feature = "database-sqlite")]
     fn sqlite(connection: &AnyConnection) -> Result<Self> {
-        let options = sqlx::Sqlite::options(&connection.writer_source(), &connection.base_path(), None)?;
+        let source = connection.writer_source();
+        let options = sqlx::Sqlite::options(&source, &connection.base_path(), None)?;
         let mut client = Self::new(vec![options.get_filename().into()], Vec::new());
-        client.in_memory =
-            options.get_filename() == Path::new(":memory:") || options.to_url_lossy().as_str().contains("mode=memory");
+        client.in_memory = crate::db::backend::sqlite_in_memory(&source);
         Ok(client)
     }
 
