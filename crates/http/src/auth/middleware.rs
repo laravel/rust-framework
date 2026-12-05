@@ -47,7 +47,26 @@ impl Middleware for Authenticate {
 #[error("Unauthenticated.")]
 struct Unauthenticated;
 
-/// The error that rejects a guest.
+/// The error that [`Authenticate`] rejects a guest with.
+///
+/// The error handler sends a browser to the login page, remembering a `GET` request's page for
+/// [`Redirect::intended`]. A request that expects JSON, or an application without a login page,
+/// gets a `401`. Return it from your own middleware or handler to treat a guest as `Authenticate`
+/// does:
+///
+/// ```no_run
+/// use laravel::auth;
+/// use laravel::http::{Next, Request, Response};
+///
+/// #[laravel::http::middleware]
+/// async fn require_login(request: Request, next: Next) -> laravel::Result<Response> {
+///     if !request.authenticated().await? {
+///         return Err(auth::unauthenticated());
+///     }
+///
+///     Ok(next.run(request).await)
+/// }
+/// ```
 #[track_caller]
 pub fn unauthenticated() -> Error {
     Error::new(401, Unauthenticated)

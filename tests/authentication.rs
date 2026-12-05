@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use laravel::OrAbort;
 use laravel::auth::{
-    self, Auth, Authenticatable, Authenticate, Authenticated, EmailVerification, MustVerifyEmail, Passwords,
+    self, Auth, Authenticatable, Authenticate, Authenticated, EmailVerification, MustVerifyEmail, PageKind, Passwords,
     RedirectIfAuthenticated, RememberToken, RequestGuard, RequireVerifiedEmail, ResetPasswordEmail, UserProvider,
     VerificationEmail,
 };
@@ -209,6 +209,22 @@ async fn reset_password(passwords: Passwords<User>, Valid(form): Valid<ResetPass
     passwords.reset(&form.email, &form.token, &form.password).await?;
 
     Ok(Redirect::route(show_login, ()))
+}
+
+/// Cancels Taylor's reset link, as a settings page that changes her password would.
+async fn cancel_reset_link(passwords: Passwords<User>, users: Inject<Users>) -> laravel::Result<NoContent> {
+    passwords.delete_token(&users.get("taylor@example.com")).await?;
+
+    Ok(NoContent)
+}
+
+/// Rejects guests itself, as a package's middleware would.
+async fn members_only(request: Request) -> laravel::Result<&'static str> {
+    if !request.authenticated().await? {
+        return Err(auth::unauthenticated());
+    }
+
+    Ok("Welcome")
 }
 
 async fn reset_password_and_log_in(
@@ -495,6 +511,8 @@ fn configure(users: &Arc<Users>) -> ApplicationBuilder {
                     });
                 route.post("/logout", logout);
                 route.post("/sessions/{email}", log_in_by_email);
+                route.post("/reset-links/cancel", cancel_reset_link);
+                route.get("/members-only", members_only);
                 route.post("/password", update_password).middleware(Authenticate);
                 route.post("/password/default", reset_to_a_default_password);
                 route.put("/teams/{team}", rename_team);
@@ -1093,6 +1111,49 @@ async fn request_guards_authenticate_routes_without_a_session() {
 }
 
 #[tokio::test]
+async fn the_unauthenticated_error_treats_a_guest_as_authenticate_does() {
+    let (app, users) = with_taylor().await;
+
+    app.get("/members-only")
+        .await
+        .assert_redirect_to("http://localhost/login");
+    app.get("/members-only")
+        .header("accept", "application/json")
+        .await
+        .assert_status(401)
+        .assert_json_path("message", "Unauthenticated.");
+    app.get("/members-only")
+        .acting_as(&users.get("taylor@example.com"))
+        .await
+        .assert_ok()
+        .assert_see("Welcome");
+}
+
+#[tokio::test]
+async fn packages_resolve_the_applications_user_provider() {
+    struct TokenGuard {
+        users: Arc<Users>,
+    }
+
+    let users = Arc::new(Users::default());
+    let app = configure(&users)
+        .with_services(|app| {
+            app.singleton(async |app| {
+                Ok(TokenGuard {
+                    users: auth::user_provider::<Users>(&app).await?,
+                })
+            });
+        })
+        .create();
+
+    let guard = app.resolve::<TokenGuard>().await;
+    assert!(
+        Arc::ptr_eq(&guard.users, &users),
+        "the guard has the container's provider"
+    );
+}
+
+#[tokio::test]
 async fn the_request_says_whether_a_user_is_logged_in() {
     let (app, users) = with_taylor().await;
 
@@ -1369,6 +1430,25 @@ async fn reset_emails_go_to_the_user_with_a_link_that_expires_in_an_hour() {
             && text.contains("?email=taylor%40example.com")
             && text.contains("This link expires in 60 minutes.")
     });
+}
+
+#[tokio::test]
+async fn deleting_the_token_cancels_the_users_reset_link() {
+    let (app, users) = with_taylor().await;
+    let (token, email) = reset_link(&app, "taylor@example.com").await.expect("a link is sent");
+
+    app.post("/reset-links/cancel").await.assert_no_content();
+    app.post("/reset-links/cancel").await.assert_no_content();
+
+    let response = reset(&app, &token, &email, "new-password").await;
+    assert_eq!(reset_error(&response).as_deref(), Some(INVALID_TOKEN));
+    assert!(
+        users.get("taylor@example.com").password.is_some(),
+        "the password is unchanged"
+    );
+    log_in(&app, "secret-password", false)
+        .await
+        .assert_redirect_to("http://localhost/dashboard");
 }
 
 #[tokio::test]
@@ -1799,6 +1879,54 @@ async fn verification_pages_and_the_derive_need_each_other_to_serve_requests() {
             "derives `MustVerifyEmail`, so verification links need a page to open: mark the handler of a route such as"
         ),
         "{problems}"
+    );
+}
+
+async fn unmarked_login() -> &'static str {
+    "Sign in"
+}
+
+#[tokio::test]
+async fn auth_config_names_a_page_without_the_attribute() {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_services(|app| {
+            app.instance(Members);
+        })
+        .with_auth(|auth, _| {
+            auth.session::<Members>().page(PageKind::Login, unmarked_login);
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/sign-in", unmarked_login);
+                route
+                    .get("/billing", async |member: Authenticated<Member>| {
+                        format!("Billing for {}", member.id)
+                    })
+                    .middleware(Authenticate);
+            });
+        })
+        .create();
+
+    app.get("/billing").await.assert_redirect_to("http://localhost/sign-in");
+    app.get("/sign-in").await.assert_ok().assert_see("Sign in");
+}
+
+#[test]
+fn a_page_named_twice_stops_the_application_and_says_where() {
+    let created = configure(&Arc::new(Users::default()))
+        .with_auth(|auth, _| {
+            auth.page(PageKind::Login, unmarked_login);
+        })
+        .try_create();
+
+    let Err(error) = created else {
+        panic!("two login pages should stop the application");
+    };
+    let error = error.to_string();
+    assert!(
+        error.contains("are both marked `#[laravel::auth::page(login)]`") && error.contains("tests/authentication.rs:"),
+        "{error}"
     );
 }
 

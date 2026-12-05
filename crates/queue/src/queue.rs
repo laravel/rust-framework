@@ -52,6 +52,7 @@ pub use self::callback::{EncodedCallback, Point};
 pub use self::chain::{ChainDispatched, IntoJobs, PendingChain};
 #[doc(hidden)]
 pub use self::chain::{EncodedJob, Link};
+pub use self::commands::restart;
 #[doc(hidden)]
 pub use self::delivery::Placement;
 #[doc(hidden)]

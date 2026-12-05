@@ -6,7 +6,7 @@ use laravel::db::{self, Condition, Value};
 use laravel::event::{Event, listener};
 use laravel::model::{
     self, BelongsTo, Changes, Created, Deleted, Draft, Fill, FoundOrCreated, HasMany, Hooks, Updated, create, model,
-    update,
+    row, update,
 };
 use laravel::str::Str;
 use laravel::testing::prelude::*;
@@ -138,6 +138,7 @@ fn slug(author: i64, title: &str) -> laravel::Result<String> {
 }
 
 #[model]
+#[derive(Default)]
 pub struct Member {
     pub id: i64,
     pub name: String,
@@ -589,6 +590,120 @@ async fn find_or_create_functions_return_a_row_inserted_after_their_lookup() -> 
         Ok(())
     })
     .await
+}
+
+/// The writes and queries of a package, which only knows the model as `M: Model`.
+mod package {
+    use laravel::db::Condition;
+    use laravel::model::{Column, IntoRow, Model, UpdateBuilder};
+
+    pub async fn create_one<M: Model>(row: impl IntoRow<M>) -> laravel::Result<M> {
+        M::create_from(row).await
+    }
+
+    pub async fn insert_all<M: Model, R: IntoRow<M>>(rows: Vec<R>) -> laravel::Result<u64> {
+        M::insert(rows).await
+    }
+
+    pub async fn upsert_all<M: Model, R: IntoRow<M>>(
+        rows: Vec<R>,
+        unique_by: Column<M, String>,
+        update: Column<M, String>,
+    ) -> laravel::Result<u64> {
+        M::upsert(rows, [unique_by], [update]).await
+    }
+
+    pub async fn count_where<M: Model>(condition: Condition) -> laravel::Result<u64> {
+        M::query().filter(condition).count().await
+    }
+
+    pub async fn find<M: Model>(key: M::Key) -> laravel::Result<Option<M>> {
+        M::query().find(key).await
+    }
+
+    pub async fn set<M: Model>(model: &mut M, column: Column<M, String>, value: &str) -> laravel::Result<()> {
+        UpdateBuilder::new(model).set(column, value.to_owned()).await
+    }
+
+    pub async fn add<M: Model>(model: &mut M, column: Column<M, i64>, amount: i64) -> laravel::Result<()> {
+        UpdateBuilder::new(model).increment(column, amount).await
+    }
+}
+
+#[tokio::test]
+async fn code_that_only_knows_the_model_as_a_type_parameter_queries_and_writes_it() -> laravel::Result<()> {
+    let app = app();
+    let recorded = app.resolve::<Recorded>().await;
+    app.travel_to(at("2026-11-03T09:00:00Z"));
+
+    app.scope(async || {
+        create_tables().await?;
+        let taylor = package::create_one::<User>(new_user("Taylor")).await?;
+        assert_eq!(taylor.id, 1);
+        assert_eq!(recorded.take(), ["created Taylor"], "a create dispatches `Created`");
+
+        let inserted = package::insert_all::<User, _>(vec![new_user("Abigail"), new_user("James")]).await?;
+        let upserted = package::upsert_all(
+            vec![
+                row!(User {
+                    name: "Jess",
+                    email: "james@laravel.com",
+                    kind: "member"
+                }),
+                row!(User {
+                    name: "Nuno",
+                    email: "nuno@laravel.com",
+                    kind: "member"
+                }),
+            ],
+            User::email,
+            User::name,
+        )
+        .await?;
+        assert_eq!((inserted, upserted), (2, 2));
+        assert_eq!(
+            recorded.take(),
+            Vec::<String>::new(),
+            "inserts and upserts dispatch nothing"
+        );
+        assert_eq!(package::count_where::<User>(User::kind.eq("member")).await?, 4);
+        assert_eq!(package::count_where::<User>(User::name.eq("Jess")).await?, 1);
+
+        let mut found = package::find::<User>(taylor.id).await?.expect("Taylor is stored");
+        assert_eq!(User::name.get(&found), "Taylor");
+        package::set(&mut found, User::name, "Otwell").await?;
+        assert_eq!(found.name, "Otwell");
+        assert_eq!(recorded.take(), [r#"updated Otwell ["name"]"#]);
+        package::add(&mut found, User::votes, 5000).await?;
+        assert_eq!(found.votes, 1000, "the `updating` hook runs");
+        assert_eq!(User::find_or_fail(taylor.id).await?.votes, 1000);
+
+        *User::name.get_mut(&mut found) = "Changed in memory".to_owned();
+        assert_eq!(found.name, "Changed in memory");
+        assert_eq!(User::find_or_fail(taylor.id).await?.name, "Otwell");
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_model_that_derives_default_is_built_in_memory_and_written_like_a_stored_one() -> laravel::Result<()> {
+    app()
+        .scope(async || {
+            create_tables().await?;
+            let stored = create!(Member { name: "Taylor" }).await?;
+
+            let mut built = Member {
+                id: stored.id,
+                ..Default::default()
+            };
+            package::set(&mut built, Member::name, "Abigail").await?;
+
+            assert_eq!(Member::find_or_fail(stored.id).await?.name, "Abigail");
+            Ok(())
+        })
+        .await
 }
 
 #[tokio::test]
