@@ -86,7 +86,7 @@ pub(crate) fn redirect_guest(
 /// Remembers a `GET` request's page for [`Redirect::intended`]. A route without a session, such as
 /// a route outside the `web` group that a [`RequestGuard`] protects, still redirects the guest,
 /// but the guest lands on the default page after logging in.
-fn remember_intended(request: &Request) {
+pub(super) fn remember_intended(request: &Request) {
     if *request.method() == Method::GET
         && let Ok(session) = request.session()
     {
