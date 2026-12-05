@@ -9,6 +9,7 @@
     - [Behind a load balancer](#behind-a-load-balancer)
     - [Health checks](#health-checks)
     - [Limiting connections](#limiting-connections)
+    - [Idle connections](#idle-connections)
 - [Running migrations](#running-migrations)
 - [Queue workers and the scheduler](#queue-workers-and-the-scheduler)
 - [Deploying to Laravel Cloud](#deploying-to-laravel-cloud)
@@ -121,6 +122,21 @@ SERVER_MAX_CONNECTIONS=2048
 ```
 
 Lower the limit on memory-constrained servers, such as a 512 MB container, or raise it if your application holds thousands of long-lived connections open at once. You may also set `SERVER_MAX_CONNECTIONS=0` to disable the limit.
+
+<a name="idle-connections"></a>
+### Idle connections
+
+A client that opens a connection and sends nothing would otherwise hold one of those connections forever. Laravel closes a connection that sends no request for 125 seconds, whether it never sent one or has been idle since its last response. Requests in progress, [event streams](responses.md#event-streams), and upgraded connections are not affected.
+
+You may change the limit with the `SERVER_IDLE_TIMEOUT` environment variable, in seconds:
+
+```ini
+SERVER_IDLE_TIMEOUT=125
+```
+
+If a proxy or load balancer sits in front of your server, keep this value above the idle timeout the proxy uses for its connections to your server. Otherwise the proxy may reuse a connection just as the server closes it, and answer the client with a `502`. The default suits nginx, AWS Application Load Balancers (60 seconds by default), Traefik (90 seconds), and Caddy (2 minutes). Google Cloud Application Load Balancers keep backend connections open for 600 seconds, so set `SERVER_IDLE_TIMEOUT=620`. Oracle Cloud load balancers use 300 seconds, so set `SERVER_IDLE_TIMEOUT=310`. Cloudflare pointing straight at your server uses 900 seconds, so set `SERVER_IDLE_TIMEOUT=905`. Envoy-based proxies, such as Istio, default to 1 hour, so lower the proxy's idle timeout instead.
+
+The same value limits how long a client may take to send a request's headers. An HTTP proxy passes the headers on together, and a TCP load balancer passes bytes on as they arrive, so the limit matters most when a TCP load balancer or no proxy sits in front of your server. You may set `SERVER_IDLE_TIMEOUT=0` to disable the timeout.
 
 <a name="running-migrations"></a>
 ## Running migrations
