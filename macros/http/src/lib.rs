@@ -81,7 +81,7 @@ pub fn stateful_handler(args: TokenStream, input: TokenStream) -> TokenStream {
         args,
         input,
         "`#[stateful_handler]` goes on a controller struct",
-        |NoArguments, item| stateful_handler::expand(item),
+        stateful_handler::expand,
     )
 }
 
