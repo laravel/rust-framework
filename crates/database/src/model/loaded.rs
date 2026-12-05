@@ -7,6 +7,7 @@ use std::any::type_name;
 use std::borrow::Cow;
 use std::fmt;
 use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
 
 use serde::de::{DeserializeOwned, IgnoredAny, MapAccess, Visitor};
 use serde::ser::SerializeMap;
@@ -34,6 +35,15 @@ pub trait Slot<N>: Send + Sync + 'static {
     ///
     /// Returns an error when a relation that must have a row found none.
     fn fill(&mut self, related: Vec<(N, Self::Join)>, relation: &'static str) -> Result<()>;
+
+    /// Fills the field with the model that `other` holds, which parents with the same key share
+    /// rather than copy. Every field that `HOLDS_ONE` implements it.
+    fn share(&mut self, _other: &Self)
+    where
+        Self: Sized,
+    {
+        unreachable!("only a field that holds one model shares it")
+    }
 
     /// Returns the related models the field holds, or `None` when the relation isn't loaded.
     fn loaded_mut(&mut self) -> Option<Vec<&mut N>>;
@@ -416,8 +426,9 @@ macro_rules! single {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
         pub struct $name<T> {
-            /// Boxed, so a model can refer to its own type, as in a tree of categories...
-            value: Option<Box<T>>,
+            /// Behind a pointer, so a model can refer to its own type, as in a tree of categories,
+            /// and shared, so the parents of one related model don't each hold a copy.
+            value: Option<Arc<T>>,
             aggregates: Aggregates,
             relation: &'static str,
         }
@@ -477,7 +488,7 @@ macro_rules! single {
                 T: Deserialize<'de>,
             {
                 let (value, aggregates) = deserialize_entries(deserializer, keys)?;
-                Ok(Self { value: value.map(Box::new), aggregates, relation })
+                Ok(Self { value: value.map(Arc::new), aggregates, relation })
             }
         }
 
@@ -528,16 +539,17 @@ macro_rules! single {
             }
         }
 
-        /// Gives mutable access to the loaded value, such as to load its own relations.
+        /// Gives mutable access to the loaded value, such as to load its own relations. A value
+        /// that other parents share is copied first, so the change stays on this parent.
         ///
         /// # Panics
         ///
         /// Panics when the relation isn't loaded, the same way reading the relation does.
-        impl<T> DerefMut for $name<T> {
+        impl<T: Clone> DerefMut for $name<T> {
             #[track_caller]
             fn deref_mut(&mut self) -> &mut T {
                 match &mut self.value {
-                    Some(value) => value,
+                    Some(value) => Arc::make_mut(value),
                     None => not_loaded(self.relation, type_name::<Self>()),
                 }
             }
@@ -585,13 +597,17 @@ macro_rules! single {
                         ),
                     ));
                 };
-                self.value = Some(Box::new(model));
+                self.value = Some(Arc::new(model));
                 Ok(())
             }
 
 
+            fn share(&mut self, other: &Self) {
+                self.value.clone_from(&other.value);
+            }
+
             fn loaded_mut(&mut self) -> Option<Vec<&mut N>> {
-                self.value.as_deref_mut().map(|model| vec![model])
+                self.value.as_mut().map(|model| vec![Arc::make_mut(model)])
             }
 
             fn aggregates(&self) -> &Aggregates {
@@ -608,13 +624,17 @@ macro_rules! single {
             type Join = ();
 
             fn fill(&mut self, related: Vec<(N, ())>, _relation: &'static str) -> Result<()> {
-                self.value = Some(Box::new(related.into_iter().next().map(|(model, ())| model)));
+                self.value = Some(Arc::new(related.into_iter().next().map(|(model, ())| model)));
                 Ok(())
             }
 
 
+            fn share(&mut self, other: &Self) {
+                self.value.clone_from(&other.value);
+            }
+
             fn loaded_mut(&mut self) -> Option<Vec<&mut N>> {
-                self.value.as_deref_mut().map(|model| model.iter_mut().collect())
+                self.value.as_mut().map(|model| Arc::make_mut(model).iter_mut().collect())
             }
 
             fn aggregates(&self) -> &Aggregates {

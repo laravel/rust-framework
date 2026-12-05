@@ -344,6 +344,33 @@ async fn eager_loading_fills_each_parents_relations() -> laravel::Result<()> {
 }
 
 #[tokio::test]
+async fn parents_of_one_model_share_it_and_a_change_stays_on_its_parent() -> laravel::Result<()> {
+    app()
+        .scope(async || {
+            seed().await?;
+            let mut posts = Post::query().with(Post::user).order_by(Post::id).get().await?;
+            assert!(std::ptr::eq(&*posts[0].user, &*posts[1].user), "one author, one copy");
+            assert!(!std::ptr::eq(&*posts[0].user, &*posts[3].user));
+
+            posts
+                .load_missing(Post::user.query(|users| users.with(User::profile)))
+                .await?;
+            let bios: Vec<Option<&str>> = posts
+                .iter()
+                .map(|post| post.user.profile.as_ref().map(|profile| profile.bio.as_str()))
+                .collect();
+            assert_eq!(bios, [None, None, None, Some("Hi")]);
+
+            posts[0].user.name = "Changed".to_owned();
+            let authors: Vec<&str> = posts.iter().map(|post| post.user.name.as_str()).collect();
+            assert_eq!(authors, ["Changed", "Taylor", "Taylor", "Abigail"]);
+
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn each_level_of_a_nested_eager_load_runs_one_query() -> laravel::Result<()> {
     app()
         .scope(async || {
