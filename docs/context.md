@@ -3,6 +3,7 @@
 - [Introduction](#introduction)
 - [Adding to the context](#adding-to-the-context)
     - [Hidden values](#hidden-values)
+    - [Stacks and counters](#stacks-and-counters)
 - [Memoizing with once](#memoizing-with-once)
     - [Keyed values](#keyed-values)
     - [Once closures](#once-closures)
@@ -56,7 +57,7 @@ use laravel::context;
 let tenant: Option<String> = context::get("tenant");
 ```
 
-You may also check for a key with `context::has("tenant")`, and remove it with `context::forget("tenant")`.
+You may also check for a key with `context::has("tenant")`, and remove it with `context::forget("tenant")`. To read a value and remove it in one step, use `pull`, which returns the value as `get` does.
 
 When the request ends, Laravel removes the values you added to its context. A [queued job](queues.md) starts with the values of the code that dispatched it, so its log lines carry the same tenant as the request. When the job fails, its error is reported with those values and the ones the job added. To see how the values look in your log files, whether as plain text or JSON, check out the logging guide's section on [adding context](logging.md#adding-context).
 
@@ -72,6 +73,52 @@ context::add_hidden("plan", "pro");
 
 let plan: Option<String> = context::get_hidden("plan");
 ```
+
+`pull_hidden` reads a hidden value and removes it.
+
+<a name="stacks-and-counters"></a>
+### Stacks and counters
+
+Sometimes a key should hold everything that happened during a request rather than one value, such as the steps the request took. Use `push` to add a value to the stack under a key. The first push starts the stack, and your log lines carry it in the order the values were pushed:
+
+```rust
+use laravel::context;
+
+context::push("breadcrumbs", "cart");
+context::push("breadcrumbs", "checkout");
+
+let breadcrumbs: Option<Vec<String>> = context::get("breadcrumbs");
+```
+
+`pop` removes the last value of the stack and returns it, and `stack_contains` tells you whether the stack holds a value:
+
+```rust
+use laravel::context;
+
+if context::stack_contains("breadcrumbs", "checkout") {
+    let last: Option<String> = context::pop("breadcrumbs");
+}
+```
+
+`stack_contains` compares the values as JSON, so the number `1` isn't the string `"1"`. `pop` returns `None` when the key has no value or its stack is empty. When the last value isn't of the type you asked for, `pop` removes it and returns `None`.
+
+To count something, such as the queries a request runs, use `increment` and `decrement`. A key with no value counts from zero:
+
+```rust
+use laravel::context;
+
+context::increment("queries", 1);
+context::decrement("retries_left", 1);
+```
+
+A counter stops at the largest and smallest values of an `i64` rather than overflowing. If the key holds a fractional number, the counter starts from its whole part, and if it holds a value that isn't a number, from zero.
+
+Hidden values have stacks too: `push_hidden`, `pop_hidden` and `hidden_stack_contains` work on the values that stay out of the logs. `hidden_stack_contains` checks whether a value is on the stack with ordinary equality, so don't use it to verify a secret such as an API token.
+
+> [!WARNING]
+> A stack is written on every later log line and travels with every [queued job](queues.md) dispatched from the context. Pushing in a loop over input you don't control grows both, so keep a stack to a handful of values.
+
+If the key already holds a value that isn't a stack, `push` logs an error and leaves the value as it is, `pop` returns `None`, and `stack_contains` returns `false`.
 
 <a name="memoizing-with-once"></a>
 ## Memoizing with once
