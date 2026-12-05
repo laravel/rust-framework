@@ -13,7 +13,7 @@ use super::{Ability, Authenticatable, ErasedGuard, Provider, Registry, ResolvePr
 use crate::cookie::{Cookie, EncryptCookies, QueuedCookies, Removal};
 use crate::crypt::{Encrypter, hmac};
 use crate::error::{Error, Result};
-use crate::hash::{self, MAX_PASSWORD_BYTES, Password, PasswordHash};
+use crate::hash::{self, Password, PasswordHash};
 use crate::http::Request;
 use crate::session::Session;
 use crate::str::try_random;
@@ -456,7 +456,10 @@ impl<U: Authenticatable> Auth<U> {
             return Ok(None);
         };
 
-        if user.auth_password().is_some_and(hash::needs_rehash) && password.as_str().len() <= MAX_PASSWORD_BYTES {
+        if user
+            .auth_password()
+            .is_some_and(|stored| hash::can_rehash(password.as_str(), stored))
+        {
             let rehashed = hash::make(password).await?;
             provider.update_password(&user, &rehashed).await?;
 
@@ -586,7 +589,8 @@ impl<U: Authenticatable> Auth<U> {
     /// # Errors
     ///
     /// A guest gets the response that [`Authenticate`](super::Authenticate) gives one. Fails when
-    /// the password can't be hashed, such as a password over [`MAX_PASSWORD_BYTES`], or when the
+    /// the password can't be hashed, such as a password over
+    /// [`MAX_PASSWORD_BYTES`](crate::hash::MAX_PASSWORD_BYTES) when using bcrypt, or when the
     /// provider fails. Fails with a `500` when the request has no session guard for `U`, as
     /// [`validate`](Self::validate) does.
     pub async fn update_password(&self, password: &Password) -> Result<()> {

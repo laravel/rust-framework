@@ -976,6 +976,100 @@ async fn hashes_with_other_rounds_are_upgraded_when_users_log_in() {
 }
 
 #[tokio::test]
+async fn bcrypt_hashes_are_upgraded_to_argon2id_when_users_log_in() {
+    let users = Arc::new(Users::default());
+    let bcrypt_app = app(&users);
+    let legacy_hash = bcrypt_app
+        .scope(async || hash::make("secret-password").await)
+        .await
+        .unwrap();
+    assert!(legacy_hash.as_str().starts_with("$2y$"));
+    users.add("taylor@example.com", Some(legacy_hash));
+
+    let argon2_app = configure(&users).with_env("HASH_DRIVER", "argon2id").create();
+    let response = log_in(&argon2_app, "secret-password", false).await;
+    response.assert_redirect_to("http://localhost/dashboard");
+
+    let upgraded = users.get("taylor@example.com").password.unwrap();
+    assert!(
+        upgraded.as_str().starts_with("$argon2id$v=19$m=64,t=1,p=1$"),
+        "the hash was upgraded to Argon2id: {}",
+        upgraded.as_str()
+    );
+    assert!(hash::check("secret-password", &upgraded).await);
+    argon2_app
+        .get("/dashboard")
+        .with_cookies_from(&response)
+        .await
+        .assert_ok();
+}
+
+#[tokio::test]
+async fn argon2id_accepts_and_upgrades_passwords_longer_than_72_bytes_on_login() {
+    let users = Arc::new(Users::default());
+    let passphrase = format!("{}—{}", "é".repeat(40), "long-passphrase");
+    assert!(passphrase.len() > hash::MAX_PASSWORD_BYTES);
+
+    let older = configure(&users)
+        .with_envs([("HASH_DRIVER", "argon2id"), ("ARGON_MEMORY", "64"), ("ARGON_TIME", "1")])
+        .create();
+    let initial_hash = older.scope(async || hash::make(&passphrase).await).await.unwrap();
+    users.add("taylor@example.com", Some(initial_hash));
+
+    let app = configure(&users)
+        .with_envs([
+            ("HASH_DRIVER", "argon2id"),
+            ("ARGON_MEMORY", "128"),
+            ("ARGON_TIME", "2"),
+        ])
+        .create();
+    let response = log_in(&app, &passphrase, false).await;
+    response.assert_redirect_to("http://localhost/dashboard");
+
+    let upgraded = users.get("taylor@example.com").password.unwrap();
+    assert!(
+        upgraded.as_str().starts_with("$argon2id$v=19$m=128,t=2,p=1$"),
+        "expected upgraded Argon2id hash, got {}",
+        upgraded.as_str()
+    );
+    assert!(hash::check(&passphrase, &upgraded).await);
+    app.get("/dashboard").with_cookies_from(&response).await.assert_ok();
+}
+
+#[tokio::test]
+async fn argon2id_failed_logins_take_as_long_whether_or_not_the_account_exists() {
+    let users = Arc::new(Users::default());
+    let app = configure(&users)
+        .with_envs([
+            ("HASH_DRIVER", "argon2id"),
+            ("ARGON_MEMORY", "4096"),
+            ("ARGON_TIME", "2"),
+            ("ARGON_THREADS", "1"),
+        ])
+        .create();
+    users.add("taylor@example.com", Some(PasswordHash::from("")));
+    let fail = async |email: &str| {
+        let started = Instant::now();
+        app.post("/login")
+            .form(json!({ "email": email, "password": "wrong-password" }))
+            .await
+            .assert_invalid(&["email"]);
+        started.elapsed()
+    };
+
+    let (mut missing, mut existing) = (Duration::MAX, Duration::MAX);
+    for _ in 0..3 {
+        missing = missing.min(fail("nobody@example.com").await);
+        existing = existing.min(fail("taylor@example.com").await);
+    }
+
+    assert!(
+        existing > missing / 2,
+        "the existing account failed in {existing:?}, but a missing one in {missing:?}"
+    );
+}
+
+#[tokio::test]
 async fn users_without_a_password_cant_log_in_with_one() {
     let users = Arc::new(Users::default());
     let app = app(&users);

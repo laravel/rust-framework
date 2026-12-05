@@ -1106,9 +1106,10 @@ impl<'a> de::Deserializer<'a> for Input<'a, '_> {
                 self.state.record_password(&self.path.to_vec());
             }
             if let Slot::Value(InputValue::String(text)) = self.slot
-                && text.len() > crate::hash::MAX_PASSWORD_BYTES
+                && let Some(max) = crate::hash::max_password_bytes()
+                && text.len() > max
             {
-                self.mismatch(Message::rule("max_bytes").with("max", crate::hash::MAX_PASSWORD_BYTES.to_string()));
+                self.mismatch(Message::rule("max_bytes").with("max", max.to_string()));
             }
             return visitor.visit_newtype_struct(self);
         }

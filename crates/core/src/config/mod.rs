@@ -275,7 +275,7 @@ sections! {
     cors: cors::Cors = cors::Cors::default(),
     /// Where feature flag values are stored.
     features: features::Features,
-    /// The cost of password hashing.
+    /// The password hashing algorithm and its cost parameters.
     hashing: hashing::Hashing,
     /// Inertia server-side rendering.
     #[cfg(feature = "inertia")]

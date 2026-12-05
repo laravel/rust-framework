@@ -399,6 +399,9 @@ impl ApplicationBuilder {
     /// | --- | --- |
     /// | `APP_DEBUG` | `true` |
     /// | `APP_KEY` | A new key for each application |
+    /// | `ARGON_MEMORY` | `64` |
+    /// | `ARGON_THREADS` | `1` |
+    /// | `ARGON_TIME` | `1` |
     /// | `BCRYPT_ROUNDS` | `4` |
     /// | `BROADCAST_CONNECTION` | `discard` |
     /// | `CACHE_STORE` | `memory` |
@@ -429,6 +432,9 @@ impl ApplicationBuilder {
         }
         env.set_fallbacks([
             ("APP_DEBUG", "true"),
+            ("ARGON_MEMORY", "64"),
+            ("ARGON_THREADS", "1"),
+            ("ARGON_TIME", "1"),
             ("BCRYPT_ROUNDS", "4"),
             ("BROADCAST_CONNECTION", "discard"),
             ("CACHE_STORE", "memory"),
@@ -1098,7 +1104,7 @@ fn register(
     crate::sms::validate(config).map_err(StartupError::Sms)?;
     let social = std::mem::take(&mut registrar.social).build(config);
     registrar.part(social);
-    crate::hash::valid_rounds(config.hashing.rounds).map_err(StartupError::Hashing)?;
+    crate::hash::validate(&config.hashing).map_err(StartupError::Hashing)?;
 
     registrar.commands.validate().map_err(StartupError::Commands)?;
     let schedule = std::mem::take(&mut registrar.schedule);
@@ -1366,7 +1372,7 @@ pub enum StartupError {
     /// The default SMS sender isn't defined, or the SMS queue connection isn't defined.
     #[error("the application's SMS senders are invalid: {0}")]
     Sms(String),
-    /// Bcrypt's rounds are out of the range it accepts.
+    /// The password hashing parameters (such as bcrypt rounds or Argon2id cost settings) are invalid.
     #[error("the application's password hashing is invalid: {0}")]
     Hashing(String),
     /// Environment variables are set to values that are invalid for their settings.
