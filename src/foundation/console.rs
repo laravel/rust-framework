@@ -174,6 +174,8 @@ impl Application {
         }
 
         self.shared.reporter.report_for_console(error);
+        let redacted = self.shared.reporter.redact(error);
+        let error = redacted.as_ref().unwrap_or(error);
         console.error(clean(&format!("{error:#}")));
         1
     }
@@ -540,6 +542,29 @@ mod tests {
 
         assert_eq!(code, 141);
         assert_eq!(console.into_output().1, "", "nothing is written to stderr");
+    }
+
+    #[test]
+    fn redacted_failures_print_the_replacement_instead_of_the_original() {
+        let app = Application::configure()
+            .replace_env(crate::config::Env::default())
+            .with_errors(|errors, _| {
+                errors.redact(|error| {
+                    error
+                        .downcast_ref::<std::io::Error>()
+                        .map(|_| crate::Error::msg("The database refused the connection."))
+                });
+            })
+            .create();
+        let mut console = Console::captured();
+
+        let failure = crate::Error::from(std::io::Error::other(
+            "password authentication failed for user \"secret_role\"",
+        ));
+        assert_eq!(app.command_failed(&failure, &mut console), 1);
+
+        let output = console.into_output().1;
+        assert_eq!(output, "The database refused the connection.\n");
     }
 
     #[test]
