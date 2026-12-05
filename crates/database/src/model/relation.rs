@@ -852,6 +852,27 @@ impl<M: Model> Builder<M> {
         self.filter(relation.__exists(condition.into_condition()))
     }
 
+    /// Keeps the models with at least one related row that meets `condition` and loads only the
+    /// related rows that meet that same condition.
+    ///
+    /// ```no_run
+    /// # use laravel::model::{HasMany, model};
+    /// # #[model] pub struct User { pub id: i64, #[has_many] pub posts: HasMany<Post> }
+    /// # #[model] pub struct Post { pub id: i64, pub user_id: i64, pub votes: i64 }
+    /// # async fn example() -> laravel::Result<()> {
+    /// let users = User::query()
+    ///     .with_where_has(User::posts, Post::votes.gt(10))
+    ///     .get()
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    #[track_caller]
+    pub fn with_where_has<R: Relation<M>>(self, relation: R, condition: impl IntoCondition) -> Self {
+        let condition = condition.into_condition();
+        self.filter(relation.exists_where(condition.clone()))
+            .with(relation.query(|query| query.filter(condition)))
+    }
+
     /// Keeps the models that have no related row.
     #[track_caller]
     pub fn doesnt_have<R: IntoHas<M>>(self, relation: R) -> Self {

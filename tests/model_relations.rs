@@ -1120,6 +1120,34 @@ async fn has_has_where_and_doesnt_have_filter_by_related_rows() -> laravel::Resu
 }
 
 #[tokio::test]
+async fn with_where_has_filters_parents_and_eager_loads_matching_rows() -> laravel::Result<()> {
+    app()
+        .scope(async || {
+            seed().await?;
+            db::table("posts")
+                .insert(db::values! { user_id: 3, title: "Five", votes: 40 })
+                .await?;
+
+            let (users, sql) = statements(async || {
+                User::query()
+                    .with_where_has(User::posts, Post::votes.ge(25))
+                    .order_by(User::id)
+                    .get()
+                    .await
+            })
+            .await?;
+
+            assert_eq!(names(&users), ["Taylor", "James"]);
+            assert_eq!(titles(&users[0].posts), ["Two"]);
+            assert_eq!(titles(&users[1].posts), ["Five"]);
+            assert_eq!(sql.len(), 2, "users and matching posts: {sql:#?}");
+
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn a_relation_query_keeps_its_constraint_around_an_or() -> laravel::Result<()> {
     app()
         .scope(async || {
