@@ -14,6 +14,22 @@ const RESERVED: &AsciiSet = &CONTROLS
     .add(b'|')
     .add(b'}');
 
+/// Encodes query pairs as Laravel's HTTP client does (Guzzle's RFC 3986 `http_build_query`): a space becomes `%20`,
+/// not the `+` of a form body, because RFC 3986 gives `+` no meaning in a query and many APIs read it as a plus.
+pub(super) fn query(pairs: &[(String, String)]) -> String {
+    pairs
+        .iter()
+        .map(|(name, value)| {
+            format!(
+                "{}={}",
+                utf8_percent_encode(name, SEGMENT),
+                utf8_percent_encode(value, SEGMENT)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
 pub(super) fn expand(url: &str, parameters: Option<&[(String, String)]>) -> Result<String, String> {
     let Some(parameters) = parameters else {
         return Ok(url.to_owned());

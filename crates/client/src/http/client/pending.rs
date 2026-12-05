@@ -338,7 +338,7 @@ impl PendingRequest {
     pub fn query(mut self, query: impl Serialize) -> Self {
         match text_pairs(query) {
             Ok(pairs) if pairs.is_empty() => {}
-            Ok(pairs) => self.query.push(encode(&pairs)),
+            Ok(pairs) => self.query.push(template::query(&pairs)),
             Err(error) => self.invalidate(InvalidRequest::new(format!("the query can't be encoded: {error}"))),
         }
         self
