@@ -89,6 +89,8 @@ s3 = ["dep:aws-sdk-s3", "dep:aws-smithy-http-client", "laravel_http/s3", "larave
 inertia = ["dep:inertia-laravel-rust", "laravel_core/inertia", "laravel_database/inertia", "laravel_http/inertia", "laravel_queue/inertia", "laravel_events/inertia", "laravel_notifications/inertia", "laravel_workflow/inertia", "laravel_schedule/inertia", "laravel_feature/inertia"]
 ## The built-in view engine: MiniJinja, for `.html` views in Jinja's syntax.
 minijinja = ["dep:minijinja", "laravel_http/minijinja", "laravel_feature/minijinja"]
+## Optional Blade view engine (`pakem-blade`), for `.blade.html` and `.blade.txt` views.
+blade = ["dep:pakem-blade", "laravel_http/blade", "laravel_feature/blade"]
 ## Named, lazy database connections: `laravel::db`. Enable it through a driver feature below.
 database = ["dep:sqlx", "dep:fake", "dep:laravel-rust-model-macros", "laravel_core/database", "laravel_database/database", "laravel_cache/database", "laravel_http/database", "laravel_queue/database", "laravel_events/database", "laravel_notifications/database", "laravel_workflow/database", "laravel_schedule/database", "laravel_feature/database"]
 ## SQLite database connections.
@@ -159,6 +161,7 @@ jiff.workspace = true
 laravel-vite-rust.workspace = true
 log.workspace = true
 minijinja = { workspace = true, optional = true }
+pakem-blade = { workspace = true, optional = true }
 opentelemetry = { workspace = true, optional = true }
 opentelemetry-otlp = { workspace = true, optional = true }
 opentelemetry_sdk = { workspace = true, optional = true }
@@ -301,6 +304,7 @@ matchit = "=0.8.4"
 md-5 = "0.11"
 mime_guess = "2"
 minijinja = { version = "2", features = ["loader", "json", "urlencode", "loop_controls", "preserve_order"] }
+pakem-blade = { version = "1.2.0", default-features = false }
 multer = "=4.0.0-rc.1"
 num-bigint = "0.5"
 opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }

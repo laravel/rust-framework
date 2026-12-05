@@ -48,6 +48,9 @@ pub use laravel_http::view::{
     ViewData, ViewError, ViewFile, ViewFinder, ViewSource, csp_nonce, exists, js, share, use_csp_nonce, view, vite,
     vite_react_refresh,
 };
+#[cfg(feature = "blade")]
+#[doc(inline)]
+pub use laravel_http::view::{Blade, pakem_blade};
 #[cfg(feature = "minijinja")]
 #[doc(inline)]
 pub use laravel_http::view::{MiniJinja, minijinja};

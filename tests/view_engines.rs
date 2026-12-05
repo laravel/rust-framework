@@ -253,7 +253,7 @@ fn context_takes_raw_identifiers_and_string_names() {
     assert_eq!(data.get("data-id").unwrap(), 7);
 }
 
-#[cfg(not(feature = "minijinja"))]
+#[cfg(all(not(feature = "minijinja"), not(feature = "blade")))]
 #[tokio::test]
 async fn without_an_engine_views_say_how_to_get_one() {
     let error = Application::configure()
@@ -298,4 +298,62 @@ async fn the_debug_page_shows_the_source_an_engine_gives_with_its_error() {
         .assert_internal_server_error()
         .assert_see("/embedded/views/report.broken:2")
         .assert_see_html(r#"aria-current="true"><span class="line-number">2</span>{{ nmae }}"#);
+}
+
+#[cfg(feature = "blade")]
+#[tokio::test]
+async fn blade_engine_renders_layouts_loops_fragments_and_plain_text() {
+    async fn posts_index() -> laravel::view::View {
+        let posts = vec!["One", "<Two>"];
+        view("posts.index", data! { posts })
+    }
+
+    let root = root(
+        "blade-engine",
+        &[
+            (
+                "resources/views/layouts/app.blade.html",
+                "<title>@yield('title', 'App')</title><main>@yield('content')</main>",
+            ),
+            (
+                "resources/views/posts/index.blade.html",
+                "@extends('layouts.app')\n@section('title', 'Posts')\n@section('content')\n<a href=\"{{ route('posts_index') }}\">All</a>\n@fragment('list')\n<ul>@foreach($posts as $post)<li>{{ $loop.iteration }}. {{ $post }}</li>@endforeach</ul>\n@endfragment\n@endsection",
+            ),
+            ("resources/views/mail/welcome.blade.txt", "Hello, {{ $name }}!"),
+        ],
+    );
+
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/posts", posts_index);
+                route.get("/posts/fragment", || async {
+                    let posts = vec!["One", "Two"];
+                    view("posts.index", data! { posts }).fragment("list")
+                });
+            });
+        })
+        .create();
+
+    app.get("/posts")
+        .await
+        .assert_ok()
+        .assert_see("<title>Posts</title>")
+        .assert_see("<a href=\"http://localhost/posts\">All</a>")
+        .assert_see("<li>1. One</li><li>2. &lt;Two&gt;</li>");
+
+    let frag = app.get("/posts/fragment").await;
+    frag.assert_ok();
+    let body = frag.text();
+    assert!(body.contains("<ul><li>1. One</li><li>2. Two</li></ul>"), "{body}");
+    assert!(!body.contains("<title>"), "{body}");
+
+    let text = app
+        .scope(async || {
+            let name = "O'Connor";
+            view("mail.welcome", data! { name }).render().unwrap().into_string()
+        })
+        .await;
+    assert_eq!(text, "Hello, O'Connor!");
 }

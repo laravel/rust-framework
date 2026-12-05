@@ -230,7 +230,7 @@ impl RouteTable {
         self.routes.push(info);
     }
 
-    #[cfg(feature = "minijinja")]
+    #[cfg(any(feature = "minijinja", feature = "blade"))]
     pub(crate) fn destination_named(&self, name: &str, params: Params<'_>, origin: &str) -> Result<Destination> {
         if let Some([handler]) = self.names.get(name).map(Vec::as_slice) {
             return self.destination(*handler, params, origin);

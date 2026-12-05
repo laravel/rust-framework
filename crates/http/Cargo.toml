@@ -22,6 +22,7 @@ database-mysql = ["database", "laravel_core/database-mysql", "laravel_cache/data
 database-postgres = ["database", "laravel_core/database-postgres", "laravel_cache/database-postgres"]
 database-sqlite = ["database", "laravel_core/database-sqlite", "laravel_cache/database-sqlite"]
 inertia = ["dep:inertia-laravel-rust", "laravel_core/inertia"]
+blade = ["dep:pakem-blade"]
 minijinja = ["dep:minijinja"]
 opentelemetry = ["laravel_core/opentelemetry", "laravel_client/opentelemetry"]
 redis = ["dep:redis", "laravel_redis/redis", "laravel_cache/redis"]
@@ -64,6 +65,7 @@ matchit.workspace = true
 mime_guess.workspace = true
 multer.workspace = true
 minijinja = { workspace = true, optional = true }
+pakem-blade = { workspace = true, optional = true }
 laravel-rust-macros.workspace = true
 laravel-rust-http-macros.workspace = true
 num-bigint.workspace = true
