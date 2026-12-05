@@ -160,8 +160,9 @@ impl<P> PendingSend<'_, P> {
 
     /// Leave out one socket by its ID, such as `123.456`.
     ///
-    /// Unlike [`to_others`](Self::to_others), this method also works outside a request. An ID that
-    /// doesn't have the form `digits.digits` fails the send. This method replaces an earlier
+    /// Unlike [`to_others`](Self::to_others), this method also works outside a request. A Reverb
+    /// ID that doesn't have the form `digits.digits` fails the send, as does a Mercure ID that
+    /// isn't made of ASCII letters, digits, hyphens, and dots. This method replaces an earlier
     /// `to_others` call.
     pub fn except_socket(mut self, socket: impl Into<String>) -> Self {
         self.exclude = Exclude::Socket(socket.into());
@@ -198,7 +199,7 @@ impl<'a, P: Serialize + Send + 'a> IntoFuture for PendingSend<'a, P> {
         Box::pin(async move {
             let context = Context::expect_for("laravel::broadcast::send()", self.caller);
             let channel = self.channel?;
-            self.options.socket = self.exclude.resolve(&context)?;
+            self.options.socket = self.exclude.resolve(&context, self.options.connection.as_deref())?;
             let message = Message::new(self.name, vec![channel.into_wire_name()], self.payload)?;
             deliver(message, self.options, self.now, None).await
         })

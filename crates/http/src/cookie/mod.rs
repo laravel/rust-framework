@@ -20,7 +20,8 @@ use crate::http::{Request, Response};
 ///
 /// Each encrypted value is bound to its cookie's name, so it can't be moved to another cookie. The
 /// middleware drops values that fail to decrypt, as if the browser hadn't sent them. It doesn't
-/// encrypt cookies that middleware outside it add to the response.
+/// encrypt cookies that middleware outside it add to the response, or a Mercure broadcast
+/// connection's subscriber cookie, which the hub reads.
 ///
 /// ```
 /// use laravel::cookie::EncryptCookies;
@@ -83,7 +84,7 @@ impl EncryptCookies {
 
     /// Whether the middleware encrypts the cookie with this name.
     pub(crate) fn encrypts(&self, name: &str) -> bool {
-        !self.except.iter().any(|except| except == name)
+        !self.except.iter().any(|except| except == name) && !is_mercure_cookie(name)
     }
 
     fn decrypt(&self, request: &mut Request, encrypter: &Encrypter) {
@@ -189,6 +190,22 @@ impl Middleware for EncryptCookies {
 
         Ok(response)
     }
+}
+
+/// Whether a Mercure broadcast connection's subscriber cookie has this name. The hub reads the
+/// token itself, so the cookie must stay plaintext.
+fn is_mercure_cookie(name: &str) -> bool {
+    use crate::config::broadcasting::ConnectionConfig;
+    use crate::context::{Context, Internals as _};
+
+    Context::current().is_some_and(|context| {
+        context
+            .config()
+            .broadcasting
+            .connections
+            .values()
+            .any(|connection| matches!(connection, ConnectionConfig::Mercure(settings) if settings.cookie() == name))
+    })
 }
 
 /// Encrypt a cookie's value, prefixed with a MAC of the cookie's name so the value can't be moved

@@ -2,6 +2,7 @@
 
 mod anonymous;
 mod fake;
+mod mercure_hub;
 #[doc(hidden)]
 pub mod reverb;
 
@@ -97,8 +98,9 @@ impl<E: Broadcast> PendingBroadcast<E> {
 
     /// Leave out one socket by its ID, such as `123.456`.
     ///
-    /// Unlike [`to_others`](Self::to_others), this method also works outside a request. An ID that
-    /// doesn't have the form `digits.digits` fails the dispatch.
+    /// Unlike [`to_others`](Self::to_others), this method also works outside a request. A Reverb
+    /// ID that doesn't have the form `digits.digits` fails the dispatch, as does a Mercure ID that
+    /// isn't made of ASCII letters, digits, hyphens, and dots.
     pub fn except_socket(mut self, socket: impl Into<String>) -> Self {
         self.exclude = Exclude::Socket(socket.into());
         self
@@ -136,7 +138,7 @@ impl<E> PendingBroadcast<E> {
     /// The event and the options to dispatch it with, once the socket to leave out is known.
     pub(crate) fn into_dispatch(mut self) -> Result<(E, Options)> {
         let context = Context::expect_for("laravel::broadcast::event()", self.caller);
-        self.options.socket = self.exclude.resolve(&context)?;
+        self.options.socket = self.exclude.resolve(&context, self.options.connection.as_deref())?;
 
         Ok((self.event, self.options))
     }
@@ -160,7 +162,7 @@ enum Exclude {
 
 impl Exclude {
     /// The checked socket ID to leave out, reading the request's header for [`Exclude::Others`].
-    fn resolve(self, context: &Context) -> Result<Option<String>> {
+    fn resolve(self, context: &Context, connection: Option<&str>) -> Result<Option<String>> {
         let socket = match self {
             Self::None => None,
             Self::Others => context
@@ -170,11 +172,33 @@ impl Exclude {
             Self::Socket(socket) => Some(socket),
         };
         if let Some(socket) = &socket {
-            validate_socket(socket)?;
+            let config = &context.config().broadcasting;
+            let name = connection.unwrap_or(&config.default);
+            if let Some(ConnectionConfig::Mercure(_)) = config.connections.get(name) {
+                validate_mercure_socket(socket)?;
+            } else {
+                validate_socket(socket)?;
+            }
         }
 
         Ok(socket)
     }
+}
+
+/// Validates a socket ID that the Echo Mercure connector generated, such as a UUID.
+fn validate_mercure_socket(socket: &str) -> Result<()> {
+    if socket.is_empty()
+        || socket.len() > 200
+        || !socket
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.'))
+    {
+        return Err(crate::abort_with(
+            400,
+            "A Mercure broadcast socket ID must contain 1 to 200 ASCII letters, digits, hyphens, or dots.",
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -244,6 +268,7 @@ inventory::submit! { crate::queue::__Registration::new::<Delivery>() }
 async fn publish(connection: &ConnectionConfig, message: &Message) -> Result<()> {
     match connection {
         ConnectionConfig::Reverb(settings) => reverb::publish(settings, message).await,
+        ConnectionConfig::Mercure(settings) => mercure_hub::publish(settings, message).await,
         ConnectionConfig::Log => {
             tracing::info!(
                 event = %message.name,

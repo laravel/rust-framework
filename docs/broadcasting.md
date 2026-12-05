@@ -2,6 +2,7 @@
 
 - [Introduction](#introduction)
 - [Configuration](#configuration)
+    - [Mercure](#mercure)
 - [Broadcasting events](#broadcasting-events)
     - [Channels](#channels)
     - [The payload](#the-payload)
@@ -35,6 +36,7 @@ The `BROADCAST_CONNECTION` environment variable controls how Laravel publishes b
 | Connection | Behavior |
 | --- | --- |
 | `reverb` | Publishes events to a Reverb server. |
+| `mercure` | Publishes events to a [Mercure](#mercure) hub. |
 | `log` | Writes each broadcast's event name, channels, and payload to the log instead of publishing. New applications use this for local development. |
 | `discard` | Drops all broadcasts without logging. Selected when `BROADCAST_CONNECTION` is unset or empty. |
 
@@ -68,6 +70,74 @@ laravel reverb:start
 To learn more about configuring and running the local server, check out the [WebSockets guide](websockets.md). In production, use Laravel Cloud's managed [Reverb server](https://laravel.com/cloud/docs/resources/websockets) instead of running `reverb:start`.
 
 Laravel delivers broadcasts through your [queue](queues.md). For events to reach the browser locally, your application, a [queue worker](queues.md#running-the-worker), and `laravel reverb:start` all need to be running. Because `laravel dev` starts your application, queue worker, and Vite, run `laravel reverb:start` in a separate terminal alongside `laravel dev`. You may choose a dedicated queue connection or queue name using `BROADCAST_QUEUE_CONNECTION` and `BROADCAST_QUEUE`, which default to your application's default queue connection and queue. If a broadcast needs to reach browsers without waiting for a worker, you may [publish it immediately](#delivery-and-transactions).
+
+<a name="mercure"></a>
+### Mercure
+
+Instead of Reverb, you may publish broadcasts to a [Mercure](https://mercure.rocks) hub. Browsers receive updates from the hub over a plain HTTP connection using server-sent events, and Echo's `mercure` connector supports private channels, presence channels, and client events.
+
+Set `BROADCAST_CONNECTION` to `mercure`, then tell Laravel where the hub is and which secret signs its tokens. `MERCURE_JWT_SECRET` must match the hub's publisher and subscriber keys and be at least 32 bytes long:
+
+```ini
+BROADCAST_CONNECTION=mercure
+MERCURE_URL=http://localhost:3000/.well-known/mercure
+MERCURE_JWT_SECRET=a-secret-of-at-least-32-bytes-long
+```
+
+When your application reaches the hub on a different address than browsers do, such as a private hostname inside your network, set `MERCURE_URL` to the address your application uses and `MERCURE_PUBLIC_URL` to the address browsers use. The hub must share a registrable domain with your application, such as `hub.example.com` for an application served from `example.com`, because Laravel authorizes subscriptions with a cookie the browser sends to the hub.
+
+To run a hub locally, you may use the official `dunglas/mercure` Docker image. Save the following `compose.yaml` file in your application's root directory. Docker Compose reads `APP_URL` and `MERCURE_JWT_SECRET` from your `.env` file, so the hub trusts the tokens your application signs:
+
+```yaml
+services:
+  mercure:
+    image: dunglas/mercure
+    environment:
+      SERVER_NAME: ":3000"
+      MERCURE_TRUSTED_ISSUERS: ${APP_URL}
+      MERCURE_PUBLISHER_JWT_KEY: ${MERCURE_JWT_SECRET}
+      MERCURE_SUBSCRIBER_JWT_KEY: ${MERCURE_JWT_SECRET}
+      MERCURE_EXTRA_DIRECTIVES: |
+        anonymous
+        subscriptions
+        cookie_name mercure_access_token
+        cors_origins ${APP_URL}
+        publish_origins ${APP_URL}
+    ports:
+      - "3000:3000"
+```
+
+Then start the hub alongside `laravel dev`:
+
+```shell
+docker compose up mercure
+```
+
+The extra directives let guests subscribe to public channels, enable the subscriptions API that presence channels rely on, name the cookie your application sets over plain HTTP, and allow your application's pages to subscribe and send client events. The [prebuilt `mercure` binary](https://mercure.rocks/docs/getting-started/installation) reads the same environment variables, and the [Mercure quickstart](https://mercure.rocks/docs/getting-started/quickstart) walks through the hub itself. In production, serve the hub over HTTPS and set `MERCURE_TRUSTED_ISSUERS` to your application's URL, as described in Mercure's [deployment guide](https://mercure.rocks/docs/deployment/docker).
+
+In the browser, Echo's Mercure connector does not need `pusher-js`:
+
+```shell
+npm install @laravel/echo-react laravel-echo
+```
+
+Expose the hub's public address to Vite in your `.env` file, then configure Echo with the `mercure` broadcaster in `resources/js/app.tsx`:
+
+```ini
+VITE_MERCURE_URL="${MERCURE_URL}"
+```
+
+```js
+import { configureEcho } from '@laravel/echo-react';
+
+configureEcho({
+    broadcaster: 'mercure',
+    host: import.meta.env.VITE_MERCURE_URL,
+    namespace: false,
+});
+```
+
+Your [channel definitions](#authorizing-subscriptions) and Echo listeners work unchanged. Echo authorizes all of the page's channels in a single request, and your application answers with a short-lived cookie that grants access to the channels it allowed. Because browsers limit a cookie to 4 KB, one page may join around 20 private channels at once with client events enabled, or twice as many without. Past that limit, authorization fails with an error instead of granting channels the browser would never use. Encrypted private channels are not supported with Mercure.
 
 <a name="broadcasting-events"></a>
 ## Broadcasting events

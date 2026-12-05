@@ -2,6 +2,8 @@
 //! `laravel-rust` package documents broadcasting.
 
 mod channels;
+#[doc(hidden)]
+pub mod mercure;
 
 use serde_json::Value;
 

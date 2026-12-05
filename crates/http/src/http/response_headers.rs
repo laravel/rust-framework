@@ -104,8 +104,18 @@ pub(crate) fn attach(target: &mut impl HeaderTarget, cookie: laravel_core::cooki
     );
 
     laravel_core::cookie::apply_defaults(&mut cookie, &config);
+    append(target, &cookie);
+}
 
-    let Some(value) = laravel_core::cookie::to_header(&cookie) else {
+/// Add a cookie as given, without the configured defaults, so an unset domain stays host-only.
+#[track_caller]
+pub(crate) fn attach_as_is(target: &mut impl HeaderTarget, cookie: laravel_core::cookie::Cookie) {
+    append(target, &::cookie::Cookie::from(cookie));
+}
+
+#[track_caller]
+fn append(target: &mut impl HeaderTarget, cookie: &::cookie::Cookie<'_>) {
+    let Some(value) = laravel_core::cookie::to_header(cookie) else {
         target.fail(invalid(format!("the `{}` cookie isn't a valid header", cookie.name())));
         return;
     };

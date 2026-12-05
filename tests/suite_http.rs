@@ -6,6 +6,7 @@ mod authentication;
 mod authorization;
 mod broadcast;
 mod broadcast_channels;
+mod broadcast_mercure;
 mod cookies;
 mod files;
 mod head;

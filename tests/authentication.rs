@@ -1829,3 +1829,36 @@ async fn broadcast_channel_with_authenticated_user_denies_guests_with_403_even_w
         .await
         .assert_forbidden();
 }
+
+#[tokio::test]
+async fn mercure_channel_authorization_denies_guests_per_channel() {
+    let users = Arc::new(Users::default());
+    let app = configure(&users)
+        .with_config(|config, _| {
+            config.broadcasting.default = "mercure".into();
+            config.broadcasting.add_connection(
+                "mercure",
+                laravel::config::broadcasting::Mercure::new("a-mercure-secret-of-at-least-32-bytes"),
+            );
+        })
+        .with_routing(|routing, _| {
+            routing.channels(|channel| {
+                channel.private(
+                    "orders.{order}",
+                    async |user: Authenticated<User>, Params(order): Params<u64>| user.id == order,
+                );
+            });
+        })
+        .create();
+
+    app.post("/broadcasting/auth")
+        .json(json!({ "channel_names": ["news", "private-orders.42"] }))
+        .await
+        .assert_ok()
+        .assert_exact_json(json!({
+            "channel_names": [{ "name": "news" }, { "name": "private-orders.42", "denied": true }],
+            "expires_in": 300,
+            "topic_prefix": "https://laravel.alt/echo/",
+            "client_events": true,
+        }));
+}

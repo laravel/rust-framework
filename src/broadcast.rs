@@ -1,8 +1,9 @@
-//! Send your application's events to the browser over WebSockets, so a page updates when an order
-//! ships or a teammate joins a room.
+//! Send your application's events to the browser over WebSockets or server-sent events, so a page
+//! updates when an order ships or a teammate joins a room.
 //!
 //! An event with `#[event(broadcast(..))]` publishes its `pub` fields to the channels it names,
-//! through a [Reverb](https://reverb.laravel.com) server, each time you dispatch it. Use
+//! through a [Reverb](https://reverb.laravel.com) server or a [Mercure](https://mercure.rocks) hub,
+//! each time you dispatch it. Use
 //! `#[event(broadcast)]` and implement [`Broadcast`] when the channels or the payload need code.
 //! [`event`] dispatches with options such as [`to_others`](PendingBroadcast::to_others).
 //! [`public`], [`private`], and [`presence`] publish a message that isn't an event. [`Channels`]
@@ -36,8 +37,8 @@
 //! queue already accepted. The dispatcher evaluates the event's condition, channels, name, and
 //! payload once, and stores them in the delivery job, so every attempt publishes the same values.
 //! Credentials come from the worker's configuration. Delivery jobs allow three attempts, with
-//! one-second and five-second backoffs, and store the payload in queue storage. If Reverb refuses
-//! a broadcast with a `4xx` status other than `408`, `409`, or `429`, such as a `401` for a wrong
+//! one-second and five-second backoffs, and store the payload in queue storage. If Reverb or the
+//! Mercure hub refuses a broadcast with a `4xx` status other than `408`, `409`, or `429`, such as a `401` for a wrong
 //! secret, the job fails without another attempt. The `sync` queue connection publishes in the
 //! dispatching process. The `log` and `discard` connections follow the same queue and transaction
 //! rules, and issue no subscription grants.
@@ -45,9 +46,9 @@
 //! With `dispatch_background`, Laravel reports broadcast errors rather than returning them,
 //! and a background event isn't durable until its delivery job reaches the queue. A process
 //! failure between a database commit and queue submission can lose a broadcast. If a request
-//! times out after Reverb accepts it, a retry can deliver the event twice. Publishing to more than
-//! 100 channels uses several requests, so a failed later request leaves earlier channels
-//! delivered. Concurrent workers can deliver events out of order, so include a revision in the
+//! times out after the server accepts it, a retry can deliver the event twice. Publishing to more
+//! than 100 channels on Reverb, or to several private or presence channels on Mercure, uses several
+//! requests, so a failed later request leaves earlier channels delivered. Concurrent workers can deliver events out of order, so include a revision in the
 //! payload when subscribers need to reject stale updates.
 //!
 //! Channel names allow ASCII letters, digits, and `_ - = @ , . ;`, and the full name, prefix
@@ -55,6 +56,15 @@
 //! reserved `pusher:` prefix. A placeholder in `#[event(broadcast(..))]` names a field, formats it
 //! with `Display`, and may name a private field. Broadcast events are structs with named fields,
 //! or unit structs, without generic parameters.
+//!
+//! # Mercure
+//!
+//! The `mercure` connection reads `MERCURE_URL`, `MERCURE_PUBLIC_URL`, and `MERCURE_JWT_SECRET`,
+//! and speaks the protocol of Laravel Echo's `mercure` connector. Each channel is a topic under the
+//! connection's topic prefix. With a Mercure connection, `POST /broadcasting/auth` authorizes
+//! every channel the browser has joined at once, flags the refused ones, and sets one cookie that
+//! carries the hub's access token. Private and presence channels are supported, and encrypted
+//! channels are refused.
 
 pub(crate) use laravel_events::broadcast::*;
 #[doc(hidden)]

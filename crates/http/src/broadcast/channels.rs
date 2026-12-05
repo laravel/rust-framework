@@ -9,8 +9,9 @@ use futures_util::future::BoxFuture;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use super::mercure;
 use crate::Result;
-use crate::config::broadcasting::ConnectionConfig;
+use crate::config::broadcasting::{ConnectionConfig, Mercure};
 use crate::http::Request;
 
 /// A presence channel subscriber's identity: an ID, plus information that the channel's other
@@ -90,7 +91,9 @@ struct Route {
 /// whose model has no row or whose capture doesn't parse.
 ///
 /// The endpoint accepts `socket_id` and `channel_name` as form fields or JSON. It returns a `400`
-/// for a malformed channel name or socket ID before any handler runs. The server builds and signs
+/// for a malformed channel name or socket ID before any handler runs. With a Mercure connection,
+/// it instead accepts a `channel_names` list of 1 to 100 channels, runs each channel's handler,
+/// marks the denied channels in its response, and grants the others in the hub's cookie. The server builds and signs
 /// each response and sends it with `Cache-Control: no-store, private`, so member data that the
 /// client submits can't change the response. Authorization requests keep the session's flash
 /// data for the next page.
@@ -156,7 +159,7 @@ impl Channels {
 
     /// Authorizes subscriptions to presence channels that match `pattern`. The handler returns
     /// `Option<Member>` or `laravel::Result<Option<Member>>`. Return the [`Member`] that joins, or
-    /// `None` to deny the subscription. Reverb tracks who is subscribed. Handlers take the same
+    /// `None` to deny the subscription. Reverb or the Mercure hub tracks who is subscribed. Handlers take the same
     /// extractors as [`private`](Self::private) handlers.
     ///
     /// # Panics
@@ -235,6 +238,18 @@ impl Channels {
         if let Some(session) = request.extension::<crate::session::Session>() {
             session.reflash();
         }
+        let config = crate::config();
+        let name = self.connection.as_ref().unwrap_or(&config.broadcasting.default);
+        if matches!(
+            config.broadcasting.connections.get(name),
+            Some(ConnectionConfig::Mercure(_))
+        ) && let ConnectionConfig::Mercure(settings) = config
+            .broadcasting
+            .connection(name)
+            .map_err(|error| crate::error::fail(error))?
+        {
+            return self.authorize_mercure(request, settings).await;
+        }
         let socket = request
             .input("socket_id")
             .and_then(crate::http::input::InputValue::as_str)
@@ -286,6 +301,175 @@ impl Channels {
         let response = super::grant(settings, &socket, &wire, channel_data);
         Ok(axum::Json(response).into_response())
     }
+
+    /// Authorizes every channel the Echo Mercure connector has joined at once, since one cookie
+    /// guards its single connection to the hub. A refused channel is flagged rather than failing
+    /// the others.
+    async fn authorize_mercure(&self, request: Request, settings: &Mercure) -> Result<Response> {
+        let names = mercure_channel_names(&request)?;
+        let subject = crate::http::identity::user_key(&request).await.ok().flatten();
+        let host = request.host();
+        let (parts, body) = request.into_http().into_parts();
+        let body = axum::body::to_bytes(body, usize::MAX).await?;
+
+        let mut channels = Vec::with_capacity(names.len());
+        let mut private = Vec::new();
+        let mut presence = Vec::new();
+        let mut whispers = Vec::new();
+        for name in names {
+            let Some((kind, logical)) = mercure_channel(&name) else {
+                channels.push(json!({ "name": name }));
+                continue;
+            };
+            let route = logical.and_then(|logical| {
+                self.routes
+                    .iter()
+                    .filter(|route| route.kind == kind)
+                    .find_map(|route| route.captures(logical).map(|captures| (route, captures)))
+            });
+            let Some((route, captures)) = route else {
+                channels.push(json!({ "name": name, "denied": true }));
+                continue;
+            };
+            let mut raw = axum::extract::Request::from_parts(parts.clone(), body.clone().into());
+            raw.extensions_mut()
+                .get_mut::<CurrentRoute>()
+                .expect("channels run as a route's handler")
+                .params = captures;
+            let member = match (route.authorize)(raw).await {
+                Ok(member) => member,
+                Err(response) if response.status() == http::StatusCode::FORBIDDEN => {
+                    channels.push(json!({ "name": name, "denied": true }));
+                    continue;
+                }
+                Err(response) => return Ok(response),
+            };
+
+            let topic = mercure::channel_topic(settings, &name);
+            match member {
+                Some(member) => presence.push(mercure::grant(
+                    &["subscribe"],
+                    &[topic],
+                    &[mercure::subscription_pattern(settings, &name)],
+                    Some(json!({ "user_id": member.id, "user_info": member.info })),
+                )),
+                None => private.push(topic),
+            }
+            whispers.push(mercure::whisper_topic(settings, &name));
+            channels.push(json!({ "name": name }));
+        }
+
+        let mut grants = Vec::with_capacity(presence.len() + 2);
+        if !private.is_empty() {
+            grants.push(mercure::grant(&["subscribe"], &private, &[], None));
+        }
+        grants.append(&mut presence);
+        if settings.client_events && !whispers.is_empty() {
+            grants.push(mercure::grant(&["subscribe", "publish"], &whispers, &[], None));
+        }
+
+        let lifetime = *settings.subscribe_expiration;
+        let token = mercure::token(
+            settings,
+            settings.subscribe_key(),
+            settings.subscribe_url(),
+            Some(subject.as_deref().unwrap_or("anonymous")),
+            lifetime,
+            grants,
+        )?;
+        // Browsers silently drop a cookie past this size, which would leave every grant unused.
+        if settings.cookie().len() + token.len() > MAX_COOKIE_BYTES {
+            return Err(crate::error::fail(format!(
+                "the Mercure token for these {} channels exceeds the browser's {MAX_COOKIE_BYTES}-byte cookie limit",
+                channels.len()
+            )));
+        }
+        let hub = url::Url::parse(settings.subscribe_url()).map_err(|error| crate::error::fail(error.to_string()))?;
+        let mut cookie = crate::cookie::Cookie::new(settings.cookie(), token)
+            .max_age(lifetime)
+            .path(hub.path())
+            .secure(hub.scheme() != "http")
+            .http_only(true)
+            .same_site(crate::cookie::SameSite::Strict);
+        if let Some(domain) = mercure_cookie_domain(&host, &hub)? {
+            cookie = cookie.domain(domain);
+        }
+
+        let mut response = crate::http::Response::new(crate::http::Json(json!({
+            "channel_names": channels,
+            "expires_in": lifetime.as_secs(),
+            "topic_prefix": settings.topic_prefix,
+            "client_events": settings.client_events,
+        })));
+        crate::http::response_headers::attach_as_is(&mut response, cookie);
+
+        Ok(response.into_http())
+    }
+}
+
+/// The most bytes browsers accept for a cookie's name and value.
+const MAX_COOKIE_BYTES: usize = 4096;
+
+/// The deduplicated `channel_names` of a Mercure authorization request, which must hold 1 to 100
+/// strings, a cap that bounds the handlers one request runs and keeps the cookie small.
+fn mercure_channel_names(request: &Request) -> Result<Vec<String>> {
+    let values = request
+        .input("channel_names")
+        .and_then(crate::http::input::InputValue::as_array)
+        .filter(|values| !values.is_empty() && values.len() <= 100)
+        .ok_or_else(|| crate::abort(403))?;
+    let mut names: Vec<String> = Vec::with_capacity(values.len());
+    for value in values {
+        let name = value.as_str().ok_or_else(|| crate::abort(403))?;
+        if !names.iter().any(|known| known == name) {
+            names.push(name.to_owned());
+        }
+    }
+
+    Ok(names)
+}
+
+/// The kind and name of a channel that needs authorization, with no name when the channel is
+/// invalid or encrypted and so always denied, or `None` for a public channel.
+fn mercure_channel(wire: &str) -> Option<(Kind, Option<&str>)> {
+    if wire.starts_with("private-encrypted-") {
+        return Some((Kind::Private, None));
+    }
+    if let Some(name) = wire.strip_prefix("private-") {
+        return Some((Kind::Private, super::Channel::private(name).is_ok().then_some(name)));
+    }
+    if let Some(name) = wire.strip_prefix("presence-") {
+        return Some((Kind::Presence, super::Channel::presence(name).is_ok().then_some(name)));
+    }
+
+    None
+}
+
+/// The `Domain` of the subscriber cookie, so a hub on a sibling or child domain still receives it,
+/// or `None` when the hub has the application's host.
+fn mercure_cookie_domain(host: &str, hub: &url::Url) -> Result<Option<String>> {
+    let Some(hub_host) = hub.host_str() else {
+        return Ok(None);
+    };
+    let hub_host = hub_host.to_ascii_lowercase();
+    let host = host.to_ascii_lowercase();
+    if hub_host == host {
+        return Ok(None);
+    }
+    if hub_host.ends_with(&format!(".{host}")) {
+        return Ok(Some(host));
+    }
+    let segments: Vec<&str> = host.split('.').collect();
+    for start in 0..segments.len().saturating_sub(1) {
+        let domain = segments[start..].join(".");
+        if hub_host == domain || hub_host.ends_with(&format!(".{domain}")) {
+            return Ok(Some(format!(".{domain}")));
+        }
+    }
+
+    Err(crate::error::fail(format!(
+        "the Mercure hub `{hub_host}` doesn't share a registrable domain with the application host `{host}`, so it can't receive the subscriber cookie; adjust the connection's public URL"
+    )))
 }
 
 /// The kind and name of the channel a subscription asks to join. Only private and presence
