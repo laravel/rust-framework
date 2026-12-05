@@ -9,6 +9,7 @@ pub(crate) mod embed;
 mod factory;
 mod faker;
 mod join_row;
+mod key;
 #[doc(hidden)]
 pub mod lifecycle;
 mod loaded;
@@ -53,6 +54,7 @@ pub use self::faker::{FakeInteger, Faker, Unique};
 pub use self::join_row::{IntoJoinValue, JoinRow, JoinValues, Joined, JoinedQuery};
 #[doc(hidden)]
 pub use self::join_row::{JoinColumn, JoinItem};
+pub use self::key::Key;
 pub use self::lifecycle::{Change, Changes, Created, Deleted, Draft, Hooks, Updated, without_events};
 pub use self::loaded::{
     BelongsTo, BelongsToMany, HasMany, HasManyThrough, HasOne, HasOneThrough, MorphMany, MorphOne, MorphToMany,
@@ -164,8 +166,8 @@ pub struct Meta<M: Model> {
     pub morph: &'static str,
     /// The connection the model's queries run on, or `None` for the default connection.
     pub connection: Option<&'static str>,
-    /// The model's key column.
-    pub key: Column<M, M::Key>,
+    /// The model's key: one column, or several for a composite key.
+    pub key: Key<M>,
     /// The column that route model binding finds the model by.
     pub route_key: &'static str,
     /// Every column of the model, in field order.

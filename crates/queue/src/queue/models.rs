@@ -39,7 +39,7 @@ impl<M: Model> Group for Rows<M> {
             let models = __query::<M>().use_write_connection().find_many(keys).await?;
             self.found = models
                 .into_iter()
-                .map(|model| (M::META.key.get(&model).clone(), model))
+                .map(|model| (M::META.key.get(&model), model))
                 .collect();
 
             let mut missing: Vec<String> = self
@@ -73,8 +73,7 @@ fn parse<T: serde::de::DeserializeOwned>(stored: Option<serde_json::Value>, name
 fn record<'a, M: Model>(rows: &mut ModelRows, models: impl IntoIterator<Item = &'a M>) {
     let rows = rows.group::<Rows<M>>();
     for model in models {
-        rows.found
-            .insert(M::META.key.get(model).clone(), model.__without_relations());
+        rows.found.insert(M::META.key.get(model), model.__without_relations());
     }
 }
 

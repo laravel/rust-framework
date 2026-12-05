@@ -18,7 +18,7 @@ use super::write::{Assignments, Columns, FillValue};
 use super::{Column, ColumnsOf, Field, Fill, ForeignKey, KeySource, Model, ModelKey, Timestamps};
 use super::{Creates, Entries};
 use crate::Result;
-use crate::db::{AnyConnection, AnyRow, Builder, Expr, IntoExpr, On, RowReader, Values};
+use crate::db::{AnyConnection, AnyRow, Builder, Expr, ExprKind, IntoExpr, On, RowReader, Values};
 use futures_util::future::BoxFuture;
 
 /// The values of a row to insert, and the work to run around the insert.
@@ -827,7 +827,7 @@ async fn insert<M: Model>(
     let (row, reader) = insert_row(
         query.model_rows(),
         values,
-        M::META.key.name(),
+        M::META.key.names(),
         M::META.key.expr(),
         M::META.name,
         location,
@@ -840,13 +840,13 @@ async fn insert<M: Model>(
 }
 
 /// Inserts `values` through `rows`, the query of a model's rows, and reads the new row back by
-/// `key`, the model's key column named `name`.
+/// `key`, the model's key, whose columns are `names`.
 ///
 /// The function names no model, so it compiles once for every model.
 async fn insert_row(
     rows: Builder,
     values: Values,
-    name: &'static str,
+    names: &'static [&'static str],
     key: Expr,
     model: &'static str,
     location: &'static Location<'static>,
@@ -855,12 +855,19 @@ async fn insert_row(
         return rows.insert_returning(&values).await;
     }
 
-    let inserted = match values.get(name).cloned() {
-        Some(inserted) => {
+    let given: Option<Vec<Expr>> = names.iter().map(|name| values.get(name).cloned()).collect();
+    let inserted = match (given, names) {
+        (Some(mut given), _) => {
             rows.insert(values).await?;
-            inserted
+            if given.len() == 1 {
+                given.remove(0)
+            } else {
+                Expr(ExprKind::Row(given))
+            }
         }
-        None => rows.insert_get_id(values, name).await?.into_expr(),
+        (None, [name]) => rows.insert_get_id(values, name).await?.into_expr(),
+        // No column of a composite key is generated.
+        (None, _) => return Err(crate::error::fail(format!("a new `{model}` needs every key column")).at(location)),
     };
     rows.use_write_connection()
         .filter(key.eq(inserted))
@@ -873,12 +880,12 @@ async fn insert_row(
 fn row<M: Model>(draft: &Draft<M>, left_out: &[&'static str], location: &'static Location<'static>) -> Result<Values> {
     let mut values = draft.values();
     Timestamps::of::<M>().inserting(std::slice::from_mut(&mut values));
-    let key = M::META.key.name();
     let missing = missing_columns::<M>(&values);
     if !missing.is_empty() {
         return Err(crate::error::fail(missing_message(&missing, left_out)).at(location));
     }
-    if values.get(key).is_none()
+    if let [key] = M::META.key.names()
+        && values.get(key).is_none()
         && let KeySource::Generated(generated) = M::Key::source()
     {
         values = values.set(key, generated);
@@ -890,12 +897,12 @@ fn row<M: Model>(draft: &Draft<M>, left_out: &[&'static str], location: &'static
 /// Returns the required columns that `values` leaves out, including the key when the values must
 /// set it.
 fn missing_columns<M: Model>(values: &Values) -> Vec<&'static Field<M>> {
-    let key = M::META.key.name();
+    let keys = M::META.key.names();
     let key_required = matches!(M::Key::source(), KeySource::Input);
     M::META
         .columns
         .iter()
-        .filter(|field| field.required || (key_required && field.name == key))
+        .filter(|field| field.required || (key_required && keys.contains(&field.name)))
         .filter(|field| values.get(field.name).is_none())
         .collect()
 }

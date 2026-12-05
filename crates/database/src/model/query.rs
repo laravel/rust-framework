@@ -282,7 +282,7 @@ impl<M: Model> Builder<M> {
         let loaders = self.eager.clone();
         let mut query = self.clone().called_at(location);
         if query.select.order_by.is_empty() {
-            query.select.order_by.push(M::META.key.asc());
+            query.select.order_by.extend(M::META.key.asc());
         }
         select_joined_orders::<M>(&mut query);
         let connection = query.connection_name();
@@ -577,7 +577,7 @@ impl<M: Model> Builder<M> {
     /// integer.
     #[track_caller]
     pub fn chunk_by_id(&self, size: u64) -> BoxStream<'static, Result<Vec<M>>> {
-        self.loading(self.model_rows().chunk_by_id::<M>(size, M::META.key.expr()))
+        self.loading(self.model_rows().chunk_by_id::<M>(size, M::META.key.column().expr()))
     }
 
     /// Streams pages of `size` models like [`Self::chunk_by_id`], but from the largest key down, so
@@ -588,7 +588,10 @@ impl<M: Model> Builder<M> {
     /// Returns the same errors as [`Self::chunk_by_id`].
     #[track_caller]
     pub fn chunk_by_id_desc(&self, size: u64) -> BoxStream<'static, Result<Vec<M>>> {
-        self.loading(self.model_rows().chunk_by_id::<M>(size, M::META.key.expr().desc()))
+        self.loading(
+            self.model_rows()
+                .chunk_by_id::<M>(size, M::META.key.column().expr().desc()),
+        )
     }
 
     /// Streams models one at a time, fetched in pages of `size` like [`Self::chunk_by_id`].

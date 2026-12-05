@@ -192,7 +192,23 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
         #[serde(skip)]
         pub __connection: ::laravel::model::__Connection
     })?);
-    let key = key(&columns, &item.ident)?;
+    let keys = keys(&columns, &item.ident)?;
+    let key = (keys.len() == 1).then(|| keys[0]);
+    if key.is_none() {
+        if let Some(relation) = relations.first() {
+            return Err(syn::Error::new_spanned(
+                relation.ident(),
+                "a model with a composite key can't have relations yet",
+            ));
+        }
+        if let Some(searchable) = &options.searchable {
+            let _ = searchable;
+            return Err(syn::Error::new_spanned(
+                &item.ident,
+                "a model with a composite key can't be searchable yet",
+            ));
+        }
+    }
 
     let name = &item.ident;
     let vis = &item.vis;
@@ -210,6 +226,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
         Some(route_key) => columns
             .iter()
             .find(|column| column.ident.unraw() == route_key.value())
+            .map(Some)
             .ok_or_else(|| syn::Error::new_spanned(route_key, format!("no field is named `{}`", route_key.value())))?,
         None => key,
     };
@@ -233,22 +250,55 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 .collect();
             // A mark's error leaves the model declared, so the code that uses it reports nothing more.
             Some(
-                crate::search::expand(name, vis, &table, searchable, &marked, key)
-                    .unwrap_or_else(syn::Error::into_compile_error),
+                crate::search::expand(
+                    name,
+                    vis,
+                    &table,
+                    searchable,
+                    &marked,
+                    key.expect("a searchable model has one key"),
+                )
+                .unwrap_or_else(syn::Error::into_compile_error),
             )
         }
     };
 
-    let key_ident = &key.ident;
-    let key_ty = &key.ty;
-    let route_key_ident = &route_key.ident;
-    let route_key_name = &route_key.name;
-    let route_key_ty = &route_key.ty;
+    let key_names: Vec<&LitStr> = keys.iter().map(|column| &column.name).collect();
+    let composite_key = key.is_none().then(|| composite_key(name, vis, &keys));
+    let (key_ty, key_value, key_meta) = match key {
+        Some(key) => {
+            let Column { ident, ty, .. } = key;
+            let value = quote!(::core::clone::Clone::clone(&self.#ident));
+            let meta = quote!(::laravel::model::Key::__single(
+                #table,
+                &[#(#key_names),*],
+                |__laravel_model: &Self| ::core::clone::Clone::clone(&__laravel_model.#ident),
+                Self::#ident,
+            ));
+            (ty.clone(), value, meta)
+        }
+        None => {
+            let ty = format_ident!("{name}Key");
+            let idents: Vec<&Ident> = keys.iter().map(|column| &column.ident).collect();
+            let value = quote!(#ty { #(#idents: ::core::clone::Clone::clone(&self.#idents)),* });
+            let meta = quote!(::laravel::model::Key::__composite(
+                #table,
+                &[#(#key_names),*],
+                |__laravel_model: &Self| #ty { #(#idents: ::core::clone::Clone::clone(&__laravel_model.#idents)),* },
+            ));
+            (ty.to_token_stream(), value, meta)
+        }
+    };
+    let key_ty = &key_ty;
+    let route_key_name = match route_key {
+        Some(route_key) => route_key.name.to_token_stream(),
+        None => quote!(""),
+    };
     let fields_meta: Vec<TokenStream> = columns
         .iter()
         .map(|column| {
             let Column { ident, ty, name, .. } = column;
-            let required = column.required(key);
+            let required = column.required(&keys);
             let relations = setters(column, &columns, &relations);
             let field = ident.unraw().to_string();
             quote_spanned!(ty.span()=> ::laravel::model::Field::<Self> {
@@ -306,7 +356,12 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
     let mut create_setters = Vec::new();
     let mut update_setters = Vec::new();
     for relation in &relations {
-        let (definition, method, lookup) = relation.expand(name, &columns, key, &relations)?;
+        let (definition, method, lookup) = relation.expand(
+            name,
+            &columns,
+            key.expect("a model with relations has one key"),
+            &relations,
+        )?;
         definitions.push(definition);
         methods.push(method);
         methods.push(relation.serde(name));
@@ -357,7 +412,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             }
         });
     }
-    let required = required(&columns, &embeds, &relations, key);
+    let required = required(&columns, &embeds, &relations, &keys);
     // A `creating` hook may set the columns that a create leaves out, so `create!` checks none.
     let create_required = if options.hooks {
         quote!(::core::option::Option::None)
@@ -400,7 +455,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
         .collect();
     let (replicated, replicated_names): (Vec<&Ident>, Vec<TokenStream>) = columns
         .iter()
-        .filter(|column| column.ident != key.ident && column.ident != "created_at" && column.ident != "updated_at")
+        .filter(|column| !column.is_key_of(&keys) && column.ident != "created_at" && column.ident != "updated_at")
         .map(|column| {
             let name = &column.name;
             (&column.ident, quote!(#name))
@@ -470,7 +525,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             route_scopes.push(registration);
         }
     }
-    let clone_key = quote!(::core::clone::Clone::clone(&self.#key_ident));
+    let clone_key = key_value;
     let into_keys = [
         (quote!(#name), &clone_key),
         (quote!(&#name), &clone_key),
@@ -496,7 +551,6 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 ::core::option::Option::Some(#field) => (&#route_field::Field(Self::#ident)).condition(#field, __laravel_param),
             }
         });
-    let route_key_field = route_key_ident.unraw().to_string();
     let field_params = columns
         .iter()
         .zip(&field_names)
@@ -505,6 +559,76 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 #field => (&#route_field::Field(Self::#ident)).param(#field, self),
             }
         });
+    // A route parameter holds one value, so a composite key binds only through `route_key`.
+    let route_impls = match route_key {
+        Some(route_key) => {
+            let route_key_ident = &route_key.ident;
+            let route_key_ty = &route_key.ty;
+            let route_key_field = route_key_ident.unraw().to_string();
+            quote! {
+            impl ::laravel::url::RouteParam for #name {
+                fn to_route_param(&self) -> ::std::string::String {
+                    ::laravel::url::RouteParam::to_route_param(&self.#route_key_ident)
+                }
+
+                fn __to_route_field(
+                    &self,
+                    __laravel_field: ::core::option::Option<&str>,
+                ) -> ::core::result::Result<::std::string::String, ::std::string::String> {
+                    use #route_field::{Routable as _, Unroutable as _};
+
+                    let ::core::option::Option::Some(__laravel_field) = __laravel_field else {
+                        return ::core::result::Result::Ok(::laravel::url::RouteParam::to_route_param(self));
+                    };
+                    match __laravel_field {
+                        #(#field_params)*
+                        _ => ::core::result::Result::Err(#route_field::unknown::<Self>(__laravel_field)),
+                    }
+                }
+            }
+
+            impl ::laravel::routing::RouteModel for #name {
+                const PARAMETER: &'static str = #parameter;
+                type Key = #route_key_ty;
+
+                fn find(__laravel_key: #route_key_ty) -> #future<Output = #result<::core::option::Option<Self>>> + #send {
+                    ::laravel::model::__find_by_route_key(__laravel_key)
+                }
+
+                fn __find_in_route<'a>(
+                    __laravel_param: &'a ::laravel::routing::__Parameter,
+                    __laravel_parents: &'a [::laravel::routing::__Parameter],
+                ) -> #future<Output = #result<::core::option::Option<Self>>> + #send + 'a {
+                    use #route_field::{Routable as _, Unroutable as _};
+
+                    let __laravel_condition = match __laravel_param.field.as_deref() {
+                        ::core::option::Option::None => {
+                            (&#route_field::Field(Self::#route_key_ident)).condition(#route_key_field, __laravel_param)
+                        }
+                        #(#field_conditions)*
+                        ::core::option::Option::Some(__laravel_field) => ::core::result::Result::Err(::laravel::abort_with(
+                            500,
+                            #route_field::unknown::<Self>(__laravel_field),
+                        )),
+                    };
+
+                    ::laravel::model::__find_in_route::<Self>(__laravel_condition, __laravel_param, __laravel_parents)
+                }
+            }
+                    impl<S: #send + ::core::marker::Sync> ::laravel::axum::extract::FromRequestParts<S> for #name {
+                        type Rejection = ::laravel::Error;
+
+                        fn from_request_parts(
+                            __laravel_parts: &mut ::laravel::axum::http::request::Parts,
+                            _: &S,
+                        ) -> #future<Output = #result<Self>> + #send {
+                            ::laravel::model::__bind::<Self>(__laravel_parts)
+                        }
+                    }
+                }
+        }
+        None => quote!(),
+    };
     let constants = columns.iter().map(|Column { ident, ty, name, .. }| {
         let lint = ident.unraw().to_string().chars().any(char::is_lowercase).then(
             || quote!(#[expect(non_upper_case_globals, reason = "a column's constant is named after its field")]),
@@ -580,7 +704,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 table: #table,
                 morph: #morph,
                 connection: #connection,
-                key: Self::#key_ident,
+                key: #key_meta,
                 route_key: #route_key_name,
                 columns: #fields_meta,
                 created_at: #created_at,
@@ -939,68 +1063,12 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             #(#aggregates)*
         }
 
-        impl ::laravel::url::RouteParam for #name {
-            fn to_route_param(&self) -> ::std::string::String {
-                ::laravel::url::RouteParam::to_route_param(&self.#route_key_ident)
-            }
+        #route_impls
 
-            fn __to_route_field(
-                &self,
-                __laravel_field: ::core::option::Option<&str>,
-            ) -> ::core::result::Result<::std::string::String, ::std::string::String> {
-                use #route_field::{Routable as _, Unroutable as _};
-
-                let ::core::option::Option::Some(__laravel_field) = __laravel_field else {
-                    return ::core::result::Result::Ok(::laravel::url::RouteParam::to_route_param(self));
-                };
-                match __laravel_field {
-                    #(#field_params)*
-                    _ => ::core::result::Result::Err(#route_field::unknown::<Self>(__laravel_field)),
-                }
-            }
-        }
-
-        impl ::laravel::routing::RouteModel for #name {
-            const PARAMETER: &'static str = #parameter;
-            type Key = #route_key_ty;
-
-            fn find(__laravel_key: #route_key_ty) -> #future<Output = #result<::core::option::Option<Self>>> + #send {
-                ::laravel::model::__find_by_route_key(__laravel_key)
-            }
-
-            fn __find_in_route<'a>(
-                __laravel_param: &'a ::laravel::routing::__Parameter,
-                __laravel_parents: &'a [::laravel::routing::__Parameter],
-            ) -> #future<Output = #result<::core::option::Option<Self>>> + #send + 'a {
-                use #route_field::{Routable as _, Unroutable as _};
-
-                let __laravel_condition = match __laravel_param.field.as_deref() {
-                    ::core::option::Option::None => {
-                        (&#route_field::Field(Self::#route_key_ident)).condition(#route_key_field, __laravel_param)
-                    }
-                    #(#field_conditions)*
-                    ::core::option::Option::Some(__laravel_field) => ::core::result::Result::Err(::laravel::abort_with(
-                        500,
-                        #route_field::unknown::<Self>(__laravel_field),
-                    )),
-                };
-
-                ::laravel::model::__find_in_route::<Self>(__laravel_condition, __laravel_param, __laravel_parents)
-            }
-        }
+        #composite_key
 
         #(#route_scopes)*
 
-        impl<S: #send + ::core::marker::Sync> ::laravel::axum::extract::FromRequestParts<S> for #name {
-            type Rejection = ::laravel::Error;
-
-            fn from_request_parts(
-                __laravel_parts: &mut ::laravel::axum::http::request::Parts,
-                _: &S,
-            ) -> #future<Output = #result<Self>> + #send {
-                ::laravel::model::__bind::<Self>(__laravel_parts)
-            }
-        }
     })
 }
 
@@ -1045,23 +1113,29 @@ impl Column {
     }
 
     /// Whether a create must give the column a value: it isn't an `Option`, a `#[default]`
-    /// column, the key, or a timestamp.
-    fn required(&self, key: &Self) -> bool {
+    /// column, a key column, or a timestamp.
+    fn required(&self, keys: &[&Self]) -> bool {
         !self.optional
             && !self.default
-            && self.ident != key.ident
+            && !self.is_key_of(keys)
             && self.ident != "created_at"
             && self.ident != "updated_at"
+    }
+
+    fn is_key_of(&self, keys: &[&Self]) -> bool {
+        keys.iter().any(|key| key.ident == self.ident)
     }
 }
 
 /// For `create!`'s compile-time check, each required column with the fields that set it: its own,
 /// and a `#[belongs_to]` relation's. `None` for a model with `hooks`, whose `creating` hook can set
 /// columns, and the key unless it's a `String`, which the database or Rust doesn't generate.
-fn required(columns: &[Column], embeds: &[Embed], relations: &[Relation], key: &Column) -> TokenStream {
+fn required(columns: &[Column], embeds: &[Embed], relations: &[Relation], keys: &[&Column]) -> TokenStream {
+    // Neither a composite key nor a `String` key is generated.
+    let given_key = |column: &Column| column.is_key_of(keys) && (keys.len() > 1 || column.ty.to_string() == "String");
     let required = columns
         .iter()
-        .filter(|column| column.required(key) || (column.ident == key.ident && column.ty.to_string() == "String"))
+        .filter(|column| column.required(keys) || given_key(column))
         .map(|column| {
             let field = column.ident.unraw().to_string();
             let setters = setters(column, columns, relations);
@@ -1478,21 +1552,96 @@ fn derives_serde(attrs: &[Attribute]) -> syn::Result<Serde> {
     })
 }
 
-/// The field marked `#[key]`, or the `id` field.
-fn key<'a>(columns: &'a [Column], name: &Ident) -> syn::Result<&'a Column> {
-    let mut marked = columns.iter().filter(|column| column.is_key);
-    match (marked.next(), marked.next()) {
-        (Some(_), Some(second)) => Err(syn::Error::new_spanned(
-            &second.ident,
-            "a model has one key; mark only one field `#[key]`",
-        )),
-        (Some(key), None) => Ok(key),
-        (None, _) => columns.iter().find(|column| column.ident == "id").ok_or_else(|| {
-            syn::Error::new_spanned(
-                name,
-                "a model needs a key: add an `id` field, or mark the key field `#[key]`",
-            )
-        }),
+/// The fields marked `#[key]`, in field order, or the `id` field. Several fields make a composite key.
+fn keys<'a>(columns: &'a [Column], name: &Ident) -> syn::Result<Vec<&'a Column>> {
+    let marked: Vec<&Column> = columns.iter().filter(|column| column.is_key).collect();
+    if let Some(ninth) = marked.get(8) {
+        return Err(syn::Error::new_spanned(
+            &ninth.ident,
+            "a composite key has at most eight columns",
+        ));
+    }
+    if !marked.is_empty() {
+        return Ok(marked);
+    }
+    let id = columns.iter().find(|column| column.ident == "id").ok_or_else(|| {
+        syn::Error::new_spanned(
+            name,
+            "a model needs a key: add an `id` field, or mark the key field `#[key]`",
+        )
+    })?;
+
+    Ok(vec![id])
+}
+
+/// The struct that `#[model]` generates for a composite key, such as `ProductKey`, with a field per
+/// key column. It converts from a tuple of its fields, so `Product::find((42, tenant))` works.
+fn composite_key(model: &Ident, vis: &syn::Visibility, keys: &[&Column]) -> TokenStream {
+    let ty = format_ident!("{model}Key");
+    let idents: Vec<&Ident> = keys.iter().map(|column| &column.ident).collect();
+    let types: Vec<&TokenStream> = keys.iter().map(|column| &column.ty).collect();
+    let labels: Vec<String> = idents.iter().map(|ident| ident.unraw().to_string()).collect();
+    let doc = format!("The composite key of [`{model}`].");
+    let undecodable = format!("`{ty}` is several columns, so it can't be read from one");
+    quote! {
+        #[doc = #doc]
+        #[derive(
+            ::core::clone::Clone,
+            ::core::fmt::Debug,
+            ::core::cmp::PartialEq,
+            ::core::cmp::Eq,
+            ::core::hash::Hash,
+            ::laravel::model::__serde::Serialize,
+            ::laravel::model::__serde::Deserialize,
+        )]
+        #[serde(crate = "::laravel::model::__serde")]
+        #vis struct #ty {
+            #(pub #idents: #types,)*
+        }
+
+        impl ::core::fmt::Display for #ty {
+            fn fmt(&self, __laravel_formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                let mut __laravel_separator = "";
+                #(
+                    ::core::write!(__laravel_formatter, "{}{}={}", __laravel_separator, #labels, self.#idents)?;
+                    __laravel_separator = ", ";
+                )*
+                let _ = __laravel_separator;
+                ::core::result::Result::Ok(())
+            }
+        }
+
+        impl ::core::convert::From<(#(#types,)*)> for #ty {
+            fn from((#(#idents,)*): (#(#types,)*)) -> Self {
+                Self { #(#idents,)* }
+            }
+        }
+
+        impl ::laravel::db::IntoExpr for #ty {
+            fn into_expr(self) -> ::laravel::db::Expr {
+                ::laravel::db::IntoExpr::into_expr((#(self.#idents,)*))
+            }
+        }
+
+        impl ::laravel::db::Decode for #ty {
+            fn decode(_: &::laravel::db::AnyRow, _: usize) -> ::laravel::Result<Self> {
+                ::core::result::Result::Err(::laravel::abort_with(500, #undecodable))
+            }
+        }
+
+        impl ::laravel::model::ModelKey for #ty {
+            const AGGREGATES: bool = false;
+
+            fn source() -> ::laravel::model::KeySource<Self> {
+                ::laravel::model::KeySource::Input
+            }
+        }
+
+        impl ::laravel::model::ComparableTo<#ty> for (#(#types,)*) {
+            fn __typed(&self) -> ::core::option::Option<#ty> {
+                ::core::option::Option::Some(::core::convert::From::from(::core::clone::Clone::clone(self)))
+            }
+        }
     }
 }
 
@@ -1653,8 +1802,18 @@ mod tests {
             ),
             (
                 "",
-                "struct User { #[key] a: i64, #[key] b: i64 }",
-                "mark only one field `#[key]`",
+                "struct User { #[key] a: i64, #[key] b: i64, #[key] c: i64, #[key] d: i64, #[key] e: i64, #[key] f: i64, #[key] g: i64, #[key] h: i64, #[key] i: i64 }",
+                "a composite key has at most eight columns",
+            ),
+            (
+                "",
+                "struct Post { #[key] id: i64, #[key] tenant_id: i64, user_id: i64, #[belongs_to] user: BelongsTo<User> }",
+                "a model with a composite key can't have relations yet",
+            ),
+            (
+                "searchable",
+                "struct Post { #[key] id: i64, #[key] tenant_id: i64, #[search] title: String }",
+                "a model with a composite key can't be searchable yet",
             ),
             ("", "struct User { id: i64, find: String }", "#[column(\"find\")]"),
             (
