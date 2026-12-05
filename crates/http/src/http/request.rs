@@ -19,7 +19,7 @@ use crate::config::config_of;
 use crate::context::Internals;
 use crate::crypt::Encrypter;
 use crate::error::{Error, Result};
-use crate::http::middleware::{TrustedClient, limits};
+use crate::http::middleware::{TrustedClient, TrustedProxy, limits};
 
 /// The input of a request that hasn't loaded any, which each middleware's `Request` shares until one changes it.
 static NO_INPUT: LazyLock<Arc<InputObject>> = LazyLock::new(Arc::default);
@@ -593,6 +593,16 @@ impl Request {
                     .map(|info| info.0.ip().to_canonical())
             })
             .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+    }
+
+    /// Whether the connection's immediate peer is a
+    /// [trusted proxy](crate::http::MiddlewareConfig::trust_proxies).
+    ///
+    /// The kernel sets this before middleware runs, even if the proxy didn't send
+    /// `X-Forwarded-For`. Returns `false` when the kernel doesn't know the peer.
+    #[must_use]
+    pub fn is_from_trusted_proxy(&self) -> bool {
+        self.extension::<TrustedProxy>().is_some()
     }
 
     /// A cookie's value as the browser sent it. On routes in the `web` group, the value is already

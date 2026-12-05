@@ -29,6 +29,10 @@ pub enum TrustProxies {
 #[derive(Debug, Clone, Copy)]
 pub struct TrustedClient(pub(crate) IpAddr);
 
+/// The kernel matched the request's peer against the trusted proxy configuration.
+#[derive(Clone, Copy)]
+pub(crate) struct TrustedProxy;
+
 const FORWARDED_HEADERS: [&str; 6] = [
     "forwarded",
     "x-forwarded-for",
@@ -101,11 +105,14 @@ impl TrustProxies {
             .map(|info| info.0.ip().to_canonical());
 
         if !peer.is_some_and(|peer| self.trust(peer)) {
+            request.extensions_mut().remove::<TrustedProxy>();
             for header in FORWARDED_HEADERS {
                 request.headers_mut().remove(HeaderName::from_static(header));
             }
             return;
         }
+
+        request.extensions_mut().insert(TrustedProxy);
 
         let forwarded: Vec<IpAddr> = request
             .headers()
@@ -208,6 +215,36 @@ mod tests {
         assert_eq!(
             trusted.extensions().get::<TrustedClient>().unwrap().0.to_string(),
             "203.0.113.7"
+        );
+    }
+
+    #[rstest]
+    #[case::trusted_network(TrustProxies::at(["10.0.0.0/8"]), Some("10.0.0.1"), false, true)]
+    #[case::forwarded(TrustProxies::at(["10.0.0.0/8"]), Some("10.0.0.1"), true, true)]
+    #[case::untrusted_peer(TrustProxies::at(["10.0.0.0/8"]), Some("198.51.100.1"), true, false)]
+    #[case::wildcard(TrustProxies::at(["*"]), Some("10.0.0.1"), false, true)]
+    #[case::cloud(TrustProxies::default().on_laravel_cloud(true), Some("10.0.0.1"), false, true)]
+    #[case::unknown_peer(TrustProxies::at(["*"]), None, true, false)]
+    #[case::unset(TrustProxies::default(), Some("10.0.0.1"), true, false)]
+    fn request_reports_whether_the_peer_is_trusted(
+        #[case] proxies: TrustProxies,
+        #[case] peer: Option<&str>,
+        #[case] forwarded: bool,
+        #[case] trusted: bool,
+    ) {
+        let mut request = request(peer.unwrap_or("10.0.0.1"));
+        if peer.is_none() {
+            request.extensions_mut().remove::<ConnectInfo<SocketAddr>>();
+        }
+        if !forwarded {
+            request.headers_mut().remove("x-forwarded-for");
+        }
+
+        proxies.apply(&mut request);
+
+        assert_eq!(
+            crate::http::Request::from_http(request).is_from_trusted_proxy(),
+            trusted
         );
     }
 

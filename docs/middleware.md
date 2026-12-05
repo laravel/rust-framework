@@ -313,6 +313,8 @@ If you don't know your load balancer's address, you may trust whichever proxy ca
 
 On [Laravel Cloud](https://laravel.com/cloud), you don't need to configure anything. Unless you list proxies yourself, Laravel trusts the proxy that calls your application there, as `"*"` does.
 
+Use `request.is_from_trusted_proxy()` to check whether the peer that connected to the application matched this configuration. Middleware can use it before reading proxy-specific headers. It works even when the proxy sends no `X-Forwarded-For` header. Only rely on a header that your proxy controls.
+
 > [!WARNING]
 > If requests pass through more than one proxy, such as a CDN in front of your load balancer, `"*"` reports the address of the proxy before the last one. List the networks of every proxy instead, so Laravel skips them all and finds the client.
 
