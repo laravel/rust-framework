@@ -946,6 +946,27 @@ During local development, Vite renders your pages on demand. In production, buil
 
 If the SSR server is unreachable or a page fails to render, Laravel falls back to normal client-side rendering automatically.
 
+The SSR server is one implementation of `laravel::inertia::ssr::Gateway`. To render pages another way, such as with a JavaScript engine running inside your binary, implement the trait and pass your gateway to `Config::ssr` in your Inertia middleware's `configure` method. Returning `None` falls back to client-side rendering:
+
+```rust
+use laravel::inertia::ssr::{Gateway, Rendered, Request};
+use laravel::inertia::{self, Config, PageObject};
+
+struct EmbeddedRenderer;
+
+impl Gateway for EmbeddedRenderer {
+    async fn dispatch(&self, page: &PageObject, request: &Request) -> Option<Rendered> {
+        // Render `page` and return its head elements and body...
+    }
+}
+
+impl inertia::Middleware for HandleInertiaRequests {
+    fn configure(&self, config: Config) -> Config {
+        config.ssr(EmbeddedRenderer)
+    }
+}
+```
+
 > [!NOTE]
 > If you deploy to [Laravel Cloud](https://laravel.com/cloud), Cloud can build and run your Inertia SSR server for you automatically with no extra server management.
 

@@ -53,5 +53,5 @@ pub use laravel_http::inertia::{
     LiveListener, Middleware, Page, PageObject, Prop, Props, ProvidesScrollMetadata, RootPage, ScrollMetadata,
     ValidationErrors, always, clear_history, deep_merge, defer, encrypt_history, flash, lazy, live, location, merge,
     middleware, null, on, on_channel, once, optional, preserve_fragment, props, render, scroll, scroll_with, share,
-    try_lazy,
+    ssr, try_lazy,
 };

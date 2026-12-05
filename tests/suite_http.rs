@@ -10,6 +10,7 @@ mod cookies;
 mod files;
 mod head;
 mod head_inertia;
+mod head_inertia_gateway;
 mod headers;
 mod http;
 mod http_client;
