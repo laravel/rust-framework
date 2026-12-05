@@ -273,7 +273,7 @@ cliclack = "0.5"
 comfy-table = { version = "7.2", default-features = false, features = ["tty"] }
 console = "0.16"
 cookie = { version = "0.18", features = ["percent-encode"] }
-cronexpr = "1.7"
+cronexpr = "2"
 deunicode = "1"
 dotenvy = "0.15"
 email_address = { version = "0.2.9", default-features = false }
@@ -302,7 +302,7 @@ md-5 = "0.11"
 mime_guess = "2"
 minijinja = { version = "2", features = ["loader", "json", "urlencode", "loop_controls", "preserve_order"] }
 multer = "=4.0.0-rc.1"
-num-bigint = "0.5"
+num-bigint = "0.4"
 opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
 # The exporter sends from the batch processor's own thread, so it needs the blocking client.
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client", "internal-logs"] }
@@ -341,7 +341,7 @@ tracing-appender = "0.2"
 tracing-log = "0.2"
 tracing-opentelemetry = { version = "0.34", default-features = false }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-ulid = { version = "1", default-features = false, features = ["std", "serde"] }
+ulid = { version = "3", default-features = false, features = ["std", "serde"] }
 url = "2"
 uuid = { version = "1", default-features = false, features = ["std", "serde"] }
 zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
