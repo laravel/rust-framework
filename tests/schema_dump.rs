@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use laravel::Application;
 use laravel::config::Env;
 use laravel::config::database::ConnectionConfig;
@@ -17,7 +19,7 @@ fn embedded() -> SchemaDumps {
 }
 
 /// An application in `root` whose `primary` connection is `url`.
-fn application(root: &TempDir, url: &str, migrations: Migrations, dumps: Option<SchemaDumps>) -> Application {
+fn application(root: &Path, url: &str, migrations: Migrations, dumps: Option<SchemaDumps>) -> Application {
     let url = url.to_owned();
     let builder = Application::configure()
         .replace_env(Env::from_iter([
@@ -38,7 +40,7 @@ fn application(root: &TempDir, url: &str, migrations: Migrations, dumps: Option<
     .create()
 }
 
-fn sqlite(root: &TempDir) -> String {
+fn sqlite(root: &Path) -> String {
     format!("sqlite://{}?mode=rwc", root.join("database.sqlite").display())
 }
 
@@ -245,17 +247,119 @@ async fn schema_path_loads_another_dump_and_a_missing_one_just_migrates() -> lar
 }
 
 #[tokio::test]
+async fn file_backed_sqlite_loads_a_dumped_schema_without_the_sqlite3_cli() -> laravel::Result<()> {
+    const CHILD_ENV: &str = "LARAVEL_TEST_SQLITE_LOAD_WITHOUT_CLI";
+
+    if let Ok(root) = std::env::var(CHILD_ENV) {
+        let root = Path::new(&root);
+        let target = format!("sqlite://{}?mode=rwc", root.join("target.sqlite").display());
+        let app = application(root, &target, audits(), None);
+
+        app.command("schema:dump")
+            .await
+            .assert_failed()
+            .assert_error_output_contains("schema dumps need `sqlite3`, which isn't installed");
+
+        let migrate = app.command("migrate").await;
+        migrate.assert_successful();
+        migrate.assert_error_output_contains("Loading schema dump `database/schema/primary-schema.sql`...");
+        migrate.assert_error_output_contains("1 migration ran.");
+        assert_eq!(recorded(&app).await?, ran(&[(USERS, 1), (INDEX, 1), (AUDITS, 2)]));
+        assert!(has_table(&app, "users").await?);
+        assert!(has_table(&app, "users_search").await?);
+        assert!(has_table(&app, "audits").await?);
+
+        let connection = app.resolve::<DatabaseManager>().await.default_connection()?;
+        connection
+            .query("INSERT INTO users (email) VALUES ('taylor@example.com')")
+            .insert()
+            .await?;
+        let indexed: Option<String> = connection
+            .query("SELECT email FROM users_search WHERE users_search MATCH 'taylor'")
+            .scalar()
+            .await?;
+        assert_eq!(indexed.as_deref(), Some("taylor@example.com"));
+        let viewed: Option<String> = connection.query("SELECT email FROM user_emails").scalar().await?;
+        assert_eq!(viewed.as_deref(), Some("taylor@example.com"));
+
+        let fresh = app.command("migrate:fresh").await;
+        fresh.assert_successful();
+        fresh.assert_error_output_contains("Loading schema dump `");
+        assert_eq!(recorded(&app).await?, ran(&[(USERS, 1), (INDEX, 1), (AUDITS, 2)]));
+        return Ok(());
+    }
+
+    let dump = format!(
+        "{FIXTURE}\n\
+         CREATE VIRTUAL TABLE users_search USING fts5(email);\n\
+         CREATE TRIGGER users_search_insert AFTER INSERT ON users BEGIN\n\
+             INSERT INTO users_search(email) VALUES (new.email);\n\
+         END;\n\
+         CREATE VIEW user_emails AS SELECT email FROM users;\n"
+    );
+    let root = TempDir::with_files(
+        "schema-load-sqlite-no-cli",
+        &[("database/schema/primary-schema.sql", dump.as_str())],
+    );
+
+    let output = std::process::Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "schema_dump::file_backed_sqlite_loads_a_dumped_schema_without_the_sqlite3_cli",
+            "--nocapture",
+        ])
+        .env(CHILD_ENV, root.as_os_str())
+        .env("PATH", "")
+        .output()?;
+    assert!(
+        output.status.success(),
+        "child failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_failing_dump_fails_migrate() -> laravel::Result<()> {
     let root = TempDir::with_files(
         "schema-broken",
-        &[("database/schema/primary-schema.sql", "CREATE TABLE (;")],
+        &[(
+            "database/schema/primary-schema.sql",
+            "CREATE TABLE broken (;\nCREATE TABLE after_error (id INT);\n",
+        )],
     );
+    let app = application(&root, &sqlite(&root), audits(), None);
+
+    let failed = app.command("migrate").await;
+    failed.assert_failed();
+    failed.assert_error_output_contains("loading the schema dump `database/schema/primary-schema.sql` failed:");
+    failed.assert_error_output_contains("syntax error");
+    assert!(
+        !failed.error_output().contains("`sqlite3` failed"),
+        "{}",
+        failed.error_output()
+    );
+    assert!(
+        !has_table(&app, "after_error").await?,
+        "loading should stop at the first failing statement"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_non_utf8_sqlite_dump_fails_migrate() -> laravel::Result<()> {
+    let root = TempDir::new("schema-non-utf8");
+    let path = root.join("database/schema/primary-schema.sql");
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    std::fs::write(&path, [0xff, 0xfe, b'\n'])?;
     let app = application(&root, &sqlite(&root), audits(), None);
 
     app.command("migrate")
         .await
         .assert_failed()
-        .assert_error_output_contains("loading the schema dump `");
+        .assert_error_output_contains("loading the schema dump `database/schema/primary-schema.sql` failed:")
+        .assert_error_output_contains("UTF-8");
     Ok(())
 }
 
