@@ -260,6 +260,17 @@ impl InputValue {
         self.as_object()?.get(key)
     }
 
+    /// Whether [`to_json`](Self::to_json) returns a value, which it doesn't for a file or for a
+    /// non-empty list or object whose entries are all files.
+    fn has_json(&self) -> bool {
+        match self {
+            Self::File(_) => false,
+            Self::Array(items) => items.is_empty() || items.iter().any(Self::has_json),
+            Self::Object(object) => object.is_empty() || object.values().any(Self::has_json),
+            _ => true,
+        }
+    }
+
     /// Converts this value into JSON, leaving out [`InputValue::File`] entries. Returns `None` for
     /// a file or for a non-empty list or object whose entries are all files.
     pub(crate) fn to_json(&self) -> Option<Value> {
@@ -864,7 +875,43 @@ fn preserve_files(value: &mut InputValue) -> bool {
 /// old input.
 pub(crate) const PASSWORD_FIELDS: [&str; 3] = ["password", "password_confirmation", "current_password"];
 
-pub(crate) type Transform = Arc<dyn Fn(&mut Map<String, Value>) + Send + Sync>;
+/// What a [`Transform::Strings`] rule does to one string, which it's given with its dot-notation
+/// path.
+pub(crate) enum StringChange {
+    Keep,
+    Replace(String),
+    Null,
+}
+
+pub(crate) type StringRule = Arc<dyn Fn(&str, &str) -> StringChange + Send + Sync>;
+
+pub(crate) type JsonTransform = Arc<dyn Fn(&mut Map<String, Value>) + Send + Sync>;
+
+/// A change to the input that a middleware asks for.
+#[derive(Clone)]
+pub(crate) enum Transform {
+    /// Change the input as a JSON map, as `Request::transform_input` does.
+    Json(JsonTransform),
+    /// Change each string, as `TrimStrings` does. It applies to the input in place, so the input
+    /// isn't copied into a JSON map and back.
+    Strings(StringRule),
+}
+
+impl Transform {
+    pub(crate) fn apply(&self, input: &mut Map<String, Value>) {
+        match self {
+            Self::Json(transform) => transform(input),
+            Self::Strings(rule) => each_json_string(input, rule.as_ref()),
+        }
+    }
+
+    pub(crate) fn apply_input(&self, input: &mut InputObject) {
+        match self {
+            Self::Json(transform) => transform_object(input, transform.as_ref()),
+            Self::Strings(rule) => each_input_string(input, rule.as_ref()),
+        }
+    }
+}
 
 #[derive(Clone, Default)]
 pub struct Transforms(Vec<Transform>);
@@ -880,17 +927,105 @@ impl Transforms {
 
     pub(crate) fn apply(&self, input: &mut Map<String, Value>) {
         for transform in &self.0 {
-            transform(input);
+            transform.apply(input);
         }
     }
 
+    /// Apply the transforms in order. Neighboring JSON transforms share one copy of the input.
     pub(crate) fn apply_input(&self, input: &mut InputObject) {
-        if self.0.is_empty() {
-            return;
+        let mut rest = self.0.as_slice();
+        while let Some(first) = rest.first() {
+            let json = rest
+                .iter()
+                .take_while(|transform| matches!(transform, Transform::Json(_)))
+                .count();
+            if json == 0 {
+                first.apply_input(input);
+                rest = &rest[1..];
+            } else {
+                let mut map = to_json_map(input);
+                for transform in &rest[..json] {
+                    transform.apply(&mut map);
+                }
+                sync_json_object(input, map);
+                rest = &rest[json..];
+            }
         }
-        let mut json = to_json_map(input);
-        self.apply(&mut json);
-        sync_json_object(input, json);
+    }
+}
+
+/// Call `rule` with each string in the input, and its dot-notation path.
+fn each_json_string(input: &mut Map<String, Value>, rule: &(dyn Fn(&str, &str) -> StringChange + Send + Sync)) {
+    fn walk(value: &mut Value, path: &mut String, rule: &(dyn Fn(&str, &str) -> StringChange + Send + Sync)) {
+        let parent = path.len();
+        match value {
+            Value::String(text) => match rule(path, text) {
+                StringChange::Keep => {}
+                StringChange::Replace(replaced) => *text = replaced,
+                StringChange::Null => *value = Value::Null,
+            },
+            Value::Array(items) => {
+                for (index, item) in items.iter_mut().enumerate() {
+                    let _ = fmt::Write::write_fmt(path, format_args!(".{index}"));
+                    walk(item, path, rule);
+                    path.truncate(parent);
+                }
+            }
+            Value::Object(object) => {
+                for (key, item) in object.iter_mut() {
+                    path.push('.');
+                    path.push_str(key);
+                    walk(item, path, rule);
+                    path.truncate(parent);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut path = String::new();
+    for (key, value) in input.iter_mut() {
+        path.clear();
+        path.push_str(key);
+        walk(value, &mut path, rule);
+    }
+}
+
+/// Call `rule` with each string in the input, as [`each_json_string`] calls it with the input's
+/// JSON map: paths count only the entries that the map holds, which leaves out uploaded files.
+fn each_input_string(input: &mut InputObject, rule: &(dyn Fn(&str, &str) -> StringChange + Send + Sync)) {
+    fn walk(value: &mut InputValue, path: &mut String, rule: &(dyn Fn(&str, &str) -> StringChange + Send + Sync)) {
+        let parent = path.len();
+        match value {
+            InputValue::String(text) => match rule(path, text) {
+                StringChange::Keep => {}
+                StringChange::Replace(replaced) => *text = replaced,
+                StringChange::Null => *value = InputValue::Null,
+            },
+            InputValue::Array(items) => {
+                for (index, item) in items.iter_mut().filter(|item| item.has_json()).enumerate() {
+                    let _ = fmt::Write::write_fmt(path, format_args!(".{index}"));
+                    walk(item, path, rule);
+                    path.truncate(parent);
+                }
+            }
+            InputValue::Object(object) => {
+                for (key, item) in object.iter_mut().filter(|(_, item)| item.has_json()) {
+                    path.push('.');
+                    path.push_str(key);
+                    walk(item, path, rule);
+                    path.truncate(parent);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut path = String::new();
+    for (key, value) in input.iter_mut().filter(|(_, value)| value.has_json()) {
+        path.clear();
+        path.push_str(key);
+        walk(value, &mut path, rule);
     }
 }
 
@@ -1223,5 +1358,98 @@ mod tests {
 
         let err = from_raw_json(raw, Some(75)).unwrap_err();
         assert_eq!(err.status(), http::StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    /// The input with uploads among its values, for checking that string rules visit the same
+    /// strings, at the same paths, in place as through the JSON map.
+    fn input_with_uploads() -> InputObject {
+        let file = || InputValue::File(crate::http::UploadedFile::empty("photo.png"));
+        let Value::Object(json) = json!({
+            "name": "  Taylor  ",
+            "empty": "",
+            "password": "  secret  ",
+            "count": 3,
+            "tags": [" a ", "", " c "],
+            "user": { "bio": " hi ", "blank": "" },
+            "empty_list": [],
+            "empty_object": {},
+        }) else {
+            unreachable!()
+        };
+        let mut input = from_json_map(json);
+        input.insert("avatar".to_owned(), file());
+        input.insert("photos".to_owned(), InputValue::Array(vec![file(), file()]));
+        input.insert(
+            "items".to_owned(),
+            InputValue::Array(vec![
+                file(),
+                InputValue::String(" first ".to_owned()),
+                InputValue::String(" second ".to_owned()),
+            ]),
+        );
+        input.insert(
+            "rows".to_owned(),
+            InputValue::Array(vec![
+                InputValue::Object(IndexMap::from([
+                    ("photo".to_owned(), file()),
+                    ("name".to_owned(), InputValue::String(" row ".to_owned())),
+                ])),
+                InputValue::Object(IndexMap::from([("name".to_owned(), InputValue::String("".to_owned()))])),
+            ]),
+        );
+        input
+    }
+
+    #[test]
+    fn string_rules_change_the_input_in_place_as_through_its_json_map() {
+        let except = ["password", "items.0", "rows.1.name", "tags.2", "user.blank"];
+        let trim: StringRule = Arc::new(move |path, text| {
+            let trimmed = text.trim();
+            if trimmed.len() == text.len() || except.contains(&path) {
+                StringChange::Keep
+            } else {
+                StringChange::Replace(trimmed.to_owned())
+            }
+        });
+        let null: StringRule = Arc::new(move |path, text| {
+            if text.is_empty() && !except.contains(&path) {
+                StringChange::Null
+            } else {
+                StringChange::Keep
+            }
+        });
+
+        for rule in [trim, null] {
+            let mut through_json = input_with_uploads();
+            let mut in_place = through_json.clone();
+            let json_rule = Arc::clone(&rule);
+            transform_object(&mut through_json, &move |map| each_json_string(map, json_rule.as_ref()));
+            Transform::Strings(rule).apply_input(&mut in_place);
+
+            assert_eq!(in_place, through_json);
+        }
+    }
+
+    #[test]
+    fn json_transforms_run_in_order_with_string_rules() {
+        let mut transforms = Transforms::default();
+        transforms.push(Transform::Json(Arc::new(|map| {
+            map.insert("added".to_owned(), json!(" added "));
+        })));
+        transforms.push(Transform::Strings(Arc::new(|_, text| {
+            StringChange::Replace(text.trim().to_owned())
+        })));
+        transforms.push(Transform::Json(Arc::new(|map| {
+            let name = map["name"].as_str().unwrap().to_owned();
+            map.insert("copy".to_owned(), json!(format!("[{name}]")));
+        })));
+        let mut input = input_with_uploads();
+
+        transforms.apply_input(&mut input);
+
+        assert_eq!(input["added"], InputValue::String("added".to_owned()));
+        assert_eq!(input["copy"], InputValue::String("[Taylor]".to_owned()));
+        assert!(input["avatar"].is_file());
+        assert_eq!(input["items"].as_array().map(<[InputValue]>::len), Some(3));
     }
 }

@@ -62,6 +62,22 @@ struct Stored {
 }
 
 impl UploadedFile {
+    /// An empty upload in a temporary file, for unit tests.
+    #[cfg(test)]
+    pub(crate) fn empty(client_name: &str) -> Self {
+        let path = tempfile::NamedTempFile::new()
+            .expect("a temporary file")
+            .into_temp_path();
+
+        Self(Arc::new(Stored {
+            path,
+            client_name: client_name.to_owned(),
+            client_content_type: None,
+            size: 0,
+            detected: None,
+        }))
+    }
+
     /// Copy this upload into a directory of the default disk, under a random name. The name gets
     /// an [`extension`](Self::extension) when the file's contents are a recognized format.
     ///

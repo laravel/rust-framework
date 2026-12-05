@@ -427,12 +427,12 @@ impl Request {
     /// Transforms run in the order you add them, so the middleware that runs first transforms the
     /// input first. Transforms also apply to [`query`](Self::query).
     pub fn transform_input(&mut self, transform: impl Fn(&mut Map<String, Value>) + Send + Sync + 'static) {
-        self.transform_input_arc(Arc::new(transform));
+        self.transform_input_arc(input::Transform::Json(Arc::new(transform)));
     }
 
     pub(crate) fn transform_input_arc(&mut self, transform: input::Transform) {
         if !self.input.is_empty() {
-            input::transform_object(Arc::make_mut(&mut self.input), transform.as_ref());
+            transform.apply_input(Arc::make_mut(&mut self.input));
             self.publish_form_input();
         }
 
