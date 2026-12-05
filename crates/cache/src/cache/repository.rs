@@ -1,7 +1,7 @@
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use jiff::ZonedDateTimeArithmetic;
 use serde::Serialize;
@@ -10,7 +10,7 @@ use tracing::Instrument;
 
 use super::lock::Lock;
 use super::store::ErasedStore;
-use crate::clock::exact_duration;
+use crate::clock::{Instant, exact_duration};
 use crate::context::{Context, Internals};
 use crate::error::{Error, Result};
 use crate::foundation::telemetry::duration_ms;

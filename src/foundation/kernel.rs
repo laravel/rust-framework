@@ -4,7 +4,6 @@ use std::mem::ManuallyDrop;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::task::{self, Poll};
-use std::time::Instant;
 
 use axum::body::{Body, Bytes};
 use axum::extract::DefaultBodyLimit;
@@ -17,6 +16,7 @@ use tower::Service;
 use tracing::{Instrument, Span};
 
 use super::telemetry::REQUEST_TARGET;
+use crate::clock::Instant;
 use crate::context::{App, Context, InContext, Internals, RequestState};
 use crate::errors::{Handled, ResponseBoundary};
 use crate::http::middleware::TrustProxies;
