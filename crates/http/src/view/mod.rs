@@ -512,7 +512,8 @@ struct CspNonce(Mutex<Option<String>>);
 
 /// Sets a Content Security Policy nonce for the current request.
 ///
-/// Every tag that [`vite`] and [`vite_react_refresh`] render for this request includes `nonce="..."`,
+/// Every tag that [`vite`], [`vite_with_build_dir`], and [`vite_react_refresh`] render for this request
+/// includes `nonce="..."`,
 /// and templates can read the same value with `{{ csp_nonce() }}` for inline `<script>` or
 /// `<style>` tags. Passing an empty string clears the nonce.
 ///
@@ -585,6 +586,8 @@ fn nonce_in(context: &Context) -> Option<String> {
 /// with new code. Before reloading, it dispatches a cancelable `laravel:restarted` event on the
 /// `document`, so a page can refresh its data its own way instead.
 ///
+/// To load entry points from another Vite build, use [`vite_with_build_dir`].
+///
 /// # Panics
 ///
 /// Panics outside of the application.
@@ -594,9 +597,42 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let context = Context::expect("laravel::view::vite()");
-    let nonce = nonce_in(&context);
-    let assets = assets_for(&context, nonce.as_deref());
+    vite_tags(&Context::expect("laravel::view::vite()"), entries, None)
+}
+
+/// Returns the `<script>` and `<link>` tags for Vite entry points built into another directory
+/// under `public`, such as `vite_with_build_dir(["resources/js/admin.ts"], "admin-build")` for an
+/// application with a second Vite build. In templates, pass the directory as `build_dir`:
+/// `vite("resources/js/admin.ts", build_dir="admin-build")`.
+///
+/// The tags work like [`vite`]'s, carrying any nonce set with [`use_csp_nonce`].
+///
+/// # Panics
+///
+/// Panics outside of the application.
+#[track_caller]
+pub fn vite_with_build_dir<I, S>(entries: I, build_dir: &str) -> Html
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    vite_tags(
+        &Context::expect("laravel::view::vite_with_build_dir()"),
+        entries,
+        Some(build_dir),
+    )
+}
+
+fn vite_tags<I, S>(context: &Context, entries: I, build_dir: Option<&str>) -> Html
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let nonce = nonce_in(context);
+    let mut assets = assets_for(context, nonce.as_deref());
+    if let Some(build_dir) = build_dir {
+        assets = assets.build_dir(build_dir);
+    }
 
     let mut tags = assets.tags(entries);
     if context.config().app.debug && assets.is_running_hot() {

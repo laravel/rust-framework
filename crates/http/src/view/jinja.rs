@@ -19,9 +19,9 @@ pub(crate) type Configure = Arc<dyn Fn(&mut Environment<'static>) + Send + Sync>
 /// files.
 ///
 /// Templates find each other with view names, as in `{% extends "layouts.app" %}`, and have
-/// the framework's helpers: the functions `vite(..)`, `vite_react_refresh()`, `url(..)`,
-/// `route(..)`, `vendor_asset(..)`, `head()`, `csrf_token()`, `csrf_field()`, `session(name)`,
-/// `old(name)`, `error(name)`, `feature(name)`, and `attributes(..)`, the filters `js`, `date`,
+/// the framework's helpers: the functions `vite(..)` (whose `build_dir` option reads another
+/// Vite build), `vite_react_refresh()`, `url(..)`, `route(..)`, `vendor_asset(..)`, `head()`,
+/// `csrf_token()`, `csrf_field()`, `session(name)`, `old(name)`, `error(name)`, `feature(name)`, and `attributes(..)`, the filters `js`, `date`,
 /// `for_humans`, and `compact_for_humans`, and the globals `app_name` and `app_url`. Strings escape HTML special
 /// characters without escaping slashes, `None` prints nothing, and printing or looping over
 /// data a view wasn't given is an error.
@@ -142,9 +142,20 @@ impl MiniJinja {
                 .map_err(|error| helper_error(&error))
         });
 
-        environment.add_function("vite", |entries: Rest<Value>| -> Result<Value, minijinja::Error> {
-            Ok(Value::from_safe_string(super::vite(strings(&entries)?).into_string()))
-        });
+        environment.add_function(
+            "vite",
+            |entries: Rest<Value>, options: Kwargs| -> Result<Value, minijinja::Error> {
+                let build_dir: Option<String> = options.get("build_dir")?;
+                options.assert_all_used()?;
+
+                let entries = strings(&entries)?;
+                let tags = match build_dir {
+                    Some(build_dir) => super::vite_with_build_dir(entries, &build_dir),
+                    None => super::vite(entries),
+                };
+                Ok(Value::from_safe_string(tags.into_string()))
+            },
+        );
         environment.add_function("vite_react_refresh", || {
             Value::from_safe_string(super::vite_react_refresh().into_string())
         });

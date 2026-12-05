@@ -44,7 +44,7 @@ use crate::session::Session;
 ///
 /// Errors in a template should be [`TemplateError`]s, so that the debug page shows the file and
 /// line. Engines should offer templates the framework's helpers in their own syntax:
-/// [`vite`](super::vite),
+/// [`vite`](super::vite), [`vite_with_build_dir`](super::vite_with_build_dir),
 /// [`vite_react_refresh`](super::vite_react_refresh), [`js`](super::js),
 /// [`url::to`](crate::url::to),
 /// [`url::vendor_asset`](crate::url::vendor_asset),
