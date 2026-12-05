@@ -261,16 +261,15 @@ async fn transaction_lock_contract(app: &Application) -> laravel::Result<()> {
 /// A counter incremented inside a transaction sees the latest value, even when another connection
 /// changed it after the transaction's snapshot. A snapshot read would retry the increment forever.
 #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
-/// MariaDB 11.6+ refuses a locking read of a row changed since the transaction's snapshot, so there
-/// the transaction retries, and its second attempt reads the changed row.
+/// MariaDB with `innodb_snapshot_isolation` on, the default since 11.6.2, refuses a locking read of a
+/// row changed since the transaction's snapshot, so there the transaction retries, and its second
+/// attempt reads the changed row.
 async fn transaction_increment_contract() -> laravel::Result<()> {
     let connection = db::default_connection()?;
-    let mariadb = matches!(connection.driver(), Driver::MySql | Driver::MariaDb)
-        && connection
-            .query("SELECT VERSION() LIKE '%MariaDB%'")
-            .scalar::<i64>()
-            .await?
-            == Some(1);
+    #[cfg(feature = "database-mysql")]
+    let snapshot_isolation = crate::support::snapshot_isolation().await?;
+    #[cfg(not(feature = "database-mysql"))]
+    let snapshot_isolation = false;
     cache::put("hits", 1, MINUTE).await?;
     let attempts = std::sync::atomic::AtomicU32::new(0);
     connection
@@ -291,7 +290,7 @@ async fn transaction_increment_contract() -> laravel::Result<()> {
             Ok(())
         })
         .await?;
-    assert_eq!(attempts.into_inner(), if mariadb { 2 } else { 1 });
+    assert_eq!(attempts.into_inner(), if snapshot_isolation { 2 } else { 1 });
     assert_eq!(cache::get::<i64>("hits").await?, Some(6));
     Ok(())
 }

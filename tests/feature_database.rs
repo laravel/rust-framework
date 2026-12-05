@@ -339,6 +339,14 @@ async fn mysql_reads_a_value_stored_after_the_transaction_began() -> laravel::Re
         .await;
     statement(&app, "DROP TABLE features").await?;
 
-    assert_eq!(inside?, Some(1));
+    // MariaDB's snapshot isolation refuses the locking read of the value stored after the
+    // transaction began, so the transaction fails and has to start again.
+    if let Err(error) = &inside
+        && crate::support::is_snapshot_conflict(error)
+    {
+        assert!(app.scope(crate::support::snapshot_isolation).await?);
+    } else {
+        assert_eq!(inside?, Some(1));
+    }
     Ok(())
 }
