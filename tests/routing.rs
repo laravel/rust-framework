@@ -1395,3 +1395,91 @@ mod scoped_custom_key_ancestors {
         Ok(())
     }
 }
+
+fn parameters_of(app: &Application, uri: &str) -> Vec<(String, Option<String>, bool, bool, bool)> {
+    let route = app
+        .routes()
+        .iter()
+        .find(|route| route.uri == uri)
+        .expect("the route is registered");
+
+    route
+        .parameters
+        .iter()
+        .map(|parameter| {
+            (
+                parameter.name.clone(),
+                parameter.field.clone(),
+                parameter.optional,
+                parameter.wildcard,
+                parameter.domain,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn routes_list_their_parameters() {
+    let app = configure(|route| {
+        route.get("/posts/{post}", || async { "" });
+        route.get("/articles/{article:slug}", || async { "" });
+        route.get("/files/{*path}", || async { "" });
+        route.get("/archive/{year?}/{month?}", || async { "" });
+        route.get("/{{literal}}/{id}", || async { "" });
+        route.get("/about", || async { "" });
+    })
+    .create();
+    let parameter = |name: &str| (name.to_owned(), None, false, false, false);
+
+    assert_eq!(parameters_of(&app, "/posts/{post}"), [parameter("post")]);
+    assert_eq!(
+        parameters_of(&app, "/articles/{article:slug}"),
+        [("article".to_owned(), Some("slug".to_owned()), false, false, false)]
+    );
+    assert_eq!(
+        parameters_of(&app, "/files/{*path}"),
+        [("path".to_owned(), None, false, true, false)]
+    );
+    assert_eq!(
+        parameters_of(&app, "/archive/{year?}/{month?}"),
+        [
+            ("year".to_owned(), None, true, false, false),
+            ("month".to_owned(), None, true, false, false)
+        ]
+    );
+    assert_eq!(parameters_of(&app, "/{{literal}}/{id}"), [parameter("id")]);
+    assert_eq!(parameters_of(&app, "/about"), []);
+}
+
+#[test]
+fn domain_parameters_come_before_the_uris() {
+    let app = configure(|route| {
+        route.domain("{account}.example.com").group(|route| {
+            route.get("/users/{user}", || async { "" });
+        });
+    })
+    .create();
+
+    assert_eq!(
+        parameters_of(&app, "/users/{user}"),
+        [
+            ("account".to_owned(), None, false, false, true),
+            ("user".to_owned(), None, false, false, false)
+        ]
+    );
+}
+
+#[test]
+fn a_fallback_has_no_parameters() {
+    let app = configure(|route| {
+        route.fallback(|| async { "" });
+    })
+    .create();
+    let fallback = app
+        .routes()
+        .iter()
+        .find(|route| route.uri.contains("{fallback}"))
+        .expect("the fallback is listed");
+
+    assert!(fallback.parameters.is_empty());
+}
