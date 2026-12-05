@@ -38,7 +38,7 @@ pub const PASSWORD_NEWTYPE: &str = "__laravel_password";
 
 /// Hashes a password with the configured rounds and returns the `$2y$` hash to store.
 ///
-/// The hashing runs on Tokio's blocking pool.
+/// The hashing runs on Tokio's blocking pool on native targets, and on the current thread on Wasm.
 ///
 /// ```no_run
 /// # async fn example() -> laravel::Result<()> {
@@ -54,7 +54,7 @@ pub const PASSWORD_NEWTYPE: &str = "__laravel_password";
 ///
 /// # Panics
 ///
-/// Panics outside of the application, as described for [`Context`], and without a Tokio runtime.
+/// Panics outside of the application, as described for [`Context`], and on native targets without a Tokio runtime.
 pub async fn make(password: impl AsRef<str>) -> crate::Result<PasswordHash> {
     let rounds = rounds("laravel::hash::make()");
     let password = password.as_ref();
@@ -64,14 +64,15 @@ pub async fn make(password: impl AsRef<str>) -> crate::Result<PasswordHash> {
     }
 
     let password = password.to_owned();
-    let parts = tokio::task::spawn_blocking(move || bcrypt::hash_with_result(password, rounds)).await??;
+    let parts = run_bcrypt(move || bcrypt::hash_with_result(password, rounds)).await??;
 
     Ok(PasswordHash(parts.format_for_version(Version::TwoY)))
 }
 
 /// Returns whether a password matches a stored hash.
 ///
-/// The check runs on Tokio's blocking pool. An empty hash, a malformed hash, or a hash from
+/// The check runs on Tokio's blocking pool on native targets and on the current thread on Wasm.
+/// An empty hash, a malformed hash, or a hash from
 /// another algorithm never matches. Bcrypt uses only the first [`MAX_PASSWORD_BYTES`] of a
 /// password, so `check` compares only those bytes of a longer password. Hashes that other
 /// applications made from long passwords still verify.
@@ -86,7 +87,7 @@ pub async fn make(password: impl AsRef<str>) -> crate::Result<PasswordHash> {
 ///
 /// # Panics
 ///
-/// Panics without a Tokio runtime.
+/// On native targets, panics without a Tokio runtime.
 pub async fn check(password: impl AsRef<str>, hash: impl AsRef<str>) -> bool {
     let hash = hash.as_ref();
 
@@ -96,7 +97,7 @@ pub async fn check(password: impl AsRef<str>, hash: impl AsRef<str>) -> bool {
 
     let (password, hash) = (password.as_ref().to_owned(), hash.to_owned());
 
-    tokio::task::spawn_blocking(move || bcrypt::verify(password, &hash).unwrap_or(false))
+    run_bcrypt(move || bcrypt::verify(password, &hash).unwrap_or(false))
         .await
         .unwrap_or(false)
 }
@@ -146,7 +147,21 @@ async fn waste_time(password: &str) {
     let rounds = rounds("laravel::auth");
     let password = password.as_bytes()[..password.len().min(MAX_PASSWORD_BYTES)].to_vec();
 
-    let _ = tokio::task::spawn_blocking(move || bcrypt::hash(password, rounds)).await;
+    let _ = run_bcrypt(move || bcrypt::hash(password, rounds)).await;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn run_bcrypt<F, T>(work: F) -> crate::Result<T>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    Ok(tokio::task::spawn_blocking(work).await?)
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn run_bcrypt<T>(work: impl FnOnce() -> T) -> crate::Result<T> {
+    Ok(work())
 }
 
 #[track_caller]
