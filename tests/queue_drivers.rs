@@ -1107,3 +1107,49 @@ mod sqs {
         );
     }
 }
+
+#[tokio::test]
+async fn a_delivered_job_uses_normal_retry_and_completion_rules() {
+    use laravel::queue::{QueueManager, events::JobOutcome};
+
+    let memory = Arc::new(Memory::default());
+    let driver = MemoryDriver(Arc::clone(&memory));
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.queue.default = "memory".into();
+            config.queue.failed = laravel::config::queue::FailedJobs::Discard;
+            config
+                .queue
+                .add_connection("memory", ConnectionConfig::custom("memory").queue("drivers"));
+        })
+        .with_services(move |services| {
+            services.instance(Records::default());
+            services.queue().extend("memory", move |_, _| {
+                let memory = Arc::clone(&memory);
+                async move { Ok(MemoryDriver(memory)) }
+            });
+        })
+        .create();
+
+    app.scope(async || {
+        Flaky { id: 8, failures: 1 }.dispatch().await.unwrap();
+        let queue = laravel::resolve::<QueueManager>().await.unwrap();
+        let names = ["drivers".to_owned()];
+
+        let first = driver.reserve(&names).await.unwrap().unwrap();
+        let outcome = queue.process_reserved("memory", first).await.unwrap();
+        assert_eq!(outcome, JobOutcome::Retrying);
+
+        let second = driver.reserve(&names).await.unwrap().unwrap();
+        assert_eq!(second.attempts(), 2);
+        let outcome = queue.process_reserved("memory", second).await.unwrap();
+        assert_eq!(outcome, JobOutcome::Succeeded);
+        assert!(driver.reserve(&names).await.unwrap().is_none());
+    })
+    .await;
+    assert_eq!(
+        records(&app).await,
+        ["flaky 8 ran as attempt 1", "flaky 8 ran as attempt 2"]
+    );
+}
