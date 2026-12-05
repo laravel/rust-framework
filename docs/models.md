@@ -50,7 +50,7 @@ Laravel includes a built-in object-relational mapper (ORM) for working with your
 
 A model is a Rust struct annotated with `#[model]`, where each field maps to a column and each instance represents a row. Models build on the same [query builder](queries.md) used for raw tables, and use the `create!` and `update!` macros to write changes safely.
 
-Before getting started, [configure a database connection](database.md#configuration) and create the model's table with a [migration](migrations.md). Models live in `src/models/`, one file per model, alongside the included `User` model:
+Before getting started, [configure a database connection](database.md#configuration) and create the model's table with a [migration](migrations.md). You may generate a model with `laravel make:model Post`, adding `-m` to also write its migration; the command prints the `mod` and `pub use` lines to add to `src/models/mod.rs`. Models live in `src/models/`, one file per model, alongside the included `User` model:
 
 ```rust
 // src/models/post.rs

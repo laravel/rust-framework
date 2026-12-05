@@ -58,29 +58,35 @@ impl Make {
             (Some(table), _) => Stub::Alter(table),
             (None, None) => Stub::guess(&name),
         };
-        let path = format!(
-            "database/migrations/{}_{name}.rs",
-            crate::now().strftime("%Y_%m_%d_%H%M%S")
-        );
-        let file = crate::config().app.base_path.join(&path);
-        let write = || {
-            fs::create_dir_all(file.parent().expect("the path has a directory"))?;
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&file)?
-                .write_all(stub.contents().as_bytes())
-        };
-        use crate::ErrorContext as _;
-
-        write().with_context(|| format!("failed to write `{path}`"))?;
+        let path = write_migration(&name, &stub)?;
         console.success(format!("Migration created at `{path}`."));
         Ok(())
     }
 }
 
+/// Write a new migration for the snake-case `name`, returning its path relative to the base path.
+pub(crate) fn write_migration(name: &str, stub: &Stub) -> Result<String> {
+    use crate::ErrorContext as _;
+
+    let path = format!(
+        "database/migrations/{}_{name}.rs",
+        crate::now().strftime("%Y_%m_%d_%H%M%S")
+    );
+    let file = crate::config().app.base_path.join(&path);
+    let write = || {
+        fs::create_dir_all(file.parent().expect("the path has a directory"))?;
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&file)?
+            .write_all(stub.contents().as_bytes())
+    };
+    write().with_context(|| format!("failed to write `{path}`"))?;
+    Ok(path)
+}
+
 /// The migration `make:migration` writes, from the table it creates or changes.
-enum Stub {
+pub(crate) enum Stub {
     Create(String),
     Alter(String),
     Blank,

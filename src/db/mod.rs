@@ -34,7 +34,7 @@
 //! enabled driver. [`connection_for`] returns a [`Connection`] for one `SQLx` backend, for code that
 //! needs the native driver.
 
-mod commands;
+pub(crate) mod commands;
 mod provider;
 mod seed;
 

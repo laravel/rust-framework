@@ -3,6 +3,8 @@ use std::path::Path;
 
 use comfy_table::Cell;
 
+mod make;
+
 use super::{Application, ServiceProvider};
 use crate::config::dotenv;
 use crate::console::markup::clean;
@@ -24,6 +26,7 @@ impl ServiceProvider for ConsoleServiceProvider {
         commands.add::<KeyGenerate>();
         commands.add::<List>();
         commands.add::<Help>();
+        make::register(commands);
         crate::schedule::commands::register(commands);
         crate::queue::commands::register(commands);
         crate::workflow::commands::register(commands);

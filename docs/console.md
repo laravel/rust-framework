@@ -20,6 +20,7 @@
 - [Handling signals](#handling-signals)
     - [Long-running commands](#long-running-commands)
 - [Background work](#background-work)
+- [Generating files](#generating-files)
 - [Testing commands](#testing-commands)
 
 <a name="introduction"></a>
@@ -702,6 +703,20 @@ pub async fn announce_post(id: i64, console: &mut Console) -> laravel::Result<()
 ```
 
 Laravel waits up to `SERVER_SHUTDOWN_TIMEOUT` (20 seconds by default), and Ctrl+C or `SIGTERM` cuts the wait short. Background task failures are sent to your [error handler](errors.md#reporting-errors) without changing the command's exit status.
+
+<a name="generating-files"></a>
+## Generating files
+
+The `make:*` commands write a starting point for common application files under your application's base path. Each one takes a name, converts it to snake case for the file and function, and refuses to replace an existing file unless you pass `--force`. Names must start with a letter, can only have letters, digits, and underscores, and cannot be a Rust keyword. After writing a file, each command prints the `mod` line you still need to add yourself.
+
+| Command | Writes |
+| --- | --- |
+| `make:model Post` | `src/models/post.rs`, a [model](models.md) with a [factory](factories.md). Pass `-m` or `--migration` to also write a `create_posts_table` [migration](migrations.md). |
+| `make:middleware EnsureTokenIsValid` | `src/http/middleware/ensure_token_is_valid.rs`, a [middleware](middleware.md). |
+| `make:seeder Roles` | `database/seeders/roles.rs`, a [seeder](seeding.md). |
+| `make:migration create_posts_table` | `database/migrations/<timestamp>_create_posts_table.rs`, a [migration](migrations.md). |
+
+`make:model`, `make:seeder`, and `make:migration` are available when the `database` feature is on.
 
 <a name="testing-commands"></a>
 ## Testing commands

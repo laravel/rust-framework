@@ -33,7 +33,7 @@ You may write middleware of your own for all kinds of tasks besides authenticati
 <a name="defining-middleware"></a>
 ## Defining middleware
 
-A middleware is an async function marked with `#[middleware]`. It receives the request and `next`, which passes the request on to the rest of your application, and it returns the response. You may keep your middleware in `src/http/middleware`. For example, this middleware only lets a request through when it carries the right API token:
+A middleware is an async function marked with `#[middleware]`. It receives the request and `next`, which passes the request on to the rest of your application, and it returns the response. You may keep your middleware in `src/http/middleware`, and `laravel make:middleware EnsureTokenIsValid` writes a starting file there. Declare the new file with `pub mod ensure_token_is_valid;` in `src/http/middleware/mod.rs` and register `ensure_token_is_valid::ensure_token_is_valid`; re-exporting the function with `pub use` would clash with the module of the same name. For example, this middleware only lets a request through when it carries the right API token:
 
 ```rust
 use laravel::http::{Next, Request, Response, middleware};

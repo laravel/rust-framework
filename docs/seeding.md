@@ -81,6 +81,8 @@ let importer = laravel::resolve::<CatalogImporter>().await?;
 <a name="where-seeders-live"></a>
 ### Where seeders live
 
+Run `laravel make:seeder Roles` to write `database/seeders/roles.rs` with an empty `#[seeder]` function, then declare its module as described below.
+
 New applications mount `database/seeders` as the `seeders` module in `src/lib.rs`:
 
 ```rust

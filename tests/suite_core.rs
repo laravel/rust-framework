@@ -36,6 +36,7 @@ mod feature_templates;
 mod hashing;
 mod logging;
 mod lottery;
+mod make_generators;
 mod module_layers;
 mod once_attribute;
 #[cfg(feature = "redis")]
