@@ -699,7 +699,7 @@ impl<M> FoundOrCreated<M> {
 async fn insert_or_first<M: Model>(create: CreateBuilder<M>, query: Builder<M>) -> Result<FoundOrCreated<M>> {
     let connection = create.connection()?;
     // A failed statement aborts a PostgreSQL transaction, so inside one the insert gets a savepoint...
-    let created = if connection.in_transaction() {
+    let created = if crate::db::in_transaction(&connection) {
         connection.transaction(async move |_| create.await).await
     } else {
         create.await

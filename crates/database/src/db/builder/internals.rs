@@ -2,7 +2,7 @@
 //! and order a search on an engine that isn't SQL. `laravel` doesn't export these traits.
 
 use super::expr::{ConditionKind, ExprKind, List, Operator};
-use super::{Builder, Condition, Direction, Expr, Order};
+use super::{Builder, Condition, Direction, Expr, IntoExpr, Order};
 use crate::Result;
 use crate::db::{Driver, Value};
 
@@ -43,11 +43,17 @@ pub trait ConditionInternals {
     fn column_test(&self) -> Option<ColumnTest<'_>>;
 }
 
-/// Builds the text matches of an [`Expr`].
+/// Builds expressions used by search.
 pub trait ExprInternals: Sized {
     /// A `like` match of `prefix`, `text`, and `suffix`, where `%` and `_` in `text` match only
     /// themselves, as a text column's `contains` and `starts_with` build.
     fn like_text(self, prefix: &str, text: &str, suffix: &str) -> Condition;
+
+    /// A simple CASE expression mapping each matching key to its value, or NULL for other keys.
+    fn case_values<K: IntoExpr, V: IntoExpr>(self, pairs: impl IntoIterator<Item = (K, V)>) -> Expr;
+
+    /// An upper bound on a model key's binding size, when the expression is a known key type.
+    fn key_binding_bytes(&self) -> Option<usize>;
 }
 
 /// Reads an [`Order`] by one column.
@@ -111,6 +117,30 @@ impl ConditionInternals for Condition {
 impl ExprInternals for Expr {
     fn like_text(self, prefix: &str, text: &str, suffix: &str) -> Condition {
         Self::like_text(self, prefix, text, suffix)
+    }
+
+    fn case_values<K: IntoExpr, V: IntoExpr>(self, pairs: impl IntoIterator<Item = (K, V)>) -> Expr {
+        let pairs: Vec<_> = pairs
+            .into_iter()
+            .map(|(key, value)| (key.into_expr(), value.into_expr()))
+            .collect();
+        if pairs.is_empty() {
+            return Expr(ExprKind::Null);
+        }
+        Expr(ExprKind::CaseValues(Box::new(self), pairs))
+    }
+
+    fn key_binding_bytes(&self) -> Option<usize> {
+        let ExprKind::Value(value) = &self.0 else {
+            return None;
+        };
+        match value {
+            Value::Text(Some(text)) => Some(text.len()),
+            Value::Binary(Some(bytes)) => Some(bytes.len()),
+            Value::SmallInteger(_) | Value::Integer(_) | Value::BigInteger(_) | Value::UnsignedInteger(_) => Some(8),
+            Value::Uuid(_) | Value::Ulid(_) => Some(36),
+            _ => None,
+        }
     }
 }
 

@@ -696,6 +696,17 @@ impl Compiler<'_> {
                 Driver::Postgres | Driver::Sqlite => "random()",
                 Driver::MySql | Driver::MariaDb => "rand()",
             }),
+            ExprKind::CaseValues(key, pairs) => {
+                self.sql.push_str("case ");
+                self.expr(key)?;
+                for (when, then) in pairs {
+                    self.sql.push_str(" when ");
+                    self.expr(when)?;
+                    self.sql.push_str(" then ");
+                    self.expr(then)?;
+                }
+                self.sql.push_str(" end");
+            }
             ExprKind::Sequence(matches) => {
                 self.sql.push_str("case");
                 for (index, condition) in matches.iter().enumerate() {
