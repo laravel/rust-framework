@@ -229,6 +229,6 @@ async fn invalid_headers_are_located_where_they_were_given() {
 
     for path in ["/api/name", "/api/value", "/api/content-type"] {
         let json = app.get(path).await.assert_internal_server_error().json();
-        assert_eq!(json["file"], "tests/headers.rs", "{path}: {json}");
+        assert_eq!(json["file"], file!(), "{path}: {json}");
     }
 }

@@ -79,7 +79,7 @@ async fn failures_are_reported_in_the_requests_context() {
 
     let reported = reported.lock().unwrap();
     let (_, location, user) = &reported[0];
-    assert!(location.starts_with("tests/context_values.rs:"), "the `?`: {location}");
+    assert!(location.starts_with(&format!("{}:", file!())), "the `?`: {location}");
     assert_eq!(*user, Some(42));
 }
 
@@ -98,7 +98,7 @@ async fn reported_errors_are_reported_where_they_were_reported() {
     let (error, location, user) = &reported[0];
     assert_eq!(error, "the cache is down");
     assert!(
-        location.starts_with("tests/context_values.rs:"),
+        location.starts_with(&format!("{}:", file!())),
         "the call to `report`: {location}"
     );
     assert_eq!(*user, Some(7));

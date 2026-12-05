@@ -1371,13 +1371,25 @@ async fn factories_that_resolve_their_own_service_fail_without_hanging() {
 }
 
 #[tokio::test]
-#[should_panic(
-    expected = "`laravel::resolve()` can only be used inside the application: while it handles a request or runs \
-                a command, in `Application::scope`, or in a task spawned with `laravel::task::spawn` (called at \
-                tests/container.rs:"
-)]
 async fn resolving_outside_the_application_panics_naming_the_caller() {
-    _ = laravel::resolve::<Pool>().await;
+    use futures_util::FutureExt;
+
+    let Err(panic) = std::panic::AssertUnwindSafe(laravel::resolve::<Pool>())
+        .catch_unwind()
+        .await
+    else {
+        panic!("resolving outside the application should panic");
+    };
+    let message = panic.downcast_ref::<String>().cloned().unwrap_or_default();
+
+    assert!(
+        message.starts_with(&format!(
+            "`laravel::resolve()` can only be used inside the application: while it handles a request or runs a \
+             command, in `Application::scope`, or in a task spawned with `laravel::task::spawn` (called at {}:",
+            file!()
+        )),
+        "{message}"
+    );
 }
 
 struct Panics;
@@ -1408,16 +1420,16 @@ async fn panicking_factories_fail_every_resolution() {
     for _ in 0..2 {
         let error = resolve_error::<Pool>(&app).await.to_string();
         assert!(
-            error.starts_with(
-                "building `core::container::Pool`, registered by `core::container::Panics`, failed: \
-                 panic at tests/container.rs:"
-            ),
+            error.starts_with(&format!(
+                "building `core::container::Pool`, registered by `core::container::Panics`, failed: panic at {}:",
+                file!()
+            )),
             "{error}"
         );
         assert!(error.ends_with(": no connection"), "{error}");
 
         let error = resolve_error::<Exports>(&app).await.to_string();
-        assert!(error.contains("panic at tests/container.rs:"), "{error}");
+        assert!(error.contains(&format!("panic at {}:", file!())), "{error}");
         assert!(error.ends_with(": no exports"), "{error}");
     }
 }
