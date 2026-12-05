@@ -1047,10 +1047,11 @@ async fn prune_batches_deletes_old_batches_with_their_jobs() {
         .await
         .assert_successful()
         .assert_error_output_contains("1 finished batch deleted.");
-    assert_eq!(
-        stored_batches(&app).await,
-        [(ids[1], 2), (ids[2], 2), (ids[3], 2)].map(|(id, jobs)| (id.to_string(), jobs))
-    );
+    // The batches are stored in the order of their IDs, and IDs made in the same millisecond sort
+    // in random order.
+    let mut kept = [(ids[1], 2), (ids[2], 2), (ids[3], 2)].map(|(id, jobs)| (id.to_string(), jobs));
+    kept.sort();
+    assert_eq!(stored_batches(&app).await, kept);
 
     let result = app.command("queue:prune-batches --unfinished=24 --cancelled=24").await;
     result.assert_successful();
