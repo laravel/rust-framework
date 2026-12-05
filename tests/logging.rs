@@ -93,6 +93,24 @@ async fn every_request_is_logged_with_its_status() {
 }
 
 #[tokio::test]
+async fn request_lines_name_the_route_instead_of_the_path_when_paths_are_left_out() {
+    let (lines, _guard) = Lines::capture();
+    let app = app(Env::from_iter([("APP_ENV", "local"), ("LOG_REQUEST_PATHS", "false")]));
+
+    app.get("/users/secret-7").await.assert_ok();
+    app.get("/missing").await.assert_not_found();
+
+    lines.find("GET /users/{user} 200 ");
+    let missing = lines.find("GET 404 ");
+    assert_eq!(missing["fields"]["status"], 404);
+    for line in lines.json() {
+        let message = line["fields"]["message"].as_str().unwrap_or_default();
+        assert!(!message.contains("secret-7"), "{message}");
+        assert!(!message.contains("/missing"), "{message}");
+    }
+}
+
+#[tokio::test]
 async fn requests_are_logged_once_their_response_is_sent_or_the_client_leaves() {
     use std::time::Duration;
 
@@ -617,6 +635,97 @@ fn local_request_lines_are_concise_without_changing_other_logs() {
         assert!(warning.contains("reason=\"the card was declined\""), "{warning}");
         assert!(!file.contains('\x1b'));
     }
+}
+
+#[test]
+fn request_paths_can_be_left_out_of_every_channel() {
+    use laravel::config::logging::LogFormat;
+    use std::process::Command;
+
+    if let Some(root) = std::env::var_os("LARAVEL_TEST_REQUEST_PATHS_LOGS") {
+        let app = Application::configure()
+            .replace_env(Env::from_iter([("APP_ENV", "local"), ("LOG_REQUEST_PATHS", "false")]))
+            .with_config(|config, _| {
+                config.app.base_path = root.into();
+                config.logging.channels = vec![
+                    LogChannel::stderr(),
+                    LogChannel::stdout().format(LogFormat::Json),
+                    LogChannel::daily(),
+                ];
+            })
+            .with_routing(|routing, _| {
+                routing.routes(|route| {
+                    route.get("/reset-password/{token}", || async {
+                        tracing::info!("sending the reset link");
+                        "sent"
+                    });
+                });
+            })
+            .create();
+        let guard = app.init_logging().unwrap();
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            app.get("/reset-password/secret-token-123").await.assert_ok();
+            app.get("/missing").await.assert_not_found();
+        });
+        drop(guard);
+        return;
+    }
+
+    let root = TempDir::new("request-paths");
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "logging::request_paths_can_be_left_out_of_every_channel",
+            "--nocapture",
+        ])
+        .env("LARAVEL_TEST_REQUEST_PATHS_LOGS", root.as_os_str())
+        .env("NO_COLOR", "1")
+        .env("FORCE_COLOR", "0")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let file = daily_log(&root);
+    for output in [stderr.as_str(), stdout.as_str(), file.as_str()] {
+        assert!(!output.contains("secret-token-123"), "{output}");
+        assert!(!output.contains("/missing"), "{output}");
+    }
+
+    let request = stderr.lines().find(|line| line.starts_with("GET     200")).unwrap();
+    assert!(
+        request.starts_with("GET     200  /reset-password/{token}  "),
+        "{request}"
+    );
+    let missing = stderr.lines().find(|line| line.starts_with("GET     404")).unwrap();
+    assert!(missing.starts_with("GET     404  "), "{missing}");
+
+    let line = file
+        .lines()
+        .find(|line| line.contains("sending the reset link"))
+        .unwrap();
+    assert!(line.contains(r#"route="/reset-password/{token}""#), "{line}");
+    assert!(!line.contains("path="), "{line}");
+
+    let json: Vec<Value> = stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .collect();
+    let line = json
+        .iter()
+        .find(|line| line["message"] == "sending the reset link")
+        .unwrap();
+    assert_eq!(line["request"]["route"], "/reset-password/{token}");
+    assert!(line["request"].get("path").is_none(), "{line}");
+    let request = json
+        .iter()
+        .find(|line| {
+            line["message"]
+                .as_str()
+                .is_some_and(|message| message.starts_with("GET /reset-password/{token} 200 "))
+        })
+        .unwrap();
+    assert!(request["request"].get("path").is_none(), "{request}");
 }
 
 #[test]

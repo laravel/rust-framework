@@ -4,7 +4,8 @@
 //!
 //! Each line carries the span of the work that wrote it:
 //!
-//! - A `request` span, with the request's `id`, `method`, `path`, and `route`.
+//! - A `request` span, with the request's `id`, `method`, `path`, and `route`. With
+//!   `LOG_REQUEST_PATHS=false`, it leaves out `path`.
 //! - A `command` span, with the command's name.
 //! - A `scheduled_task` span, with the task's description.
 //! - A `job` span, with the job's ID, name, connection, queue, and attempt.
@@ -65,6 +66,7 @@ use super::{Env, Section, UnknownValue};
 /// | A channel's `level` | `LOG_DAILY_LEVEL`, `LOG_STDERR_LEVEL`, `LOG_STDOUT_LEVEL`, or `LOG_LARAVEL_CLOUD_SOCKET_LEVEL` | `level` |
 /// | `path` | | `storage/logs` |
 /// | `days` | `LOG_DAILY_DAYS` | `14` |
+/// | `request_paths` | `LOG_REQUEST_PATHS` | `true` |
 ///
 /// Every channel receives every line. A channel may set its own level and format:
 ///
@@ -97,6 +99,11 @@ pub struct Logging {
     /// How many days of files the `daily` channel keeps, or `0` to keep every file.
     #[env("LOG_DAILY_DAYS", default = 14)]
     pub days: usize,
+    /// Whether lines written during a request carry the request's path. When `false`, they carry
+    /// only the route that matched, such as `/reset-password/{token}`, so a token or a user's
+    /// details in the path stay out of the logs.
+    #[env("LOG_REQUEST_PATHS", default = true)]
+    pub request_paths: bool,
 }
 
 /// Reads the channels that `LOG_CHANNEL` lists, each with the level from its own variable.

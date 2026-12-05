@@ -725,6 +725,19 @@ fn request_span(request: &mut axum::extract::Request, id: &RequestId, scheme: &s
     span
 }
 
+/// A summary line's path, written after a space, or nothing when it's empty.
+struct Spaced<'a>(&'a str);
+
+impl std::fmt::Display for Spaced<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            write!(formatter, " {}", self.0)
+        }
+    }
+}
+
 /// `499`, nginx's status for a client that closed the connection before the response was sent.
 const CLIENT_CLOSED_REQUEST: u16 = 499;
 
@@ -751,13 +764,19 @@ impl Drop for RequestLine {
             self.context.clone().sync_scope(|| {
                 let request = self.context.request();
                 let method = request.map_or("", |request| request.method().as_str());
-                let path = request.map_or("", RequestState::path);
+                // With `LOG_REQUEST_PATHS=false`, the line names the route that matched instead of
+                // the path, and names neither when no route matched.
+                let path = Spaced(match request {
+                    Some(request) if self.context.config().logging.request_paths => request.path(),
+                    Some(request) => request.route().unwrap_or(""),
+                    None => "",
+                });
                 if self.quiet {
                     tracing::debug!(
                         target: REQUEST_TARGET,
                         status,
                         duration_ms,
-                        "{method} {path} {status} {}",
+                        "{method}{path} {status} {}",
                         crate::console::theme::elapsed(elapsed)
                     );
                 } else {
@@ -765,7 +784,7 @@ impl Drop for RequestLine {
                         target: REQUEST_TARGET,
                         status,
                         duration_ms,
-                        "{method} {path} {status} {}",
+                        "{method}{path} {status} {}",
                         crate::console::theme::elapsed(elapsed)
                     );
                 }

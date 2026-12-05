@@ -299,7 +299,9 @@ fn channel_layer(
     if channel.destination == Destination::LaravelCloudSocket || format == LogFormat::Json {
         return layer
             .fmt_fields(JsonChannelFields)
-            .event_format(JsonLine)
+            .event_format(JsonLine {
+                request_paths: config.request_paths,
+            })
             .with_filter(filter)
             .boxed();
     }
@@ -310,6 +312,7 @@ fn channel_layer(
         ansi,
         console,
         lean_requests: env.is_local() && console,
+        request_paths: config.request_paths,
     });
     // Use a field-format type per destination to avoid sharing cached span fields between channels...
     match channel.destination {
@@ -325,6 +328,8 @@ struct WithContext<F> {
     ansi: bool,
     console: bool,
     lean_requests: bool,
+    /// Whether the `request` span carries the request's path, from `LOG_REQUEST_PATHS`.
+    request_paths: bool,
 }
 
 impl<S, N, F> FormatEvent<S, N> for WithContext<F>
@@ -388,7 +393,7 @@ where
 
         let mut saw_span = false;
         if let Some(request) = request {
-            write_request_span(&mut writer, request, self.ansi)?;
+            write_request_span(&mut writer, request, self.ansi, self.request_paths)?;
             saw_span = true;
         }
         if let Some(scope) = ctx.event_scope() {
@@ -446,7 +451,7 @@ where
     }
 }
 
-fn write_request_span(writer: &mut Writer<'_>, request: &RequestState, ansi: bool) -> fmt::Result {
+fn write_request_span(writer: &mut Writer<'_>, request: &RequestState, ansi: bool, path: bool) -> fmt::Result {
     if ansi {
         writer.write_str("\x1b[1mrequest{\x1b[0m")?;
     } else {
@@ -468,7 +473,9 @@ fn write_request_span(writer: &mut Writer<'_>, request: &RequestState, ansi: boo
         write_field(writer, "id", id)?;
     }
     write_field(writer, "method", request.method().as_str())?;
-    write_field(writer, "path", request.path())?;
+    if path {
+        write_field(writer, "path", request.path())?;
+    }
     if let Some(route) = request.route() {
         write_field(writer, "route", route)?;
     }
@@ -487,9 +494,8 @@ impl RequestMessage {
         let (Some(duration), Some(status), Some(request)) = (parts.next(), parts.next(), parts.next()) else {
             return writeln!(writer, "{}", self.0);
         };
-        let Some((method, path)) = request.split_once(' ') else {
-            return writeln!(writer, "{}", self.0);
-        };
+        // With `LOG_REQUEST_PATHS=false`, a request no route matched has no path in its line.
+        let (method, path) = request.split_once(' ').unwrap_or((request, ""));
         use crate::console::color::Colors;
         use crate::console::theme::Tone;
 
@@ -504,6 +510,9 @@ impl RequestMessage {
         let status = tone.map_or_else(|| status.to_owned(), |tone| tone.paint(status, colors));
         let method = Tone::Accent.paint(format!("{method:<7}"), colors);
         let duration = Tone::Muted.paint(duration, colors);
+        if path.is_empty() {
+            return writeln!(writer, "{method} {status}  {duration}");
+        }
         writeln!(writer, "{method} {status}  {path}  {duration}")
     }
 }
@@ -638,7 +647,10 @@ impl<'writer> FormatFields<'writer> for JsonChannelFields {
 ///
 /// A JSON line is for a log collector rather than a reader, so the line of an error that the
 /// console printed is written too, unlike the text format's.
-struct JsonLine;
+struct JsonLine {
+    /// Whether the `request` object carries the request's path, from `LOG_REQUEST_PATHS`.
+    request_paths: bool,
+}
 
 /// How a framework work span maps onto a top-level JSON object.
 struct WorkSpan {
@@ -769,7 +781,9 @@ where
                 work.insert("cloud_request_id".into(), cloud_id.into());
             }
             work.insert("method".into(), request.method().as_str().into());
-            work.insert("path".into(), request.path().into());
+            if self.request_paths {
+                work.insert("path".into(), request.path().into());
+            }
             if let Some(route) = request.route() {
                 work.insert("route".into(), route.into());
             }

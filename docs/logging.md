@@ -10,6 +10,7 @@
     - [Structured fields](#structured-fields)
 - [Request context](#request-context)
     - [Request IDs](#request-ids)
+    - [Leaving paths out of logs](#leaving-paths-out-of-logs)
     - [Commands, jobs, and scheduled tasks](#command-context)
     - [Adding context](#adding-context)
 - [Errors and panics](#errors-and-panics)
@@ -43,6 +44,7 @@ Laravel reads these environment variables when configuring logging:
 | `LOG_CHANNEL` | The [channels](#channels) to write to (for example, `stderr,daily`) | `stderr` |
 | `LOG_DAILY_LEVEL`, `LOG_STDERR_LEVEL`, `LOG_STDOUT_LEVEL` | A [channel's own level](#channel-levels-and-formats) | `LOG_LEVEL` |
 | `LOG_DAILY_DAYS` | How many days of files the `daily` channel keeps, or `0` to keep all of them | `14` |
+| `LOG_REQUEST_PATHS` | Whether log lines carry each request's path. See [leaving paths out of logs](#leaving-paths-out-of-logs) | `true` |
 
 <a name="log-levels"></a>
 ### Log levels
@@ -208,6 +210,17 @@ pub async fn show(id: RequestId) -> String {
     format!("Your request was {id}")
 }
 ```
+
+<a name="leaving-paths-out-of-logs"></a>
+### Leaving paths out of logs
+
+A request's path can carry a secret or a user's details, such as the token in `/reset-password/{token}`. To keep paths out of your logs, set `LOG_REQUEST_PATHS=false`. Log lines then carry the `route` that matched instead of the `path`, and the summary line names the route, such as `GET /reset-password/{token} 200 12ms`. When no route matches, the summary line names neither, as in `GET 404 3ms`:
+
+```text
+INFO request{id=4bf92f3577b34da6a3ce929d0e0e4736 method=GET route=/reset-password/{token}}: app::auth: Sending the reset link
+```
+
+The setting covers every channel, in both formats. The `request` span itself still records the path, so [OpenTelemetry traces](tracing.md) and layers added with `with_logging` still receive it.
 
 <a name="command-context"></a>
 ### Commands, jobs, and scheduled tasks
