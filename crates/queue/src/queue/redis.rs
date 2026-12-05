@@ -16,7 +16,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
 
 use super::{Driver, LEASE, QueueSizes, Reservation, ReservedJob};
-use crate::config::queue::RedisQueue;
+use crate::config::queue::{RedisPayloadCodec, RedisQueue};
 use crate::error::Result;
 use crate::redis::client::Script;
 use crate::redis::client::aio::MultiplexedConnection;
@@ -172,6 +172,7 @@ pub(crate) struct RedisDriver {
     redis: Arc<RedisManager>,
     connection: String,
     block_for: Option<Duration>,
+    codec: Option<RedisPayloadCodec>,
     /// The dedicated connection for `BLPOP`. A wait takes it out and puts it back once Redis
     /// answers, so a wait that's dropped closes its connection instead of leaving it blocked.
     blocking: Mutex<Option<MultiplexedConnection>>,
@@ -186,6 +187,7 @@ impl RedisDriver {
                 .block_for
                 .map(Duration::from)
                 .filter(|block_for| !block_for.is_zero()),
+            codec: config.codec.clone(),
             blocking: Mutex::new(None),
         }
     }
@@ -194,11 +196,19 @@ impl RedisDriver {
         self.redis.connection(&self.connection)
     }
 
+    fn encode(&self, payload: String) -> Result<Vec<u8>> {
+        encode_payload(self.codec.as_ref(), payload)
+    }
+
+    fn decode(&self, bytes: Vec<u8>) -> Result<String> {
+        decode_payload(self.codec.as_ref(), &self.connection, bytes)
+    }
+
     async fn take(&self, connection: &Connection, queues: &[String], woken: Option<&str>) -> Result<Option<RedisJob>> {
         for queue in queues {
             let now = unix_millis();
             let pop_notify = u8::from(woken != Some(key(queue, ":notify").as_str()));
-            let reserved: Option<(String, u32, String)> = RESERVE
+            let reserved: Option<(String, u32, Vec<u8>)> = RESERVE
                 .key(&keys(queue))
                 .arg(now)
                 .arg(now.saturating_add(millis(LEASE)))
@@ -212,7 +222,7 @@ impl RedisDriver {
                     queue: queue.clone(),
                     id,
                     attempts,
-                    payload,
+                    payload: self.decode(payload)?,
                 }));
             }
         }
@@ -247,6 +257,7 @@ impl Driver for RedisDriver {
     type Job = RedisJob;
 
     async fn push(&self, queue: &str, payload: String, delay: Duration) -> Result<()> {
+        let payload = self.encode(payload)?;
         let mut push = PUSH.key(&keys(queue));
         push.arg(crate::str::uuid7().to_string()).arg(payload);
         if !delay.is_zero() {
@@ -291,12 +302,16 @@ impl Driver for RedisDriver {
     }
 
     async fn bulk(&self, queue: &str, payloads: Vec<String>) -> Result<()> {
+        let encoded = payloads
+            .into_iter()
+            .map(|payload| self.encode(payload))
+            .collect::<Result<Vec<_>>>()?;
         let mut connection = self.connection()?;
         let keys = keys(queue);
-        for chunk in payloads.chunks(BULK_JOBS) {
+        for chunk in encoded.chunks(BULK_JOBS) {
             let mut bulk = BULK.key(&keys);
             for payload in chunk {
-                bulk.arg(crate::str::uuid7().to_string()).arg(payload);
+                bulk.arg(crate::str::uuid7().to_string()).arg(payload.as_slice());
             }
             let () = bulk.invoke_async(&mut connection).await?;
         }
@@ -305,7 +320,7 @@ impl Driver for RedisDriver {
     }
 
     async fn sizes(&self, queue: &str) -> Result<Option<QueueSizes>> {
-        let (pending, delayed, reserved, first): (u64, u64, u64, Option<String>) = SIZES
+        let (pending, delayed, reserved, first): (u64, u64, u64, Option<Vec<u8>>) = SIZES
             .key(&keys(queue))
             .arg(unix_millis())
             .invoke_async(&mut self.connection()?)
@@ -315,7 +330,10 @@ impl Driver for RedisDriver {
             pending,
             delayed,
             reserved,
-            oldest_pending: first.as_deref().and_then(dispatched_at),
+            oldest_pending: first
+                .and_then(|bytes| self.decode(bytes).ok())
+                .as_deref()
+                .and_then(dispatched_at),
             approximate: false,
         }))
     }
@@ -386,6 +404,24 @@ fn key(queue: &str, suffix: &str) -> String {
     format!("queues:{{{queue}}}{suffix}")
 }
 
+fn encode_payload(codec: Option<&RedisPayloadCodec>, payload: String) -> Result<Vec<u8>> {
+    match codec {
+        Some(codec) => codec.encode(&payload),
+        None => Ok(payload.into_bytes()),
+    }
+}
+
+fn decode_payload(codec: Option<&RedisPayloadCodec>, connection: &str, bytes: Vec<u8>) -> Result<String> {
+    match codec {
+        Some(codec) => codec.decode(&bytes),
+        None => String::from_utf8(bytes).map_err(|error| {
+            crate::error::fail(format!(
+                "a queued job payload on Redis connection `{connection}` isn't valid UTF-8: {error}"
+            ))
+        }),
+    }
+}
+
 fn unix_millis() -> u64 {
     millis(
         crate::clock::system_now()
@@ -396,4 +432,81 @@ fn unix_millis() -> u64 {
 
 fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::queue::PayloadCodec;
+
+    #[derive(Debug)]
+    struct BinaryCodecWithJsonFallback;
+
+    impl BinaryCodecWithJsonFallback {
+        const MAGIC: [u8; 4] = [0xff, 0x00, b'M', b'P'];
+    }
+
+    impl PayloadCodec for BinaryCodecWithJsonFallback {
+        fn encode(&self, payload: &str) -> Result<Vec<u8>> {
+            let mut out = Vec::with_capacity(Self::MAGIC.len() + payload.len());
+            out.extend_from_slice(&Self::MAGIC);
+            for byte in payload.as_bytes() {
+                out.push(byte ^ 0xa5);
+            }
+            Ok(out)
+        }
+
+        fn decode(&self, bytes: &[u8]) -> Result<String> {
+            if bytes.starts_with(b"{") {
+                return String::from_utf8(bytes.to_vec())
+                    .map_err(|error| crate::error::fail(format!("invalid JSON payload: {error}")));
+            }
+            let Some(rest) = bytes.strip_prefix(&Self::MAGIC) else {
+                return Err(crate::error::fail("unrecognized payload framing"));
+            };
+            let plain: Vec<u8> = rest.iter().map(|byte| byte ^ 0xa5).collect();
+            String::from_utf8(plain).map_err(|error| crate::error::fail(format!("invalid UTF-8 payload: {error}")))
+        }
+    }
+
+    #[test]
+    fn default_codec_round_trips_json_and_rejects_invalid_utf8() {
+        let payload = r#"{"id":"1","amount":"12.3400","dispatched_at":1700000000}"#;
+        let encoded = encode_payload(None, payload.to_owned()).unwrap();
+        assert_eq!(encoded, payload.as_bytes());
+
+        let decoded = decode_payload(None, "default", encoded).unwrap();
+        assert_eq!(decoded, payload);
+        assert_eq!(
+            dispatched_at(&decoded),
+            Some(jiff::Timestamp::from_second(1_700_000_000).unwrap())
+        );
+
+        let err = decode_payload(None, "default", vec![0xff, 0xfe]).unwrap_err();
+        assert!(err.to_string().contains("default"));
+    }
+
+    #[test]
+    fn custom_codec_round_trips_non_utf8_binary_bytes_and_drains_legacy_json() {
+        let queue = RedisQueue::new().codec(BinaryCodecWithJsonFallback);
+        let cloned = queue.clone();
+        assert_eq!(queue, cloned);
+        assert_ne!(queue, RedisQueue::new());
+
+        let codec = queue.codec.as_ref();
+        let payload = r#"{"id":"1","amount":"99.9500","dispatched_at":1700000123}"#;
+        let encoded = encode_payload(codec, payload.to_owned()).unwrap();
+        assert!(std::str::from_utf8(&encoded).is_err());
+
+        let decoded = decode_payload(codec, "default", encoded).unwrap();
+        assert_eq!(decoded, payload);
+        assert_eq!(
+            dispatched_at(&decoded),
+            Some(jiff::Timestamp::from_second(1_700_000_123).unwrap())
+        );
+
+        // Existing JSON jobs stored before opting into the codec still decode cleanly.
+        let legacy = decode_payload(codec, "default", payload.as_bytes().to_vec()).unwrap();
+        assert_eq!(legacy, payload);
+    }
 }
