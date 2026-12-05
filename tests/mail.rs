@@ -957,6 +957,34 @@ async fn failover_skips_ses_mailers_without_the_ses_feature() {
     .await;
 }
 
+#[cfg(not(feature = "smtp"))]
+#[tokio::test]
+async fn failover_skips_smtp_mailers_without_the_smtp_feature() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config
+                .mail
+                .add_mailer("backup", MailerConfig::failover(["smtp", "log"]));
+            config.mail.default = "backup".into();
+        })
+        .create();
+
+    app.scope(async || {
+        mail::to("taylor@laravel.com")
+            .send(Message::new().text("Hi"))
+            .await
+            .expect("the log mailer sends after SMTP fails");
+        let error = mail::mailer("smtp")
+            .to("taylor@laravel.com")
+            .send(Message::new().text("Hi"))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("needs the `smtp` feature"), "{error}");
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn uploads_attach_their_detected_content_type_and_client_name() {
     let root = views();
@@ -1622,4 +1650,529 @@ async fn log_mailer_logs_text_body_at_info() -> laravel::Result<()> {
     assert_eq!(html_line["fields"]["html"], "<p>Click https://example.test/reset</p>");
 
     Ok(())
+}
+
+#[cfg(feature = "smtp")]
+mod smtp_tests {
+    use std::sync::{Arc, Mutex};
+
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    use laravel::config::mail::{MailerConfig, Smtp, SmtpScheme};
+    use laravel::mail::{self, Attachment, Message};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::{TcpListener, TcpStream};
+
+    use super::{configure, views};
+
+    #[derive(Debug, Default, Clone)]
+    struct RecordedMessage {
+        ehlo: Option<String>,
+        auth: Option<(String, String)>,
+        mail_from: String,
+        rcpt_to: Vec<String>,
+        data: String,
+    }
+
+    #[derive(Clone, Default)]
+    struct MockSmtpOptions {
+        expected_auth: Option<(String, String)>,
+        advertise_starttls: bool,
+        mail_from_error: Option<String>,
+    }
+
+    async fn spawn_mock_smtp(options: MockSmtpOptions) -> (u16, Arc<Mutex<Vec<RecordedMessage>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let messages = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&messages);
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let options = options.clone();
+                let recorded = Arc::clone(&recorded);
+                tokio::spawn(async move {
+                    handle_smtp_connection(stream, options, recorded).await;
+                });
+            }
+        });
+
+        (port, messages)
+    }
+
+    async fn handle_smtp_connection(
+        stream: TcpStream,
+        options: MockSmtpOptions,
+        recorded: Arc<Mutex<Vec<RecordedMessage>>>,
+    ) {
+        let (reader, mut writer) = stream.into_split();
+        let mut reader = BufReader::new(reader);
+        let mut line = String::new();
+
+        if writer.write_all(b"220 mock.smtp.test ESMTP\r\n").await.is_err() {
+            return;
+        }
+
+        let mut ehlo: Option<String> = None;
+        let mut auth: Option<(String, String)> = None;
+        let mut current = RecordedMessage::default();
+
+        loop {
+            line.clear();
+            let Ok(read) = reader.read_line(&mut line).await else {
+                return;
+            };
+            if read == 0 {
+                return;
+            }
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            let upper = trimmed.to_ascii_uppercase();
+
+            if upper.starts_with("EHLO ") || upper.starts_with("HELO ") {
+                ehlo = Some(trimmed[5..].trim().to_owned());
+                let mut capabilities = vec!["mock.smtp.test", "8BITMIME"];
+                if options.expected_auth.is_some() {
+                    capabilities.push("AUTH PLAIN LOGIN");
+                }
+                if options.advertise_starttls {
+                    capabilities.push("STARTTLS");
+                }
+                for (index, cap) in capabilities.iter().enumerate() {
+                    let sep = if index + 1 == capabilities.len() { ' ' } else { '-' };
+                    let reply = format!("250{sep}{cap}\r\n");
+                    if writer.write_all(reply.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            } else if upper.starts_with("STARTTLS") {
+                let _ = writer.write_all(b"454 TLS not available\r\n").await;
+            } else if upper.starts_with("AUTH PLAIN") {
+                let encoded = trimmed["AUTH PLAIN".len()..].trim().to_owned();
+                let encoded = if encoded.is_empty() {
+                    if writer.write_all(b"334 \r\n").await.is_err() {
+                        return;
+                    }
+                    let mut next = String::new();
+                    if reader.read_line(&mut next).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    next.trim().to_owned()
+                } else {
+                    encoded
+                };
+                let decoded = STANDARD.decode(encoded).unwrap_or_default();
+                let parts: Vec<&[u8]> = decoded.split(|byte| *byte == 0).collect();
+                let (user, pass) = if parts.len() >= 3 {
+                    (
+                        String::from_utf8_lossy(parts[1]).into_owned(),
+                        String::from_utf8_lossy(parts[2]).into_owned(),
+                    )
+                } else {
+                    (String::new(), String::new())
+                };
+                if options.expected_auth.as_ref() == Some(&(user.clone(), pass.clone())) {
+                    auth = Some((user, pass));
+                    let _ = writer.write_all(b"235 2.7.0 Authentication successful\r\n").await;
+                } else {
+                    let _ = writer
+                        .write_all(b"535 5.7.8 Authentication credentials invalid\r\n")
+                        .await;
+                }
+            } else if upper.starts_with("AUTH LOGIN") {
+                if writer.write_all(b"334 VXNlcm5hbWU6\r\n").await.is_err() {
+                    return;
+                }
+                let mut user_line = String::new();
+                if reader.read_line(&mut user_line).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                if writer.write_all(b"334 UGFzc3dvcmQ6\r\n").await.is_err() {
+                    return;
+                }
+                let mut pass_line = String::new();
+                if reader.read_line(&mut pass_line).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                let user = String::from_utf8(STANDARD.decode(user_line.trim()).unwrap_or_default()).unwrap_or_default();
+                let pass = String::from_utf8(STANDARD.decode(pass_line.trim()).unwrap_or_default()).unwrap_or_default();
+                if options.expected_auth.as_ref() == Some(&(user.clone(), pass.clone())) {
+                    auth = Some((user, pass));
+                    let _ = writer.write_all(b"235 2.7.0 Authentication successful\r\n").await;
+                } else {
+                    let _ = writer
+                        .write_all(b"535 5.7.8 Authentication credentials invalid\r\n")
+                        .await;
+                }
+            } else if upper.starts_with("MAIL FROM:") {
+                if let Some(error) = &options.mail_from_error {
+                    let _ = writer.write_all(format!("{error}\r\n").as_bytes()).await;
+                    continue;
+                }
+                if options.expected_auth.is_some() && auth.is_none() {
+                    let _ = writer.write_all(b"530 5.7.0 Authentication required\r\n").await;
+                    continue;
+                }
+                current = RecordedMessage {
+                    ehlo: ehlo.clone(),
+                    auth: auth.clone(),
+                    mail_from: extract_angle_address(&trimmed["MAIL FROM:".len()..]),
+                    rcpt_to: Vec::new(),
+                    data: String::new(),
+                };
+                let _ = writer.write_all(b"250 2.1.0 OK\r\n").await;
+            } else if upper.starts_with("RCPT TO:") {
+                current
+                    .rcpt_to
+                    .push(extract_angle_address(&trimmed["RCPT TO:".len()..]));
+                let _ = writer.write_all(b"250 2.1.5 OK\r\n").await;
+            } else if upper == "DATA" {
+                if writer
+                    .write_all(b"354 End data with <CR><LF>.<CR><LF>\r\n")
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let mut body = String::new();
+                loop {
+                    let mut data_line = String::new();
+                    if reader.read_line(&mut data_line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    if data_line == ".\r\n" || data_line == ".\n" {
+                        break;
+                    }
+                    if let Some(unstuffed) = data_line.strip_prefix("..") {
+                        body.push('.');
+                        body.push_str(unstuffed);
+                    } else {
+                        body.push_str(&data_line);
+                    }
+                }
+                current.data = body;
+                recorded.lock().unwrap().push(std::mem::take(&mut current));
+                let _ = writer.write_all(b"250 2.0.0 OK\r\n").await;
+            } else if upper == "RSET" {
+                current = RecordedMessage::default();
+                let _ = writer.write_all(b"250 2.0.0 OK\r\n").await;
+            } else if upper == "NOOP" {
+                let _ = writer.write_all(b"250 2.0.0 OK\r\n").await;
+            } else if upper == "QUIT" {
+                let _ = writer.write_all(b"221 2.0.0 Bye\r\n").await;
+                return;
+            } else {
+                let _ = writer.write_all(b"500 5.5.1 Command unrecognized\r\n").await;
+            }
+        }
+    }
+
+    fn extract_angle_address(rest: &str) -> String {
+        let rest = rest.trim();
+        if let Some(start) = rest.find('<')
+            && let Some(end) = rest[start + 1..].find('>')
+        {
+            return rest[start + 1..start + 1 + end].to_owned();
+        }
+        rest.split_whitespace().next().unwrap_or_default().to_owned()
+    }
+
+    #[tokio::test]
+    async fn smtp_sends_unauthenticated_raw_mime_with_envelope_recipients_and_attachments() {
+        let (port, recorded) = spawn_mock_smtp(MockSmtpOptions::default()).await;
+        let root = views();
+        let app = configure(&root)
+            .with_config(move |config, _| {
+                config.mail.add_mailer(
+                    "smtp",
+                    Smtp::new().host("127.0.0.1").port(port).local_domain("mail.acme.test"),
+                );
+                config.mail.default = "smtp".into();
+            })
+            .create();
+
+        let sent = app
+            .scope(async || {
+                mail::to("taylor@laravel.com")
+                    .cc("ops@acme.test")
+                    .bcc("audit@acme.test")
+                    .send(
+                        Message::new()
+                            .from(("orders@acme.test", "Café Zoë"))
+                            .reply_to("support@acme.test")
+                            .to("user@bücher.de")
+                            .subject("Order #42 shipped")
+                            .text("Plain body")
+                            .html(r#"<img src="cid:logo"><p>HTML body</p>"#)
+                            .embed("logo", Attachment::from_bytes("logo bytes", "logo.png"))
+                            .attach(Attachment::from_bytes("a,b", "data.csv"))
+                            .header("List-Unsubscribe", "<https://acme.test/unsubscribe>"),
+                    )
+                    .await
+                    .unwrap()
+            })
+            .await;
+
+        assert_eq!(sent.id(), None);
+        let messages = recorded.lock().unwrap().clone();
+        assert_eq!(messages.len(), 1);
+        let msg = &messages[0];
+        assert_eq!(msg.ehlo.as_deref(), Some("mail.acme.test"));
+        assert_eq!(msg.auth, None);
+        assert_eq!(msg.mail_from, "orders@acme.test");
+        assert_eq!(
+            msg.rcpt_to,
+            vec![
+                "user@xn--bcher-kva.de",
+                "taylor@laravel.com",
+                "ops@acme.test",
+                "audit@acme.test",
+            ]
+        );
+        assert!(msg.data.contains("Subject: Order #42 shipped"), "{}", msg.data);
+        assert!(msg.data.contains("Plain body"), "{}", msg.data);
+        assert!(msg.data.contains("HTML body"), "{}", msg.data);
+        assert!(msg.data.contains("Reply-To: <support@acme.test>"), "{}", msg.data);
+        assert!(
+            msg.data.contains("List-Unsubscribe: <https://acme.test/unsubscribe>"),
+            "{}",
+            msg.data
+        );
+        assert!(msg.data.contains("Content-ID: <logo>"), "{}", msg.data);
+        assert!(msg.data.contains("filename=\"data.csv\""), "{}", msg.data);
+        assert!(!msg.data.contains("audit@acme.test"), "{}", msg.data);
+        assert!(
+            msg.data.contains("xn--bcher-kva.de") && !msg.data.contains("bücher"),
+            "{}",
+            msg.data
+        );
+    }
+
+    #[tokio::test]
+    async fn smtp_authenticates_with_credentials_and_fails_on_invalid_password() {
+        let (port, recorded) = spawn_mock_smtp(MockSmtpOptions {
+            expected_auth: Some(("mailer@acme.test".into(), "s3cr3t".into())),
+            ..Default::default()
+        })
+        .await;
+        let root = views();
+        let app = configure(&root)
+            .with_config(move |config, _| {
+                config.mail.add_mailer(
+                    "smtp",
+                    Smtp::new()
+                        .host("127.0.0.1")
+                        .port(port)
+                        .credentials("mailer@acme.test", "s3cr3t"),
+                );
+                config.mail.add_mailer(
+                    "bad_auth",
+                    Smtp::new()
+                        .host("127.0.0.1")
+                        .port(port)
+                        .credentials("mailer@acme.test", "wrong"),
+                );
+                config.mail.default = "smtp".into();
+            })
+            .create();
+
+        app.scope(async || {
+            mail::to("taylor@laravel.com")
+                .send(Message::new().subject("Authenticated").text("Hello"))
+                .await
+                .unwrap();
+
+            let error = mail::mailer("bad_auth")
+                .to("taylor@laravel.com")
+                .send(Message::new().subject("Rejected").text("Hello"))
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("535"), "{error}");
+        })
+        .await;
+
+        let messages = recorded.lock().unwrap().clone();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].auth, Some(("mailer@acme.test".into(), "s3cr3t".into())));
+    }
+
+    #[tokio::test]
+    async fn smtp_reports_server_errors_and_supports_failover() {
+        let (permanent_port, _) = spawn_mock_smtp(MockSmtpOptions {
+            mail_from_error: Some("550 5.1.1 Mailbox unavailable".into()),
+            ..Default::default()
+        })
+        .await;
+        let (transient_port, _) = spawn_mock_smtp(MockSmtpOptions {
+            mail_from_error: Some("421 4.7.0 Try again later".into()),
+            ..Default::default()
+        })
+        .await;
+        let (backup_port, backup_messages) = spawn_mock_smtp(MockSmtpOptions::default()).await;
+
+        let root = views();
+        let app = configure(&root)
+            .with_config(move |config, _| {
+                config
+                    .mail
+                    .add_mailer("permanent", Smtp::new().host("127.0.0.1").port(permanent_port));
+                config
+                    .mail
+                    .add_mailer("transient", Smtp::new().host("127.0.0.1").port(transient_port));
+                config
+                    .mail
+                    .add_mailer("backup", Smtp::new().host("127.0.0.1").port(backup_port));
+                config
+                    .mail
+                    .add_mailer("failover", MailerConfig::failover(["permanent", "backup"]));
+            })
+            .create();
+
+        app.scope(async || {
+            let permanent = mail::mailer("permanent")
+                .to("taylor@laravel.com")
+                .send(Message::new().text("Hi"))
+                .await
+                .unwrap_err();
+            assert!(permanent.to_string().contains("550"), "{permanent}");
+
+            let transient = mail::mailer("transient")
+                .to("taylor@laravel.com")
+                .send(Message::new().text("Hi"))
+                .await
+                .unwrap_err();
+            assert!(transient.to_string().contains("421"), "{transient}");
+
+            mail::mailer("failover")
+                .to("taylor@laravel.com")
+                .send(Message::new().subject("Recovered").text("Sent via backup"))
+                .await
+                .unwrap();
+        })
+        .await;
+
+        let messages = backup_messages.lock().unwrap().clone();
+        assert_eq!(messages.len(), 1);
+        assert!(messages[0].data.contains("Subject: Recovered"), "{}", messages[0].data);
+    }
+
+    #[tokio::test]
+    async fn smtp_starttls_requires_server_support_while_plain_skips_it() {
+        let (no_tls_port, _) = spawn_mock_smtp(MockSmtpOptions::default()).await;
+        let (advertises_tls_port, plain_messages) = spawn_mock_smtp(MockSmtpOptions {
+            advertise_starttls: true,
+            ..Default::default()
+        })
+        .await;
+
+        let root = views();
+        let app = configure(&root)
+            .with_config(move |config, _| {
+                config.mail.add_mailer(
+                    "strict",
+                    Smtp::new()
+                        .host("127.0.0.1")
+                        .port(no_tls_port)
+                        .scheme(SmtpScheme::Starttls),
+                );
+                config.mail.add_mailer(
+                    "plain",
+                    Smtp::new()
+                        .host("127.0.0.1")
+                        .port(advertises_tls_port)
+                        .scheme(SmtpScheme::Plain),
+                );
+            })
+            .create();
+
+        app.scope(async || {
+            let error = mail::mailer("strict")
+                .to("taylor@laravel.com")
+                .send(Message::new().text("Must use TLS"))
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("SMTP didn't send the email"), "{error}");
+
+            mail::mailer("plain")
+                .to("taylor@laravel.com")
+                .send(Message::new().subject("Plain").text("Trusted local relay"))
+                .await
+                .unwrap();
+        })
+        .await;
+
+        assert_eq!(plain_messages.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn smtp_enforces_implicit_tls_for_smtps_and_rejects_empty_host() {
+        let (plaintext_port, messages) = spawn_mock_smtp(MockSmtpOptions::default()).await;
+        let root = views();
+        let app = configure(&root)
+            .with_config(move |config, _| {
+                config.mail.add_mailer(
+                    "smtps",
+                    Smtp::new()
+                        .host("127.0.0.1")
+                        .port(plaintext_port)
+                        .scheme(SmtpScheme::Smtps),
+                );
+                config.mail.add_mailer("empty", Smtp::new().host("   "));
+            })
+            .create();
+
+        app.scope(async || {
+            let smtps_error = mail::mailer("smtps")
+                .to("taylor@laravel.com")
+                .send(Message::new().text("Implicit TLS"))
+                .await
+                .unwrap_err();
+            assert!(
+                smtps_error.to_string().contains("SMTP didn't send the email"),
+                "{smtps_error}"
+            );
+
+            let empty_error = mail::mailer("empty")
+                .to("taylor@laravel.com")
+                .send(Message::new().text("No host"))
+                .await
+                .unwrap_err();
+            assert!(empty_error.to_string().contains("MAIL_HOST"), "{empty_error}");
+        })
+        .await;
+
+        assert!(messages.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn queued_email_delivers_over_smtp() {
+        let (port, recorded) = spawn_mock_smtp(MockSmtpOptions::default()).await;
+        let root = views();
+        let app = configure(&root)
+            .with_config(move |config, _| {
+                config.mail.add_mailer("smtp", Smtp::new().host("127.0.0.1").port(port));
+                config.mail.default = "smtp".into();
+                config.mail.queue_connection = Some("sync".into());
+            })
+            .create();
+
+        app.scope(async || {
+            mail::to("taylor@laravel.com")
+                .queue(Message::new().subject("Queued SMTP").text("Delivered by queue"))
+                .await
+                .unwrap();
+        })
+        .await;
+
+        let messages = recorded.lock().unwrap().clone();
+        assert_eq!(messages.len(), 1);
+        assert!(
+            messages[0].data.contains("Subject: Queued SMTP"),
+            "{}",
+            messages[0].data
+        );
+        assert!(messages[0].data.contains("Delivered by queue"), "{}", messages[0].data);
+    }
 }

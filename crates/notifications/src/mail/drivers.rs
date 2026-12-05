@@ -27,7 +27,7 @@ impl std::fmt::Debug for Factories {
 ///
 /// A mailer configured with [`MailerConfig::custom`] names its driver. On the mailer's first send,
 /// the driver's factory creates the mailer's transport. A later registration under the same name
-/// replaces an earlier one, including the built-in `resend`, `ses`, `log`, and `failover` drivers.
+/// replaces an earlier one, including the built-in `resend`, `ses`, `smtp`, `log`, and `failover` drivers.
 ///
 /// ```
 /// use laravel::Application;

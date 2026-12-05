@@ -113,3 +113,61 @@ async fn ses_rejections_skip_retries() {
         assert_eq!(delivery::refused(&error), permanent, "HTTP {status}: {error}");
     }
 }
+
+#[cfg(feature = "smtp")]
+#[tokio::test]
+async fn smtp_rejections_skip_retries() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    use crate::config::mail::Smtp;
+
+    for (reply, permanent) in [
+        ("550 5.1.1 Mailbox unavailable", true),
+        ("421 4.7.0 Try again later", false),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let (reader, mut writer) = stream.into_split();
+            let mut reader = BufReader::new(reader);
+            let _ = writer.write_all(b"220 mock.smtp.test ESMTP\r\n").await;
+            let mut line = String::new();
+            while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                let upper = line.trim().to_ascii_uppercase();
+                if upper.starts_with("EHLO") || upper.starts_with("HELO") {
+                    let _ = writer.write_all(b"250 mock.smtp.test\r\n").await;
+                } else if upper.starts_with("MAIL FROM:") {
+                    let _ = writer.write_all(format!("{reply}\r\n").as_bytes()).await;
+                } else if upper == "QUIT" {
+                    let _ = writer.write_all(b"221 Bye\r\n").await;
+                    break;
+                } else {
+                    let _ = writer.write_all(b"250 OK\r\n").await;
+                }
+                line.clear();
+            }
+        });
+
+        let app = crate::Application::configure()
+            .replace_env(Env::default())
+            .with_config(move |config, _| {
+                config.mail.add_mailer("smtp", Smtp::new().host("127.0.0.1").port(port));
+                config.mail.default = "smtp".into();
+            })
+            .create();
+
+        let error = app
+            .scope(async || {
+                crate::mail::to("taylor@laravel.com")
+                    .send(Message::new().text("Hi"))
+                    .await
+                    .unwrap_err()
+            })
+            .await;
+
+        assert_eq!(delivery::refused(&error), permanent, "SMTP {reply}: {error}");
+    }
+}

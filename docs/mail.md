@@ -6,6 +6,7 @@
     - [Resend](#resend)
         - [Templates and topics](#transport-options)
     - [Amazon SES](#amazon-ses)
+    - [SMTP](#smtp)
     - [Failing over](#failing-over)
     - [Defining your own mailers](#defining-your-own-mailers)
 - [Writing mailables](#writing-mailables)
@@ -29,9 +30,7 @@
 <a name="introduction"></a>
 ## Introduction
 
-Sending transactional email such as order confirmations and password resets should be clean and predictable. With `laravel::mail`, you represent each type of email as a mailable struct whose fields populate an email [view](views.md), and deliver it through Resend, Amazon SES, or a custom transport.
-
-Laravel does not bundle an SMTP transport out of the box, though applications and packages may add one by [writing a custom transport](#writing-a-transport).
+Sending transactional email such as order confirmations and password resets should be clean and predictable. With `laravel::mail`, you represent each type of email as a mailable struct whose fields populate an email [view](views.md), and deliver it through Resend, Amazon SES, SMTP, or a custom transport.
 
 <a name="configuration"></a>
 ## Configuration
@@ -54,6 +53,7 @@ Each mailer sends email through a transport:
 | --- | --- |
 | `resend` | Sends through [Resend's API](#resend). |
 | `ses` | Sends through [Amazon SES](#amazon-ses). Requires the `ses` feature. |
+| `smtp` | Sends over [SMTP](#smtp). Requires the `smtp` feature. |
 | `log` | Writes each email to the application log instead of sending. |
 | `failover` | Tries mailers in order until one succeeds when [failing over](#failing-over). |
 
@@ -115,6 +115,48 @@ MAIL_MAILER=ses
 AWS_DEFAULT_REGION=us-east-1
 SES_CONFIGURATION_SET=transactional
 ```
+
+<a name="smtp"></a>
+### SMTP
+
+To send through an SMTP server or a local mail catcher such as [Mailpit](https://mailpit.axllent.org), enable Laravel's `smtp` feature in your `Cargo.toml`:
+
+```toml
+laravel-rust = { version = "0.1", features = ["smtp"] }
+```
+
+The `smtp` mailer reads these environment variables:
+
+| Variable | Sets | Default |
+| --- | --- | --- |
+| `MAIL_HOST` | The SMTP server's hostname or IP address | `127.0.0.1` |
+| `MAIL_PORT` | The SMTP server's TCP port | `2525` |
+| `MAIL_SCHEME` | TLS mode: `smtp`, `smtps`, `starttls`, or `plain` | `smtps` on port `465`, otherwise `smtp` |
+| `MAIL_USERNAME`, `MAIL_PASSWORD` | SMTP authentication credentials | None |
+| `MAIL_EHLO_DOMAIN` | The domain sent in the `EHLO` greeting | Host of `APP_URL` |
+| `MAIL_TIMEOUT` | Command timeout, in whole seconds | `30` |
+| `MAIL_URL` | A complete `smtp://` or `smtps://` connection URL | None |
+
+For local development with Mailpit, leave credentials unset and point at its SMTP port:
+
+```ini
+MAIL_MAILER=smtp
+MAIL_HOST=127.0.0.1
+MAIL_PORT=1025
+```
+
+For production relays, use implicit TLS (`MAIL_SCHEME=smtps`, port `465`) or required `STARTTLS` (`MAIL_SCHEME=starttls`, port `587`) so delivery fails rather than falling back to plaintext:
+
+```ini
+MAIL_MAILER=smtp
+MAIL_SCHEME=smtps
+MAIL_HOST=smtp.example.com
+MAIL_PORT=465
+MAIL_USERNAME=mailer@example.com
+MAIL_PASSWORD=secret
+```
+
+You may also configure the connection with a single `MAIL_URL`, such as `smtps://user:pass@smtp.example.com:465` or `smtp://user:pass@smtp.example.com:587?tls=required`.
 
 <a name="failing-over"></a>
 ### Failing over

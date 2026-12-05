@@ -105,6 +105,8 @@ reverb = ["dep:laravel_reverb"]
 sqs = ["dep:aws-sdk-sqs", "dep:aws-smithy-http-client", "laravel_queue/sqs", "laravel_notifications/sqs"]
 ## Sending email through Amazon SES: the `ses` mail transport.
 ses = ["laravel_queue/ses", "laravel_notifications/ses"]
+## Sending email over SMTP: the `smtp` mail transport.
+smtp = ["laravel_notifications/smtp"]
 ## Full-text search over models: `laravel::search`, with the `database` engine. Enable a database driver feature too.
 search = ["dep:laravel_search", "database", "laravel-rust-model-macros/search"]
 ## Export traces to OpenTelemetry over OTLP, configured by the standard `OTEL_*` variables.
@@ -293,6 +295,7 @@ inventory = "0.3"
 ipnet = "2"
 jiff = { version = "1.0.0", features = ["serde", "tzdb-bundle-always"] }
 laravel-vite-rust = "0.1.1"
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "pool", "tokio1-rustls-tls"] }
 libc = "0.2"
 log = "0.4"
 mail-builder = { version = "2", default-features = false }

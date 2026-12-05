@@ -1,4 +1,4 @@
-//! Send email through Resend, Amazon SES, or a transport of your own.
+//! Send email through Resend, Amazon SES, SMTP, or a transport of your own.
 //!
 //! Most applications email their users, with an order confirmation or a password reset link. A
 //! [`Mailable`] builds a [`Message`]. `mail::to` names the recipients, and `send`, `queue`, or

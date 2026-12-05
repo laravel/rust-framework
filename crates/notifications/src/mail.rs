@@ -13,6 +13,8 @@ mod recipients;
 pub mod resend;
 #[cfg(feature = "ses")]
 mod ses;
+#[cfg(feature = "smtp")]
+mod smtp;
 mod text;
 mod transport;
 
@@ -286,6 +288,10 @@ fn build(
             MailerConfig::Ses(settings) => Arc::new(ses::SesTransport::new(settings.clone())),
             #[cfg(not(feature = "ses"))]
             MailerConfig::Ses(_) => Arc::new(transport::SesUnavailable(name.to_owned())),
+            #[cfg(feature = "smtp")]
+            MailerConfig::Smtp(settings) => Arc::new(smtp::SmtpTransport::new(settings.clone())),
+            #[cfg(not(feature = "smtp"))]
+            MailerConfig::Smtp(_) => Arc::new(transport::SmtpUnavailable(name.to_owned())),
             MailerConfig::Log => Arc::new(LogTransport),
             MailerConfig::Failover(failover) => {
                 let members = failover
