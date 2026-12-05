@@ -2,6 +2,7 @@
 //! and `update_join_row`.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::marker::PhantomData;
 use std::ops::Deref;
 use std::panic::Location;
@@ -285,16 +286,52 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
         self.change(wanted, move |wanted, linked| {
             let keep: HashSet<&N::Key> = wanted.iter().map(|(key, _)| key).collect();
             let detached = linked.iter().filter(|key| !keep.contains(key)).cloned().collect();
-            let linked: HashSet<N::Key> = linked.into_iter().collect();
-            let (kept, attached): (Vec<_>, Vec<_>) = wanted.iter().partition(|(key, _)| linked.contains(key));
+            let (attached, updated) = attached_and_updated(wanted, &linked.into_iter().collect());
             SyncChanges {
-                attached: attached.into_iter().map(|(key, _)| key.clone()).collect(),
+                attached,
                 detached,
-                updated: kept
-                    .into_iter()
-                    .filter(|(_, values)| values.is_some())
-                    .map(|(key, _)| key.clone())
-                    .collect(),
+                updated,
+            }
+        })
+    }
+
+    /// Attaches the models in `related` that aren't linked yet, and returns the keys it attached and
+    /// updated.
+    ///
+    /// Unlike [`sync`](Self::sync), the method keeps the linked models that aren't in `related`, so
+    /// `detached` is always empty. Unlike [`attach`](Self::attach), it skips the models that are
+    /// already linked. When two calls for one parent run at the same time, both can attach the
+    /// same key.
+    ///
+    /// A pair of related models and [`Values`] sets the values on their join rows. The method sets
+    /// them on the rows it attaches and on the rows that were already linked, which it lists in
+    /// `updated`.
+    ///
+    /// ```no_run
+    /// # use laravel::model::{BelongsToMany, model};
+    /// # #[model] pub struct Post { pub id: i64, #[belongs_to_many] pub tags: BelongsToMany<Tag> }
+    /// # #[model] pub struct Tag { pub id: i64 }
+    /// # async fn example(post: Post, rust: Tag, laravel: Tag) -> laravel::Result<()> {
+    /// let changes = post.tags().sync_without_detaching([&rust, &laravel]).await?;
+    /// assert!(changes.detached.is_empty());
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a query fails. Writes made before the error remain in the database.
+    #[track_caller]
+    pub fn sync_without_detaching<K: IntoKeys<N, J::Values>>(
+        &self,
+        related: K,
+    ) -> impl Future<Output = Result<SyncChanges<N::Key>>> + Send + use<P, N, J, K> {
+        let wanted = join_rows(related).distinct();
+        self.change(wanted, move |wanted, linked| {
+            let (attached, updated) = attached_and_updated(wanted, &linked.into_iter().collect());
+            SyncChanges {
+                attached,
+                detached: Vec::new(),
+                updated,
             }
         })
     }
@@ -589,6 +626,19 @@ impl<P: Model, N: Model, J> Deref for ManyToMany<P, N, J> {
 pub trait IntoKeys<N: Model, V = Values> {
     #[doc(hidden)]
     fn __push_keys(self, rows: &mut JoinRows<N>);
+}
+
+/// Returns the keys of `wanted` to attach, which aren't in `linked`, and the keys to update, which
+/// are in `linked` and come with values.
+fn attached_and_updated<K: Clone + Eq + Hash>(wanted: &[(K, Option<Values>)], linked: &HashSet<K>) -> (Vec<K>, Vec<K>) {
+    let (kept, attached): (Vec<_>, Vec<_>) = wanted.iter().partition(|(key, _)| linked.contains(key));
+    let attached = attached.into_iter().map(|(key, _)| key.clone()).collect();
+    let updated = kept
+        .into_iter()
+        .filter(|(_, values)| values.is_some())
+        .map(|(key, _)| key.clone())
+        .collect();
+    (attached, updated)
 }
 
 /// Returns the `column = value` pairs of `table`'s columns that `filter` joins with AND at its top

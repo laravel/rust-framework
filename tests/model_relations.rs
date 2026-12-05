@@ -1492,6 +1492,77 @@ async fn join_table_writes_take_pairs_of_related_models_and_join_row_values() ->
 }
 
 #[tokio::test]
+async fn sync_without_detaching_attaches_the_missing_keys_and_keeps_the_rest() -> laravel::Result<()> {
+    app()
+        .scope(async || {
+            seed().await?;
+            let post = Post::find_or_fail(3).await?;
+            let tags = async || post.tags().query().order_by(Tag::id).pluck(Tag::id).await;
+            post.tags().attach([1, 2]).await?;
+
+            let changes = post.tags().sync_without_detaching([2, 3, 2]).await?;
+            assert_eq!(
+                changes,
+                SyncChanges {
+                    attached: vec![3],
+                    detached: vec![],
+                    updated: vec![],
+                }
+            );
+            assert_eq!(tags().await?, [1, 2, 3], "tag 1 isn't in the list and stays linked");
+
+            let unchanged = post.tags().sync_without_detaching([3, 1]).await?;
+            assert_eq!(unchanged, SyncChanges::default());
+            assert_eq!(tags().await?, [1, 2, 3]);
+
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn sync_without_detaching_sets_values_on_attached_and_linked_rows() -> laravel::Result<()> {
+    app()
+        .scope(async || {
+            seed().await?;
+            let post = Post::find_or_fail(3).await?;
+            let pinned = async || -> laravel::Result<Vec<(i64, bool)>> {
+                let rows: Vec<(i64, bool)> = db::table("post_tag")
+                    .filter(db::col("post_id").eq(3))
+                    .order_by("tag_id")
+                    .select(["tag_id", "pinned"])
+                    .get()
+                    .await?;
+                Ok(rows)
+            };
+            post.tags()
+                .attach([(1, db::values! { pinned: false }), (2, db::values! { pinned: false })])
+                .await?;
+
+            let changes = post
+                .tags()
+                .sync_without_detaching(([2, 3], db::values! { pinned: true }))
+                .await?;
+            assert_eq!(
+                changes,
+                SyncChanges {
+                    attached: vec![3],
+                    detached: vec![],
+                    updated: vec![2],
+                }
+            );
+            assert_eq!(
+                pinned().await?,
+                [(1, false), (2, true), (3, true)],
+                "tag 1 isn't in the list and keeps its values"
+            );
+
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn join_table_writes_take_models_or_keys_alone_or_in_lists() -> laravel::Result<()> {
     app()
         .scope(async || {

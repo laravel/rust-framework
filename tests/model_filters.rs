@@ -529,6 +529,15 @@ async fn a_filtered_belongs_to_many_reads_and_writes_only_its_join_rows(app: App
         assert_eq!(updated, 0);
         assert_eq!(levels(&taylor).await?, ["1:admin", "2:member", "3:admin"]);
 
+        assert_eq!(taylor.admin_roles().detach(&deploys).await?, 1);
+        let changes = taylor.admin_roles().sync_without_detaching(&deploys).await?;
+        assert_eq!((changes.attached, changes.detached), (vec![3], vec![]));
+        assert_eq!(
+            levels(&taylor).await?,
+            ["1:admin", "2:member", "3:admin"],
+            "sync_without_detaching attaches an admin row and keeps the others"
+        );
+
         let changes = taylor.admin_roles().sync([1]).await?;
         assert_eq!((changes.attached, changes.detached), (vec![], vec![3]));
         assert_eq!(
