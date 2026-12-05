@@ -1011,6 +1011,54 @@ async fn a_union_of_model_queries_orders_by_a_typed_column(app: Application) -> 
     .await
 }
 
+/// On a connection with a table prefix, models, their relationships, and their join tables read
+/// and write the prefixed tables.
+async fn prefixed_models_contract(connection: ConnectionConfig) -> laravel::Result<()> {
+    let plain = db::DatabaseManager::new(&laravel::config::database::Database::default(), "/tmp")
+        .connect(connection.clone())?;
+
+    models_write_and_load_relations(app(connection.prefix("app_"))).await?;
+
+    let tables = plain.schema().tables().await?;
+    assert!(tables.iter().any(|table| table.name == "app_label_team"));
+    assert!(
+        tables.iter().all(|table| table.name.starts_with("app_")),
+        "every table the models used is prefixed"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn models_read_and_write_prefixed_tables_on_sqlite() -> laravel::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let mut connection = ConnectionConfig::new(format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("models.sqlite").display()
+    ));
+    connection.max_connections = 1;
+
+    prefixed_models_contract(connection).await
+}
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn models_read_and_write_prefixed_tables_on_postgres() -> laravel::Result<()> {
+    let url = std::env::var("LARAVEL_TEST_POSTGRES_URL")?;
+
+    prefixed_models_contract(crate::support::fresh_database(&url, "laravel_prefix_models").await?).await
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable MySQL or MariaDB database"]
+async fn models_read_and_write_prefixed_tables_on_mysql() -> laravel::Result<()> {
+    let url = crate::support::mysql_or_mariadb_url().await?;
+
+    prefixed_models_contract(crate::support::fresh_database(&url, "laravel_prefix_models").await?).await
+}
+
 on_each_database! {
     models_write_and_load_relations => "laravel_models",
     sometimes_fields_fill_only_what_the_request_sends => "laravel_model_sometimes",

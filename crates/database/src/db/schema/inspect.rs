@@ -141,7 +141,7 @@ impl<'a> Schema<'a> {
     #[track_caller]
     pub fn has_table(self, table: impl Into<String>) -> BoxFuture<'a, Result<bool>> {
         let location = Location::caller();
-        let table = TableName::parse(&table.into());
+        let table = self.on.table(&table.into());
         let mut on = self.on;
         Box::pin(async move {
             let driver = on.driver();
@@ -254,7 +254,7 @@ impl<'a> Schema<'a> {
     #[track_caller]
     pub fn has_view(self, view: impl Into<String>) -> BoxFuture<'a, Result<bool>> {
         let location = Location::caller();
-        let view = TableName::parse(&view.into());
+        let view = self.on.table(&view.into());
         let mut on = self.on;
         Box::pin(async move {
             let views = views(&mut on, view.schema.as_deref(), location).await?;
@@ -299,7 +299,7 @@ impl<'a> Schema<'a> {
     #[track_caller]
     pub fn foreign_keys(self, table: impl Into<String>) -> BoxFuture<'a, Result<Vec<ForeignKey>>> {
         let location = Location::caller();
-        let table = TableName::parse(&table.into());
+        let table = self.on.table(&table.into());
         let mut on = self.on;
         Box::pin(async move {
             let driver = on.driver();
@@ -481,7 +481,7 @@ impl<'a> Schema<'a> {
     #[track_caller]
     pub fn columns(self, table: impl Into<String>) -> BoxFuture<'a, Result<Vec<Column>>> {
         let location = Location::caller();
-        let table = TableName::parse(&table.into());
+        let table = self.on.table(&table.into());
         let mut on = self.on;
         Box::pin(async move {
             let driver = on.driver();
@@ -537,7 +537,7 @@ impl<'a> Schema<'a> {
     #[track_caller]
     pub fn indexes(self, table: impl Into<String>) -> BoxFuture<'a, Result<Vec<Index>>> {
         let location = Location::caller();
-        let table = TableName::parse(&table.into());
+        let table = self.on.table(&table.into());
         let mut on = self.on;
         Box::pin(async move {
             let driver = on.driver();

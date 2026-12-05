@@ -26,9 +26,12 @@ pub(crate) enum Step {
     Sqlite(Task),
 }
 
-pub(crate) fn plan(driver: Driver, operation: &Operation) -> Result<Vec<Step>> {
+/// The steps of `operation`, whose tables already carry the connection's table `prefix`. The
+/// tables that foreign keys reference and that fragments qualify columns with get it here.
+pub(crate) fn plan(driver: Driver, prefix: &str, operation: &Operation) -> Result<Vec<Step>> {
     let mut ddl = Ddl {
         driver,
+        prefix,
         steps: Vec::new(),
     };
     match operation {
@@ -71,12 +74,13 @@ pub(crate) fn plan(driver: Driver, operation: &Operation) -> Result<Vec<Step>> {
     Ok(ddl.steps)
 }
 
-struct Ddl {
+struct Ddl<'a> {
     driver: Driver,
+    prefix: &'a str,
     steps: Vec<Step>,
 }
 
-impl Ddl {
+impl Ddl<'_> {
     fn sql(&mut self, sql: String) {
         self.steps.push(Step::Sql(sql));
     }
@@ -487,7 +491,7 @@ impl Ddl {
     fn add_index(&mut self, blueprint: &Blueprint, index: &IndexDefinition) -> Result<()> {
         let name = match &index.name {
             Some(name) => name.clone(),
-            None => index_name(&blueprint.table.to_string(), &index.columns, index.kind.suffix()),
+            None => index_name(&blueprint.index_table, &index.columns, index.kind.suffix()),
         };
         let table = self.table(&blueprint.table);
         let quoted = self.quote(&name);
@@ -582,13 +586,13 @@ impl Ddl {
     fn foreign(&self, blueprint: &Blueprint, foreign: &ForeignKeyDefinition) -> String {
         let name = match &foreign.name {
             Some(name) => name.clone(),
-            None => index_name(&blueprint.table.to_string(), &foreign.columns, "foreign"),
+            None => index_name(&blueprint.index_table, &foreign.columns, "foreign"),
         };
         let mut sql = format!(
             "constraint {} foreign key ({}) references {} ({})",
             self.quote(&name),
             self.columns(&foreign.columns),
-            self.table(&foreign.table),
+            self.table(&foreign.table.clone().prefixed(self.prefix)),
             self.columns(&foreign.references)
         );
         if let Some(action) = foreign.on_delete {
@@ -941,7 +945,7 @@ impl Ddl {
             error: None,
             expression,
         };
-        let sql = render(self.driver, fragment, &mut literals)?;
+        let sql = render(self.driver, self.prefix, fragment, &mut literals)?;
         match literals.error {
             Some(error) => Err(error),
             None => Ok(sql),

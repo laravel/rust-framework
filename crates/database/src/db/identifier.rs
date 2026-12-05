@@ -36,6 +36,12 @@ impl TableName {
         }
     }
 
+    /// The table with the connection's prefix before its name, after any schema.
+    pub(crate) fn prefixed(mut self, prefix: &str) -> Self {
+        self.name.insert_str(0, prefix);
+        self
+    }
+
     /// The SQLite database the table is in, `main` unless the name is qualified.
     pub(crate) fn sqlite_schema(&self) -> &str {
         self.schema.as_deref().unwrap_or("main")

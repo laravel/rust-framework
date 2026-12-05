@@ -382,7 +382,8 @@ impl Lookup {
         let skipped = ignored.and_then(|(column, ignored)| match ignored {
             Ignored::Text(id) => {
                 let id = db::Value::Text(Some(id.into()));
-                holds(driver, &id).then(|| text(driver, column).is_distinct_from(id))
+                let prefix = &connection.configuration().prefix;
+                holds(driver, &id).then(|| text(driver, prefix, column).is_distinct_from(id))
             }
             Ignored::Value(id) => holds(driver, &id).then(|| col(column).is_distinct_from(id)),
             Ignored::Key(key) => Some(col(column).is_distinct_from(key)),
@@ -403,17 +404,19 @@ impl Lookup {
     }
 }
 
-/// A column cast to text, so an ID from the request matches integer, UUID, and text keys...
-fn text(driver: Driver, column: &str) -> Expr {
+/// A column cast to text, so an ID from the request matches integer, UUID, and text keys. This
+/// SQL is written here, so a table that qualifies the column gets the connection's `prefix` here...
+fn text(driver: Driver, prefix: &str, column: &str) -> Expr {
     let text = match driver {
         Driver::MySql | Driver::MariaDb => "char",
         _ => "text",
     };
+    let column = match column.split_once('.') {
+        Some((table, column)) => quote(driver, &format!("{prefix}{table}.{column}")),
+        None => quote(driver, column),
+    };
 
-    db::expr(db::raw!(AssertSqlSafe(format!(
-        "cast({} as {text})",
-        quote(driver, column)
-    ))))
+    db::expr(db::raw!(AssertSqlSafe(format!("cast({column} as {text})"))))
 }
 
 /// Whether the driver can bind the value. One it can't, such as an unsigned integer above

@@ -75,6 +75,11 @@ impl AnyTransaction<'_> {
         dispatch!(self, AnyTransaction, tx => tx.time_precision())
     }
 
+    /// The configuration of the transaction's connection.
+    pub(crate) fn configuration(&self) -> &crate::config::database::ConnectionConfig {
+        dispatch!(self, AnyTransaction, tx => tx.configuration())
+    }
+
     /// Return the nesting level: 1 for a root transaction, and 2 or more for a savepoint.
     #[must_use]
     pub fn level(&self) -> usize {

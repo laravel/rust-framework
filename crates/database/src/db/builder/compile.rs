@@ -11,7 +11,7 @@ use super::expr::{
 };
 use super::{Direction, JoinKind, Lock, Select, Strength, Wait};
 use crate::Result;
-use crate::db::identifier::push_quoted;
+use crate::db::identifier::{TableName, push_quoted};
 use crate::db::{Driver, Value};
 
 /// The SQL text of a query and its bindings in placeholder order, which
@@ -82,10 +82,12 @@ pub(crate) enum Conflict<'a> {
     Update { unique_by: &'a [Expr], updates: &'a Values },
 }
 
-pub(crate) fn compile(driver: Driver, statement: Statement<'_>) -> Result<Sql> {
+/// Write a statement for `driver`, with the connection's table `prefix` before each table name.
+pub(crate) fn compile(driver: Driver, prefix: &str, statement: Statement<'_>) -> Result<Sql> {
     let mut bindings = Vec::new();
     let mut compiler = Compiler {
         driver,
+        prefix,
         sql: String::new(),
         parameters: &mut bindings,
     };
@@ -123,9 +125,15 @@ pub(crate) enum Fragment<'a> {
 }
 
 /// Write a fragment, such as a column's default or a check constraint, with its values written by `parameters`.
-pub(crate) fn render(driver: Driver, fragment: Fragment<'_>, parameters: &mut dyn Parameters) -> Result<String> {
+pub(crate) fn render(
+    driver: Driver,
+    prefix: &str,
+    fragment: Fragment<'_>,
+    parameters: &mut dyn Parameters,
+) -> Result<String> {
     let mut compiler = Compiler {
         driver,
+        prefix,
         sql: String::new(),
         parameters,
     };
@@ -161,6 +169,9 @@ impl Parameters for Vec<Value<'static>> {
 /// order.
 struct Compiler<'p> {
     driver: Driver,
+    /// The connection's table prefix. Tables, their aliases, and the tables that columns are
+    /// qualified with carry it. A qualifier may be an alias, so aliases carry it too.
+    prefix: &'p str,
     sql: String,
     parameters: &'p mut dyn Parameters,
 }
@@ -336,21 +347,21 @@ impl Compiler<'_> {
     fn source(&mut self, source: &Source) -> Result<()> {
         match &source.0 {
             SourceKind::Table { name, alias } => {
-                self.sql.push_str(&name.quoted(self.driver));
+                self.table_name(name);
                 if let Some(alias) = alias {
                     self.sql.push_str(" as ");
-                    self.identifier(alias);
+                    self.table_alias(alias);
                 }
             }
             SourceKind::Subquery { query, alias } => {
                 self.parenthesized(|compiler| compiler.select(query))?;
                 self.sql.push_str(" as ");
-                self.identifier(alias);
+                self.table_alias(alias);
             }
             SourceKind::Union { all, queries } => {
                 self.parenthesized(|compiler| compiler.union(*all, queries))?;
                 self.sql.push_str(" as ");
-                self.identifier(union_alias(queries));
+                self.table_alias(union_alias(queries));
             }
             SourceKind::Raw(raw) => self.raw(raw)?,
         }
@@ -840,8 +851,14 @@ impl Compiler<'_> {
     }
 
     fn column_name(&mut self, column: &ColumnRef) {
-        for qualifier in &column.qualifiers {
-            self.identifier(qualifier);
+        // The last qualifier is the column's table or its alias, and one before it is a schema.
+        let table = column.qualifiers.len().saturating_sub(1);
+        for (index, qualifier) in column.qualifiers.iter().enumerate() {
+            if index == table {
+                self.table_alias(qualifier);
+            } else {
+                self.identifier(qualifier);
+            }
             self.sql.push('.');
         }
         match &column.name {
@@ -1402,7 +1419,7 @@ impl Compiler<'_> {
         if matches!(self.driver, Driver::MySql | Driver::MariaDb)
             && let SourceKind::Table { alias: Some(alias), .. } = &query.from.0
         {
-            self.identifier(alias);
+            self.table_alias(alias);
             self.sql.push(' ');
         }
         self.sql.push_str("from ");
@@ -1435,10 +1452,10 @@ impl Compiler<'_> {
                 "`{statement}` needs a table, not a subquery, a union, or raw SQL"
             )));
         };
-        self.sql.push_str(&name.quoted(self.driver));
+        self.table_name(name);
         if let Some(table_alias) = table_alias.as_ref().filter(|_| alias) {
             self.sql.push_str(" as ");
-            self.identifier(table_alias);
+            self.table_alias(table_alias);
         }
 
         Ok(())
@@ -1482,6 +1499,22 @@ impl Compiler<'_> {
 
     fn identifier(&mut self, name: &str) {
         push_quoted(&mut self.sql, self.driver, name);
+    }
+
+    fn table_name(&mut self, name: &TableName) {
+        let quoted = match self.prefix {
+            "" => name.quoted(self.driver),
+            prefix => name.in_schema(self.driver, &format!("{prefix}{}", name.name)),
+        };
+        self.sql.push_str(&quoted);
+    }
+
+    /// A table's alias, or the name a column is qualified with.
+    fn table_alias(&mut self, alias: &str) {
+        match self.prefix {
+            "" => self.identifier(alias),
+            prefix => self.identifier(&format!("{prefix}{alias}")),
+        }
     }
 
     fn separator(&mut self, index: usize, separator: &str) {

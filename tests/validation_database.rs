@@ -190,6 +190,26 @@ async fn rename_team(Valid(form): Valid<RenameTeam>) -> String {
     form.name
 }
 
+#[derive(Deserialize, Validate)]
+struct Account {
+    #[validate(required, email)]
+    email: String,
+}
+
+impl ValidatesRequest for Account {
+    async fn authorize(_: &Request) -> laravel::Result<bool> {
+        Ok(true)
+    }
+
+    async fn rules(&self, _: &Request, rules: Rules) -> laravel::Result<Rules> {
+        let unique = Rule::unique_in::<String>("users", "email")
+            .ignore_user()
+            .ignore_column("users.id");
+
+        Ok(rules.field("email", [unique]))
+    }
+}
+
 fn application(connection: ConnectionConfig) -> Application {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
@@ -207,6 +227,7 @@ fn application(connection: ConnectionConfig) -> Application {
             routing.web(|route| {
                 route.post("/register", register);
                 route.put("/profile", update_profile);
+                route.put("/account", |Valid(form): Valid<Account>| async move { form.email });
                 route.post("/forgot-password", |Valid(form): Valid<ForgotPassword>| async move {
                     form.email
                 });
@@ -648,5 +669,71 @@ async fn typed_database_rules_look_on_the_models_connection() -> laravel::Result
         Err(ValidationError::Invalid(_))
     ));
 
+    Ok(())
+}
+
+/// The rules look their table up with the connection's prefix, a table-qualified ignore column
+/// included.
+#[tokio::test]
+async fn database_rules_read_the_connections_prefixed_table() -> laravel::Result<()> {
+    let mut connection = ConnectionConfig::new("sqlite::memory:").prefix("app_");
+    connection.max_connections = 1;
+    connection.idle_timeout = None;
+    connection.max_lifetime = None;
+    let app = application(connection);
+    app.scope(async || {
+        let connection = db::default_connection()?;
+        for sql in [
+            "CREATE TABLE app_teams (id BIGINT PRIMARY KEY, name VARCHAR(255))",
+            "CREATE TABLE teams (id BIGINT PRIMARY KEY, name VARCHAR(255))",
+            "INSERT INTO app_teams (id, name) VALUES (2, 'Laravel')",
+            "INSERT INTO teams (id, name) VALUES (5, 'Classic')",
+            // The test's user provider finds the user with raw SQL, which reads `users` as written.
+            "CREATE TABLE users (id BIGINT PRIMARY KEY)",
+            "INSERT INTO users (id) VALUES (1)",
+            "CREATE TABLE app_users (id BIGINT PRIMARY KEY, email VARCHAR(255) NOT NULL)",
+            "INSERT INTO app_users (id, email) VALUES (1, 'taylor@example.com'), (2, 'jess@example.com')",
+        ] {
+            connection.query(AssertSqlSafe(sql)).statement().await?;
+        }
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+    let validate = async |rules: Rules, input: Value| {
+        let input = serde_json::from_value(input).unwrap();
+        app.scope(async || rules.validate(&input).await).await
+    };
+    let unique = || Rule::unique_in::<String>("teams", "name");
+
+    let taken = validate(Rules::new().field("name", [unique()]), json!({ "name": "Laravel" })).await;
+    assert_eq!(
+        taken.unwrap_err().invalid().errors()["name"],
+        ["The name has already been taken."]
+    );
+    validate(Rules::new().field("name", [unique()]), json!({ "name": "Classic" })).await?;
+
+    let rules = Rules::new().field("name", [unique().ignore(2).ignore_column("teams.id")]);
+    validate(rules, json!({ "name": "Laravel" })).await?;
+
+    // The logged-in user's ID is compared as text, with the column cast in SQL written by hand.
+    let taylor = User { id: 1 };
+    app.put("/account")
+        .acting_as(&taylor)
+        .json(json!({ "email": "taylor@example.com" }))
+        .await
+        .assert_ok();
+    app.put("/account")
+        .acting_as(&taylor)
+        .json(json!({ "email": "jess@example.com" }))
+        .await
+        .assert_status(422)
+        .assert_invalid_messages(&[("email", "The email has already been taken.")]);
+
+    let exists = || Rules::new().field("team_id", [Rule::exists_in::<i64>("teams", "id")]);
+    validate(exists(), json!({ "team_id": 2 })).await?;
+    assert!(matches!(
+        validate(exists(), json!({ "team_id": 5 })).await,
+        Err(ValidationError::Invalid(_))
+    ));
     Ok(())
 }

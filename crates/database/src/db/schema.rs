@@ -34,6 +34,7 @@ use futures_util::future::BoxFuture;
 
 use self::compile::Step;
 use crate::Result;
+use crate::config::database::ConnectionConfig;
 use crate::db::identifier::TableName;
 use crate::db::sqlx::AssertSqlSafe;
 use crate::db::transaction::ManagedTransaction;
@@ -135,7 +136,7 @@ impl<'a> Schema<'a> {
     /// ```
     #[track_caller]
     pub fn create(self, table: impl Into<String>, define: impl FnOnce(&mut Blueprint)) -> Change<'a> {
-        let mut blueprint = Blueprint::new(TableName::parse(&table.into()), self.on.time_precision());
+        let mut blueprint = self.on.blueprint(&table.into());
         define(&mut blueprint);
         self.change(Operation::Create(blueprint.with_column_constraints()))
     }
@@ -169,7 +170,7 @@ impl<'a> Schema<'a> {
     /// ```
     #[track_caller]
     pub fn alter(self, table: impl Into<String>, define: impl FnOnce(&mut Blueprint)) -> Change<'a> {
-        let mut blueprint = Blueprint::new(TableName::parse(&table.into()), self.on.time_precision());
+        let mut blueprint = self.on.blueprint(&table.into());
         define(&mut blueprint);
         self.change(Operation::Alter(blueprint.with_column_constraints()))
     }
@@ -177,8 +178,9 @@ impl<'a> Schema<'a> {
     /// Drop a table. Awaiting the change fails if the table doesn't exist.
     #[track_caller]
     pub fn drop(self, table: impl Into<String>) -> Change<'a> {
+        let table = self.on.table(&table.into());
         self.change(Operation::Drop {
-            table: TableName::parse(&table.into()),
+            table,
             if_exists: false,
         })
     }
@@ -186,10 +188,8 @@ impl<'a> Schema<'a> {
     /// Drop a table if it exists.
     #[track_caller]
     pub fn drop_if_exists(self, table: impl Into<String>) -> Change<'a> {
-        self.change(Operation::Drop {
-            table: TableName::parse(&table.into()),
-            if_exists: true,
-        })
+        let table = self.on.table(&table.into());
+        self.change(Operation::Drop { table, if_exists: true })
     }
 
     /// Rename a table. The table's indexes and foreign keys keep their names. On PostgreSQL, the
@@ -197,10 +197,8 @@ impl<'a> Schema<'a> {
     /// it.
     #[track_caller]
     pub fn rename(self, from: impl Into<String>, to: impl Into<String>) -> Change<'a> {
-        self.change(Operation::Rename {
-            from: TableName::parse(&from.into()),
-            to: TableName::parse(&to.into()),
-        })
+        let (from, to) = (self.on.table(&from.into()), self.on.table(&to.into()));
+        self.change(Operation::Rename { from, to })
     }
 
     /// Run `callback` in a transaction with foreign key checks off, so that you may truncate or
@@ -356,7 +354,8 @@ impl Change<'_> {
     /// index, or drops a column, because those changes read the table's current definition when
     /// they run.
     pub fn to_sql(&self) -> Result<Vec<String>> {
-        let steps = compile::plan(self.on.driver(), &self.operation).map_err(|error| error.at(self.location))?;
+        let steps = compile::plan(self.on.driver(), self.on.prefix(), &self.operation)
+            .map_err(|error| error.at(self.location))?;
         steps
             .into_iter()
             .map(|step| match step {
@@ -381,7 +380,7 @@ impl<'a> IntoFuture for Change<'a> {
             location,
         } = self;
         Box::pin(async move {
-            let steps = compile::plan(on.driver(), &operation).map_err(|error| error.at(location))?;
+            let steps = compile::plan(on.driver(), on.prefix(), &operation).map_err(|error| error.at(location))?;
             match on {
                 On::Connection(connection) if connection.driver() == Driver::Sqlite => {
                     transaction(connection, async |tx| sqlite_steps(tx, location, steps).await)
@@ -554,6 +553,35 @@ impl On<'_> {
         }
     }
 
+    fn configuration(&self) -> &ConnectionConfig {
+        match self {
+            Self::Connection(connection) => connection.configuration(),
+            Self::Transaction(tx) => tx.configuration(),
+        }
+    }
+
+    /// The connection's table prefix.
+    fn prefix(&self) -> &str {
+        &self.configuration().prefix
+    }
+
+    /// The table named `table`, with the connection's prefix.
+    fn table(&self, table: &str) -> TableName {
+        TableName::parse(table).prefixed(self.prefix())
+    }
+
+    /// A blueprint for the table named `table`. Its indexes and foreign keys are named after the
+    /// prefixed table unless the connection turns `prefix_indexes` off.
+    fn blueprint(&self, table: &str) -> Blueprint {
+        let prefixed = self.table(table);
+        let index_table = match self.configuration().prefix_indexes {
+            true => prefixed.to_string(),
+            false => table.to_owned(),
+        };
+
+        Blueprint::new(prefixed, index_table, self.time_precision())
+    }
+
     fn query(&mut self, sql: String) -> AnyQuery<'_> {
         match self {
             // Reads see the changes this connection just made, which a lagging replica may lack...
@@ -567,6 +595,7 @@ impl On<'_> {
 trait Statements {
     fn driver(&self) -> Driver;
     fn time_precision(&self) -> u8;
+    fn configuration(&self) -> &ConnectionConfig;
     fn query(&mut self, sql: String) -> AnyQuery<'_>;
 }
 
@@ -577,6 +606,10 @@ impl Statements for AnyTransaction<'_> {
 
     fn time_precision(&self) -> u8 {
         Self::time_precision(self)
+    }
+
+    fn configuration(&self) -> &ConnectionConfig {
+        Self::configuration(self)
     }
 
     fn query(&mut self, sql: String) -> AnyQuery<'_> {

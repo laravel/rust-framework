@@ -242,6 +242,11 @@ impl<'c, DB: Backend> Transaction<'c, DB> {
         self.connection.entry.config.time_precision
     }
 
+    /// The configuration of the transaction's connection.
+    pub(crate) fn configuration(&self) -> &crate::config::database::ConnectionConfig {
+        &self.connection.entry.config
+    }
+
     /// Return the nesting level: 1 for a root transaction, and 2 or more for a savepoint.
     pub fn level(&self) -> usize {
         self.level.pinned.depth

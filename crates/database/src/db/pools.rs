@@ -629,6 +629,12 @@ fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mo
             config.time_precision
         )));
     }
+    if !config.prefix.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(crate::error::fail(format!(
+            "database `prefix` must be ASCII letters, digits, and underscores, not {:?}",
+            config.prefix
+        )));
+    }
 
     targets
         .into_iter()

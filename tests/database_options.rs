@@ -275,6 +275,44 @@ fn db_max_connections_sizes_only_the_default_connection_s_pool() {
 }
 
 #[test]
+fn db_prefix_prefixes_only_the_default_connection_s_tables() {
+    let env = Env::from_iter([("DB_CONNECTION", "primary"), ("DB_PREFIX", "app_")]);
+    let mut database = Database::from_env(&env);
+    database
+        .add_connection("primary", ConnectionConfig::new("postgres://primary/app"))
+        .add_connection(
+            "reporting",
+            ConnectionConfig::new("postgres://reporting/app").prefix("reports_"),
+        )
+        .apply_env(&env);
+
+    assert_eq!(database.connections["primary"].prefix, "app_");
+    assert!(database.connections["primary"].prefix_indexes);
+    assert_eq!(database.connections["reporting"].prefix, "reports_");
+
+    let env = Env::from_iter([("DATABASE_URL", "sqlite::memory:"), ("DB_PREFIX", "")]);
+    assert_eq!(Database::from_env(&env).connections["postgres"].prefix, "");
+}
+
+#[tokio::test]
+async fn a_prefix_that_isnt_letters_digits_and_underscores_is_refused() -> laravel::Result<()> {
+    for prefix in ["app-", "app.", "app`", "préfixe_"] {
+        let connection = manager().connect(ConnectionConfig::new("sqlite::memory:").prefix(prefix))?;
+        let error = connection.query("SELECT 1").scalar::<i64>().await.unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            format!("database `prefix` must be ASCII letters, digits, and underscores, not {prefix:?}")
+        );
+    }
+
+    let connection = manager().connect(ConnectionConfig::new("sqlite::memory:").prefix("App_2_"))?;
+    assert_eq!(connection.query("SELECT 1").scalar::<i64>().await?, Some(1));
+
+    Ok(())
+}
+
+#[test]
 fn replica_variables_replace_only_the_default_connection_s_settings_they_name() {
     let env = Env::from_iter([
         ("DB_CONNECTION", "primary"),

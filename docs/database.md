@@ -6,6 +6,7 @@
     - [SQLite](#sqlite)
     - [Defining more connections](#defining-more-connections)
     - [Time precision](#time-precision)
+    - [Table prefix](#table-prefix)
     - [Driver options](#typed-options-and-session-policy)
 - [Running queries](#raw-queries)
     - [Running a select query](#running-a-select-query)
@@ -90,7 +91,7 @@ DATABASE_URL=sqlite://storage/app/database.sqlite?mode=rwc&journal_mode=wal&sync
 <a name="defining-more-connections"></a>
 ### Defining more connections
 
-When your application talks to more than one database, such as a separate reporting database, register additional named connections in `src/config/database.rs`. Start from `Database::from_env(env)` so your default connection continues to read `DB_CONNECTION`, `DATABASE_URL`, `DB_MAX_CONNECTIONS`, `DB_TIME_PRECISION`, and the [read and write](#read-and-write-connections) variables from the environment:
+When your application talks to more than one database, such as a separate reporting database, register additional named connections in `src/config/database.rs`. Start from `Database::from_env(env)` so your default connection continues to read `DB_CONNECTION`, `DATABASE_URL`, `DB_MAX_CONNECTIONS`, `DB_TIME_PRECISION`, `DB_PREFIX`, and the [read and write](#read-and-write-connections) variables from the environment:
 
 ```rust
 use laravel::config::database::{ConnectionConfig, Database};
@@ -146,6 +147,39 @@ When customizing a column with `.precision(n)` in a migration, give it at least 
 
 > [!NOTE]
 > If you change `DB_TIME_PRECISION` in an application that has already run migrations, write a new migration to update your existing time columns with `.precision(n).change()`.
+
+<a name="table-prefix"></a>
+### Table prefix
+
+When several applications share one database, give each connection a table prefix so that their tables don't collide. Set `DB_PREFIX` in your `.env` file to prefix the default connection's tables:
+
+```ini
+DB_PREFIX=app_
+```
+
+For additional connections, chain `prefix` on `ConnectionConfig` in `src/config/database.rs`. Each connection has its own prefix, so a second connection to the same database can read the tables as they are named:
+
+```rust
+database.add_connection(
+    "shared",
+    ConnectionConfig::new("mysql://app@10.0.0.5/shared").prefix("app_"),
+);
+```
+
+The [query builder](queries.md), [models](models.md) and their relationships, the [schema builder](schema.md), and Laravel's own tables, such as `migrations`, `cache`, and `jobs`, then write the prefix before every table name. `db::table("users")` and a `User` model read `app_users`, and a migration that creates `users` creates `app_users`. A prefix may contain only ASCII letters, digits, and underscores.
+
+A table's alias and the table that qualifies a column carry the prefix too, so `db::table("users as u")` selects from `app_users` as `app_u`, and `col("u.id")` names that alias. A table in another schema keeps its schema, so `analytics.events` reads `analytics.app_events`.
+
+The schema builder also names indexes and foreign keys after the prefixed table, such as `app_users_email_unique`. If your tables' indexes were created without the prefix, chain `.prefix_indexes(false)` on the connection to name them after the table as the migration writes it, such as `users_email_unique`.
+
+> [!WARNING]
+> A prefix separates table names. It doesn't separate applications in every other way:
+>
+> - Raw SQL runs as written, so a query made with `db::query!`, `db::raw!`, or `connection.query(..)` must write the prefix itself. So must a system table such as `information_schema.tables`, which the query builder would prefix.
+> - An alias that raw SQL gives a table has no prefix, while `col("u.id")` names `app_u`. Qualify that table's columns in raw SQL too, or write the alias with its prefix.
+> - `migrate:fresh`, `schema:dump`, and loading a schema dump act on the whole database, including the other applications' tables.
+> - Prefixes that differ only in case, such as `App_` and `app_`, name the same tables on SQLite, and on MySQL when its table names are case-insensitive.
+> - Setting or changing the prefix of a database you have already migrated renames nothing. Laravel finds no `migrations` table under the new prefix, so `migrate` runs every migration again, after loading your [schema dump](migrations.md) if you have one, and loading a dump replaces the tables it names. Rename your existing tables to their prefixed names first, and dump the schema again before you migrate.
 
 <a name="typed-options-and-session-policy"></a>
 ### Driver options

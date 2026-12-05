@@ -394,6 +394,51 @@ async fn status_without_a_migrations_table_lists_every_migration_as_pending() ->
     Ok(())
 }
 
+/// The fixture's migrations create `users` with raw SQL, which the prefix leaves as written.
+#[tokio::test]
+async fn migrations_on_a_prefixed_connection_are_recorded_in_the_prefixed_table() -> laravel::Result<()> {
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_ENV", "testing")]))
+        .with_config(|config, _| {
+            config.database.default = "primary".into();
+            config
+                .database
+                .connections
+                .insert("primary".into(), memory().prefix("app_"));
+        })
+        .with_migrations(users())
+        .create();
+
+    let migrate = app.command("migrate").await;
+    migrate.assert_successful();
+    migrate.assert_error_output_contains("2 migrations ran.");
+    assert_eq!(
+        schema(&app, "primary").await?,
+        ["app_migrations", "users", "users_email_index"]
+    );
+    let connection = app.resolve::<DatabaseManager>().await.connection("primary")?;
+    let recorded = async || {
+        let rows = connection
+            .query("SELECT migration, batch FROM app_migrations ORDER BY id")
+            .select()
+            .await?;
+        rows.iter()
+            .map(|row| Ok((row.try_get("migration")?, row.try_get("batch")?)))
+            .collect::<laravel::Result<Vec<(String, i64)>>>()
+    };
+    assert_eq!(recorded().await?, ran(&[(USERS, 1), (INDEX, 1)]));
+
+    app.command("migrate")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("No pending migrations found.");
+    assert_eq!(recorded().await?, ran(&[(USERS, 1), (INDEX, 1)]));
+    let status = app.command("migrate:status").await;
+    status.assert_successful();
+    assert_eq!(status_line(status.output(), INDEX), format!("{INDEX} 1 ran"));
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_database_option_migrates_another_connection() -> laravel::Result<()> {
     let app = application("testing", [users()]);

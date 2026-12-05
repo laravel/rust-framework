@@ -303,3 +303,34 @@ async fn awaited_failures_name_the_line_that_made_the_assertion(app: Application
 
     Ok(())
 }
+
+/// The assertions read the table with the connection's prefix, as the query builder does.
+#[tokio::test]
+async fn assertions_read_the_connections_prefixed_table() -> laravel::Result<()> {
+    let app = application(memory().prefix("app_"));
+    app.scope(async || {
+        for (table, id, status) in [("app_orders", 7, "failed"), ("orders", 8, "pending")] {
+            statement(format!(
+                "CREATE TABLE {table} (id BIGINT NOT NULL, status VARCHAR(255) NOT NULL)"
+            ))
+            .await?;
+            statement(format!("INSERT INTO {table} VALUES ({id}, '{status}')")).await?;
+        }
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+
+    app.assert_database_has("orders", json!({ "id": 7, "status": "failed" }))
+        .await;
+    app.assert_database_missing("orders", json!({ "id": 8 })).await;
+    app.assert_database_count("orders", 1).await;
+    // The prefix goes on the table, after its schema.
+    app.assert_database_has("main.orders", json!({ "id": 7 })).await;
+    app.assert_database_missing("main.orders", json!({ "id": 8 })).await;
+    assert_eq!(
+        failure(app.assert_database_has("orders", json!({ "status": "pending" }))).await,
+        "expected the `orders` table to have a row matching {\"status\":\"pending\"}, but its only row is:\n\
+         {\"status\":\"failed\"}"
+    );
+    Ok(())
+}

@@ -45,6 +45,11 @@ pub(super) struct Execution {
 }
 
 impl Execution {
+    /// The connection's table prefix.
+    fn prefix(&self) -> &str {
+        &self.connection.configuration().prefix
+    }
+
     /// Expand stars in place in the select list, keeping the source and order of each column.
     /// Preparing `source.*` asks the driver for its names without executing the select.
     pub(super) async fn expanded_columns(&self, select: &Select) -> Result<Vec<Selection>> {
@@ -104,7 +109,7 @@ impl Execution {
     }
 
     fn query(&self, statement: Statement<'_>) -> AnyQuery<'static> {
-        let sql = match compile(self.connection.driver(), statement) {
+        let sql = match compile(self.connection.driver(), self.prefix(), statement) {
             Ok(sql) => sql,
             Err(error) => return AnyQuery::Failed(error.at(self.location)),
         };
@@ -993,6 +998,7 @@ impl<M> Builder<M> {
                     .connection
                     .transaction(async |tx| {
                         truncate().statement().await?;
+                        let table = format!("{}{}", execution.prefix(), name.name);
                         // Resolve unqualified names in SQLite's order: temp, main, then attached databases...
                         let schema = tx
                             .query(
@@ -1005,7 +1011,7 @@ impl<M> Builder<M> {
                              )",
                             )
                             .at(execution.location)
-                            .bind(name.name.as_str())
+                            .bind(table.as_str())
                             .bind(name.schema.as_deref())
                             .bind(name.schema.as_deref())
                             .scalar::<String>()
@@ -1016,7 +1022,7 @@ impl<M> Builder<M> {
                             sql.push_str(".sqlite_sequence where name = ? collate nocase");
                             tx.query(AssertSqlSafe(sql))
                                 .at(execution.location)
-                                .bind(name.name.as_str())
+                                .bind(table.as_str())
                                 .delete()
                                 .await?;
                         }
@@ -1059,7 +1065,12 @@ impl<M> Builder<M> {
     pub fn to_sql(&self) -> Result<Sql> {
         let location = Location::caller();
         let execution = self.execution()?;
-        compile(execution.connection.driver(), Statement::Select(&self.select)).map_err(|error| error.at(location))
+        compile(
+            execution.connection.driver(),
+            execution.prefix(),
+            Statement::Select(&self.select),
+        )
+        .map_err(|error| error.at(location))
     }
 
     /// Return the compiled select as a raw query, for reading [`AnyRow`]s or setting [`AnyQuery`]

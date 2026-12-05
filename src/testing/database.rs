@@ -295,7 +295,8 @@ impl DatabaseAssertion {
     }
 
     async fn rows(&self, connection: &AnyConnection, columns: &Map<String, Value>) -> Vec<Row> {
-        // The builder can't cast a column to text, so this select stays SQL...
+        // The builder can't cast a column to text, so this select stays SQL, and writes the
+        // connection's table prefix itself...
         let driver = connection.driver();
         let text = match driver {
             Driver::MySql | Driver::MariaDb => "CHAR",
@@ -309,7 +310,12 @@ impl DatabaseAssertion {
                 .collect::<Vec<_>>()
                 .join(", "),
         };
-        let sql = format!("SELECT {selected} FROM {}", quote(driver, &self.table));
+        let prefix = &connection.configuration().prefix;
+        let table = match self.table.rsplit_once('.') {
+            Some((schema, table)) => format!("{schema}.{prefix}{table}"),
+            None => format!("{prefix}{}", self.table),
+        };
+        let sql = format!("SELECT {selected} FROM {}", quote(driver, &table));
 
         let found = connection
             .query(AssertSqlSafe(sql))

@@ -250,8 +250,12 @@ impl<'m> Migrator<'m> {
 
         let rows = self
             .connection
-            .query("SELECT migration, batch FROM migrations ORDER BY batch, migration")
+            .table("migrations")
+            .select(["migration", "batch"])
+            .order_by("batch")
+            .order_by("migration")
             .use_write_connection()
+            .into_query()
             .select()
             .await?;
         rows.iter()
@@ -282,26 +286,27 @@ impl<'m> Migrator<'m> {
                 Step::Transaction(step) => {
                     super::schema::transaction(&self.connection, async |tx| {
                         step(tx).await?;
-                        record(tx, name, batch).await
+                        self.record(name, batch).await
                     })
                     .await
                 }
                 Step::Connection(step) => {
                     step(&self.connection).await?;
-                    self.connection
-                        .transaction(async |tx| record(tx, name, batch).await)
-                        .await
+                    self.record(name, batch).await
                 }
             }
         };
         run.await
             .map_err(|error| error.for_boot(format!("migration `{name}` failed")))
     }
-}
 
-async fn record(tx: &mut AnyTransaction<'_>, name: &str, batch: i64) -> Result<()> {
-    crate::db::query!(tx, "INSERT INTO migrations (migration, batch) VALUES ({name}, {batch})")
-        .insert()
-        .await?;
-    Ok(())
+    /// Record a migration in the `migrations` table, which carries the connection's table prefix.
+    /// Inside a transaction step, the insert joins the step's transaction.
+    async fn record(&self, name: &str, batch: i64) -> Result<()> {
+        let row = crate::db::Values::new()
+            .set("migration", name.to_owned())
+            .set("batch", batch);
+        self.connection.table("migrations").insert(row).await?;
+        Ok(())
+    }
 }

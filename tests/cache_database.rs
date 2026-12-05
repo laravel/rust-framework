@@ -633,3 +633,42 @@ async fn values_and_locks_last_at_least_their_lifetime() -> laravel::Result<()> 
     assert!(!second, "a second owner took a one-second lock 10 milliseconds later");
     Ok(())
 }
+
+#[tokio::test]
+async fn the_store_keeps_its_rows_and_locks_in_the_connections_prefixed_tables() -> laravel::Result<()> {
+    let directory = TempDir::new("cache-sqlite-prefix");
+    let connection = sqlite(&directory).prefix("app_");
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("CACHE_STORE", "database")]))
+        .with_config(move |config, _| {
+            config.database.default = "cache".into();
+            config.database.add_connection("cache", connection);
+            config.cache.add_store(
+                "database",
+                DatabaseStore::new()
+                    .table("laravel_cache")
+                    .lock_table("laravel_cache_locks")
+                    .without_pruning(),
+            );
+        })
+        .create();
+    recreate_tables(
+        &db_connection(&app).await?,
+        &["app_laravel_cache", "app_laravel_cache_locks"],
+    )
+    .await?;
+
+    app.scope(async || {
+        let cache = store(&app, "database").await?;
+        cache.put("report", 42, MINUTE).await?;
+        assert_eq!(cache.get::<i64>("report").await?, Some(42));
+        assert!(cache.lock("shared", MINUTE).acquire().await?);
+        assert_eq!(count_rows(&app, "app_laravel_cache").await?, 1);
+        assert_eq!(count_rows(&app, "app_laravel_cache_locks").await?, 1);
+
+        cache.forget("report").await?;
+        assert_eq!(count_rows(&app, "app_laravel_cache").await?, 0);
+        Ok(())
+    })
+    .await
+}

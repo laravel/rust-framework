@@ -561,3 +561,113 @@ async fn mysql_dumps_and_loads_a_schema() -> laravel::Result<()> {
     )
     .await
 }
+
+/// An application in `root` whose `primary` connection is `connection`.
+fn configured(root: &TempDir, mut connection: ConnectionConfig, migrations: Migrations) -> Application {
+    connection.max_connections = 1;
+    Application::configure()
+        .replace_env(Env::from_iter([
+            ("APP_ENV", "testing"),
+            ("APP_BASE_PATH", root.to_str().unwrap()),
+        ]))
+        .with_config(move |config, _| {
+            config.database.default = "primary".into();
+            config.database.connections.insert("primary".into(), connection);
+        })
+        .with_migrations(migrations)
+        .create()
+}
+
+/// On connections with a table prefix, `schema:dump` writes the rows of the prefixed `migrations`
+/// table and loading the dump writes them back. `neighbour` is another application's table in the
+/// same database, with a name that the dump tool's pattern for the prefixed table also matches
+/// unless the name is quoted or compared exactly.
+async fn prefixed_round_trip(
+    root: &TempDir,
+    source: ConnectionConfig,
+    target: ConnectionConfig,
+    neighbour: &str,
+) -> laravel::Result<()> {
+    let dumped = configured(root, source, users());
+    dumped.command("migrate --force").await.assert_successful();
+    let database = dumped.resolve::<DatabaseManager>().await.default_connection()?;
+    for sql in [
+        format!("CREATE TABLE {neighbour} (id INT NOT NULL, migration VARCHAR(255) NOT NULL, batch INT NOT NULL)"),
+        format!("INSERT INTO {neighbour} VALUES (9, 'another_applications_migration', 1)"),
+    ] {
+        database.query(db::sqlx::AssertSqlSafe(sql)).statement().await?;
+    }
+
+    dumped.command("schema:dump").await.assert_successful();
+    let dump = std::fs::read_to_string(root.join("database/schema/primary-schema.sql"))?;
+    assert!(dump.contains(USERS) && dump.contains(INDEX), "{dump}");
+    assert!(!dump.contains("another_applications_migration"), "{dump}");
+    database.close().await;
+
+    let loaded = configured(root, target, audits());
+    let migrate = loaded.command("migrate --force").await;
+    migrate.assert_successful();
+    migrate.assert_error_output_contains("Loading schema dump `");
+    let database = loaded.resolve::<DatabaseManager>().await.default_connection()?;
+    assert_eq!(
+        database
+            .table("migrations")
+            .order_by("batch")
+            .order_by("migration")
+            .pluck::<String>("migration")
+            .await?,
+        [USERS, INDEX, AUDITS]
+    );
+    database.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn sqlite_dumps_and_loads_the_prefixed_migrations_table() -> laravel::Result<()> {
+    let root = TempDir::new("schema-prefix-sqlite");
+    let connection =
+        |file: &str| ConnectionConfig::new(format!("sqlite://{}?mode=rwc", root.join(file).display())).prefix("app_");
+
+    prefixed_round_trip(
+        &root,
+        connection("source.sqlite"),
+        connection("target.sqlite"),
+        "appXmigrations",
+    )
+    .await
+}
+
+/// `pg_dump` folds an unquoted table pattern to lower case, which names the neighbour's table.
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL and PostgreSQL's client"]
+async fn postgres_dumps_and_loads_the_prefixed_migrations_table() -> laravel::Result<()> {
+    let url = std::env::var("LARAVEL_TEST_POSTGRES_URL")?;
+    let source = crate::support::fresh_database(&url, "laravel_prefix_dump").await?;
+    let target = crate::support::fresh_database(&url, "laravel_prefix_load").await?;
+
+    prefixed_round_trip(
+        &TempDir::new("schema-prefix-postgres"),
+        source.prefix("App_"),
+        target.prefix("App_"),
+        "app_migrations",
+    )
+    .await
+}
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL and MySQL's client"]
+async fn mysql_dumps_and_loads_the_prefixed_migrations_table() -> laravel::Result<()> {
+    let url = std::env::var("LARAVEL_TEST_MYSQL_URL")?;
+    let source = crate::support::fresh_database(&url, "laravel_prefix_dump").await?;
+    let target = crate::support::fresh_database(&url, "laravel_prefix_load").await?;
+
+    prefixed_round_trip(
+        &TempDir::new("schema-prefix-mysql"),
+        source.prefix("app_"),
+        target.prefix("app_"),
+        "appXmigrations",
+    )
+    .await
+}

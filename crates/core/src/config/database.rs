@@ -17,7 +17,7 @@ use crate::time::ExactDuration;
 /// | Field | Variable | Default |
 /// | --- | --- | --- |
 /// | `default` | `DB_CONNECTION` | `postgres` |
-/// | `connections` | `DATABASE_URL`, `DB_MAX_CONNECTIONS`, `DB_TIME_PRECISION`, `DB_READ_HOSTS`, `DB_WRITE_URL`, and `DB_STICKY` set up the default connection | None |
+/// | `connections` | `DATABASE_URL`, `DB_MAX_CONNECTIONS`, `DB_TIME_PRECISION`, `DB_PREFIX`, `DB_READ_HOSTS`, `DB_WRITE_URL`, and `DB_STICKY` set up the default connection | None |
 ///
 /// Reading the configuration doesn't open any database connection.
 ///
@@ -74,6 +74,7 @@ impl Database {
     /// | `DATABASE_URL` | The URL, in `source` |
     /// | `DB_MAX_CONNECTIONS` | `max_connections` |
     /// | `DB_TIME_PRECISION` | `time_precision` |
+    /// | `DB_PREFIX` | `prefix` |
     /// | `DB_READ_HOSTS` | `read`, as a comma-separated list of hosts such as `replica-1:5432,replica-2:5432`. An entry that contains `://`, such as `postgres://reader:secret@replica-3/app`, is a URL used as written. Other entries keep `DATABASE_URL`'s credentials, database, and options |
     /// | `DB_WRITE_URL` | `write`, the URL that writes and transactions use |
     /// | `DB_STICKY` | `sticky` |
@@ -118,6 +119,7 @@ impl Database {
         // Read every variable first, so an invalid value is reported even without a default connection...
         let max_connections = env.get("DB_MAX_CONNECTIONS");
         let time_precision = env.get("DB_TIME_PRECISION");
+        let prefix = env.get::<String>("DB_PREFIX");
         let read = env.get("DB_READ_HOSTS");
         let write = env.get::<String>("DB_WRITE_URL");
         let sticky = env.get("DB_STICKY");
@@ -125,6 +127,9 @@ impl Database {
         if let Some(connection) = self.connections.get_mut(&self.default) {
             connection.max_connections = max_connections.unwrap_or(connection.max_connections);
             connection.time_precision = time_precision.unwrap_or(connection.time_precision);
+            if let Some(prefix) = prefix {
+                connection.prefix = prefix;
+            }
             connection.read = read.or(connection.read.take());
             connection.write = write.map(Endpoint::new).or(connection.write.take());
             connection.sticky = sticky.unwrap_or(connection.sticky);
@@ -195,6 +200,13 @@ pub struct ConnectionConfig {
     /// precision before they reach the database. The schema builder's time columns use it too,
     /// unless they set their own [`precision`](crate::db::schema::ColumnDefinition::precision).
     pub time_precision: u8,
+    /// What the query builder, models, and the schema builder write before every table name, such
+    /// as `app_`, so that several applications can share one database. The default is no prefix.
+    /// Raw SQL is run as written.
+    pub prefix: String,
+    /// Whether the names the schema builder gives indexes and foreign keys start from the prefixed
+    /// table name. The default is `true`.
+    pub prefix_indexes: bool,
     /// How long acquiring a connection from each host's pool may take, including opening the
     /// connection. The default is 30 seconds.
     pub acquire_timeout: ExactDuration,
@@ -302,6 +314,8 @@ impl ConnectionConfig {
             init_sql: Vec::new(),
             max_connections: 10,
             time_precision: 6,
+            prefix: String::new(),
+            prefix_indexes: true,
             acquire_timeout: ExactDuration::new(Duration::from_secs(30)),
             idle_timeout: Some(ExactDuration::new(Duration::from_secs(600))),
             max_lifetime: Some(ExactDuration::new(Duration::from_mins(30))),
@@ -405,6 +419,41 @@ impl ConnectionConfig {
         self
     }
 
+    /// Writes `prefix` before every table name on this connection. The default is no prefix.
+    ///
+    /// ```
+    /// use laravel::config::database::ConnectionConfig;
+    ///
+    /// let connection = ConnectionConfig::new("mysql://app@10.0.0.5/shared").prefix("app_");
+    ///
+    /// assert_eq!(connection.prefix, "app_");
+    /// ```
+    #[must_use]
+    pub fn prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.prefix = prefix.into();
+
+        self
+    }
+
+    /// Sets whether the names the schema builder gives indexes and foreign keys start from the
+    /// prefixed table name. The default is `true`.
+    ///
+    /// ```
+    /// use laravel::config::database::ConnectionConfig;
+    ///
+    /// let connection = ConnectionConfig::new("mysql://app@10.0.0.5/shared")
+    ///     .prefix("app_")
+    ///     .prefix_indexes(false);
+    ///
+    /// assert!(!connection.prefix_indexes);
+    /// ```
+    #[must_use]
+    pub const fn prefix_indexes(mut self, prefix_indexes: bool) -> Self {
+        self.prefix_indexes = prefix_indexes;
+
+        self
+    }
+
     /// Sends write queries to `endpoint` instead of the connection's source.
     #[must_use]
     pub fn write(mut self, endpoint: Endpoint) -> Self {
@@ -448,6 +497,8 @@ impl fmt::Debug for ConnectionConfig {
             .field("init_sql", &"[redacted]")
             .field("max_connections", &self.max_connections)
             .field("time_precision", &self.time_precision)
+            .field("prefix", &self.prefix)
+            .field("prefix_indexes", &self.prefix_indexes)
             .field("acquire_timeout", &self.acquire_timeout)
             .field("idle_timeout", &self.idle_timeout)
             .field("max_lifetime", &self.max_lifetime)

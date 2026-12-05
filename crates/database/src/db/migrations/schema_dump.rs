@@ -130,6 +130,9 @@ impl SchemaFile {
 /// written.
 pub async fn dump(connection: &AnyConnection, path: &Path, migration_data: bool) -> Result<()> {
     let migration_data = migration_data && connection.schema().has_table("migrations").await?;
+    // The `migrations` table as the database stores it. `has_table` has connected, so the prefix
+    // was checked to be letters, digits, and underscores before a client reads it as an argument.
+    let migrations = format!("{}migrations", connection.configuration().prefix);
     let dumped = match connection.driver() {
         #[cfg(feature = "database-postgres")]
         Driver::Postgres => {
@@ -144,7 +147,11 @@ pub async fn dump(connection: &AnyConnection, path: &Path, migration_data: bool)
                     .scalar()
                     .await?
                     .ok_or_else(|| crate::error::fail("the PostgreSQL connection has no current schema"))?;
-                let table = format!("{schema}.migrations");
+                // `pg_dump` reads a pattern and lowercases its unquoted letters...
+                let mut table = String::new();
+                crate::db::identifier::push_quoted(&mut table, Driver::Postgres, &schema);
+                table.push('.');
+                crate::db::identifier::push_quoted(&mut table, Driver::Postgres, &migrations);
                 dumped.extend(
                     client
                         .run(
@@ -168,7 +175,7 @@ pub async fn dump(connection: &AnyConnection, path: &Path, migration_data: bool)
                 dumped.extend(
                     client
                         .mysqldump(&[
-                            "migrations",
+                            &migrations,
                             "--no-create-info",
                             "--skip-extended-insert",
                             "--skip-routines",
@@ -181,7 +188,7 @@ pub async fn dump(connection: &AnyConnection, path: &Path, migration_data: bool)
             dumped
         }
         #[cfg(feature = "database-sqlite")]
-        Driver::Sqlite => dump_sqlite(connection, migration_data).await?,
+        Driver::Sqlite => dump_sqlite(connection, migration_data.then_some(&migrations)).await?,
         #[cfg_attr(
             all(
                 feature = "database-postgres",
@@ -202,9 +209,10 @@ pub async fn dump(connection: &AnyConnection, path: &Path, migration_data: bool)
 }
 
 /// `sqlite3`'s schema without SQLite's own tables or the shadow tables of virtual tables, which
-/// creating the virtual table creates, then the `migrations` table's `INSERT` statements.
+/// creating the virtual table creates, then the `INSERT` statements of `migrations`, the
+/// `migrations` table under its stored name.
 #[cfg(feature = "database-sqlite")]
-async fn dump_sqlite(connection: &AnyConnection, migration_data: bool) -> Result<Vec<u8>> {
+async fn dump_sqlite(connection: &AnyConnection, migrations: Option<&str>) -> Result<Vec<u8>> {
     let client = Client::sqlite(connection)?;
     let schema = client.run("sqlite3", &[".schema --indent"], None).await?;
     let internal = regex::Regex::new(r"(?is)CREATE TABLE sqlite_.+?\);[\r\n]+").expect("the pattern is valid");
@@ -230,9 +238,15 @@ async fn dump_sqlite(connection: &AnyConnection, migration_data: bool) -> Result
     }
     schema.push('\n');
 
-    if migration_data {
-        let rows = client.run("sqlite3", &[".dump 'migrations'"], None).await?;
-        let insert = regex::Regex::new(r"(?i)^\s*(--|INSERT\s)").expect("the pattern is valid");
+    if let Some(migrations) = migrations {
+        let rows = client.run("sqlite3", &[&format!(".dump '{migrations}'")], None).await?;
+        // `.dump` takes a `LIKE` pattern, in which the `_` of a table prefix matches any character,
+        // so it may return another table's rows too...
+        let insert = regex::Regex::new(&format!(
+            r#"(?i)^\s*(--|INSERT\s+INTO\s+["'`]?{}["'`]?[\s(])"#,
+            regex::escape(migrations)
+        ))
+        .expect("the pattern is escaped");
         for line in String::from_utf8_lossy(&rows)
             .lines()
             .filter(|line| insert.is_match(line))

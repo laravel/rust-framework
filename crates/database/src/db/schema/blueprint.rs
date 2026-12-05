@@ -35,6 +35,8 @@ pub struct Blueprint {
     pub(crate) columns: Vec<ColumnDefinition>,
     pub(crate) commands: Vec<Command>,
     pub(crate) options: TableOptions,
+    /// The table name that the default names of indexes and foreign keys start from.
+    pub(crate) index_table: String,
     /// The connection's time precision, which time columns keep unless they set their own.
     time_precision: u8,
 }
@@ -65,9 +67,10 @@ pub(crate) enum Command {
 }
 
 impl Blueprint {
-    pub(crate) fn new(table: TableName, time_precision: u8) -> Self {
+    pub(crate) fn new(table: TableName, index_table: String, time_precision: u8) -> Self {
         Self {
             table,
+            index_table,
             columns: Vec::new(),
             commands: Vec::new(),
             options: TableOptions::default(),
@@ -624,7 +627,7 @@ impl Blueprint {
     }
 
     fn drop_index_of(&mut self, kind: IndexKind, index: impl IntoIndexName) {
-        let name = index.into_index().name(&self.table.to_string(), kind.suffix());
+        let name = index.into_index().name(&self.index_table, kind.suffix());
         self.commands.push(Command::DropIndex { kind, name });
     }
 
@@ -658,7 +661,7 @@ impl Blueprint {
     /// Drop a foreign key by its name, or by its columns, which give the foreign key the name
     /// `{table}_{columns}_foreign`.
     pub fn drop_foreign(&mut self, index: impl IntoIndexName) {
-        let name = index.into_index().name(&self.table.to_string(), "foreign");
+        let name = index.into_index().name(&self.index_table, "foreign");
         self.commands.push(Command::DropForeign(name));
     }
 

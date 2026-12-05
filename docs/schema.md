@@ -335,7 +335,7 @@ tx.schema()
 | `spatial_index(columns)` | A spatial index, except on SQLite |
 | `vector_index(column)` | Cosine-distance index for [vector columns](#vector-columns) |
 
-Laravel generates index names using the convention `{table}_{columns}_{kind}`, such as `users_email_unique` or `users_team_id_created_at_index`. You can specify a custom name with `.name(..)`:
+Laravel generates index names using the convention `{table}_{columns}_{kind}`, such as `users_email_unique` or `users_team_id_created_at_index`. On a connection with a [table prefix](database.md#table-prefix), `{table}` is the prefixed name. You can specify a custom name with `.name(..)`:
 
 ```rust
 table.unique(["team_id", "email"]).name("users_team_email_unique");
