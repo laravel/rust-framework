@@ -21,3 +21,12 @@ To upgrade, change the `laravel-rust` version in your application's `Cargo.toml`
 - Use `numeric::Decimal` for canonical strings from number inputs or JavaScript, and
   `LocalizedDecimal` for localized text. Under German, localized `"1.500"` means `1500`
   and `"1.5"` is invalid. JSON numbers remain canonical independently of locale.
+
+- Thai locales (`th`, `th_TH`, `th-TH`) using Latin digits now also accept Thai digits in
+  `Formatter::parse_number` and `LocalizedDecimal`, including mixed Thai/ASCII input. Output,
+  separators and strict grouping are unchanged. Other selected systems retain their existing
+  acceptance rules; `th-u-nu-thai` continues to accept Thai and ASCII input.
+- Localized Thai dates use the Buddhist calendar by default (2026 becomes 2569), unlike PHP
+  code configured for Gregorian dates. Use `locale="th-u-ca-gregory"` for localized Gregorian
+  output. Explicit strftime patterns retain Gregorian years and English textual names; short
+  localized Thai dates retain the full Buddhist year.

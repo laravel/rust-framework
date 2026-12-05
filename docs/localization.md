@@ -212,6 +212,12 @@ Explicit strftime patterns such as `date("%Y-%m-%d")` retain Jiff's existing beh
 English textual names. A strftime pattern cannot be combined with `style=`. Relative date filters
 keep their existing behavior.
 
+Localized dates also follow the locale's calendar. For `th`/`th-TH`, the default is Buddhist:
+2026-12-05 displays a year of 2569. Use `locale="th-u-ca-gregory"` for localized Gregorian dates.
+This can change output when porting a PHP application that used Gregorian dates. Explicit strftime
+patterns still use Gregorian years and English textual names: `date("%Y")` gives `2026` even when
+localized `date` gives a Buddhist year. Short Thai dates retain the full Buddhist year (`5/12/2569`).
+
 The same implementation is available without the template engine or a database:
 
 ```rust
@@ -268,6 +274,13 @@ The localized parser accepts ASCII digits alongside the locale's selected digits
 input. It treats `-` and `−` as equivalent and ignores only the directional marks U+200E, U+200F,
 and U+061C. Decimal and grouping separators still follow the locale: accepting ASCII digits in
 `ar_SA` does not make `"1234.5"` valid localized input.
+
+For Thai locales (`th`, `th_TH`, `th-TH`), when ICU selects Latin digits, the parser additionally
+accepts Thai digits `๐–๙`, including mixed input: `"๑,๒๓๔.๕๐"` and `"1,๒3๔.5๐"` both produce
+`1234.50`. Output remains Latin by default. `th-u-nu-thai` selects Thai output and already accepts
+Thai and ASCII input. Other selected systems, such as `th-u-nu-arab`, continue accepting ASCII and
+their own digits without this additional Thai-digit acceptance. Separators and grouping remain
+strictly locale-specific; this is not acceptance of arbitrary Unicode digits.
 
 ### Grouping and nullable columns
 

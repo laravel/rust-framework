@@ -17,7 +17,9 @@ pub(super) const LOCALIZED_DECIMAL_NEWTYPE: &str = "laravel::validation::Localiz
 /// In German, localized `"1.500"` means `1500`, while canonical `"1.500"` means the decimal
 /// `1.500`; localized `"1.5"` is invalid. ASCII digits and the locale's selected digits are
 /// accepted, but separators must follow the locale. Presentation grouping options do not
-/// change parsing.
+/// change parsing. Thai locales using Latin digits additionally accept Thai digits (`๐–๙`),
+/// including mixed Thai/ASCII input; another selected system, such as `th-u-nu-arab`, does not
+/// receive this additional acceptance.
 ///
 /// Use this type on forms that collect localized text. Strings use [`crate::lang::locale`]; JSON numbers keep
 /// their canonical decimal interpretation. The locale must be selected before decoding input.

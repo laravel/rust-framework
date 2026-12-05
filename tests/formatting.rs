@@ -249,3 +249,52 @@ fn grouping_policies_preserve_locale_patterns_and_parsing() {
         assert_eq!(f.currency(&decimal("1234.5"), code).unwrap(), expected);
     }
 }
+
+#[test]
+fn thai_locales_with_latin_digits_accept_native_and_mixed_input() {
+    for locale in ["th", "th_TH", "th-TH", "th-u-nu-latn", "th-TH-u-ca-gregory"] {
+        let formatter = Formatter::new(locale).unwrap();
+        for (input, canonical) in [
+            ("๑๒๓", "123"),
+            ("๐๑๒๓๔๕๖๗๘๙", "123456789"),
+            ("๑,๒๓๔.๕๐", "1234.50"),
+            ("1,๒3๔.5๐", "1234.50"),
+            ("-๑,๒๓๔.๕๐", "-1234.50"),
+            ("−๑๒๓.๕๐", "-123.50"),
+            ("๐.๐๐", "0"),
+            ("๙,๐๐๗,๑๙๙,๒๕๔,๗๔๐,๙๙๓.๑๒", "9007199254740993.12"),
+        ] {
+            let parsed = formatter.parse_number(input).unwrap();
+            assert_eq!(parsed.to_string(), canonical, "{locale}: {input}");
+        }
+        assert_eq!(formatter.number(&decimal("1234.50"), 2).unwrap(), "1,234.50");
+        for input in ["๑๒,๓๔.๕๐", "๑.๒๓๔,๕๐", "๑,๒๓๔٫๕๐", "--๑", "๑-๒", "๑๒๓x", "١٢٣", "१२३"]
+        {
+            assert!(formatter.parse_number(input).is_err(), "{locale}: {input}");
+        }
+        assert!(formatter.parse_number(&"๑".repeat(1025)).is_err());
+        assert!(
+            formatter
+                .parse_number(&format!("{}๑", "\u{200e}".repeat(3000)))
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn thai_digit_acceptance_respects_the_language_and_selected_numbering_system() {
+    for locale in ["en", "en-TH", "de", "ar_SA", "th-u-nu-arab"] {
+        let formatter = Formatter::new(locale).unwrap();
+        assert!(formatter.parse_number("๑๒๓").is_err(), "{locale}");
+        assert!(formatter.parse_number("๑,๒๓๔.๕๐").is_err(), "{locale}");
+    }
+    let arabic = Formatter::new("th-u-nu-arab").unwrap();
+    let arabic_output = arabic.number(&decimal("1234.50"), 2).unwrap();
+    assert!(arabic_output.contains('١'));
+    assert_eq!(arabic.parse_number(&arabic_output).unwrap().to_string(), "1234.50");
+    assert_eq!(arabic.parse_number("1234").unwrap().to_string(), "1234");
+    let thai = Formatter::new("th-u-nu-thai").unwrap();
+    assert_eq!(thai.parse_number("๑,๒๓๔.๕๐").unwrap().to_string(), "1234.50");
+    assert_eq!(thai.parse_number("1,234.50").unwrap().to_string(), "1234.50");
+    assert_eq!(thai.number(&decimal("1234.50"), 2).unwrap(), "๑,๒๓๔.๕๐");
+}

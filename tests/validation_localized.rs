@@ -194,3 +194,71 @@ async fn arabic_localized_input_accepts_latin_keyboard_digits_and_preserves_erro
     response.assert_status(422);
     assert!(response.json()["errors"]["lines.1"].is_array());
 }
+
+#[tokio::test]
+async fn thai_localized_input_accepts_native_digits_and_preserves_canonical_json_numbers() {
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_LOCALE", "th-TH")]))
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/amounts", |Valid(input): Valid<Amounts>| async move { Json(input) });
+            });
+        })
+        .create();
+    for amount in ["๑,๒๓๔.๕๐", "1,๒3๔.5๐", "1234.50"] {
+        let response = app
+            .post("/api/amounts")
+            .json(json!({"amount": amount, "optional": "๐.๑๐", "lines": ["๑๒.๐๐", "๙๐๐๗๑๙๙๒๕๔๗๔๐๙๙๓.๑๒"]}))
+            .await;
+        response.assert_ok();
+        assert_eq!(response.json()["amount"], "1234.50");
+        assert_eq!(response.json()["optional"], "0.10");
+        assert_eq!(response.json()["lines"][0], "12.00");
+        assert_eq!(response.json()["lines"][1], "9007199254740993.12");
+        let response = app.post("/api/amounts").form([("amount", amount)]).await;
+        response.assert_ok();
+        assert_eq!(response.json()["amount"], "1234.50");
+        assert!(response.json()["optional"].is_null());
+    }
+    let response = app
+        .post("/api/amounts")
+        .header("content-type", "application/json")
+        .header("accept", "application/json")
+        .body(r#"{"amount":1234.50,"lines":[9007199254740993.12]}"#)
+        .await;
+    response.assert_ok();
+    assert_eq!(response.json()["amount"], "1234.50");
+    assert_eq!(response.json()["lines"][0], "9007199254740993.12");
+    let response = app
+        .post("/api/amounts")
+        .json(json!({"amount": "๑๒๓.๐๐", "lines": ["๑.๐๐", "๑๒,๓๔.๕๐"]}))
+        .await;
+    response.assert_status(422);
+    assert!(response.json()["errors"]["lines.1"].is_array());
+    let response = app.post("/api/amounts").json(json!({"amount": "๑,๒๓๔.๕๑"})).await;
+    response.assert_status(422);
+    assert_eq!(
+        response.json()["errors"]["amount"],
+        json!(["The amount field must be a multiple of 0.05."])
+    );
+}
+
+#[tokio::test]
+async fn thai_form_errors_preserve_the_original_native_digit_input() {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_env("APP_LOCALE", "th")
+        .with_routing(|routing, _| {
+            routing.web(|route: &mut Router| {
+                route.post("/amounts", |Valid(input): Valid<Amounts>| async move { Json(input) });
+            });
+        })
+        .create();
+    // Parses successfully, then fails the existing multiple_of(0.05) validation rule.
+    app.post("/amounts")
+        .header("referer", "http://localhost/amounts")
+        .form([("amount", "๑,๒๓๔.๕๑")])
+        .await
+        .assert_redirect()
+        .assert_session_has("_old_input.amount", "๑,๒๓๔.๕๑");
+}

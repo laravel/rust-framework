@@ -5,6 +5,7 @@ impl Formatter {
     /// Reads a localized decimal using this formatter's symbols, digits, and grouping sizes.
     /// Grouping is optional, but must be correct when present. Currency signs, percent signs,
     /// exponent notation, and trailing text are rejected.
+    /// Thai locales using Latin digits additionally accept Thai digits, including mixed input.
     ///
     /// # Errors
     /// Returns an error for malformed input or a decimal exceeding the framework's limits.
@@ -15,6 +16,8 @@ impl Formatter {
             return Err(FormatError::Number);
         }
         let symbols = self.symbols.get();
+        let accept_thai_digits =
+            self.locale.id.language.as_str() == "th" && self.digits.get().iter().copied().eq('0'..='9');
         let normalized_signs = normalize_signs(text);
         let text = normalized_signs.trim();
         let mut negative = false;
@@ -69,6 +72,9 @@ impl Formatter {
                 .map(|c| {
                     if c.is_ascii_digit() {
                         return Ok(c);
+                    }
+                    if accept_thai_digits && ('๐'..='๙').contains(&c) {
+                        return Ok(char::from(b'0' + (c as u32 - '๐' as u32) as u8));
                     }
                     self.digits
                         .get()
