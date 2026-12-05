@@ -512,7 +512,8 @@ struct CspNonce(Mutex<Option<String>>);
 
 /// Sets a Content Security Policy nonce for the current request.
 ///
-/// Every tag that [`vite`] and [`vite_react_refresh`] render for this request includes `nonce="..."`,
+/// Every tag that [`vite`], [`vite_with_build_dir`], and [`vite_react_refresh`] render for this request
+/// includes `nonce="..."`,
 /// and templates can read the same value with `{{ csp_nonce() }}` for inline `<script>` or
 /// `<style>` tags. Passing an empty string clears the nonce.
 ///
@@ -597,12 +598,8 @@ where
     vite_tags(&Context::expect("laravel::view::vite()"), entries, None)
 }
 
-/// Returns the `<script>` and `<link>` tags for Vite entry points built into another directory
-/// under `public`, such as `vite_with_build_dir(["resources/js/admin.ts"], "admin-build")` for an
-/// application with a second Vite build. In templates, pass the directory as `build_dir`:
-/// `vite("resources/js/admin.ts", build_dir="admin-build")`.
-///
-/// The tags work like [`vite`]'s, carrying any nonce set with [`use_csp_nonce`].
+/// Like [`vite`], for entry points built into another directory under `public`. In templates,
+/// pass `build_dir`: `vite("resources/js/admin.ts", build_dir="admin-build")`.
 ///
 /// # Panics
 ///

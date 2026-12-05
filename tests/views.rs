@@ -1974,22 +1974,130 @@ async fn csp_nonce_applies_to_hot_vite_tags_react_refresh_and_reload_script() {
     );
 }
 
+const ADMIN_MANIFEST: (&str, &str) = (
+    "public/admin-build/.vite/manifest.json",
+    r#"{"resources/js/admin.ts": {"file": "assets/admin-5e6f.js", "css": ["assets/admin-7a8b.css"]}}"#,
+);
+
+const ADMIN_TAGS: &str = concat!(
+    r#"<link rel="stylesheet" href="/admin-build/assets/admin-7a8b.css">"#,
+    "\n",
+    r#"<script type="module" src="/admin-build/assets/admin-5e6f.js"></script>"#,
+);
+
 #[tokio::test]
-async fn vite_reads_a_build_directory_given_per_call() {
-    let manifest = r#"{
-        "resources/js/admin.ts": {
-            "file": "assets/admin-5e6f.js",
-            "css": ["assets/admin-7a8b.css"]
-        }
-    }"#;
+async fn vite_reads_another_build_directory_per_call() {
+    let mut files = vite_files(false);
+    files.push(ADMIN_MANIFEST);
+    files.push((
+        "resources/views/admin.html",
+        r#"{{ vite("resources/js/app.ts") }}|{{ vite("resources/js/admin.ts", build_dir="admin-build") }}|{{ vite("resources/js/app.ts") }}"#,
+    ));
+    let root = root("vite-build-dir", &files);
+
+    let html = render(&root, view("admin", ())).await.unwrap();
+    let [before, admin, after] = html.split('|').collect::<Vec<_>>()[..] else {
+        panic!("{html}");
+    };
+
+    assert_eq!(admin, ADMIN_TAGS);
+    assert!(
+        before.contains(r#"<script type="module" src="/build/assets/app-1a2b.js"></script>"#),
+        "{html}"
+    );
+    assert_eq!(before, after, "another build shouldn't change the default one");
+}
+
+#[tokio::test]
+async fn vite_with_build_dir_reads_another_build_directory() {
+    let root = root("vite-build-dir-fn", &[ADMIN_MANIFEST]);
+
+    let html = app(&root, false)
+        .scope(async || laravel::view::vite_with_build_dir(["resources/js/admin.ts"], "admin-build").into_string())
+        .await;
+
+    assert_eq!(html, ADMIN_TAGS);
+}
+
+#[tokio::test]
+async fn vite_build_directories_ignore_surrounding_slashes() {
     let root = root(
-        "vite-build-dir",
+        "vite-build-dir-slashes",
         &[
-            ("public/admin-build/.vite/manifest.json", manifest),
+            ADMIN_MANIFEST,
+            (
+                "resources/views/admin.html",
+                r#"{{ vite("resources/js/admin.ts", build_dir="/admin-build/") }}"#,
+            ),
+        ],
+    );
+
+    let html = render(&root, view("admin", ())).await.unwrap();
+
+    assert_eq!(html, ADMIN_TAGS);
+}
+
+#[tokio::test]
+async fn vite_points_another_build_at_the_dev_server_while_it_runs() {
+    let mut files = vite_files(true);
+    files.push((
+        "resources/views/admin.html",
+        r#"{{ vite("resources/js/admin.ts", build_dir="admin-build") }}"#,
+    ));
+    let root = root("vite-build-dir-hot", &files);
+
+    let html = render(&root, view("admin", ())).await.unwrap();
+
+    assert!(html.contains(r#"src="http://localhost:5173/@vite/client""#), "{html}");
+    assert!(
+        html.contains(r#"src="http://localhost:5173/resources/js/admin.ts""#),
+        "{html}"
+    );
+    assert!(!html.contains("admin-build"), "{html}");
+}
+
+#[tokio::test]
+async fn csp_nonce_applies_to_another_builds_vite_tags() {
+    let root = root(
+        "vite-build-dir-csp",
+        &[
+            ADMIN_MANIFEST,
             (
                 "resources/views/admin.html",
                 r#"{{ vite("resources/js/admin.ts", build_dir="admin-build") }}"#,
             ),
+        ],
+    );
+    let app = Application::configure()
+        .for_testing(&root)
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/admin", || async {
+                    laravel::view::use_csp_nonce("r4nd0m");
+                    view("admin", ())
+                });
+            });
+        })
+        .create();
+
+    let html = app.get("/admin").await.assert_ok().text();
+
+    assert!(
+        html.contains(r#"<link rel="stylesheet" href="/admin-build/assets/admin-7a8b.css" nonce="r4nd0m">"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<script type="module" src="/admin-build/assets/admin-5e6f.js" nonce="r4nd0m"></script>"#),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn vite_rejects_options_it_does_not_know() {
+    let root = root(
+        "vite-build-dir-typo",
+        &[
+            ADMIN_MANIFEST,
             (
                 "resources/views/typo.html",
                 r#"{{ vite("resources/js/admin.ts", build_dirr="admin-build") }}"#,
@@ -1997,28 +2105,7 @@ async fn vite_reads_a_build_directory_given_per_call() {
         ],
     );
 
-    let app = Application::configure()
-        .for_testing(&root)
-        .with_routing(|routing, _| {
-            routing.web(|route| {
-                route.get("/template", || async { view("admin", ()) });
-                route.get("/handler", || async {
-                    laravel::view::vite_with_build_dir(["resources/js/admin.ts"], "admin-build").into_string()
-                });
-                route.get("/typo", || async { view("typo", ()) });
-            });
-        })
-        .create();
+    let error = render(&root, view("typo", ())).await.unwrap_err().to_string();
 
-    let expected = concat!(
-        r#"<link rel="stylesheet" href="/admin-build/assets/admin-7a8b.css">"#,
-        "\n",
-        r#"<script type="module" src="/admin-build/assets/admin-5e6f.js"></script>"#,
-    );
-    let template = app.get("/template").await.assert_ok().text();
-    assert_eq!(template, expected);
-    let handler = app.get("/handler").await.assert_ok().text();
-    assert_eq!(handler, expected);
-
-    app.get("/typo").await.assert_internal_server_error();
+    assert!(error.contains("build_dirr"), "{error}");
 }
