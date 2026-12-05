@@ -254,7 +254,20 @@ impl Request {
         let Some(request) = context.request() else {
             return;
         };
-        request.set_form_input(self.form_input());
+        if self.body_kind() == BodyKind::Multipart || matches!(&self.loaded, Some(Loaded::Multipart { .. })) {
+            // Deferring multipart input must not extend an uploaded file's lifetime.
+            request.set_form_input(self.form_input());
+            return;
+        }
+        let input = Arc::clone(&self.input);
+        let passwords = self.passwords.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        request.set_form_input_lazy(move || {
+            let mut input = input::to_json_map(&input);
+            for path in &passwords {
+                input::forget_segments(&mut input, path);
+            }
+            Arc::new(input)
+        });
     }
 
     /// The input without uploaded files or the [`Password`](crate::hash::Password) fields that
@@ -869,6 +882,11 @@ async fn read_body(body: Body, limit: usize) -> std::result::Result<Bytes, axum:
     let mut bytes = bytes::BytesMut::new();
     while let Some(frame) = http_body_util::BodyExt::frame(&mut body).await {
         if let Ok(data) = frame.map_err(axum::Error::new)?.into_data() {
+            // Only retain a source chunk when no further frame can be pending. Otherwise
+            // copy and release it before polling again, preserving producer backpressure.
+            if bytes.is_empty() && http_body::Body::is_end_stream(&body) {
+                return Ok(data);
+            }
             bytes.extend_from_slice(&data);
         }
     }
