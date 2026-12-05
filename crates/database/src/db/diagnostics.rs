@@ -320,8 +320,12 @@ const LOST_CONNECTION_MESSAGES: [&str; 14] = [
 /// as a primary demoted to a read-only replica. Authentication and SQL errors return `false`.
 #[must_use]
 pub fn is_lost_connection(error: &crate::Error) -> bool {
-    match error.downcast_ref::<sqlx::Error>() {
-        Some(sqlx::Error::Io(error)) => matches!(
+    error.downcast_ref::<sqlx::Error>().is_some_and(is_lost_sqlx_connection)
+}
+
+pub(super) fn is_lost_sqlx_connection(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::Io(error) => matches!(
             error.kind(),
             std::io::ErrorKind::UnexpectedEof
                 | std::io::ErrorKind::ConnectionReset
@@ -329,7 +333,7 @@ pub fn is_lost_connection(error: &crate::Error) -> bool {
                 | std::io::ErrorKind::BrokenPipe
                 | std::io::ErrorKind::NotConnected
         ),
-        Some(sqlx::Error::Database(error)) => is_lost_database_error(error.as_ref()),
+        sqlx::Error::Database(error) => is_lost_database_error(error.as_ref()),
         _ => false,
     }
 }

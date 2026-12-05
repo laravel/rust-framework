@@ -20,6 +20,11 @@ autotests = false
 name = "laravel"
 
 [[test]]
+name = "postgres_sqlx_handle"
+path = "tests/postgres_sqlx_handle.rs"
+required-features = ["database-sqlx", "database-postgres"]
+
+[[test]]
 name = "core"
 path = "tests/suite_core.rs"
 
@@ -95,6 +100,8 @@ database = ["dep:sqlx", "dep:fake", "dep:laravel-rust-model-macros", "laravel_co
 database-sqlite = ["database", "sqlx/sqlite", "laravel_core/database-sqlite", "laravel_database/database-sqlite", "laravel_cache/database-sqlite", "laravel_http/database-sqlite", "laravel_queue/database-sqlite", "laravel_events/database-sqlite", "laravel_notifications/database-sqlite", "laravel_workflow/database-sqlite", "laravel_schedule/database-sqlite", "laravel_feature/database-sqlite", "laravel_search?/database-sqlite"]
 ## PostgreSQL database connections.
 database-postgres = ["database", "sqlx/postgres", "laravel_core/database-postgres", "laravel_database/database-postgres", "laravel_cache/database-postgres", "laravel_http/database-postgres", "laravel_queue/database-postgres", "laravel_events/database-postgres", "laravel_notifications/database-postgres", "laravel_workflow/database-postgres", "laravel_schedule/database-postgres", "laravel_feature/database-postgres", "laravel_search?/database-postgres"]
+## Native SQLx Executor and Acquire handles that follow pool replacement. Select a driver too.
+database-sqlx = ["database", "laravel_database/database-sqlx", "sqlx/macros"]
 ## MySQL and MariaDB database connections.
 database-mysql = ["database", "sqlx/mysql", "laravel_core/database-mysql", "laravel_database/database-mysql", "laravel_cache/database-mysql", "laravel_http/database-mysql", "laravel_queue/database-mysql", "laravel_events/database-mysql", "laravel_notifications/database-mysql", "laravel_workflow/database-mysql", "laravel_schedule/database-mysql", "laravel_feature/database-mysql", "laravel_search?/database-mysql"]
 ## Named, lazy Redis connections: `laravel::redis`, and the `redis` cache store, session driver and queue driver.

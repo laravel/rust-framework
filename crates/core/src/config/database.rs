@@ -168,6 +168,37 @@ fn normalize_cloud_credentials(url: &mut String) {
     }
 }
 
+/// When to verify a reused physical connection before handing it to a caller.
+/// New connections have already completed their handshake and initialization. Test pools retain
+/// their pinned connection and savepoint hooks instead of replacing it after a failed ping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckoutPing {
+    /// Verify every reused connection, including one parked by the framework.
+    Always,
+    /// Skip checkout verification. A stale connection may fail its first query.
+    Never,
+    /// Verify connections idle longer than this duration.
+    IdleAfter(ExactDuration),
+}
+
+impl Default for CheckoutPing {
+    fn default() -> Self {
+        Self::IdleAfter(ExactDuration::new(Duration::from_secs(60)))
+    }
+}
+
+impl CheckoutPing {
+    /// Whether a connection idle for `idle` needs verification.
+    #[must_use]
+    pub fn should_ping(self, idle: Duration) -> bool {
+        match self {
+            Self::Always => true,
+            Self::Never => false,
+            Self::IdleAfter(threshold) => idle > *threshold,
+        }
+    }
+}
+
 /// A database connection: what it connects to, the SQL that starts each session, and its pool
 /// settings.
 ///
@@ -198,6 +229,8 @@ pub struct ConnectionConfig {
     /// How long acquiring a connection from each host's pool may take, including opening the
     /// connection. The default is 30 seconds.
     pub acquire_timeout: ExactDuration,
+    /// Verification policy for reused connections. Defaults to idle longer than 60 seconds.
+    pub checkout_ping: CheckoutPing,
     /// How long an unused physical connection stays open. The default is 10 minutes.
     pub idle_timeout: Option<ExactDuration>,
     /// How long the pool uses a physical connection before replacing it. The default is 30
@@ -303,6 +336,7 @@ impl ConnectionConfig {
             max_connections: 10,
             time_precision: 6,
             acquire_timeout: ExactDuration::new(Duration::from_secs(30)),
+            checkout_ping: CheckoutPing::IdleAfter(ExactDuration::new(Duration::from_secs(60))),
             idle_timeout: Some(ExactDuration::new(Duration::from_secs(600))),
             max_lifetime: Some(ExactDuration::new(Duration::from_mins(30))),
             write: None,
@@ -350,6 +384,13 @@ impl ConnectionConfig {
     pub fn acquire_timeout(mut self, timeout: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.acquire_timeout = crate::clock::exact_duration(timeout).into();
 
+        self
+    }
+
+    /// Sets checkout verification for both framework queries and native SQLx callers.
+    #[must_use]
+    pub const fn checkout_ping(mut self, policy: CheckoutPing) -> Self {
+        self.checkout_ping = policy;
         self
     }
 
@@ -449,6 +490,7 @@ impl fmt::Debug for ConnectionConfig {
             .field("max_connections", &self.max_connections)
             .field("time_precision", &self.time_precision)
             .field("acquire_timeout", &self.acquire_timeout)
+            .field("checkout_ping", &self.checkout_ping)
             .field("idle_timeout", &self.idle_timeout)
             .field("max_lifetime", &self.max_lifetime)
             .field("write", &self.write)

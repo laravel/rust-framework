@@ -5,7 +5,11 @@ mod builder;
 #[doc(hidden)]
 pub use laravel_core::db::callbacks;
 mod connection;
+#[cfg(feature = "database-sqlx")]
+mod sqlx_handle;
 pub(crate) use laravel_core::db::defaults;
+#[cfg(feature = "database-sqlx")]
+pub use sqlx_handle::SqlxHandle;
 mod diagnostics;
 #[doc(hidden)]
 pub mod identifier;
@@ -460,6 +464,18 @@ impl Entry {
 
     fn disconnect(&self) {
         self.connect_with(self.pools().mode().clone());
+    }
+
+    /// A late failure from a retired generation must not retire the current one.
+    fn disconnect_if_current(&self, failed: &Arc<Pools>) {
+        let old = {
+            let mut current = self.pools.lock().unwrap_or_else(PoisonError::into_inner);
+            if !Arc::ptr_eq(&current, failed) || failed.is_retired() {
+                return;
+            }
+            std::mem::replace(&mut *current, Arc::new(Pools::new(failed.mode().clone(), &self.config)))
+        };
+        old.retire();
     }
 
     /// Replace the pools with fresh ones that connect as `mode` says, and retire the old ones.
