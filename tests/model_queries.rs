@@ -269,6 +269,7 @@ on_each_database! {
     unions_of_model_queries_order_by_typed_columns => "laravel_model_union_orders",
     scopes_and_negated_column_helpers_filter_models_and_tables => "laravel_model_scopes",
     models_read_rows_after_a_column_is_added => "laravel_model_added_column",
+    table_queries_read_every_column_after_a_column_is_added => "laravel_table_added_column",
 }
 
 /// A migration that adds a column while the application runs, as in a rolling deploy, doesn't
@@ -299,6 +300,38 @@ async fn models_read_rows_after_a_column_is_added(app: Application) -> laravel::
             Song::find(song.id).await?.map(|song| song.title),
             Some("Five".to_owned())
         );
+
+        Ok(())
+    })
+    .await
+}
+
+#[derive(Debug, db::FromRow)]
+struct SongTitle {
+    title: String,
+}
+
+/// The same for a query builder read that selects every column, whose columns the framework doesn't
+/// know: its statement isn't kept on the connection, so it reads the table as it is now.
+async fn table_queries_read_every_column_after_a_column_is_added(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        create_songs().await?;
+        let titles = async || -> laravel::Result<Vec<String>> {
+            let songs = db::table("songs").order_by("id").get::<SongTitle>().await?;
+            Ok(songs.into_iter().map(|song| song.title).collect())
+        };
+        assert_eq!(titles().await?, ["One", "Two", "Three", "Four"]);
+
+        db::default_connection()?
+            .schema()
+            .alter("songs", |table| {
+                table.string("genre").nullable();
+            })
+            .await?;
+
+        assert_eq!(titles().await?, ["One", "Two", "Three", "Four"]);
+        let first = db::table("songs").order_by("id").first::<SongTitle>().await?;
+        assert_eq!(first.map(|song| song.title), Some("One".to_owned()));
 
         Ok(())
     })

@@ -133,6 +133,8 @@ pub struct Query<'c, DB: Backend> {
     force_write: bool,
     bindings: Vec<Binding>,
     replay: bool,
+    /// Whether the connection keeps the prepared statement for the next run of the same SQL.
+    persistent: bool,
     location: &'static Location<'static>,
 }
 
@@ -159,6 +161,7 @@ impl<'c, DB: Backend> Query<'c, DB> {
             force_write: false,
             bindings: Vec::new(),
             replay: false,
+            persistent: true,
             location: Location::caller(),
         }
     }
@@ -237,6 +240,13 @@ impl<'c, DB: Backend> Query<'c, DB> {
     /// attempt before the connection broke. Queries in a transaction and cursors never run twice.
     pub const fn retry_on_lost_connection(mut self) -> Self {
         self.replay = true;
+        self
+    }
+
+    /// Keep the prepared statement on the connection for the next run of the same SQL. `false` suits a
+    /// statement whose result columns can change between runs, such as `select *`.
+    pub(crate) const fn persistent(mut self, persistent: bool) -> Self {
+        self.persistent = persistent;
         self
     }
 
@@ -806,6 +816,7 @@ where
             Source::Transaction { .. } => None,
         };
         let retry_arguments = self.replay.then(|| arguments.clone());
+        let persistent = self.persistent;
 
         let (mut session, state) = self
             .source
@@ -820,7 +831,11 @@ where
 
         let started = Instant::now();
         let result = session
-            .run(&info, sqlx::query_with(sql.clone(), arguments), &execute)
+            .run(
+                &info,
+                sqlx::query_with(sql.clone(), arguments).persistent(persistent),
+                &execute,
+            )
             .await;
         info.elapsed = started.elapsed().into();
         drop(session);
@@ -837,7 +852,7 @@ where
                     .await
                     .map_err(|error| info.locate(error))?;
                 let started = Instant::now();
-                let retry = sqlx::query_with(sql, retry_arguments);
+                let retry = sqlx::query_with(sql, retry_arguments).persistent(persistent);
                 let result = session.run(&info, retry, &execute).await;
                 info.elapsed += started.elapsed();
                 result
@@ -986,7 +1001,7 @@ where
                 }
             };
             let mut observed = false;
-            let mut rows = sqlx::query_with(query.sql, arguments).fetch(connection);
+            let mut rows = sqlx::query_with(query.sql, arguments).persistent(query.persistent).fetch(connection);
             let error = loop {
                 match rows.try_next().await {
                     Ok(row) => {

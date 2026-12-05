@@ -233,6 +233,11 @@ impl<'c> AnyQuery<'c> {
         dispatch!(self, AnyQuery, query => query.retry_on_lost_connection().into(), error => AnyQuery::Failed(error))
     }
 
+    /// See [`Query::persistent`](crate::db::Query::persistent).
+    pub(crate) fn persistent(self, persistent: bool) -> Self {
+        dispatch!(self, AnyQuery, query => query.persistent(persistent).into(), error => AnyQuery::Failed(error))
+    }
+
     /// Run the query as a read and return every row.
     ///
     /// # Errors

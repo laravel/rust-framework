@@ -9,7 +9,7 @@ use futures_util::TryStreamExt as _;
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 
-use super::compile::{Conflict, Returning, Sql, Statement, compile, whole_table};
+use super::compile::{Conflict, Returning, Sql, Statement, compile, returned_names, whole_table};
 use super::expr::{
     Aggregate, ColumnName, ColumnRef, Direction, Expr, ExprKind, IntoColumn, IntoExpr, Order, Selection, Source,
     SourceKind, Values, col,
@@ -114,6 +114,10 @@ impl Execution {
         }
         if self.use_write_connection {
             query = query.use_write_connection();
+        }
+        // `*` is resolved when the statement is prepared, so a cached one breaks once a migration adds a column...
+        if returns_every_column(statement) {
+            query = query.persistent(false);
         }
 
         query
@@ -1212,6 +1216,17 @@ async fn resolve_union_columns(execution: &Execution, query: &mut Select, expr: 
     }
 
     Ok(())
+}
+
+fn returns_every_column(statement: Statement<'_>) -> bool {
+    match statement {
+        Statement::Select(query) => has_wildcard(query),
+        Statement::Insert {
+            returning: Returning::Row(columns),
+            ..
+        } => returned_names(columns).is_none(),
+        _ => false,
+    }
 }
 
 fn has_wildcard(query: &Select) -> bool {

@@ -1665,7 +1665,7 @@ fn vector_text(embedding: &[f32]) -> String {
 
 /// The names of `columns` for an insert's `returning` clause, when each is a named column of the
 /// table, or `None` when the query selects every column or anything else.
-fn returned_names(columns: &[Selection]) -> Option<Vec<&str>> {
+pub(super) fn returned_names(columns: &[Selection]) -> Option<Vec<&str>> {
     if columns.is_empty() {
         return None;
     }
