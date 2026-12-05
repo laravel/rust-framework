@@ -140,6 +140,33 @@ pub async fn mysql_or_mariadb_url() -> laravel::Result<String> {
     })
 }
 
+/// Whether `error` is MariaDB's error 1020, "Record has changed since last read". With
+/// `innodb_snapshot_isolation` on, the default since MariaDB 11.6.2, a locking read inside a
+/// transaction fails with it instead of returning a row committed after the transaction's snapshot,
+/// as MySQL's does, and the transaction has to start again.
+#[cfg(feature = "database-mysql")]
+pub fn is_snapshot_conflict(error: &laravel::Error) -> bool {
+    use laravel::db::sqlx;
+
+    matches!(
+        error.downcast_ref::<sqlx::Error>(),
+        Some(sqlx::Error::Database(error))
+            if error.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>().is_some_and(|error| error.number() == 1020)
+    )
+}
+
+/// Whether the default connection's server is MariaDB with `innodb_snapshot_isolation` on. Other
+/// servers have no such variable, so the query fails there.
+#[cfg(feature = "database-mysql")]
+pub async fn snapshot_isolation() -> laravel::Result<bool> {
+    let isolation = laravel::db::default_connection()?
+        .query("SELECT @@innodb_snapshot_isolation")
+        .scalar::<i64>()
+        .await;
+
+    Ok(matches!(isolation, Ok(Some(1))))
+}
+
 /// A connection to a new, empty database named `name` on the server that `url` points at.
 #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
 pub async fn fresh_database(url: &str, name: &str) -> laravel::Result<laravel::config::database::ConnectionConfig> {

@@ -708,7 +708,9 @@ async fn insert_or_first<M: Model>(create: CreateBuilder<M>, query: Builder<M>) 
         Ok(model) => Ok(FoundOrCreated::Created(model)),
         Err(error) if crate::db::is_unique_violation(&error) => {
             // A MySQL transaction reads from its snapshot, which predates the row that won the
-            // race. A locking read sees the latest committed row...
+            // race. A locking read sees the latest committed row... On MariaDB with
+            // `innodb_snapshot_isolation` on, the default since 11.6.2, it fails with error 1020
+            // instead, and the transaction has to start again.
             let existing = query.shared_lock().first().await?;
             existing.map(FoundOrCreated::Found).ok_or(error)
         }

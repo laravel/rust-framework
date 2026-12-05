@@ -170,7 +170,7 @@ jobs:
           --health-timeout 5s
           --health-retries 20
       mariadb:
-        image: mariadb:11.7
+        image: mariadb:11.8
         env:
           MARIADB_ROOT_PASSWORD: password
           MARIADB_DATABASE: laravel
@@ -204,6 +204,14 @@ jobs:
         run: |
           cargo test --all-features --test database -- --include-ignored \
             --skip search_engines::live::
+
+      # Every suite's MySQL tests run on MySQL 8.4 above and in the other jobs.
+      # MariaDB writes some SQL differently and runs transactions with snapshot
+      # isolation, so run them again on MariaDB, through its URL scheme.
+      - name: Test the MySQL tests of every suite on MariaDB
+        env:
+          LARAVEL_TEST_MYSQL_URL: mariadb://root:password@127.0.0.1:3307/laravel
+        run: cargo test --all-features --tests -- --ignored mysql mariadb
 
   test-http:
     name: Tests (HTTP)

@@ -463,6 +463,8 @@ impl FeatureStore for DatabaseStore {
             }
 
             // A locking read sees the row that won even when it's newer than this transaction's snapshot...
+            // On MariaDB with `innodb_snapshot_isolation` on, the default since 11.6.2, it fails with
+            // error 1020 instead, and the transaction has to start again.
             let earlier: Option<String> = self
                 .rows()
                 .filter(col("name").eq(feature) & col("scope").eq(scope.as_str()))

@@ -1700,7 +1700,18 @@ async fn first_or_create_race(url: String) -> laravel::Result<()> {
             .await?;
             Ok(found)
         })
-        .await?;
+        .await;
+        let found = match found {
+            // MariaDB's snapshot isolation refuses the locking read of the row that won, so the
+            // whole transaction fails and rolls back.
+            #[cfg(feature = "database-mysql")]
+            Err(error) if crate::support::is_snapshot_conflict(&error) => {
+                assert!(crate::support::snapshot_isolation().await?);
+                assert_eq!(Contestant::query().pluck(Contestant::name).await?, ["Winner"]);
+                return Ok(());
+            }
+            found => found?,
+        };
 
         assert_eq!(
             found.name, "Winner",
