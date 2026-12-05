@@ -11,8 +11,10 @@
 //! operation across a collection with bounded concurrency, [`select!`] to wait
 //! for whichever of several operations finishes first, [`timeout`] to give an operation a time
 //! limit, and [`sleep`] to pause. Use [`spawn`] for an independently scheduled task,
+//! [`spawn_detached`] for long-lived work in a fresh application context,
 //! [`spawn_blocking`] for synchronous work, [`background`] for best-effort work that the
-//! application's shutdown waits for, and [`Ticks`] for work that repeats while the server or a queue worker runs.
+//! application's shutdown waits for, [`shutdown`] for observing graceful shutdown from long-lived
+//! tasks, and [`Ticks`] for work that repeats while the server or a queue worker runs.
 //!
 //! ```no_run
 //! use laravel::task;
@@ -27,5 +29,6 @@
 pub(crate) use laravel_core::task::*;
 #[doc(inline)]
 pub use laravel_core::task::{
-    Tick, Ticks, TimedOut, background, join, map, select, sleep, spawn, spawn_blocking, timeout, try_join,
+    Shutdown, ShutdownGuard, Tick, Ticks, TimedOut, background, join, map, select, shutdown, sleep, spawn,
+    spawn_blocking, spawn_detached, timeout, try_join,
 };

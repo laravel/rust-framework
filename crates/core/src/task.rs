@@ -5,6 +5,7 @@ pub mod ticks;
 
 use std::fmt;
 use std::future::{Future, IntoFuture};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -14,7 +15,7 @@ use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use tracing::Instrument;
 
-use crate::context::{Context, Internals};
+use crate::context::{App, Context, Internals};
 use crate::errors::panic;
 use crate::foundation::shutdown::Background;
 use crate::{Error, Result};
@@ -211,6 +212,42 @@ where
     tokio::spawn(context.scope(future).instrument(tracing::Span::current()))
 }
 
+/// Spawns an async task in a fresh application context, detached from the caller's request,
+/// tracing span, context values, `once` memos, and open database transaction.
+///
+/// Returns Tokio's [`JoinHandle`], which resolves to the task's output.
+///
+/// Use this instead of [`spawn`] for work that outlives a request, such as a long-lived
+/// connection or consumer loop, so the task can still call helpers such as `laravel::resolve`
+/// and `laravel::db` without pinning request state or keeping the request's tracing span active.
+/// Like [`spawn`], errors and unwind panics come back through the handle without automatic
+/// reporting, and graceful shutdown doesn't wait for the task unless you register it with
+/// [`shutdown`].
+///
+/// # Panics
+///
+/// Panics outside an application context, and without a Tokio runtime.
+///
+/// ```no_run
+/// async fn example() -> laravel::Result<String> {
+///     let handle = laravel::task::spawn_detached(async {
+///         laravel::config().app.name.clone()
+///     });
+///
+///     Ok(handle.await?)
+/// }
+/// ```
+#[track_caller]
+pub fn spawn_detached<F>(future: F) -> JoinHandle<F::Output>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let context = Context::expect("laravel::task::spawn_detached()").detached();
+
+    tokio::spawn(context.scope(future))
+}
+
 /// Runs a synchronous closure on Tokio's blocking pool, with the caller's context and tracing
 /// span.
 ///
@@ -287,6 +324,122 @@ pub fn background(future: impl Future<Output = Result<()>> + Send + 'static) -> 
     run_background(context, &runtime, work, future);
 
     Ok(())
+}
+
+/// Returns a handle that observes the current application's graceful shutdown.
+///
+/// Use this in long-lived tasks to stop cleanly when the application shuts down. Shutdown begins
+/// when the server receives `SIGTERM` or Ctrl+C, or when a command finishes under
+/// [`Application::run`](crate::Application::run). For handling `SIGTERM` or Ctrl+C inside a
+/// console command itself, use
+/// [`Console::trap_shutdown`](crate::console::Console::trap_shutdown).
+///
+/// Call [`Shutdown::track`] to register work that shutdown waits for (up to
+/// `SERVER_SHUTDOWN_TIMEOUT`) before running shutdown ticks, closing database pools, and exiting.
+///
+/// # Panics
+///
+/// Panics outside an application context.
+///
+/// ```no_run
+/// use laravel::task;
+///
+/// # async fn example() {
+/// let shutdown = task::shutdown();
+/// let Some(_guard) = shutdown.track() else {
+///     return;
+/// };
+///
+/// task::select! {
+///     () = shutdown.wait() => {
+///         // Flush state or close connections before exiting...
+///     }
+///     // ...
+/// }
+/// # }
+/// ```
+#[must_use]
+#[track_caller]
+pub fn shutdown() -> Shutdown {
+    let context = Context::expect("laravel::task::shutdown()");
+
+    Shutdown {
+        app: Arc::downgrade(context.app()),
+    }
+}
+
+/// A handle that observes the application's graceful shutdown.
+///
+/// Returned by [`shutdown`]. Clone it freely to share across tasks or store in a service without
+/// keeping the application alive.
+#[derive(Clone)]
+pub struct Shutdown {
+    app: Weak<App>,
+}
+
+impl fmt::Debug for Shutdown {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Shutdown")
+            .field("stopping", &self.is_stopping())
+            .finish()
+    }
+}
+
+impl Shutdown {
+    /// Returns whether the application has begun shutting down.
+    #[must_use]
+    pub fn is_stopping(&self) -> bool {
+        self.app.upgrade().is_none_or(|app| app.shutdown.is_stopping())
+    }
+
+    /// Resolves once the application begins shutting down.
+    pub fn wait(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
+        let waiting = self.app.upgrade().map(|app| app.shutdown.begun());
+        async move {
+            if let Some(waiting) = waiting {
+                waiting.await;
+            }
+        }
+    }
+
+    /// Resolves when the shutdown deadline expires and remaining work must stop.
+    pub fn cut_off(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
+        let cutting_off = self.app.upgrade().map(|app| app.shutdown.cutting_off());
+        async move {
+            match cutting_off {
+                Some(cutting_off) => cutting_off.await,
+                None => std::future::pending().await,
+            }
+        }
+    }
+
+    /// Registers a unit of work that graceful shutdown waits for before closing database pools
+    /// and exiting, up to `SERVER_SHUTDOWN_TIMEOUT`.
+    ///
+    /// Drop the returned [`ShutdownGuard`] once the work has finished cleaning up. Returns `None`
+    /// if shutdown has already begun.
+    #[must_use]
+    pub fn track(&self) -> Option<ShutdownGuard> {
+        self.app
+            .upgrade()
+            .and_then(|app| app.shutdown.background())
+            .map(|work| ShutdownGuard { work })
+    }
+}
+
+/// Keeps the application's graceful shutdown open until dropped.
+///
+/// Returned by [`Shutdown::track`].
+#[must_use = "graceful shutdown stops waiting once the guard is dropped"]
+pub struct ShutdownGuard {
+    #[expect(dead_code, reason = "keeps graceful shutdown open until dropped")]
+    work: Background,
+}
+
+impl fmt::Debug for ShutdownGuard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ShutdownGuard").finish_non_exhaustive()
+    }
 }
 
 /// Find the runtime and admit background work with `admission`: `Context::background` for work

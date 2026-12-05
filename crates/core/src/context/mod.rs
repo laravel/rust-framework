@@ -501,6 +501,33 @@ impl Context {
         self.state.request.is_some()
     }
 
+    /// Returns a fresh context for the same application, detached from any HTTP request, its
+    /// [`add`] values, its [`once`](crate::once()) memos, and any open database transaction or
+    /// default database connection override.
+    ///
+    /// Use this when passing a future to an API that spawns its own task, so the task can still
+    /// call helpers such as `laravel::resolve` and `laravel::db` without pinning the request's
+    /// state or caching `once` values for the life of the task. To spawn a detached task directly,
+    /// use [`laravel::task::spawn_detached`](crate::task::spawn_detached) instead. Don't pass
+    /// `detached.scope(...)` to [`laravel::task::spawn`](crate::task::spawn), which still captures
+    /// the caller's context and tracing span.
+    ///
+    /// ```no_run
+    /// use laravel::context::Context;
+    ///
+    /// # async fn example() {
+    /// let context = Context::current().expect("handling a request").detached();
+    ///
+    /// tokio::spawn(context.scope(async {
+    ///     let _name = &laravel::config().app.name;
+    /// }));
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn detached(&self) -> Self {
+        Self::new(Arc::clone(&self.state.app), None)
+    }
+
     pub(crate) fn app(&self) -> &Arc<App> {
         &self.state.app
     }
@@ -530,11 +557,6 @@ pub trait Internals: Sized {
     /// run now with `dispatch_sync` sees its caller's rows.
     #[must_use]
     fn fresh(&self) -> Self;
-
-    /// A new context of the same application, outside any request, as `Application::scope` makes.
-    /// The scheduler runs each task in one.
-    #[must_use]
-    fn of_application(&self) -> Self;
 
     /// The context of the current task.
     ///
@@ -659,10 +681,6 @@ impl Internals for Context {
             transaction: self.transaction.clone(),
             ..Self::new(Arc::clone(&self.state.app), None)
         }
-    }
-
-    fn of_application(&self) -> Self {
-        Self::new(Arc::clone(&self.state.app), None)
     }
 
     #[track_caller]
