@@ -2021,6 +2021,37 @@ async fn scheduled_jobs_dispatch_with_queue_and_connection_overrides() {
     queue.assert_pushed_times::<ScheduledDigest>(2);
 }
 
+#[derive(laravel::queue::Queueable)]
+struct ScheduledReport;
+
+#[laravel::queue::job(unique_for = laravel::time::ToSpan::hours(1))]
+impl ScheduledReport {
+    async fn handle(self, records: Inject<Records>) {
+        records.push("report".to_owned());
+    }
+}
+
+#[tokio::test]
+async fn scheduled_unique_jobs_are_skipped_while_their_key_is_held() {
+    let app = configure()
+        .with_schedule(|schedule, _| {
+            schedule.job(ScheduledReport).every_minute();
+        })
+        .create();
+
+    at(&app, "2026-10-05T08:00:00Z");
+
+    let queue = app.scope(async || laravel::queue::fake()).await;
+    app.command("schedule:run").await.assert_successful();
+    at(&app, "2026-10-05T08:01:00Z");
+    app.command("schedule:run").await.assert_successful();
+    queue.assert_pushed_times::<ScheduledReport>(1);
+
+    at(&app, "2026-10-05T09:01:00Z");
+    app.command("schedule:run").await.assert_successful();
+    queue.assert_pushed_times::<ScheduledReport>(2);
+}
+
 #[tokio::test]
 async fn misplaced_job_options_stop_startup() {
     let bad_queue = configure()

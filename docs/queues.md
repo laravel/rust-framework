@@ -18,6 +18,7 @@
     - [Synchronous dispatching](#synchronous-dispatching)
     - [Dispatching jobs in bulk](#dispatching-jobs-in-bulk)
     - [Debounced jobs](#debounced-jobs)
+    - [Unique jobs](#unique-jobs)
 - [Retries and timeouts](#job-options)
     - [Limiting errors](#limiting-errors)
 - [Inside a job](#inside-a-job)
@@ -543,7 +544,7 @@ let jobs = subscriber_ids.into_iter().map(|subscriber_id| NotifySubscriber {
 queue::bulk(jobs).on_queue("notifications").await?;
 ```
 
-`queue::bulk` accepts a single job, an iterator of jobs of the same type, or a tuple of jobs of different types, returning their `JobId`s in order. If pushing fails partway through, earlier jobs in the batch may already be queued. When you need to track a group of jobs together or run callbacks once they complete, use a [job batch](#job-batches) instead.
+`queue::bulk` accepts a single job, an iterator of jobs of the same type, or a tuple of jobs of different types, returning their `JobId`s in order. If pushing fails partway through, earlier jobs in the batch may already be queued. A [unique job](#unique-jobs) whose key is held is not pushed, although its `JobId` is still returned. When you need to track a group of jobs together or run callbacks once they complete, use a [job batch](#job-batches) instead.
 
 <a name="debounced-jobs"></a>
 ### Debounced jobs
@@ -583,6 +584,62 @@ If edits arrive continuously, each dispatch would reset the window indefinitely.
 
 Laravel tracks debounce state in your default [cache](cache.md) store, so make sure you use a shared store such as `database` or `redis`. Because the `sync` connection executes jobs immediately, it does not debounce dispatches.
 
+<a name="unique-jobs"></a>
+### Unique jobs
+
+Sometimes you want at most one copy of a job on the queue at a time. For example, a double click or a retried webhook should not generate the same invoice twice. Configure `unique_for` on `#[job]` and implement `unique_id` to tell apart the dispatches that may not overlap:
+
+```rust
+use laravel::prelude::*;
+use laravel::queue::{Queueable, job};
+
+#[derive(Queueable)]
+pub struct GenerateInvoice {
+    pub order_id: i64,
+}
+
+#[job(unique_for = 1.hours())]
+impl GenerateInvoice {
+    fn unique_id(&self) -> i64 {
+        self.order_id
+    }
+
+    async fn handle(self) -> laravel::Result<()> {
+        // Generate the order's invoice...
+
+        Ok(())
+    }
+}
+```
+
+While an invoice job for an order is waiting or running, dispatching another one for the same order pushes nothing. `unique_id` may return any type implementing `Display`; omitting it means only one job of that type may be on the queue at a time.
+
+The `dispatch` method of a unique job returns a `UniqueDispatched` instead of a `JobId`, so you can tell whether the job was pushed:
+
+```rust
+use laravel::queue::UniqueDispatched;
+
+let dispatched = GenerateInvoice { order_id: order.id }.dispatch().await?;
+
+if dispatched == UniqueDispatched::Existing {
+    tracing::info!("the invoice is already being generated");
+}
+```
+
+`UniqueDispatched::New` carries the ID of the job that was pushed, and `Existing` means another job held the key, so nothing was pushed. Inside a [database transaction](#database-transactions), `dispatch` returns `Pending` with the job's ID. Laravel then checks the key when the transaction commits, and pushes nothing if another job holds the key by then. A transaction that rolls back takes no key.
+
+A job holds its key until it succeeds, is deleted, or fails permanently. The key is kept while the job waits for a retry or after it releases itself, and the job's [`failed` hook](#handling-failures) runs before the key is freed. `unique_for` is the longest a key may be held: once it passes, the key expires even if the job has not finished, so a worker that crashed cannot hold the key forever. The window starts when the job is dispatched, so choose a `unique_for` that covers the job's delay, its time waiting on the queue, and all of its retries. The key also stays held until it expires when its job never runs, such as a job removed by `queue:clear`, a job pushed to a `discard` connection, or a dispatch that is cancelled before the job is pushed.
+
+To free the key as soon as a worker starts processing the job, rather than when the job finishes, add `unique_until_processing`. Another dispatch may then be queued while the first is still running:
+
+```rust
+#[job(unique_for = 1.hours(), unique_until_processing)]
+```
+
+Laravel holds each key as an [atomic lock](cache.md#atomic-locks) in your default [cache](cache.md) store, so make sure you use a shared store such as `database` or `redis`. Dispatching a unique job returns an error when the store cannot be reached or does not support locks, and the `discard` store never holds a key, so no job is unique with it. The `sync` connection holds the key only while the job runs.
+
+Only `dispatch` reports a held key. A unique job passed to `queue::dispatch` or [`queue::bulk`](#dispatching-jobs-in-bulk), or dispatched by the [scheduler](scheduling.md), is skipped silently while its key is held. In a [chain](#job-chains), a job whose key is held is not pushed and the rest of the chain does not run. Because a job still holds its key when the next job in its chain is dispatched, a chain cannot contain two jobs with the same key. Jobs in a [batch](#job-batches) are never unique, `dispatch_sync` neither checks nor frees the key, and `queue:retry` pushes a failed job again without taking its key. A job cannot combine `unique_for` with `debounce_for`.
+
 <a name="job-options"></a>
 ## Retries and timeouts
 
@@ -614,6 +671,7 @@ With these options, a failing job waits 10 seconds before its second attempt and
 | `retry_for = 1.hours()` | Time window after dispatch during which the job may be retried, replacing `tries` | No limit |
 | `max_errors = 3` | Maximum failed attempts before [stopping retries](#limiting-errors) | Governed by `tries` |
 | `debounce_for`, `max_wait` | Deduplication window for [debounced jobs](#debounced-jobs) | Not debounced |
+| `unique_for`, `unique_until_processing` | How long a [unique job](#unique-jobs) may hold its key, and whether it frees the key when it starts | Not unique |
 | `name = "podcasts.process"` | Stable [job name](#job-names) stored in the queue payload | The type's path |
 | `fail_when_missing_models` | Fails the job when [a model row is missing](#models-in-jobs) | Deletes the job |
 
@@ -726,7 +784,7 @@ impl ProcessPodcast {
 <a name="job-middleware"></a>
 ## Job middleware
 
-When multiple jobs share the same guard or rate-limiting logic, such as staying within a mail provider's sending limit or skipping unverified users, extract it into job middleware instead of repeating it in every `handle` method. To stop a job from overlapping with itself, build a middleware around a [cache lock](cache.md#atomic-locks).
+When multiple jobs share the same guard or rate-limiting logic, such as staying within a mail provider's sending limit or skipping unverified users, extract it into job middleware instead of repeating it in every `handle` method. To keep a second copy of a job off the queue while the first is waiting or running, make it a [unique job](#unique-jobs). To let copies queue but stop them from running at the same time, build a middleware around a [cache lock](cache.md#atomic-locks).
 
 <a name="defining-middleware"></a>
 ### Defining middleware
@@ -1681,7 +1739,7 @@ async fn uploading_a_podcast_queues_it_for_processing(app: Application) {
 
 The predicate receives the deserialized job along with `id()`, `connection()`, `queue()`, and `delay()`. `connection()` reflects the connection requested at dispatch, and `delay()` compares directly with duration spans (`job.delay() == 10.minutes()`). You can also assert with `assert_not_pushed::<T>()`, `assert_not_pushed_where`, and `assert_nothing_pushed()`.
 
-The fake respects database transactions and records jobs only after commit. It also round-trips each job through serialization so serialization bugs fail your test immediately. Model fields like `job.user` are preserved without relationships and do not require database access inside the predicate.
+The fake respects database transactions and records jobs only after commit. It does not record a [unique job](#unique-jobs) whose key is held, and because faked jobs never run, a recorded unique job holds its key until its `unique_for` passes. It also round-trips each job through serialization so serialization bugs fail your test immediately. Model fields like `job.user` are preserved without relationships and do not require database access inside the predicate.
 
 To fake only specific job types, or fake everything except certain jobs, chain `only` or `except`. Unfaked jobs dispatch normally:
 

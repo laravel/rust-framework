@@ -194,6 +194,12 @@ pub(crate) fn expand_action(options: Options, implementation: ItemImpl) -> syn::
             "a Slack action can't be debounced: Slack sends each click once",
         ));
     }
+    if options.unique_for {
+        return Err(syn::Error::new(
+            proc_macro2::Span::call_site(),
+            "a Slack action can't be unique: every click of the action would share one key",
+        ));
+    }
     if let Some(name) = options.name().filter(|name| name.value().contains('#')) {
         return Err(syn::Error::new_spanned(name, "an action's name can't contain `#`"));
     }
@@ -233,6 +239,19 @@ pub(crate) fn expand_action(options: Options, implementation: ItemImpl) -> syn::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn actions_refuse_options_that_would_drop_clicks() {
+        for (options, expected) in [
+            ("debounce_for = 30.seconds()", "can't be debounced"),
+            ("unique_for = 1.hours()", "can't be unique"),
+            ("unique_for = 1.hours(), unique_until_processing", "can't be unique"),
+        ] {
+            let action = syn::parse_str("impl Approve { async fn handle(self) {} }").unwrap();
+            let error = expand_action(syn::parse_str(options).unwrap(), action).unwrap_err();
+            assert!(error.to_string().contains(expected), "{options}: {error}");
+        }
+    }
 
     #[test]
     fn format_strings_split_into_literals_and_placeholders() {

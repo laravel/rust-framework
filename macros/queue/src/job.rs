@@ -13,6 +13,7 @@ pub(crate) struct Options {
     name: Option<syn::LitStr>,
     setters: Vec<TokenStream>,
     pub(crate) debounce_for: bool,
+    pub(crate) unique_for: bool,
 }
 
 /// The options a job and a queued listener share.
@@ -28,26 +29,31 @@ pub(crate) const NAMES: [&str; 9] = [
     "max_wait",
 ];
 
+const FLAGS: [&str; 2] = ["fail_when_missing_models", "unique_until_processing"];
+
 const OPTIONS: &str = "`name`, `queue`, `tries`, `max_errors`, `backoff`, `timeout`, `retry_for`, `debounce_for`, \
-     `max_wait` or `fail_when_missing_models`";
+     `max_wait`, `unique_for`, `unique_until_processing` or `fail_when_missing_models`";
 
 impl Parse for Options {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let mut options = Self::default();
         let mut seen = Vec::new();
         let mut max_wait = None;
+        let mut unique_for = None;
+        let mut unique_until_processing = None;
         for option in Punctuated::<Meta, Token![,]>::parse_terminated(input)? {
             if let Meta::Path(path) = &option
-                && path.is_ident("fail_when_missing_models")
+                && let Some(flag) = path.get_ident().filter(|flag| FLAGS.iter().any(|name| flag == name))
             {
-                if seen.iter().any(|key| key == "fail_when_missing_models") {
-                    return Err(syn::Error::new_spanned(
-                        path,
-                        "`fail_when_missing_models` is given twice",
-                    ));
+                let key = flag.to_string();
+                if seen.contains(&key) {
+                    return Err(syn::Error::new_spanned(path, format!("`{key}` is given twice")));
                 }
-                options.setters.push(quote!(.fail_when_missing_models()));
-                seen.push("fail_when_missing_models".to_owned());
+                if flag == "unique_until_processing" {
+                    unique_until_processing = Some(path.span());
+                }
+                options.setters.push(quote!(.#flag()));
+                seen.push(key);
                 continue;
             }
             let Meta::NameValue(option) = option else {
@@ -96,6 +102,10 @@ impl Parse for Options {
                     max_wait = Some(option.path.span());
                     options.setters.push(quote_spanned!(value.span()=> .max_wait(#value)));
                 }
+                "unique_for" => {
+                    unique_for = Some(option.path.span());
+                    options.setters.push(quote_spanned!(value.span()=> .unique_for(#value)));
+                }
                 _ => {
                     return Err(syn::Error::new_spanned(
                         &option.path,
@@ -111,6 +121,19 @@ impl Parse for Options {
                 "`max_wait` limits how long a debounced dispatch waits: add `debounce_for`",
             ));
         }
+        if let Some(unique_until_processing) = unique_until_processing.filter(|_| unique_for.is_none()) {
+            return Err(syn::Error::new(
+                unique_until_processing,
+                "`unique_until_processing` releases a unique job's key when the job starts: add `unique_for`",
+            ));
+        }
+        if let Some(unique_for) = unique_for.filter(|_| options.debounce_for) {
+            return Err(syn::Error::new(
+                unique_for,
+                "`unique_for` skips the later dispatches that `debounce_for` would run: choose one",
+            ));
+        }
+        options.unique_for = unique_for.is_some();
 
         Ok(options)
     }
@@ -193,6 +216,20 @@ pub(crate) fn expand(options: Options, implementation: ItemImpl) -> syn::Result<
         .transpose()?;
     let middleware = middleware(ty, &implementation)?;
     let debounce_id = debounce_id(ty, &implementation, &options)?;
+    let unique_id = unique_id(ty, &implementation, &options)?;
+    let dispatch = if options.unique_for {
+        quote! {
+            pub fn dispatch(self) -> ::laravel::queue::PendingDispatch<Self, ::laravel::queue::UniqueDispatched> {
+                ::laravel::queue::dispatch(self).__unique()
+            }
+        }
+    } else {
+        quote! {
+            pub fn dispatch(self) -> ::laravel::queue::PendingDispatch<Self> {
+                ::laravel::queue::dispatch(self)
+            }
+        }
+    };
 
     let items = options.items(ident);
 
@@ -205,6 +242,8 @@ pub(crate) fn expand(options: Options, implementation: ItemImpl) -> syn::Result<
             #middleware
 
             #debounce_id
+
+            #unique_id
 
             async fn handle(self, __laravel_attempt: &::laravel::queue::Attempt) -> ::laravel::Result<()> {
                 #handle
@@ -219,9 +258,7 @@ pub(crate) fn expand(options: Options, implementation: ItemImpl) -> syn::Result<
             /// Await the returned dispatch to push the job. To learn more, see
             /// [`laravel::queue::dispatch`](::laravel::queue::dispatch).
             #[track_caller]
-            pub fn dispatch(self) -> ::laravel::queue::PendingDispatch<Self> {
-                ::laravel::queue::dispatch(self)
-            }
+            #dispatch
 
             /// Run this job right away in this process and return its error, if any.
             ///
@@ -270,6 +307,28 @@ fn debounce_id(ty: &Type, implementation: &ItemImpl, options: &Options) -> syn::
     Ok(Some(quote! {
         fn debounce_id(&self) -> ::std::string::String {
             let __laravel_id = <#ty>::debounce_id(self);
+            #id
+        }
+    }))
+}
+
+fn unique_id(ty: &Type, implementation: &ItemImpl, options: &Options) -> syn::Result<Option<TokenStream>> {
+    let method = borrowing_method(implementation, "unique_id")?;
+    if let Some(method) = method.filter(|_| !options.unique_for) {
+        return Err(syn::Error::new_spanned(
+            &method.sig.ident,
+            "`unique_id` tells a unique job's dispatches apart: add `unique_for` to `#[job(..)]`",
+        ));
+    }
+    let Some(method) = method else {
+        return Ok(None);
+    };
+    let output = syntax::output_span(&method.sig);
+    let id = quote_spanned! {output=> ::std::string::ToString::to_string(&__laravel_id)};
+
+    Ok(Some(quote! {
+        fn unique_id(&self) -> ::std::string::String {
+            let __laravel_id = <#ty>::unique_id(self);
             #id
         }
     }))
@@ -404,6 +463,41 @@ mod tests {
                 "debounce_for = 30.seconds()",
                 "impl Example { async fn handle(self) {} fn debounce_id(self) -> i64 { 1 } }",
                 "`debounce_id` must be a safe, non-async method",
+            ),
+            (
+                "",
+                "impl Example { async fn handle(self) {} fn unique_id(&self) -> i64 { 1 } }",
+                "add `unique_for`",
+            ),
+            (
+                "unique_for = 1.hours()",
+                "impl Example { async fn handle(self) {} fn unique_id(self) -> i64 { 1 } }",
+                "`unique_id` must be a safe, non-async method",
+            ),
+            (
+                "unique_for = 1.hours(), unique_for = 2.hours()",
+                "impl Example { async fn handle(self) {} }",
+                "`unique_for` is given twice",
+            ),
+            (
+                "unique_until_processing",
+                "impl Example { async fn handle(self) {} }",
+                "add `unique_for`",
+            ),
+            (
+                "unique_for = 1.hours(), unique_until_processing, unique_until_processing",
+                "impl Example { async fn handle(self) {} }",
+                "`unique_until_processing` is given twice",
+            ),
+            (
+                "fail_when_missing_models, fail_when_missing_models",
+                "impl Example { async fn handle(self) {} }",
+                "`fail_when_missing_models` is given twice",
+            ),
+            (
+                "unique_for = 1.hours(), debounce_for = 30.seconds()",
+                "impl Example { async fn handle(self) {} }",
+                "choose one",
             ),
         ] {
             let error = error(options, input);

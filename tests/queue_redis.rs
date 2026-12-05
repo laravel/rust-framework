@@ -8,7 +8,7 @@ use laravel::config::redis::ConnectionConfig;
 use laravel::container::Inject;
 use laravel::foundation::ApplicationBuilder;
 use laravel::queue::Queueable;
-use laravel::queue::{Attempt, QueueSizes, job};
+use laravel::queue::{Attempt, QueueSizes, UniqueDispatched, job};
 use laravel::redis::{RedisManager, client};
 use laravel::testing::{MakesConsoleRequests, TestCommandResult};
 use laravel::time::{Timestamp, ToSpan};
@@ -72,6 +72,20 @@ impl Hold {
     async fn handle(self, gate: Inject<Gate>, records: Inject<Records>, attempt: &Attempt) {
         records.push(format!("hold ran as attempt {}", attempt.number()));
         let _ = gate.0.subscribe().wait_for(|open| *open >= attempt.number()).await;
+    }
+}
+
+#[derive(Queueable)]
+struct Unique(String);
+
+#[job(name = "redis.unique", unique_for = 1.hours())]
+impl Unique {
+    fn unique_id(&self) -> &str {
+        &self.0
+    }
+
+    async fn handle(self, records: Inject<Records>) {
+        records.push("unique ran");
     }
 }
 
@@ -697,4 +711,32 @@ async fn each_queue_keeps_its_jobs_on_one_node_of_a_cluster() {
         .await
         .assert_successful()
         .assert_error_output_contains("1 job cleared from `redis:");
+}
+
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_REDIS_URL pointing to a disposable Redis server"]
+async fn a_unique_job_holds_its_key_in_the_redis_cache_until_it_finishes() {
+    let (builder, queue) = configure(None);
+    let app = builder
+        .with_config(|config, _| {
+            config
+                .redis
+                .add_connection("cache", ConnectionConfig::new(server()).database(13));
+            config.cache.default = "redis".into();
+        })
+        .create();
+    let id = key("unique");
+    let dispatch = || app.scope(async || Unique(id.clone()).dispatch().await);
+
+    let first = dispatch().await.unwrap();
+    assert!(matches!(first, UniqueDispatched::New(_)), "{first:?}");
+    assert_eq!(dispatch().await.unwrap(), UniqueDispatched::Existing);
+    assert_eq!(state(&app, &queue).await.payloads, 1);
+
+    work(&app, "").await.assert_successful();
+    assert_eq!(records(&app).await, ["unique ran"]);
+    let next = dispatch().await.unwrap();
+    assert!(matches!(next, UniqueDispatched::New(_)), "{next:?}");
+    work(&app, "").await.assert_successful();
+    assert_eq!(records(&app).await, ["unique ran", "unique ran"]);
 }

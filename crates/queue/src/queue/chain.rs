@@ -31,6 +31,8 @@ pub struct EncodedJob {
     pub(crate) data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) debounce_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) unique_id: Option<String>,
     #[serde(skip)]
     pub(crate) dispatched: Dispatched,
 }
@@ -55,7 +57,9 @@ impl EncodedJob {
     ///
     /// Fails when encoding the job fails.
     pub fn from_ref<J: Job>(job: &J) -> Result<Self> {
-        let debounce_id = J::options().debounce_for.map(|_| job.debounce_id());
+        let options = J::options();
+        let debounce_id = options.debounce_for.map(|_| job.debounce_id());
+        let unique_id = options.unique_for.map(|_| job.unique_id());
         let mut rows = ModelRows::new();
         let data = super::queueable::store("job", J::NAME, job, &mut rows)?;
 
@@ -64,6 +68,7 @@ impl EncodedJob {
             job: J::NAME.to_owned(),
             data,
             debounce_id,
+            unique_id,
             dispatched: Dispatched::new(rows),
         })
     }

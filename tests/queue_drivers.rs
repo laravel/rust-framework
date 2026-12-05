@@ -311,11 +311,25 @@ mod sqs {
     use laravel::config::database::ConnectionConfig as DatabaseConnection;
     use laravel::config::queue::{CloudQueue, SqsOverflow, SqsQueue};
     use laravel::db;
-    use laravel::queue::QueueSizes;
+    use laravel::queue::{QueueSizes, UniqueDispatched};
 
     use super::*;
     use crate::queue::database::create_failed_table;
     use crate::queue_batches::create_batch_tables;
+
+    #[derive(Queueable)]
+    struct Unique(u32);
+
+    #[job(name = "drivers.unique", unique_for = 1.hours())]
+    impl Unique {
+        fn unique_id(&self) -> u32 {
+            self.0
+        }
+
+        async fn handle(self, records: Inject<Records>) {
+            records.push(format!("unique {} ran", self.0));
+        }
+    }
 
     fn endpoint() -> String {
         std::env::var("LARAVEL_TEST_SQS_ENDPOINT").expect("LARAVEL_TEST_SQS_ENDPOINT names an SQS emulator")
@@ -1105,5 +1119,28 @@ mod sqs {
             1,
             "the worker took no job after the agent failed"
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires LARAVEL_TEST_SQS_ENDPOINT pointing to an SQS emulator"]
+    async fn a_unique_job_reaches_sqs_once_while_its_key_is_held() {
+        let client = client().await;
+        let (name, url) = create_queue(&client, "unique").await;
+        let directory = crate::support::TempDir::new("queue-sqs-unique");
+        let app = application(&directory, connection().queue(&name).into()).await;
+        let dispatch = || app.scope(async || Unique(1).dispatch().await);
+
+        let first = dispatch().await.unwrap();
+        assert!(matches!(first, UniqueDispatched::New(_)), "{first:?}");
+        assert_eq!(dispatch().await.unwrap(), UniqueDispatched::Existing);
+        assert_eq!(
+            count(&client, &url, QueueAttributeName::ApproximateNumberOfMessages).await,
+            1
+        );
+
+        work(&app, "").await.assert_successful();
+        assert_eq!(records(&app).await, ["unique 1 ran"]);
+        let next = dispatch().await.unwrap();
+        assert!(matches!(next, UniqueDispatched::New(_)), "{next:?}");
     }
 }

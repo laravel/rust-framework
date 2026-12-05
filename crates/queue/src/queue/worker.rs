@@ -11,6 +11,7 @@ use super::database::{self, FailedJob};
 use super::events::{JobFailed, JobInfo, JobOutcome, JobProcessed};
 use super::job::__Registration;
 use super::payload::{ContextValues, Outcome, Payload, Place, Ran, unix_now};
+use super::unique;
 use super::{ErasedDriver, ErasedJob, Failed, HEARTBEAT, JobId, JobOptions, JobTimedOut, QueueManager, Reservation};
 use crate::context::{Context, Internals};
 use crate::errors::panic;
@@ -322,7 +323,9 @@ impl Run<'_> {
     }
 
     async fn delete(&self, outcome: JobOutcome) -> Result<JobOutcome> {
-        self.worker.finish(self.job.delete().instrument(untraced()).await?);
+        if self.worker.finish(self.job.delete().instrument(untraced()).await?) {
+            unique::release(self.payload).instrument(untraced()).await;
+        }
 
         Ok(outcome)
     }
@@ -377,6 +380,7 @@ impl Run<'_> {
                 Context::expect("a failed job").report_rendered(&error);
             })
             .await;
+        unique::release(payload).instrument(untraced()).await;
 
         Ok(JobOutcome::Failed)
     }

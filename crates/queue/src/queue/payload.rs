@@ -40,6 +40,10 @@ pub struct Payload {
     pub(crate) deduplication_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub debounce_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) unique_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) unique_owner: Option<String>,
     #[serde(default, skip_serializing_if = "Chain::is_empty")]
     pub(crate) chain: Chain,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -99,6 +103,8 @@ impl Payload {
             group: None,
             deduplication_id: None,
             debounce_id: job.debounce_id,
+            unique_id: job.unique_id,
+            unique_owner: None,
             chain: Chain::default(),
             batch: None,
             #[cfg(feature = "opentelemetry")]
@@ -144,6 +150,9 @@ impl Payload {
             };
             if super::debounce::superseded(self).await {
                 return Ran::ended(Outcome::Debounced);
+            }
+            if registered.options().unique_until_processing {
+                super::unique::release(self).await;
             }
             let attempt = Arc::new(Attempt::new(self, registered.name(), place));
             let handle = match panic::catch(registered.run(self.data.clone(), Arc::clone(&attempt))).await {

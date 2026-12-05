@@ -68,6 +68,11 @@ pub trait Job: Queueable {
         String::new()
     }
 
+    #[must_use]
+    fn unique_id(&self) -> String {
+        String::new()
+    }
+
     /// Run the job.
     ///
     /// An error fails the attempt. The worker retries the job after its backoff, or fails it for
@@ -117,6 +122,8 @@ pub struct JobOptions {
     /// without waiting, or `None` for no limit. The queue ignores this limit without
     /// `debounce_for`.
     pub max_wait: Option<ExactDuration>,
+    pub unique_for: Option<ExactDuration>,
+    pub unique_until_processing: bool,
     /// Whether to fail the job for good, rather than delete it, when the row of one of its models
     /// is gone.
     pub fail_when_missing_models: bool,
@@ -185,6 +192,18 @@ impl JobOptions {
     #[must_use]
     pub fn max_wait(mut self, wait: impl Into<ZonedDateTimeArithmetic>) -> Self {
         self.max_wait = Some(crate::clock::exact_duration(wait).into());
+        self
+    }
+
+    #[must_use]
+    pub fn unique_for(mut self, lifetime: impl Into<ZonedDateTimeArithmetic>) -> Self {
+        self.unique_for = Some(crate::clock::exact_duration(lifetime).into());
+        self
+    }
+
+    #[must_use]
+    pub const fn unique_until_processing(mut self) -> Self {
+        self.unique_until_processing = true;
         self
     }
 

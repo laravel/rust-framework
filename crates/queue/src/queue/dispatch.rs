@@ -1,5 +1,6 @@
 use super::QueueManagerInternals as _;
 use std::future::IntoFuture;
+use std::marker::PhantomData;
 use std::panic::Location;
 use std::time::Duration;
 
@@ -9,6 +10,7 @@ use super::chain::{EncodedJob, IntoJobs, Link};
 use super::debounce;
 use super::job::__Registration;
 use super::payload::Payload;
+use super::unique;
 use super::{Job, JobId, QueueManager};
 use crate::Result;
 use crate::container::Inject;
@@ -18,8 +20,8 @@ use crate::time::Moment;
 /// A job on its way to the queue.
 ///
 /// Choose where the job goes, then await the `PendingDispatch` to push the job. Awaiting returns
-/// the job's [`JobId`]. The errors and panics of awaiting are listed on
-/// [`queue::dispatch`](super::dispatch).
+/// the job's [`JobId`], or a [`UniqueDispatched`] for a job with `unique_for`. The errors and
+/// panics of awaiting are listed on [`queue::dispatch`](super::dispatch).
 ///
 /// Inside a database transaction, Laravel holds the job until the transaction commits, and
 /// discards the job if the transaction rolls back, so a worker never runs the job against
@@ -48,7 +50,7 @@ use crate::time::Moment;
 /// ```
 #[derive(Debug)]
 #[must_use = "a job is dispatched only when the dispatch is awaited"]
-pub struct PendingDispatch<J> {
+pub struct PendingDispatch<J, D = JobId> {
     job: J,
     connection: Option<String>,
     queue: Option<String>,
@@ -57,6 +59,15 @@ pub struct PendingDispatch<J> {
     deduplication_id: Option<String>,
     display_name: Option<String>,
     caller: &'static Location<'static>,
+    dispatched: PhantomData<fn() -> D>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UniqueDispatched {
+    New(JobId),
+    Existing,
+    Pending(JobId),
 }
 
 impl<J: Job> PendingDispatch<J> {
@@ -71,9 +82,27 @@ impl<J: Job> PendingDispatch<J> {
             deduplication_id: None,
             display_name: None,
             caller: Location::caller(),
+            dispatched: PhantomData,
         }
     }
 
+    #[doc(hidden)]
+    pub fn __unique(self) -> PendingDispatch<J, UniqueDispatched> {
+        PendingDispatch {
+            job: self.job,
+            connection: self.connection,
+            queue: self.queue,
+            delay: self.delay,
+            group: self.group,
+            deduplication_id: self.deduplication_id,
+            display_name: self.display_name,
+            caller: self.caller,
+            dispatched: PhantomData,
+        }
+    }
+}
+
+impl<J: Job, D> PendingDispatch<J, D> {
     /// Push the job to this connection rather than the default one.
     pub fn on_connection(mut self, connection: impl Into<String>) -> Self {
         self.connection = Some(connection.into());
@@ -125,7 +154,7 @@ impl<J: Job> PendingDispatch<J> {
         self
     }
 
-    async fn send(self) -> Result<JobId> {
+    async fn send(self) -> Result<(JobId, UniqueDispatched)> {
         let context = Context::expect_for("laravel::queue::dispatch()", self.caller);
         let manager = QueueManager::of(context.services());
         let (connection, queue) =
@@ -137,8 +166,8 @@ impl<J: Job> PendingDispatch<J> {
         payload.display_name = self.display_name;
         let id = payload.id;
 
-        send(manager, payload, connection, queue, delay).await?;
-        Ok(id)
+        let dispatched = send(manager, payload, connection, queue, delay).await?;
+        Ok((id, dispatched))
     }
 }
 
@@ -150,27 +179,66 @@ pub(super) fn send(
     connection: String,
     queue: String,
     delay: Option<Duration>,
-) -> BoxFuture<'static, Result<()>> {
-    let push = move || async move {
-        let (delay, claim) = debounce::claim(&mut payload, delay).await?;
-        if manager.fakes.record(&payload, &connection, &queue, delay) {
-            return Ok(());
-        }
-        // The sync connection runs every dispatch, so a concurrent dispatch mustn't replace this one...
-        if manager.runs_inline(&connection)? {
-            payload.debounce_id = None;
+) -> BoxFuture<'static, Result<UniqueDispatched>> {
+    let id = payload.id;
+    let push = async move {
+        if !unique::acquire(&mut payload).await? {
+            return Ok(false);
         }
 
-        let pushed = manager.push(&connection, &queue, &payload, delay).await;
-        if pushed.is_err()
-            && let Some(claim) = claim
-        {
-            claim.release().await;
+        let ran_inline = push_or_run(&manager, &mut payload, &connection, &queue, delay).await;
+        let holds_key = matches!(ran_inline, Ok(false));
+        if !holds_key {
+            unique::release(&payload).await;
         }
-        pushed
+        ran_inline.map(|_| true)
     };
 
-    Box::pin(super::after_commit(push))
+    Box::pin(push_after_commit(id, push))
+}
+
+async fn push_after_commit(
+    id: JobId,
+    push: impl Future<Output = Result<bool>> + Send + 'static,
+) -> Result<UniqueDispatched> {
+    #[cfg(feature = "database")]
+    if crate::db::callbacks::current().is_some() {
+        crate::db::after_commit(move || async move { push.await.map(drop) }).await?;
+        return Ok(UniqueDispatched::Pending(id));
+    }
+
+    let pushed = push.await?;
+    Ok(if pushed {
+        UniqueDispatched::New(id)
+    } else {
+        UniqueDispatched::Existing
+    })
+}
+
+async fn push_or_run(
+    manager: &QueueManager,
+    payload: &mut Payload,
+    connection: &str,
+    queue: &str,
+    delay: Option<Duration>,
+) -> Result<bool> {
+    let (delay, claim) = debounce::claim(payload, delay).await?;
+    if manager.fakes.record(payload, connection, queue, delay) {
+        return Ok(false);
+    }
+    // The sync connection runs every dispatch, so a concurrent dispatch mustn't replace this one...
+    let runs_inline = manager.runs_inline(connection)?;
+    if runs_inline {
+        payload.debounce_id = None;
+    }
+
+    let pushed = manager.push(connection, queue, payload, delay).await;
+    if pushed.is_err()
+        && let Some(claim) = claim
+    {
+        claim.release().await;
+    }
+    pushed.map(|()| runs_inline)
 }
 
 impl<J: Job> IntoFuture for PendingDispatch<J> {
@@ -178,7 +246,16 @@ impl<J: Job> IntoFuture for PendingDispatch<J> {
     type IntoFuture = BoxFuture<'static, Result<JobId>>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(self.send())
+        Box::pin(async move { self.send().await.map(|(id, _)| id) })
+    }
+}
+
+impl<J: Job> IntoFuture for PendingDispatch<J, UniqueDispatched> {
+    type Output = Result<UniqueDispatched>;
+    type IntoFuture = BoxFuture<'static, Result<UniqueDispatched>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move { self.send().await.map(|(_, dispatched)| dispatched) })
     }
 }
 
@@ -304,7 +381,7 @@ async fn send_bulk(manager: Inject<QueueManager>, payloads: Vec<(Payload, String
     let mut target: Option<(String, String)> = None;
     let mut group = Vec::new();
     for (payload, connection, queue) in payloads {
-        let alone = payload.debounce_id.is_some() || manager.runs_inline(&connection)?;
+        let alone = payload.debounce_id.is_some() || payload.unique_id.is_some() || manager.runs_inline(&connection)?;
         if alone {
             flush(&manager, target.take(), &mut group).await?;
             send(manager.clone(), payload, connection, queue, None).await?;

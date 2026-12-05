@@ -28,6 +28,7 @@ mod queueable;
 mod redis;
 #[cfg(feature = "sqs")]
 mod sqs;
+mod unique;
 mod worker;
 
 #[cfg(feature = "redis")]
@@ -56,7 +57,7 @@ pub use self::chain::{EncodedJob, Link};
 pub use self::delivery::Placement;
 #[doc(hidden)]
 pub use self::dispatch::dispatch_borrowed;
-pub use self::dispatch::{PendingBulk, PendingDispatch};
+pub use self::dispatch::{PendingBulk, PendingDispatch, UniqueDispatched};
 pub use self::driver::{
     ConnectionDefinition, Driver, Drivers, Failed, HEARTBEAT, LEASE, QueueSizes, Reservation, ReservedJob,
 };

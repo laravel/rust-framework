@@ -22,6 +22,7 @@ mod queue_middleware;
 mod queue_models;
 #[cfg(feature = "redis")]
 mod queue_redis;
+mod queue_unique;
 #[cfg(feature = "database")]
 mod queue_worker;
 mod schedule;
