@@ -1973,7 +1973,8 @@ where
             .collect()
     }
 
-    /// Puts each parent's related models into its field. Parents that share a key get copies.
+    /// Puts each parent's related models into its field. Parents that share a key share a field
+    /// that holds one model, and get copies of a list.
     fn distribute(&self, parents: &mut [&mut P], rows: Vec<(K, N, S::Join)>) -> Result<()> {
         let mut related: HashMap<K, Vec<(N, S::Join)>> = HashMap::new();
         for (key, model, join) in rows {
@@ -1981,12 +1982,24 @@ where
         }
         let mut sharing: HashMap<K, usize> = HashMap::new();
         for key in parents.iter().filter_map(|parent| (self.parent_key)(parent)) {
-            *sharing.entry(key.clone()).or_default() += 1;
+            let count = sharing.entry(key.clone()).or_default();
+            if !S::HOLDS_ONE || *count == 0 {
+                *count += 1;
+            }
         }
 
-        for parent in parents {
-            let models = match (self.parent_key)(parent).cloned() {
+        let mut first: HashMap<K, usize> = HashMap::new();
+        for index in 0..parents.len() {
+            let models = match (self.parent_key)(parents[index]).cloned() {
                 Some(key) => {
+                    if S::HOLDS_ONE {
+                        if let Some(&earlier) = first.get(&key) {
+                            let (done, rest) = parents.split_at_mut(index);
+                            (self.field)(rest[0]).share((self.field)(done[earlier]));
+                            continue;
+                        }
+                        first.insert(key.clone(), index);
+                    }
                     let remaining = sharing.get_mut(&key).expect("every parent key is counted");
                     *remaining -= 1;
                     if *remaining == 0 {
@@ -1997,7 +2010,7 @@ where
                 }
                 None => Vec::new(),
             };
-            (self.field)(parent).fill(models, self.name)?;
+            (self.field)(parents[index]).fill(models, self.name)?;
         }
 
         Ok(())
