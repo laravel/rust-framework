@@ -404,10 +404,7 @@ impl Database {
         }
         // Keep what fits of the seeder's name for people looking for its copies, then a hash.
         let hash = format!("{:016x}_", fnv1a(prefix.bytes()));
-        let mut kept = room.saturating_sub(hash.len());
-        while !prefix.is_char_boundary(kept) {
-            kept -= 1;
-        }
+        let kept = prefix.floor_char_boundary(room.saturating_sub(hash.len()));
         format!("{}{hash}", &prefix[..kept])
     }
 
