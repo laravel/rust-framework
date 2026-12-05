@@ -1211,9 +1211,9 @@ dependencies = [
 
 [[package]]
 name = "cronexpr"
-version = "1.7.0"
+version = "1.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8d3e7b64b1638ac6014adf454b9eb374ec80803512ba2aaafd77dedfc4554485"
+checksum = "aea8642ad034578aac0f901f12cae6ddb9cbae03a3e0bb2796be33dbf8c68019"
 dependencies = [
  "jiff 0.2.46",
 ]
