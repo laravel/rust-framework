@@ -42,12 +42,12 @@ pub use laravel_core::config::inertia;
 pub use laravel_core::config::opentelemetry;
 pub(crate) use laravel_core::config::*;
 #[doc(hidden)]
-pub use laravel_core::config::{__Builtin, __Minutes, __Registration, __Seconds, __configure, __split};
+pub use laravel_core::config::{__Builtin, __Minutes, __Registration, __Seconds, __split};
 #[doc(inline)]
 pub use laravel_core::config::{
-    Config, DriverSettings, Env, InvalidEnv, Section, UnknownValue, app, broadcasting, cache, cloud, config, cors,
-    features, filesystems, hashing, logging, mail, queue, redis, reverb, section, server, session, slack, sms, social,
-    workflow,
+    Config, DriverSettings, Env, FromEnv, InvalidEnv, Section, UnknownValue, app, broadcasting, cache, cloud, config,
+    cors, features, filesystems, hashing, logging, mail, queue, redis, reverb, section, server, session, slack, sms,
+    social, workflow,
 };
 #[cfg(feature = "search")]
 #[doc(inline)]

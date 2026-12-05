@@ -42,8 +42,8 @@ use self::env::Problems;
 pub use self::env::{Env, EnvInternals, InvalidEnv};
 use self::section::Sections;
 #[doc(hidden)]
-pub use self::section::{__Builtin, __Minutes, __Registration, __Seconds, __configure, __split};
-pub use self::section::{Section, config_of};
+pub use self::section::{__Builtin, __Minutes, __Registration, __Seconds, __split};
+pub use self::section::{FromEnv, Section, config_of};
 use crate::context::Internals;
 
 pub use self::unknown_value::UnknownValue;
