@@ -93,6 +93,16 @@ pub trait Hooks: Sized + Send + Sync + 'static {
     fn deleting(&self) -> impl Future<Output = Result<()>> + Send {
         async { Ok(()) }
     }
+
+    /// Runs before `restore` clears the `deleted_at` of a model declared with
+    /// `#[model(soft_deletes)]`.
+    ///
+    /// # Errors
+    ///
+    /// An error stops the restore, and `restore` returns it.
+    fn restoring(&self) -> impl Future<Output = Result<()>> + Send {
+        async { Ok(()) }
+    }
 }
 
 /// The columns that a create is about to insert into a row of model `M`, which
@@ -395,6 +405,14 @@ pub struct Updated<M> {
 #[derive(Clone, Debug)]
 pub struct Deleted<M> {
     /// The model whose row was deleted.
+    pub model: M,
+}
+
+/// The event that `restore` dispatches after clearing the `deleted_at` of a model declared with
+/// `#[model(soft_deletes)]`.
+#[derive(Clone, Debug)]
+pub struct Restored<M> {
+    /// The restored model.
     pub model: M,
 }
 

@@ -36,6 +36,10 @@
     - [Updating many rows](#updating-many-rows)
     - [Reloading from the database](#reloading-from-the-database)
 - [Deleting models](#deleting-models)
+    - [Soft deleting](#soft-deleting)
+    - [Querying soft-deleted models](#querying-soft-deleted-models)
+    - [Restoring and permanently deleting](#restoring-and-permanently-deleting)
+    - [Pruning models](#pruning-models)
 - [Serializing models](#serializing-models)
 - [Hooks](#hooks)
 - [Events](#events)
@@ -1459,6 +1463,179 @@ let drafts = Post::query()
 update!(drafts { published_at: laravel::now() }).await?;
 ```
 
+<a name="soft-deleting"></a>
+### Soft deleting
+
+Instead of removing rows from your database, you may "soft delete" a model. A soft-deleted model keeps its row, but its `deleted_at` column holds the time it was deleted, and queries leave it out. To enable soft deletes, add `soft_deletes` to `#[model]` and declare a `deleted_at` field:
+
+```rust
+use laravel::model::model;
+use laravel::time::Timestamp;
+
+#[model(soft_deletes)]
+pub struct Post {
+    pub id: i64,
+    pub title: String,
+    pub deleted_at: Option<Timestamp>,
+}
+```
+
+The [`soft_deletes`](schema.md#column-types) schema method adds the nullable `deleted_at` column to the table:
+
+```rust
+schema.table("posts", |table| {
+    table.soft_deletes();
+}).await?;
+```
+
+Now, `delete` sets the model's `deleted_at` to the current time instead of removing its row. It still runs the `deleting` [hook](#hooks) and dispatches `Deleted`, and the model in the event reports `trashed()` as `true`. Deleting through a query, such as `Post::query().filter(..).delete()`, also sets `deleted_at` on every matching row, along with `updated_at` when the model has one.
+
+Call `trashed` to determine whether a model you loaded has been soft deleted:
+
+```rust
+if post.trashed() {
+    // ...
+}
+```
+
+<a name="querying-soft-deleted-models"></a>
+### Querying soft-deleted models
+
+Every query of a soft-deleting model leaves out soft-deleted rows automatically. This includes `find`, [route model binding](#route-model-binding), and relationship queries, eager loads, counts, and `has` filters on the model. To include soft-deleted rows, call `with_trashed` on the query:
+
+```rust
+let posts = Post::query()
+    .with_trashed()
+    .filter(Post::author_id.eq(user.id))
+    .get()
+    .await?;
+```
+
+`with_trashed` also works on relationship queries and on the query that constrains an eager load or a count:
+
+```rust
+let posts = user.posts().with_trashed().get().await?;
+
+let users = User::query()
+    .with_count(User::posts.query(|posts| posts.with_trashed()))
+    .get()
+    .await?;
+```
+
+To retrieve only soft-deleted rows, call `only_trashed`:
+
+```rust
+let trashed = Post::query().only_trashed().get().await?;
+```
+
+The condition names the model's table, as in `posts.deleted_at is null`, so it keeps working when a query joins other tables that also have a `deleted_at` column. A model's own writes and reloads, such as `update!`, `refresh`, and `fresh`, always reach its row, even when the model is soft deleted.
+
+<a name="restoring-and-permanently-deleting"></a>
+### Restoring and permanently deleting
+
+To "un-delete" a soft-deleted model, call `restore`. It clears `deleted_at` in both the database and the model, runs the `restoring` hook, and dispatches a `Restored<M>` event:
+
+```rust
+let mut post = Post::query().only_trashed().find_or_fail(id).await?;
+
+post.restore().await?;
+```
+
+You may also restore many rows with a query. Like other query writes, it runs no hooks and dispatches no events. A query's `restore` includes soft-deleted rows, so you don't need to call `with_trashed` first:
+
+```rust
+Post::query().filter(Post::author_id.eq(user.id)).restore().await?;
+```
+
+To remove a soft-deleting model's row from the database for good, call `force_delete`. It runs the `deleting` hook and dispatches `Deleted`, like `delete`:
+
+```rust
+post.force_delete().await?;
+```
+
+A query's `force_delete` removes every matching row without loading the models. It also removes matching rows that are already soft deleted, so you don't need to call `with_trashed` first:
+
+```rust
+use laravel::time::{Dates, ToSpan};
+
+// Permanently remove posts that were soft deleted over 30 days ago...
+Post::query()
+    .only_trashed()
+    .filter(Post::deleted_at.lt(laravel::now().minus(30.days()).timestamp()))
+    .force_delete()
+    .await?;
+```
+
+<a name="pruning-models"></a>
+### Pruning models
+
+Declare a retention policy with `#[model(prunable)]` and implement `Prunable`. The query defines
+which rows are eligible. The optional `pruning` hook can remove associated files or other resources:
+
+```rust
+use laravel::db::Builder;
+use laravel::model::{Prunable, model};
+use laravel::time::Timestamp;
+
+#[model(prunable)]
+pub struct TemporaryUpload {
+    pub id: i64,
+    pub expires_at: Timestamp,
+}
+
+impl Prunable for TemporaryUpload {
+    fn prunable() -> Builder<Self> {
+        Self::query().filter(Self::expires_at.lt(laravel::now().timestamp()))
+    }
+
+    async fn pruning(&self) -> laravel::Result<()> {
+        // Remove external resources owned by this upload, if needed.
+        Ok(())
+    }
+}
+```
+
+Run pruning manually, or schedule it explicitly:
+
+```shell
+cargo run -- model:prune
+cargo run -- model:prune --model TemporaryUpload,ExpiredSession --chunk 500
+cargo run -- model:prune --except AuditLog --pretend
+```
+
+```rust
+schedule.command("model:prune").daily();
+```
+
+The command discovers opt-in models in the application's `app` crate. Package providers and apps
+with another crate name can use `app.discover(env!("CARGO_CRATE_NAME"))` on their registrar. Model
+selectors accept a full Rust type path or an unambiguous short name. `--model` and `--except` accept
+repeated options and comma-separated lists; they cannot be combined. All selectors are checked
+before a policy runs. An application with no discovered models succeeds without accessing a database.
+
+`Prunable` runs `pruning`, `deleting`, a physical DELETE, and `Deleted` for each row. Eligible
+soft-deleted rows are included automatically, and eligible active rows are also permanently removed.
+Other policy filters remain in effect. A hook, SQL, or model listener failure is reported and the run
+continues with later keys. `PruneReport` exposes `pruned` and `failed`; a failed `Deleted` listener
+counts as a failure while retaining the count of the row already removed. The command exits with
+status 1 if any row failed, or a fatal query or batch event failed. Invalid arguments exit with status 2.
+
+For bulk deletion, mark the model `#[model(mass_prunable)]` and implement `MassPrunable` with the
+same `fn prunable() -> Builder<Self>` method. Bulk pruning does not hydrate models, call `pruning`
+or model hooks, or dispatch model lifecycle events. The two model attributes are mutually exclusive.
+Both traits provide `prune_all(chunk_size).await`, and reject a chunk size of zero.
+
+The default chunk size is 1000. A policy's `limit` further caps each batch, rather than limiting the
+whole run. Pruning overrides policy ordering and processes distinct keys in ascending order, using
+the writer of the policy's connection. Policies cannot use offsets, grouping, `having`, unions, or
+aliased sources. There is no implicit transaction over the entire run; earlier batches remain
+committed if a later query or bulk delete fails.
+
+After each batch that removes rows, a `ModelsPruned` event carries the full model path in `model`
+and the cumulative number removed in `count`. No event is dispatched for an empty batch.
+`--pretend` counts distinct eligible keys without hydrating models, calling hooks, deleting rows,
+or dispatching pruning events.
+
 <a name="serializing-models"></a>
 ## Serializing models
 
@@ -1571,14 +1748,15 @@ impl Hooks for Article {
 | --- | --- | --- |
 | `creating` | A `Draft` of the columns about to be inserted | Before an insert |
 | `updating` | The model with its changes, and the `Changes` | Before an update. The update also writes the changes the hook makes to the model |
-| `deleting` | The model | Before the delete |
+| `deleting` | The model | Before the delete, including a soft delete and `force_delete` |
+| `restoring` | The model | Before `restore` clears a [soft-deleted](#soft-deleting) model's `deleted_at` |
 
 Because no model instance exists before an insert, `creating` receives a `Draft` instead of `&mut Self`. Call `draft.get(column)` to inspect a pending column value (returning `Option`) and `draft.set(column, value)` to modify it. Implementing both `creating` and `updating` keeps `slug` in sync when a record is inserted and whenever its title changes.
 
 <a name="events"></a>
 ## Events
 
-After each single-model write, Laravel dispatches a `Created<M>`, `Updated<M>`, or `Deleted<M>` [event](events.md) from `laravel::model`. Register a listener to react to model writes without coupling side effects to your handlers, such as sending a welcome email whenever a new user signs up:
+After each single-model write, Laravel dispatches a `Created<M>`, `Updated<M>`, `Deleted<M>`, or `Restored<M>` [event](events.md) from `laravel::model`. Register a listener to react to model writes without coupling side effects to your handlers, such as sending a welcome email whenever a new user signs up:
 
 ```rust
 // src/listeners/send_welcome_email.rs
@@ -1656,8 +1834,9 @@ Hooks and events run only for writes that operate on model instances. Bulk query
 | `create!`, `create`, lists, related models, and creates through a relationship | `creating` for each row | `Created` for each row |
 | `first_or_create` and `update_or_create` | `creating` on insert, `updating` on update | `Created` on insert, `Updated` on update |
 | `update!`, `update`, `increment`, and `decrement` | `updating` | `Updated` |
-| `delete` and `destroy` | `deleting` | `Deleted` for each model |
-| `insert`, `upsert`, `update_values`, and `update!`, `update`, and `delete` on a query | None | None |
+| `delete`, `destroy`, and `force_delete` | `deleting` | `Deleted` for each model |
+| `restore` | `restoring` | `Restored` |
+| `insert`, `upsert`, `update_values`, and `update!`, `update`, `delete`, `restore`, and `force_delete` on a query | None | None |
 
 <a name="testing"></a>
 ## Testing

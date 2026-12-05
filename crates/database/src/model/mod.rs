@@ -14,10 +14,12 @@ pub mod lifecycle;
 mod loaded;
 mod many_to_many;
 mod morph;
+mod pruning;
 #[doc(hidden)]
 pub mod query;
 mod queued;
 mod relation;
+mod soft_delete;
 mod update;
 #[doc(hidden)]
 pub mod write;
@@ -53,7 +55,7 @@ pub use self::faker::{FakeInteger, Faker, Unique};
 pub use self::join_row::{IntoJoinValue, JoinRow, JoinValues, Joined, JoinedQuery};
 #[doc(hidden)]
 pub use self::join_row::{JoinColumn, JoinItem};
-pub use self::lifecycle::{Change, Changes, Created, Deleted, Draft, Hooks, Updated, without_events};
+pub use self::lifecycle::{Change, Changes, Created, Deleted, Draft, Hooks, Restored, Updated, without_events};
 pub use self::loaded::{
     BelongsTo, BelongsToMany, HasMany, HasManyThrough, HasOne, HasOneThrough, MorphMany, MorphOne, MorphToMany,
     MorphedByMany,
@@ -73,6 +75,9 @@ pub use self::morph::{
     MorphTo, MorphType,
 };
 #[doc(hidden)]
+pub use self::pruning::{__Prunable, select_prunable};
+pub use self::pruning::{MassPrunable, ModelsPruned, Prunable, PrunableModels, PruneReport};
+#[doc(hidden)]
 pub use self::query::{__Connection, __is, __query};
 #[doc(hidden)]
 pub use self::queued::__Models;
@@ -86,6 +91,9 @@ pub use self::relation::{
 pub use self::relation::{
     Eager, ForeignKey, IntoAggregate, IntoCount, IntoEager, IntoHas, ModelList, Relation, RelationQuery,
 };
+#[doc(hidden)]
+pub use self::soft_delete::{__force_delete, __restore, __trashed};
+pub use self::soft_delete::{SoftDelete, SoftDeletes};
 #[doc(hidden)]
 pub use self::update::save;
 #[doc(hidden)]
@@ -174,6 +182,9 @@ pub struct Meta<M: Model> {
     pub created_at: Option<Stamp<M>>,
     /// The column that holds when the row last changed, if the model has one.
     pub updated_at: Option<Stamp<M>>,
+    /// The column that holds when the row was soft deleted, if the model is declared with
+    /// `#[model(soft_deletes)]`.
+    pub deleted_at: Option<SoftDelete<M>>,
     /// Restores the previous ciphertext of each [`Encrypted`](crate::crypt::Encrypted) column
     /// whose update set the same value it already encrypted.
     pub keep_ciphertexts: fn(&mut M, &M),
@@ -227,6 +238,7 @@ impl<M: Model> fmt::Debug for Meta<M> {
             .field("columns", &self.columns)
             .field("created_at", &self.created_at)
             .field("updated_at", &self.updated_at)
+            .field("deleted_at", &self.deleted_at)
             .finish()
     }
 }

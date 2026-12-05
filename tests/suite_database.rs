@@ -37,9 +37,13 @@ mod model_lifecycle;
 #[cfg(feature = "database-sqlite")]
 mod model_morphs;
 #[cfg(feature = "database-sqlite")]
+mod model_pruning;
+#[cfg(feature = "database-sqlite")]
 mod model_queries;
 #[cfg(feature = "database-sqlite")]
 mod model_relations;
+#[cfg(feature = "database-sqlite")]
+mod model_soft_deletes;
 #[cfg(feature = "database-sqlite")]
 mod model_through;
 #[cfg(feature = "database-sqlite")]
