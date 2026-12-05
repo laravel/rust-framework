@@ -630,11 +630,19 @@ fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mo
         )));
     }
 
+    // MySQL and MariaDB share a backend, so the configuration picks the dialect. The first
+    // connection checks that the server agrees.
+    let unchecked = Arc::new(AtomicBool::new(DB::DRIVER == Driver::MySql));
+    let name: Arc<str> = Arc::from(entry.name.as_str());
+    let mariadb = entry.driver::<DB>() == Driver::MariaDb;
+
     targets
         .into_iter()
         .map(|(source, host)| {
             let options = DB::options(&source, &entry.base_path, host)?;
             let statements = Arc::new(config.init_sql.clone());
+            let unchecked = Arc::clone(&unchecked);
+            let name = Arc::clone(&name);
             let pool = match mode {
                 Mode::Configured => PoolOptions::<DB>::new()
                     .max_connections(config.max_connections)
@@ -654,7 +662,15 @@ fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mo
                     })
                     .after_connect(move |connection, _| {
                         let statements = Arc::clone(&statements);
-                        Box::pin(async move { DB::initialize(connection, &statements).await })
+                        let unchecked = Arc::clone(&unchecked);
+                        let name = Arc::clone(&name);
+                        Box::pin(async move {
+                            DB::initialize(connection, &statements).await?;
+                            if unchecked.swap(false, Ordering::Relaxed) {
+                                warn_on_dialect_mismatch::<DB>(connection, &name, mariadb).await;
+                            }
+                            Ok(())
+                        })
                     }),
                 Mode::Test { pinned, .. } => test_pool(config, statements, *pinned),
             };
@@ -665,6 +681,39 @@ fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mo
             })
         })
         .collect()
+}
+
+/// Warns when a connection whose configuration selects MySQL reached a MariaDB server, or the other
+/// way around. The query builder writes the configured dialect, which the other server rejects in
+/// places, such as upserts. A failed check leaves the connection alone.
+async fn warn_on_dialect_mismatch<DB: Backend>(connection: &mut DB::Connection, name: &str, mariadb: bool) {
+    let connection: &mut (dyn Any + Send) = connection;
+    #[cfg(feature = "database-mysql")]
+    if let Some(connection) = connection.downcast_mut::<sqlx::mysql::MySqlConnection>() {
+        let Ok(version) = sqlx::query_scalar::<_, String>("SELECT VERSION()")
+            .fetch_one(connection)
+            .await
+        else {
+            return;
+        };
+        let server_is_mariadb = version.contains("MariaDB");
+        if server_is_mariadb == mariadb {
+            return;
+        }
+        let (configured, server, scheme) = if server_is_mariadb {
+            ("MySQL", "MariaDB", "mariadb")
+        } else {
+            ("MariaDB", "MySQL", "mysql")
+        };
+        tracing::warn!(
+            connection = name,
+            version,
+            "database connection `{name}` selects {configured}, but its server is {server} {version}: use a \
+             `{scheme}://` URL so the query builder writes {server}'s SQL"
+        );
+        return;
+    }
+    let _ = (connection, name, mariadb);
 }
 
 /// How long a pooled connection may sit idle before it's pinged on checkout.

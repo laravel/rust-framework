@@ -1967,3 +1967,41 @@ async fn query_errors_point_at_the_query_in_application_code() -> laravel::Resul
     })
     .await
 }
+
+#[cfg(feature = "database-mysql")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a MySQL or MariaDB server"]
+async fn mysql_and_mariadb_urls_warn_once_when_the_server_is_the_other_one() -> laravel::Result<()> {
+    use laravel::config::database::Database;
+
+    let matching = crate::support::mysql_or_mariadb_url().await?;
+    let (scheme, rest) = matching.split_once("://").expect("the URL has a scheme");
+    let other = match scheme {
+        "mariadb" => format!("mysql://{rest}"),
+        _ => format!("mariadb://{rest}"),
+    };
+
+    let (lines, _guard) = crate::support::Lines::capture();
+    for url in [&matching, &other] {
+        let connection =
+            DatabaseManager::new(&Database::default(), "/tmp").connect(ConnectionConfig::new(url.clone()))?;
+        // Two connections at once: only the pool's first one asks the server.
+        let (first, second) = tokio::join!(
+            connection.query("SELECT SLEEP(0.1)").statement(),
+            connection.query("SELECT SLEEP(0.1)").statement(),
+        );
+        first?;
+        second?;
+        connection.close().await;
+    }
+
+    let warnings: Vec<_> = lines
+        .json()
+        .into_iter()
+        .filter(|line| line["level"] == "WARN")
+        .collect();
+    assert_eq!(warnings.len(), 1, "{warnings:#?}");
+    let message = warnings[0]["fields"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains(&format!("use a `{scheme}://` URL")), "{message}");
+    Ok(())
+}
