@@ -109,14 +109,14 @@ impl Work {
                 }
                 Next::Reserve(unpaused) => unpaused,
             };
+            // A reserve isn't raced against the stop signal: the backend may have claimed the job and
+            // counted the attempt before its reply arrives, so dropping the reserve would lose the job
+            // and burn that attempt. As Laravel does, the worker finishes the reserve, runs what it
+            // returned, then stops.
             let reserved = if unpaused.is_empty() {
                 Ok(None)
             } else {
-                tokio::select! {
-                    biased;
-                    Ok(()) = stop.changed() => continue,
-                    reserved = worker.reserve(&unpaused).instrument(untraced()) => reserved,
-                }
+                worker.reserve(&unpaused).instrument(untraced()).await
             };
             let wait = match reserved {
                 Ok(Some(job)) => {
