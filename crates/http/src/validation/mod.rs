@@ -841,8 +841,14 @@ impl<'a> Field<'a> {
         child_path(self.scope, name)
     }
 
-    /// The request being validated, for rules that read the logged-in user or the route.
-    #[doc(hidden)]
+    /// The request being validated, for rules that need the session, client IP, or logged-in user.
+    ///
+    /// Pass the rule's name so Laravel can identify it if the request is unavailable.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when validation runs without a request. Propagating it with `?` from
+    /// a [`ValidationRule`] stops validation with [`ValidationError::Failed`].
     pub fn request(&self, rule: &str) -> crate::Result<&'a Request> {
         self.request.ok_or_else(|| {
             crate::error::fail(format!(
