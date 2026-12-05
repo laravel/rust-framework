@@ -430,15 +430,32 @@ impl QueueManager {
     }
 
     async fn push(&self, connection: &str, queue: &str, payload: &Payload, delay: Duration) -> Result<()> {
+        if let Some(connection) = self.push_quietly(connection, queue, payload, delay).await? {
+            queued(payload, connection, queue, delay).await;
+        }
+
+        Ok(())
+    }
+
+    /// Push a job without dispatching [`JobQueued`](events::JobQueued), as `queue:retry` does, and
+    /// return the connection that keeps the job, or `None` when the connection ran or dropped it.
+    pub(crate) async fn push_quietly<'a>(
+        &'a self,
+        connection: &'a str,
+        queue: &str,
+        payload: &Payload,
+        delay: Duration,
+    ) -> Result<Option<&'a str>> {
         let connection = self.target(connection)?;
         match self.connection(connection)? {
-            ConnectionConfig::Discard => Ok(()),
-            ConnectionConfig::Sync => payload.run_once(connection, queue).await,
+            ConnectionConfig::Discard => Ok(None),
+            ConnectionConfig::Sync => payload.run_once(connection, queue).await.map(|()| None),
             _ => {
                 self.driver(connection)
                     .await?
                     .push(queue, payload.encode()?, delay)
-                    .await
+                    .await?;
+                Ok(Some(connection))
             }
         }
     }
@@ -448,9 +465,14 @@ impl QueueManager {
         if matches!(self.connection(connection)?, ConnectionConfig::Discard) {
             return Ok(());
         }
-        let payloads = payloads.iter().map(Payload::encode).collect::<Result<Vec<_>>>()?;
+        let encoded = payloads.iter().map(Payload::encode).collect::<Result<Vec<_>>>()?;
 
-        self.driver(connection).await?.bulk(queue, payloads).await
+        self.driver(connection).await?.bulk(queue, encoded).await?;
+        for payload in payloads {
+            queued(payload, connection, queue, Duration::ZERO).await;
+        }
+
+        Ok(())
     }
 
     /// Count the jobs on a connection's queue by state.
@@ -551,6 +573,21 @@ impl QueueManager {
             FailedJobs::Discard => Ok(None),
             _ => unreachable!("every failed job store the configuration defines is handled above"),
         }
+    }
+}
+
+/// Dispatch [`JobQueued`](events::JobQueued) for a job that `connection` now keeps, unless nothing
+/// would receive it.
+async fn queued(payload: &Payload, connection: &str, queue: &str, delay: Duration) {
+    if crate::event::listened::<events::JobQueued>() {
+        worker::emit(events::JobQueued {
+            id: payload.id,
+            name: payload.job.clone(),
+            connection: connection.to_owned(),
+            queue: queue.to_owned(),
+            delay: delay.into(),
+        })
+        .await;
     }
 }
 

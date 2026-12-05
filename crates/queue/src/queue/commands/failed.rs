@@ -180,7 +180,10 @@ async fn requeue(manager: &QueueManager, connection: &str, queue: &str, payload:
     payload.dispatched_at = unix_now();
     payload.deduplication_id = None;
 
-    manager.push(connection, queue, &payload, Duration::ZERO).await
+    manager
+        .push_quietly(connection, queue, &payload, Duration::ZERO)
+        .await
+        .map(drop)
 }
 
 /// Delete a failed queue job.

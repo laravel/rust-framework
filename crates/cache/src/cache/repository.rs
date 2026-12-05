@@ -8,6 +8,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tracing::Instrument;
 
+use super::events::{CacheHit, CacheMissed, KeyForgotten, KeyWritten};
 use super::lock::Lock;
 use super::store::ErasedStore;
 use crate::clock::exact_duration;
@@ -35,6 +36,8 @@ const TARGET: &str = crate::foundation::telemetry::CACHE_TARGET;
 /// `laravel::cache` target with the store's name, the key without the prefix, and `duration_ms`.
 /// Writes also log `ttl_seconds`. For `many` and `put_many`, each key's line has the whole batch's
 /// duration. Counters, `touch`, locks, and the keys `flexible` keeps for itself aren't logged.
+/// The same reads, writes, and removals dispatch the [cache events](super::events), and a
+/// removal dispatches one only when the key had a value.
 ///
 /// A repository's operations panic outside the application. To use a repository in a task,
 /// spawn the task with [`laravel::task::spawn`](crate::task::spawn), not `tokio::spawn`.
@@ -218,6 +221,7 @@ impl Repository {
         self.trace(&span, self.store.put(&prefixed, value, ttl)).await?;
         self.forget_memoized(&context, [prefixed.as_str()]);
         span.in_scope(|| self.written(key, ttl, started.elapsed()));
+        self.dispatch_written(key, ttl).await;
 
         Ok(())
     }
@@ -278,6 +282,9 @@ impl Repository {
                 self.written(key, ttl, duration);
             }
         });
+        for key in &keys {
+            self.dispatch_written(key, ttl).await;
+        }
 
         Ok(())
     }
@@ -309,6 +316,7 @@ impl Repository {
         self.forget_memoized(&context, [prefixed.as_str()]);
         if added {
             span.in_scope(|| self.written(key, ttl, started.elapsed()));
+            self.dispatch_written(key, ttl).await;
         }
 
         Ok(added)
@@ -445,6 +453,13 @@ impl Repository {
                 "Cache key forgotten",
             );
         });
+        if removed {
+            self.emit(|| KeyForgotten {
+                store: self.name.to_string(),
+                key: key.to_owned(),
+            })
+            .await;
+        }
 
         Ok(removed)
     }
@@ -733,6 +748,7 @@ impl Repository {
         if let Some(memos) = memos {
             memos.remember(self.id, prefixed, value.clone());
         }
+        self.dispatch_retrieved(key, value.is_some()).await;
 
         Ok((value, span))
     }
@@ -769,6 +785,13 @@ impl Repository {
                 values[index] = Some(value);
             }
             read_span = span;
+
+            for &index in &missing {
+                if logged(&keys[index]) {
+                    let hit = matches!(values[index], Some(Some(_)));
+                    self.dispatch_retrieved(&keys[index], hit).await;
+                }
+            }
         }
 
         Ok((values.into_iter().map(Option::flatten).collect(), read_span))
@@ -827,6 +850,43 @@ impl Repository {
         );
     }
 
+    async fn dispatch_retrieved(&self, key: &str, hit: bool) {
+        if hit {
+            self.emit(|| CacheHit {
+                store: self.name.to_string(),
+                key: key.to_owned(),
+            })
+            .await;
+        } else {
+            self.emit(|| CacheMissed {
+                store: self.name.to_string(),
+                key: key.to_owned(),
+            })
+            .await;
+        }
+    }
+
+    async fn dispatch_written(&self, key: &str, ttl: Duration) {
+        self.emit(|| KeyWritten {
+            store: self.name.to_string(),
+            key: key.to_owned(),
+            ttl: ttl.into(),
+        })
+        .await;
+    }
+
+    /// Dispatch the event that `event` builds, unless nothing would receive it. The event reports
+    /// a listener's failure instead of failing the cache operation.
+    async fn emit<E: Send + Sync + 'static>(&self, event: impl FnOnce() -> E) {
+        if !crate::event::listened::<E>() {
+            return;
+        }
+
+        if let Err(error) = crate::errors::panic::catch(crate::event::dispatch(event())).await {
+            context().report(error);
+        }
+    }
+
     async fn put_flexible(&self, key: &str, value: String, stale: Duration) -> Result<()> {
         let context = context();
         let created_key = self.key(&flexible_created_key(key));
@@ -848,6 +908,7 @@ impl Repository {
         self.trace(&span, self.store.put_many(values, stale)).await?;
         self.forget_memoized(&context, [value_key.as_str(), created_key.as_str()]);
         span.in_scope(|| self.written(key, stale, started.elapsed()));
+        self.dispatch_written(key, stale).await;
 
         Ok(())
     }

@@ -318,6 +318,11 @@ fn prepare<E: Broadcast>(event: &(dyn Any + Send + Sync)) -> Result<Option<Messa
     Message::new(event.broadcast_as().to_owned(), channels, payload).map(Some)
 }
 
+/// Whether events of the type `id` broadcast.
+pub(crate) fn broadcasts(id: TypeId) -> bool {
+    registration(id).is_some()
+}
+
 fn registration(id: TypeId) -> Option<&'static __Registration> {
     static REGISTRY: LazyLock<HashMap<TypeId, &'static __Registration>> = LazyLock::new(|| {
         inventory::iter::<__Registration>
