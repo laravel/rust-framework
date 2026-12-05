@@ -213,17 +213,33 @@ impl MigrateOptions {
         }
 
         let migrator = migrator(manager, self.database.as_deref(), migrations)?;
+        let default = migrator.connection.name() == manager.default_connection_name();
         on_database(manager, self.database, async {
             if !create_missing_database(manager, &migrator, self.force, console).await? {
                 return Ok(1);
             }
             if fresh {
+                crate::event::dispatch(super::events::DatabaseRefreshing {
+                    connection: migrator.connection.name().to_owned(),
+                    default,
+                })
+                .await?;
                 console.step("Dropping all tables...");
                 drop_all(&migrator.connection).await?;
             }
             migrate(&migrator, &self.schema, dumps, console).await?;
             if let Some(seeder) = seeder {
-                return seed::seed(seeder, console).await;
+                let status = seed::seed(seeder, console).await?;
+                if status != 0 {
+                    return Ok(status);
+                }
+            }
+            if fresh {
+                crate::event::dispatch(super::events::DatabaseRefreshed {
+                    connection: migrator.connection.name().to_owned(),
+                    default,
+                })
+                .await?;
             }
             Ok(0)
         })

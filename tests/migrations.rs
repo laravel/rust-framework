@@ -682,3 +682,129 @@ async fn migrate_fails_fast_when_the_database_server_is_not_running() -> laravel
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn fresh_dispatches_database_refreshing_before_dropping_tables_and_refreshed_after() -> laravel::Result<()> {
+    use std::sync::{Arc, Mutex};
+
+    use laravel::container::Inject;
+    use laravel::db::events::{DatabaseRefreshed, DatabaseRefreshing};
+    use laravel::event::Event;
+
+    #[derive(Clone, Default)]
+    struct Seen(Arc<Mutex<Vec<String>>>);
+
+    let seen = Seen::default();
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_ENV", "testing")]))
+        .with_config(|config, _| {
+            config.database.default = "primary".into();
+            config.database.connections.insert("primary".into(), memory());
+            config.database.connections.insert("reporting".into(), memory());
+        })
+        .with_migrations(users())
+        .with_services({
+            let seen = seen.clone();
+            move |services| {
+                services.instance(seen);
+            }
+        })
+        .with_events(|events, _| {
+            events.listen(|event: Event<DatabaseRefreshing>, seen: Inject<Seen>| async move {
+                let tenant = db::query!("SELECT name FROM tenants")
+                    .scalar::<String>()
+                    .await?
+                    .unwrap_or_default();
+                seen.0
+                    .lock()
+                    .unwrap()
+                    .push(format!("refreshing:{}:{}:{tenant}", event.connection, event.default));
+                Ok::<_, laravel::Error>(())
+            });
+            events.listen(|event: Event<DatabaseRefreshed>, seen: Inject<Seen>| async move {
+                let users = db::query!("SELECT COUNT(*) FROM users").scalar::<i64>().await?;
+                seen.0.lock().unwrap().push(format!(
+                    "refreshed:{}:{}:{}",
+                    event.connection,
+                    event.default,
+                    users.unwrap_or(-1)
+                ));
+                Ok::<_, laravel::Error>(())
+            });
+        })
+        .create();
+
+    app.command("migrate").await.assert_successful();
+    app.command("migrate --database=reporting").await.assert_successful();
+    assert!(
+        seen.0.lock().unwrap().is_empty(),
+        "migrate should not fire fresh events"
+    );
+
+    let manager = app.resolve::<DatabaseManager>().await;
+    for (name, tenant) in [("primary", "acme"), ("reporting", "beta")] {
+        let connection = manager.connection(name)?;
+        connection
+            .query("CREATE TABLE tenants (name TEXT NOT NULL)")
+            .statement()
+            .await?;
+        db::query!(connection, "INSERT INTO tenants (name) VALUES ({tenant})")
+            .insert()
+            .await?;
+    }
+
+    app.command("migrate:fresh").await.assert_successful();
+    app.command("migrate:fresh --database=reporting")
+        .await
+        .assert_successful();
+
+    assert_eq!(
+        *seen.0.lock().unwrap(),
+        [
+            "refreshing:primary:true:acme",
+            "refreshed:primary:true:0",
+            "refreshing:reporting:false:beta",
+            "refreshed:reporting:false:0",
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn fresh_aborts_before_dropping_tables_when_refreshing_listener_fails() -> laravel::Result<()> {
+    use laravel::db::events::DatabaseRefreshing;
+    use laravel::event::Event;
+
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_ENV", "testing")]))
+        .with_config(|config, _| {
+            config.database.default = "primary".into();
+            config.database.connections.insert("primary".into(), memory());
+        })
+        .with_migrations(users())
+        .with_events(|events, _| {
+            events.listen(|_event: Event<DatabaseRefreshing>| async {
+                Err::<(), _>(laravel::Error::msg("tenant cleanup failed"))
+            });
+        })
+        .create();
+
+    app.command("migrate").await.assert_successful();
+    let connection = app.resolve::<DatabaseManager>().await.connection("primary")?;
+    connection
+        .query("CREATE TABLE tenants (name TEXT NOT NULL)")
+        .statement()
+        .await?;
+    connection
+        .query("INSERT INTO tenants (name) VALUES ('acme')")
+        .insert()
+        .await?;
+
+    let fresh = app.command("migrate:fresh").await;
+    fresh.assert_failed();
+    fresh.assert_error_output_contains("tenant cleanup failed");
+
+    let tenant = connection.query("SELECT name FROM tenants").scalar::<String>().await?;
+    assert_eq!(tenant.as_deref(), Some("acme"));
+    Ok(())
+}
