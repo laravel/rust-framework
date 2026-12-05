@@ -7,6 +7,7 @@
 - [Running the scheduler](#running-the-scheduler)
     - [Running the scheduler locally](#running-the-scheduler-locally)
     - [Listing tasks](#listing-tasks)
+    - [Running a task now](#running-a-task-now)
 - [Frequencies and constraints](#frequencies-and-constraints)
     - [Additional constraints](#additional-constraints)
     - [Timezones](#timezones)
@@ -183,6 +184,17 @@ Run `schedule:list` to view every scheduled task along with its cron expression 
 ```shell
 laravel schedule:list
 ```
+
+<a name="running-a-task-now"></a>
+### Running a task now
+
+To try a task without waiting for its schedule, run `schedule:test` and choose the task. To skip the prompt, pass the task as `schedule:list` shows it, such as its [name](#naming-tasks) or its command:
+
+```shell
+laravel schedule:test --name=prune-recent-users
+```
+
+The task runs right away, with its `before` and `after` [hooks](#task-hooks), whatever its schedule and constraints say. `schedule:test` doesn't dispatch the scheduler's [events](#lifecycle-events), and it skips a task while another run of it holds the task's [overlap lock](#preventing-overlap).
 
 <a name="frequencies-and-constraints"></a>
 ## Frequencies and constraints

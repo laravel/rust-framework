@@ -2032,3 +2032,70 @@ async fn misplaced_job_options_stop_startup() {
         .to_string();
     assert!(bad_queue.contains("only supported for scheduled jobs"), "{bad_queue}");
 }
+
+#[tokio::test]
+async fn schedule_test_runs_a_task_now_whatever_its_schedule_and_constraints() {
+    let app = configure()
+        .with_schedule(|schedule, _| {
+            schedule
+                .call(|records: Inject<Records>| async move { records.push("nightly") })
+                .daily_at("03:00")
+                .when(|| async { false })
+                .name("nightly");
+            schedule
+                .call(|records: Inject<Records>| async move { records.push("hourly") })
+                .hourly()
+                .name("hourly");
+        })
+        .create();
+    at(&app, "2026-01-01T12:30:00Z");
+
+    app.command("schedule:test --name=nightly")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("Running `nightly`...");
+    app.command("schedule:test")
+        .expects_choice("Which task would you like to run?", 1_usize)
+        .await
+        .assert_successful();
+    assert_eq!(records(&app).await, ["nightly", "hourly"]);
+
+    app.command("schedule:run").await.assert_successful();
+    assert_eq!(
+        records(&app).await,
+        ["nightly", "hourly"],
+        "neither task is due at 12:30"
+    );
+}
+
+#[tokio::test]
+async fn schedule_test_fails_for_failing_tasks_unknown_names_and_without_a_prompt() {
+    let app = configure()
+        .with_schedule(|schedule, _| {
+            schedule
+                .call(|| async { Err(laravel::abort_with(500, "the backup disk is full")) })
+                .daily()
+                .name("backup");
+        })
+        .create();
+
+    app.command("schedule:test --name=backup")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("the backup disk is full");
+    app.command("schedule:test --name=missing")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("no scheduled task is named `missing`");
+    app.command("schedule:test --no-interaction")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("pass `--name`");
+
+    configure()
+        .create()
+        .command("schedule:test")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("No scheduled tasks found.");
+}
