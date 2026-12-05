@@ -96,12 +96,14 @@ When the string doesn't contain the search, these methods return the whole strin
 | --- | --- |
 | `"this/string".start("/")` | `/this/string` |
 | `"this/string".finish("/")` | `this/string/` |
+| `"value".wrap("[", "]")` | `[value]` |
+| `"[value]".unwrap("[", "]")` | `value` |
 | `"the fox the dog".replace_last("the", "a")` | `the fox a dog` |
 | `"Hello World".replace_start("Hello", "Laravel")` | `Laravel World` |
 | `"Hello World".replace_end("World", "Laravel")` | `Hello Laravel` |
 | `"Tacos are great!".swap(&[("Tacos", "Burritos"), ("great", "fantastic")])` | `Burritos are fantastic!` |
 
-`start` and `finish` add the prefix or suffix only when the string doesn't already have it, so `"/this/string".start("/")` is still `/this/string`. `replace_start` and `replace_end` change the text only when the string starts or ends with the search.
+`start` and `finish` add the prefix or suffix only when the string doesn't already have it, so `"/this/string".start("/")` is still `/this/string`. `wrap` always adds both sides, so pass the same string twice to use it on both. `unwrap` removes one `before` from the start and one `after` from the end when each is there. `replace_start` and `replace_end` change the text only when the string starts or ends with the search.
 
 To replace every match, use the standard library's `replace`. To replace only the first, use `replacen(search, replace, 1)`.
 

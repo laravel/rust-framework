@@ -163,6 +163,18 @@ pub trait Str: sealed::Sealed {
     #[must_use]
     fn finish(&self, cap: &str) -> String;
 
+    /// Wraps the string with `before` and `after`, so `"value".wrap("[", "]")` returns
+    /// `[value]`. To use the same string on both sides, pass it twice:
+    /// `"value".wrap("\"", "\"")` returns `"value"`.
+    #[must_use]
+    fn wrap(&self, before: &str, after: &str) -> String;
+
+    /// Removes one `before` from the start and one `after` from the end, if they're there, so
+    /// `"[value]".unwrap("[", "]")` returns `value`. Each side is removed independently:
+    /// `"[value".unwrap("[", "]")` also returns `value`.
+    #[must_use]
+    fn unwrap(&self, before: &str, after: &str) -> &str;
+
     /// Replaces the last `search`, so `"the fox the dog".replace_last("the", "a")` returns
     /// `the fox a dog`.
     #[must_use]
@@ -394,6 +406,19 @@ impl Str for str {
         format!("{}{cap}", self.trim_end_matches(cap))
     }
 
+    fn wrap(&self, before: &str, after: &str) -> String {
+        let mut wrapped = String::with_capacity(before.len() + self.len() + after.len());
+        wrapped.push_str(before);
+        wrapped.push_str(self);
+        wrapped.push_str(after);
+        wrapped
+    }
+
+    fn unwrap(&self, before: &str, after: &str) -> &str {
+        let rest = self.strip_prefix(before).unwrap_or(self);
+        rest.strip_suffix(after).unwrap_or(rest)
+    }
+
     fn replace_last(&self, search: &str, replace: &str) -> String {
         match self.rfind(search).filter(|_| !search.is_empty()) {
             Some(index) => format!("{}{replace}{}", &self[..index], &self[index + search.len()..]),
@@ -600,6 +625,26 @@ mod tests {
         assert_eq!("abc".between("", "c"), "abc");
         assert_eq!("abc".between("x", "c"), "ab");
         assert_eq!("hannah".between("ha", "ah"), "nn");
+    }
+
+    #[test]
+    fn wrap_adds_a_prefix_and_a_suffix() {
+        assert_eq!("value".wrap("[", "]"), "[value]");
+        assert_eq!("value".wrap("\"", "\""), "\"value\"");
+        assert_eq!("value".wrap("", ""), "value");
+        assert_eq!("".wrap("[", "]"), "[]");
+        assert_eq!("é".wrap("«", "»"), "«é»");
+    }
+
+    #[test]
+    fn unwrap_removes_one_prefix_and_suffix() {
+        assert_eq!("[value]".unwrap("[", "]"), "value");
+        assert_eq!("[value".unwrap("[", "]"), "value");
+        assert_eq!("value]".unwrap("[", "]"), "value");
+        assert_eq!("value".unwrap("[", "]"), "value");
+        assert_eq!("value".unwrap("", ""), "value");
+        assert_eq!("[[x]]".unwrap("[", "]"), "[x]");
+        assert_eq!("«é»".unwrap("«", "»"), "é");
     }
 
     #[test]
