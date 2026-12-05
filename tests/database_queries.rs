@@ -250,6 +250,8 @@ async fn query_errors_preserve_native_classification_and_binding_privacy() -> la
     assert!(!db::is_foreign_key_violation(&error));
     assert!(!db::is_check_violation(&error));
     assert!(!db::is_lost_connection(&error));
+    assert!(!db::is_deadlock(&error));
+    assert!(!db::is_lock_timeout(&error));
 
     connection
         .query("CREATE TABLE posts (user_id INTEGER REFERENCES users(id), rating INTEGER CHECK (rating > 0))")
@@ -575,6 +577,7 @@ async fn locked_table_errors_retry_the_root_and_run_only_the_final_attempt_callb
                     .code()
                     .unwrap();
                 assert_eq!(code.parse::<u32>().unwrap() & 0xff, 6);
+                assert!(db::is_lock_timeout(error));
                 reader.rollback().await?;
             }
             result.map(|_| ())

@@ -718,6 +718,8 @@ Laravel provides helpers to classify common database errors across PostgreSQL, M
 | `db::is_foreign_key_violation(&error)` | Foreign key constraint violation |
 | `db::is_check_violation(&error)` | `CHECK` constraint violation |
 | `db::is_lost_connection(&error)` | Dropped connection, server restart, or failed-over read-only primary |
+| `db::is_deadlock(&error)` | Deadlock or serialization failure that rolled back the transaction |
+| `db::is_lock_timeout(&error)` | Lock wait timeout, a locked row under `no_wait`, or a busy SQLite database |
 
 <a name="transactions"></a>
 ## Transactions

@@ -954,7 +954,7 @@ db::transaction(async |_| {
 
 Locking queries always run against the primary writer connection. SQLite does not support row-level locks, but because it permits only one writer at a time, you can safely retry contested transactions with [`db::transaction_with_attempts`](database.md#retrying-concurrency-failures).
 
-By default, a locking query waits until conflicting locks are released. Call `skip_locked()` to omit rows locked by other transactions, which is useful when multiple workers claim jobs from a shared table, or call `no_wait()` to fail immediately when a row is locked. On MySQL, both methods require MySQL 8.0 or later; on MariaDB, `skip_locked` requires MariaDB 10.6 or later:
+By default, a locking query waits until conflicting locks are released. Call `skip_locked()` to omit rows locked by other transactions, which is useful when multiple workers claim jobs from a shared table, or call `no_wait()` to fail immediately when a row is locked, with an error that [`db::is_lock_timeout`](database.md#metadata-errors-and-escaping) recognizes. On MySQL, both methods require MySQL 8.0 or later; on MariaDB, `skip_locked` requires MariaDB 10.6 or later:
 
 ```rust
 let next: Option<i64> = db::table("exports")

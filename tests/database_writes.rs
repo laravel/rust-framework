@@ -327,8 +327,64 @@ async fn a_locked_aggregate_locks_the_rows_it_reads(app: Application) -> laravel
     .await
 }
 
+async fn lock_timeouts_and_deadlocks_are_told_apart(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        orders().await?;
+        let connection = db::default_connection()?;
+        if connection.driver() == db::Driver::Sqlite {
+            // SQLite locks the whole database, so its rows can't deadlock.
+            return Ok(());
+        }
+
+        let mut holder = connection.begin().await?;
+        holder
+            .query("UPDATE orders SET status = 'held' WHERE id = 1")
+            .update()
+            .await?;
+        let error = db::table("orders")
+            .filter(col("id").eq(1))
+            .lock_for_update()
+            .no_wait()
+            .count()
+            .await
+            .expect_err("row 1 is locked");
+        assert!(db::is_lock_timeout(&error), "{error}");
+        assert!(!db::is_deadlock(&error), "{error}");
+        holder.rollback().await?;
+
+        // Each transaction waits for the row the other locked, so the database fails one of them.
+        let mut first = connection.begin().await?;
+        let mut second = connection.begin().await?;
+        first
+            .query("UPDATE orders SET status = 'first' WHERE id = 1")
+            .update()
+            .await?;
+        second
+            .query("UPDATE orders SET status = 'second' WHERE id = 2")
+            .update()
+            .await?;
+        let error = match tokio::join!(
+            first.query("UPDATE orders SET status = 'first' WHERE id = 2").update(),
+            second
+                .query("UPDATE orders SET status = 'second' WHERE id = 1")
+                .update(),
+        ) {
+            (Err(error), Ok(_)) | (Ok(_), Err(error)) => error,
+            results => panic!("one of the two transactions should fail, got {results:?}"),
+        };
+        assert!(db::is_deadlock(&error), "{error}");
+        assert!(!db::is_lock_timeout(&error), "{error}");
+        first.rollback().await?;
+        second.rollback().await?;
+
+        Ok(())
+    })
+    .await
+}
+
 on_each_database! {
     a_locked_aggregate_keeps_the_lock_on_derived_queries => "laravel_writes_locked_aggregate",
     upserts_read_the_tables_alias => "laravel_writes_upsert_alias",
     a_locked_aggregate_locks_the_rows_it_reads => "laravel_writes_locked_aggregate_rows",
+    lock_timeouts_and_deadlocks_are_told_apart => "laravel_writes_lock_failures",
 }

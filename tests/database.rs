@@ -1669,6 +1669,7 @@ async fn retries_roll_back_busy_attempts_and_only_dispatch_successful_attempt_ca
                 if attempt == 1 {
                     let error = result.unwrap_err();
                     assert!(error.is::<sqlx::Error>());
+                    assert!(db::is_lock_timeout(&error));
                     lock.lock().await.take().unwrap().rollback().await?;
                     return Err(error);
                 }

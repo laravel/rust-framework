@@ -293,6 +293,72 @@ pub fn is_check_violation(error: &crate::Error) -> bool {
     matches!(error.downcast_ref::<sqlx::Error>(), Some(sqlx::Error::Database(error)) if error.is_check_violation())
 }
 
+/// Return whether `error` means the database rolled back the transaction to break a deadlock or a
+/// serialization conflict, such as MariaDB's "Record has changed since last read". Running the
+/// transaction again may succeed.
+#[must_use]
+pub fn is_deadlock(error: &crate::Error) -> bool {
+    database_error(error).is_some_and(|error| {
+        postgres_code(error).is_some_and(|code| matches!(code, "40001" | "40P01"))
+            || mysql_number(error).is_some_and(|number| matches!(number, 1020 | 1213))
+    })
+}
+
+/// Return whether `error` means a statement gave up waiting for a lock: a row that another
+/// transaction locked when the query used `no_wait`, a lock wait past the database's timeout, or a
+/// SQLite database that another connection is writing to.
+#[must_use]
+pub fn is_lock_timeout(error: &crate::Error) -> bool {
+    database_error(error).is_some_and(|error| {
+        postgres_code(error) == Some("55P03")
+            || mysql_number(error).is_some_and(|number| matches!(number, 1205 | 3572))
+            || sqlite_code(error).is_some_and(|code| matches!(code & 0xff, 5 | 6))
+    })
+}
+
+fn database_error(error: &crate::Error) -> Option<&dyn sqlx::error::DatabaseError> {
+    error
+        .downcast_ref::<sqlx::Error>()
+        .and_then(sqlx::Error::as_database_error)
+}
+
+#[cfg(feature = "database-postgres")]
+fn postgres_code(error: &dyn sqlx::error::DatabaseError) -> Option<&str> {
+    error
+        .try_downcast_ref::<sqlx::postgres::PgDatabaseError>()
+        .map(sqlx::postgres::PgDatabaseError::code)
+}
+
+#[cfg(not(feature = "database-postgres"))]
+fn postgres_code(_: &dyn sqlx::error::DatabaseError) -> Option<&str> {
+    None
+}
+
+#[cfg(feature = "database-mysql")]
+fn mysql_number(error: &dyn sqlx::error::DatabaseError) -> Option<u16> {
+    error
+        .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
+        .map(sqlx::mysql::MySqlDatabaseError::number)
+}
+
+#[cfg(not(feature = "database-mysql"))]
+fn mysql_number(_: &dyn sqlx::error::DatabaseError) -> Option<u16> {
+    None
+}
+
+#[cfg(feature = "database-sqlite")]
+fn sqlite_code(error: &dyn sqlx::error::DatabaseError) -> Option<u32> {
+    error
+        .try_downcast_ref::<sqlx::sqlite::SqliteError>()
+        .and_then(sqlx::error::DatabaseError::code)
+        .and_then(|code| code.parse().ok())
+}
+
+#[cfg(not(feature = "database-sqlite"))]
+fn sqlite_code(_: &dyn sqlx::error::DatabaseError) -> Option<u32> {
+    None
+}
+
 /// Server messages that mean the connection should be replaced. A failed-over primary keeps answering, but
 /// as a read-only replica, and PlanetScale's proxies report a shard or branch they can't reach as an
 /// ordinary error with only its message to go on.

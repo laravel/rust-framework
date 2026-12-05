@@ -55,8 +55,8 @@ pub(crate) use self::builder::{Creates, Entries, Loader, Timestamps};
 pub use self::callbacks::{AfterCommitError, after_commit};
 pub use self::connection::Connection;
 pub use self::diagnostics::{
-    Binding, QueryError, QueryInfo, is_check_violation, is_foreign_key_violation, is_lost_connection,
-    is_unique_violation,
+    Binding, QueryError, QueryInfo, is_check_violation, is_deadlock, is_foreign_key_violation, is_lock_timeout,
+    is_lost_connection, is_unique_violation,
 };
 pub use self::literal::Literal;
 pub use self::migrations::Migrations;
