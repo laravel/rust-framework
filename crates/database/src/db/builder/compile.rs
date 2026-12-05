@@ -1249,20 +1249,7 @@ impl Compiler<'_> {
         let rows = rows
             .iter()
             .enumerate()
-            .map(|(index, row)| {
-                if row.0.len() != columns.len() {
-                    return Err(different_columns(index));
-                }
-                columns
-                    .iter()
-                    .map(|column| {
-                        row.0
-                            .iter()
-                            .find_map(|(name, value)| (name == *column).then_some(value))
-                            .ok_or_else(|| different_columns(index))
-                    })
-                    .collect::<Result<Vec<_>>>()
-            })
+            .map(|(index, row)| in_order(&columns, index, row))
             .collect::<Result<Vec<_>>>()?;
 
         self.sql.push_str(match (&conflict, self.driver) {
@@ -1640,6 +1627,36 @@ pub(super) fn whole_table(query: &Select) -> Result<()> {
             "`truncate` deletes every row, so it can't use {clause}; use `delete` for the rows a query matches"
         ))),
     }
+}
+
+/// The values of row `index` of an insert in the order of `columns`, which the first row sets.
+fn in_order<'a>(columns: &[&Target], index: usize, row: &'a Values) -> Result<Vec<&'a Expr>> {
+    if row.0.len() != columns.len() {
+        return Err(different_columns(index));
+    }
+    columns
+        .iter()
+        .map(|column| {
+            row.0
+                .iter()
+                .find_map(|(name, value)| (name == *column).then_some(value))
+                .ok_or_else(|| different_columns(index))
+        })
+        .collect()
+}
+
+/// Check that every row of an insert sets the columns of the first, as compiling the insert does.
+/// An insert that runs as several statements checks all its rows first, so the error counts the
+/// row from the start of the insert.
+pub(crate) fn same_columns(rows: &[Values]) -> Result<()> {
+    let Some(first) = rows.first() else {
+        return Ok(());
+    };
+    let columns: Vec<&Target> = first.0.iter().map(|(column, _)| column).collect();
+    for (index, row) in rows.iter().enumerate().skip(1) {
+        in_order(&columns, index, row)?;
+    }
+    Ok(())
 }
 
 fn different_columns(index: usize) -> crate::Error {

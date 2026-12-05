@@ -9,7 +9,7 @@ use futures_util::TryStreamExt as _;
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 
-use super::compile::{Conflict, Returning, Sql, Statement, compile, whole_table};
+use super::compile::{Conflict, Returning, Sql, Statement, compile, same_columns, whole_table};
 use super::expr::{
     Aggregate, ColumnName, ColumnRef, Direction, Expr, ExprKind, IntoColumn, IntoExpr, Order, Selection, Source,
     SourceKind, Values, col,
@@ -672,11 +672,20 @@ impl Builder {
     }
 }
 
+/// The most values that one insert binds. SQLite allows 32,766 in a statement, and PostgreSQL and
+/// MySQL allow 65,535. The values that an upsert's updates bind fit in what the number leaves.
+pub(crate) const INSERT_PARAMETERS: usize = 30_000;
+
 /// Methods that write plain rows, which only `db::table` queries have. A model writes rows with
 /// its own typed functions, such as `Post::insert` and `Post::upsert`.
 impl Builder {
     /// Insert one row, or several rows from an array or a `Vec`, and return the number of rows
     /// inserted. Inserting no rows runs no query.
+    ///
+    /// Rows that bind more values than one statement allows run as several statements inside a
+    /// transaction, or inside a savepoint of the transaction that is open, so the insert is still
+    /// whole or nothing. [`insert_or_ignore`](Self::insert_or_ignore) and [`upsert`](Self::upsert)
+    /// do the same.
     ///
     /// ```no_run
     /// # async fn example() -> laravel::Result<()> {
@@ -758,24 +767,74 @@ impl Builder {
         )
     }
 
+    /// Run an insert of `rows`. Rows that bind more values than [`INSERT_PARAMETERS`] run as several
+    /// statements inside a transaction, or a savepoint of the open one, so the insert stays whole.
     #[track_caller]
     fn insert_rows(&self, rows: &[Values], conflict: Conflict<'_>) -> impl Future<Output = Result<u64>> + use<> {
-        let query = if rows.is_empty() {
-            None
+        let per_statement = rows
+            .first()
+            .map_or(1, |row| (INSERT_PARAMETERS / row.len().max(1)).max(1));
+        let insert = |rows| Statement::Insert {
+            table: &self.select.from,
+            rows,
+            conflict,
+            returning: Returning::Nothing,
+        };
+        // No closure calls `prepare` or `split`: they report this function's caller as the call site.
+        let (one, several) = if rows.is_empty() {
+            (None, None)
+        } else if rows.len() <= per_statement {
+            (Some(self.prepare(insert(rows))), None)
         } else {
-            Some(self.prepare(Statement::Insert {
-                table: &self.select.from,
-                rows,
-                conflict,
-                returning: Returning::Nothing,
-            }))
+            (None, Some(self.split(rows, per_statement, insert)))
         };
         async move {
-            match query {
-                Some(query) => Ok(query.insert().await?.rows_affected()),
-                None => Ok(0),
-            }
+            let Some(several) = several else {
+                return match one {
+                    Some(query) => Ok(query.insert().await?.rows_affected()),
+                    None => Ok(0),
+                };
+            };
+            let (execution, statements) = several?;
+            // A connection from `outside_transaction` joins no transaction, so the statements run on this one.
+            execution
+                .connection
+                .transaction(async |transaction| {
+                    let mut inserted = 0;
+                    for sql in statements {
+                        let mut query = transaction.query(AssertSqlSafe(sql.text)).at(execution.location);
+                        for value in sql.bindings {
+                            query = query.bind(value);
+                        }
+                        inserted += query.insert().await?.rows_affected();
+                    }
+                    Ok(inserted)
+                })
+                .await
         }
+    }
+
+    /// Compile an insert of more rows than one statement binds as one statement for every
+    /// `per_statement` rows. Every row is checked and every statement compiled before any runs, so
+    /// an error names the row by its place in the whole insert and no statement runs before it.
+    #[track_caller]
+    fn split<'a>(
+        &self,
+        rows: &'a [Values],
+        per_statement: usize,
+        insert: impl Fn(&'a [Values]) -> Statement<'a>,
+    ) -> Result<(Execution, Vec<Sql>)> {
+        let execution = self.execution()?;
+        let driver = execution.connection.driver();
+        let statements = same_columns(rows)
+            .and_then(|()| {
+                rows.chunks(per_statement)
+                    .map(|rows| compile(driver, insert(rows)))
+                    .collect::<Result<Vec<_>>>()
+            })
+            .map_err(|error| error.at(execution.location))?;
+
+        Ok((execution, statements))
     }
 
     /// Insert the rows that `query` returns, and return the number of rows inserted.

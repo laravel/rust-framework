@@ -775,7 +775,10 @@ let rows: Vec<_> = emails
 db::table("subscribers").insert(rows).await?;
 ```
 
-Because each value is sent as a bound parameter, very large batch inserts can hit your database's parameter limit (65,535 on PostgreSQL and MySQL, and 32,766 on SQLite). For large imports, iterate in chunks (`emails.chunks(1_000)`, for example) and run a separate `insert` for each chunk.
+Each value is sent as a bound parameter, and a statement only takes so many (65,535 on PostgreSQL and MySQL, and 32,766 on SQLite). When the rows need more, `insert` runs them as several statements inside a [transaction](database.md#transactions), so the insert still succeeds or fails as a whole. Inside a transaction you already have open, the statements run in a savepoint. `insert_or_ignore` and `upsert` do the same.
+
+> [!NOTE]
+> The transaction of a large insert is a transaction like any other: `before_starting_transaction` callbacks run for it, and on a MySQL table whose storage engine has no transactions, such as MyISAM, the statements before a failing one stay.
 
 If the table has an auto-incrementing ID, use `insert_get_id` to insert a row and immediately retrieve its generated key, passing the key column name as the second argument (on MySQL, this must be the table's auto-increment column):
 

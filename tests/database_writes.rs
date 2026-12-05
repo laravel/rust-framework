@@ -327,8 +327,213 @@ async fn a_locked_aggregate_locks_the_rows_it_reads(app: Application) -> laravel
     .await
 }
 
+/// A table of rows with a unique key, for the inserts of more rows than one statement binds.
+async fn entries() -> laravel::Result<()> {
+    let connection = db::default_connection()?;
+    connection.schema().drop_if_exists("entries").await?;
+    connection
+        .schema()
+        .create("entries", |table| {
+            table.big_integer("id").primary();
+            table.integer("votes");
+        })
+        .await
+}
+
+fn entry_rows(ids: std::ops::Range<i64>, votes: i64) -> Vec<db::Values> {
+    ids.map(|id| values! { id: id, votes: votes }).collect()
+}
+
+/// The SQL of every statement that runs from now on, in order.
+fn statements() -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+    let statements = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    db::listen({
+        let statements = std::sync::Arc::clone(&statements);
+        move |query| statements.lock().unwrap().push(query.sql.to_lowercase())
+    });
+    statements
+}
+
+async fn inserts_split_rows_past_the_parameter_limit(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        entries().await?;
+
+        // 80,000 values, where PostgreSQL and MySQL bind 65,535 in a statement and SQLite 32,766.
+        let inserted = db::table("entries").insert(entry_rows(0..40_000, 1)).await?;
+
+        assert_eq!(inserted, 40_000);
+        assert_eq!(db::table("entries").count().await?, 40_000);
+        Ok(())
+    })
+    .await
+}
+
+async fn a_split_insert_is_whole_or_nothing(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        entries().await?;
+        // The last row repeats the first row's key, so the last of the statements fails.
+        let rows = || {
+            let mut rows = entry_rows(0..39_999, 1);
+            rows.push(values! { id: 0, votes: 1 });
+            rows
+        };
+
+        let failed = db::table("entries").insert(rows()).await;
+
+        assert!(
+            repeats_a_key(&failed),
+            "the repeated key should fail the insert: {failed:?}"
+        );
+        assert_eq!(db::table("entries").count().await?, 0);
+
+        db::transaction(async |_| {
+            db::table("entries").insert(values! { id: -1, votes: 1 }).await?;
+            let failed = db::table("entries").insert(rows()).await;
+            assert!(
+                repeats_a_key(&failed),
+                "the repeated key should fail the insert: {failed:?}"
+            );
+            Ok(())
+        })
+        .await?;
+
+        let ids: Vec<i64> = db::table("entries").pluck("id").await?;
+        assert_eq!(
+            ids,
+            [-1],
+            "the transaction keeps its own row and none of the failed insert's"
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// A handle from `outside_transaction` joins no transaction of the task, so its statements must
+/// run on the transaction the split insert opens, or each would commit alone.
+async fn a_split_insert_outside_the_tasks_transaction_is_whole_or_nothing(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        entries().await?;
+        let mut rows = entry_rows(0..39_999, 1);
+        rows.push(values! { id: 0, votes: 1 });
+        let outside = db::default_connection()?.outside_transaction();
+
+        let failed = outside.table("entries").insert(rows).await;
+
+        assert!(
+            repeats_a_key(&failed),
+            "the repeated key should fail the insert: {failed:?}"
+        );
+        assert_eq!(db::table("entries").count().await?, 0);
+        Ok(())
+    })
+    .await
+}
+
+async fn insert_or_ignore_and_upsert_split_rows_too(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        entries().await?;
+        // The last ten rows repeat the keys of the first ten, which an earlier statement inserted.
+        let mut rows = entry_rows(0..39_990, 1);
+        rows.extend(entry_rows(0..10, 2));
+
+        let inserted = db::table("entries").insert_or_ignore(rows).await?;
+
+        assert_eq!(inserted, 39_990);
+        assert_eq!(db::table("entries").count().await?, 39_990);
+
+        entries().await?;
+        db::table("entries").insert(entry_rows(0..40_000, 1)).await?;
+
+        db::table("entries")
+            .upsert(entry_rows(0..40_000, 7), ["id"], ["votes"])
+            .await?;
+
+        assert_eq!(db::table("entries").count().await?, 40_000);
+        assert_eq!(db::table("entries").filter(col("votes").eq(7)).count().await?, 40_000);
+        Ok(())
+    })
+    .await
+}
+
+async fn a_split_insert_checks_every_row_before_any_statement(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        entries().await?;
+        let mut rows = entry_rows(0..40_000, 1);
+        rows[20_000] = values! { id: 20_000, score: 1 };
+        let statements = statements();
+
+        let error = db::table("entries").insert(rows).await.unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "row 20001 of the insert has different columns than row 1"
+        );
+        assert_eq!(error.location().map(|location| location.file()), Some(file!()));
+        assert_eq!(*statements.lock().unwrap(), Vec::<String>::new());
+        Ok(())
+    })
+    .await
+}
+
+async fn an_insert_splits_at_thirty_thousand_parameters(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        entries().await?;
+        let statements = statements();
+
+        db::table("entries").insert(entry_rows(0..15_000, 1)).await?;
+
+        let one = std::mem::take(&mut *statements.lock().unwrap());
+        assert_eq!(one.len(), 1, "30,000 values fit one statement: {:?}", kinds(&one));
+
+        db::table("entries").insert(entry_rows(15_000..30_001, 1)).await?;
+
+        let split = std::mem::take(&mut *statements.lock().unwrap());
+        assert_eq!(kinds(&split), ["begin", "insert", "insert", "commit"]);
+        Ok(())
+    })
+    .await
+}
+
+async fn an_insert_under_the_limit_is_one_statement(app: Application) -> laravel::Result<()> {
+    app.scope(async || {
+        entries().await?;
+        let statements = statements();
+
+        db::table("entries").insert(entry_rows(0..3, 1)).await?;
+
+        assert_eq!(kinds(&statements.lock().unwrap()), ["insert"]);
+        Ok(())
+    })
+    .await
+}
+
+/// Whether an insert failed on a unique index, and not for another reason such as too many parameters.
+fn repeats_a_key(result: &laravel::Result<u64>) -> bool {
+    result.as_ref().is_err_and(|error| {
+        error
+            .downcast_ref::<db::sqlx::Error>()
+            .and_then(db::sqlx::Error::as_database_error)
+            .is_some_and(db::sqlx::error::DatabaseError::is_unique_violation)
+    })
+}
+
+/// The first word of each statement.
+fn kinds(statements: &[String]) -> Vec<&str> {
+    statements
+        .iter()
+        .map(|sql| sql.split_whitespace().next().unwrap_or_default())
+        .collect()
+}
+
 on_each_database! {
     a_locked_aggregate_keeps_the_lock_on_derived_queries => "laravel_writes_locked_aggregate",
     upserts_read_the_tables_alias => "laravel_writes_upsert_alias",
     a_locked_aggregate_locks_the_rows_it_reads => "laravel_writes_locked_aggregate_rows",
+    inserts_split_rows_past_the_parameter_limit => "laravel_writes_split_insert",
+    a_split_insert_is_whole_or_nothing => "laravel_writes_split_whole",
+    a_split_insert_outside_the_tasks_transaction_is_whole_or_nothing => "laravel_writes_split_outside",
+    insert_or_ignore_and_upsert_split_rows_too => "laravel_writes_split_conflicts",
+    a_split_insert_checks_every_row_before_any_statement => "laravel_writes_split_checks",
+    an_insert_splits_at_thirty_thousand_parameters => "laravel_writes_split_boundary",
+    an_insert_under_the_limit_is_one_statement => "laravel_writes_one_statement",
 }
