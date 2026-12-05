@@ -1,7 +1,4 @@
 use std::any::{TypeId, type_name};
-use std::ops::AsyncFn;
-use std::pin::Pin;
-use std::task::{Context, Poll};
 
 use axum::extract::{FromRequest, FromRequestParts};
 use axum::routing::{MethodFilter, MethodRouter};
@@ -110,24 +107,6 @@ pub trait Handler<T>: Clone + Send + Sync + 'static {
 /// generate the `impl`. The controller must also be registered in the container (for example with
 /// `#[singleton]`) so it can be resolved at request time.
 ///
-/// ```
-/// use laravel::routing::{Router, StatefulHandler};
-///
-/// struct ReportsController;
-///
-/// impl StatefulHandler for ReportsController {}
-///
-/// impl ReportsController {
-///     pub async fn index(&self) -> &'static str {
-///         "reports"
-///     }
-/// }
-///
-/// fn routes(route: &mut Router) {
-///     route.get("/reports", ReportsController::index);
-/// }
-/// ```
-///
 /// A controller can hold several services as fields. Register the controller and its services in
 /// the container, for example with `#[singleton]` (or `#[bind]`).
 ///
@@ -178,6 +157,57 @@ pub trait Handler<T>: Clone + Send + Sync + 'static {
 /// }
 /// ```
 ///
+/// A method's future must be `Send`, as for any handler, so a `!Send` value can't be held across an
+/// `.await`:
+///
+/// ```compile_fail
+/// use std::rc::Rc;
+/// use laravel::routing::{Router, StatefulHandler};
+///
+/// struct HomeController;
+///
+/// impl StatefulHandler for HomeController {}
+///
+/// impl HomeController {
+///     pub async fn index(&self) -> &'static str {
+///         let local = Rc::new(1);
+///         std::future::ready(()).await;
+///         let _ = local;
+///         "ok"
+///     }
+/// }
+///
+/// fn routes(route: &mut Router) {
+///     route.get("/", HomeController::index);
+/// }
+/// ```
+///
+/// The same applies to a `std::sync::MutexGuard`, which is `!Send`:
+///
+/// ```compile_fail
+/// use std::sync::Mutex;
+/// use laravel::routing::{Router, StatefulHandler};
+///
+/// struct HomeController {
+///     value: Mutex<u32>,
+/// }
+///
+/// impl StatefulHandler for HomeController {}
+///
+/// impl HomeController {
+///     pub async fn index(&self) -> &'static str {
+///         let guard = self.value.lock().unwrap();
+///         std::future::ready(()).await;
+///         let _ = *guard;
+///         "ok"
+///     }
+/// }
+///
+/// fn routes(route: &mut Router) {
+///     route.get("/", HomeController::index);
+/// }
+/// ```
+///
 /// This trait only checks that the type is marked as a stateful handler. It does not prove that the
 /// container can resolve it or that its injected fields are configured.
 #[diagnostic::on_unimplemented(
@@ -202,29 +232,39 @@ where
     }
 }
 
-// SAFETY: controller handlers take &C (Sync) and Send extractors; the async fn future is Send
-// in normal use. This wrapper satisfies axum's Send bound without naming AsyncFn's unstable GAT.
-fn send_future<F: Future>(fut: F) -> impl Future<Output = F::Output> + Send {
-    struct Send<F>(F);
-    unsafe impl<F> std::marker::Send for Send<F> {}
-    impl<F: Future> Future for Send<F> {
-        type Output = F::Output;
-        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-            unsafe { self.map_unchecked_mut(|s| &mut s.0) }.poll(cx)
-        }
-    }
-    Send(fut)
+// Calls a `&self` method with a borrowed controller. Naming the lifetime in a trait, instead of
+// bounding the method with `AsyncFn`, lets the compiler see that the returned future is `Send`.
+#[doc(hidden)]
+pub trait StatefulMethod<'c, C, Args>: Clone + Send + Sync + 'static {
+    type Output;
+    type Future: Future<Output = Self::Output> + Send + 'c;
+
+    fn call(&self, controller: &'c C, args: Args) -> Self::Future;
 }
 
-impl<F, Ret, C> Handler<StatefulHandlerMarker<((), C)>> for F
+impl<'c, F, Fut, C> StatefulMethod<'c, C, ()> for F
 where
-    F: for<'c> AsyncFn(&'c C) -> Ret + Clone + Send + Sync + 'static,
-    Ret: IntoResponse + 'static,
+    F: Fn(&'c C) -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future + Send + 'c,
+    C: 'c,
+{
+    type Output = Fut::Output;
+    type Future = Fut;
+
+    fn call(&self, controller: &'c C, (): ()) -> Fut {
+        self(controller)
+    }
+}
+
+impl<F, C> Handler<StatefulHandlerMarker<((), C)>> for F
+where
+    F: for<'c> StatefulMethod<'c, C, ()>,
+    for<'c> <F as StatefulMethod<'c, C, ()>>::Output: IntoResponse + 'static,
     C: StatefulHandler,
 {
     fn into_method_router(self, filter: MethodFilter) -> MethodRouter {
         axum::routing::on(filter, move |c: crate::container::Inject<C>| async move {
-            send_future(self(&*c)).await.into_response().into_http()
+            self.call(&*c, ()).await.into_response().into_http()
         })
     }
 }
@@ -246,10 +286,24 @@ macro_rules! handler {
             }
         }
 
-        impl<F, Ret, C, M, $($Part,)* $Last> Handler<StatefulHandlerMarker<(M, C, $($Part,)* $Last)>> for F
+        impl<'c, F, Fut, C, $($Part,)* $Last> StatefulMethod<'c, C, ($($Part,)* $Last,)> for F
         where
-            F: for<'c> AsyncFn(&'c C, $($Part,)* $Last) -> Ret + Clone + Send + Sync + 'static,
-            Ret: IntoResponse + 'static,
+            F: Fn(&'c C, $($Part,)* $Last) -> Fut + Clone + Send + Sync + 'static,
+            Fut: Future + Send + 'c,
+            C: 'c,
+        {
+            type Output = Fut::Output;
+            type Future = Fut;
+
+            fn call(&self, controller: &'c C, ($($part,)* $last,): ($($Part,)* $Last,)) -> Fut {
+                self(controller, $($part,)* $last)
+            }
+        }
+
+        impl<F, C, M, $($Part,)* $Last> Handler<StatefulHandlerMarker<(M, C, $($Part,)* $Last)>> for F
+        where
+            F: for<'c> StatefulMethod<'c, C, ($($Part,)* $Last,)>,
+            for<'c> <F as StatefulMethod<'c, C, ($($Part,)* $Last,)>>::Output: IntoResponse + 'static,
             C: StatefulHandler,
             $($Part: FromRequestParts<()> + Send + 'static,)*
             $Last: FromRequest<(), M> + Send + 'static,
@@ -257,7 +311,7 @@ macro_rules! handler {
         {
             fn into_method_router(self, filter: MethodFilter) -> MethodRouter {
                 axum::routing::on(filter, move |c: crate::container::Inject<C>, $($part: $Part,)* $last: $Last| async move {
-                    send_future(self(&*c, $($part,)* $last)).await.into_response().into_http()
+                    self.call(&*c, ($($part,)* $last,)).await.into_response().into_http()
                 })
             }
         }
