@@ -14,7 +14,7 @@ use crate::foundation::telemetry::MAIL_TARGET;
 ///
 /// Every mailer sends its email through a `Transport`.
 ///
-/// Laravel has Resend, SES, log, and failover transports. A package adds another by
+/// Laravel has Resend, SES, SMTP, log, and failover transports. A package adds another by
 /// implementing this trait and registering a named factory with
 /// [`Drivers::extend`](super::Drivers::extend):
 ///
@@ -181,6 +181,21 @@ impl Transport for SesUnavailable {
         Err(crate::Error::new(
             500,
             crate::queue::delivery::Refused(format!("mailer `{}` needs the `ses` feature", self.0)),
+        ))
+    }
+}
+
+/// Refuses each email, for an SMTP mailer in a build without the `smtp` feature, so a failover
+/// mailer moves on to its next mailer.
+#[cfg(not(feature = "smtp"))]
+pub(super) struct SmtpUnavailable(pub(super) String);
+
+#[cfg(not(feature = "smtp"))]
+impl Transport for SmtpUnavailable {
+    async fn send(&self, _: &Email) -> Result<SentMessage> {
+        Err(crate::Error::new(
+            500,
+            crate::queue::delivery::Refused(format!("mailer `{}` needs the `smtp` feature", self.0)),
         ))
     }
 }

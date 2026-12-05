@@ -61,6 +61,7 @@
 //! | `s3` | S3-compatible file storage |
 //! | `sqs` | The `sqs` and `cloud` queue drivers |
 //! | `ses` | The `ses` mail transport |
+//! | `smtp` | The `smtp` mail transport |
 //! | `opentelemetry` | Trace export over OTLP, configured by the `OTEL_*` variables |
 //! | `reverb` | The `reverb:start` command, which runs a Reverb server for local development |
 //! | `search` | Full-text search over models, in `laravel::search`. It needs a database driver feature too |
