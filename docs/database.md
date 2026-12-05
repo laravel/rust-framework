@@ -116,7 +116,20 @@ By default, each connection maintains a pool of up to 10 open connections. Under
 DB_MAX_CONNECTIONS=20
 ```
 
-For additional connections, chain `max_connections` on `ConnectionConfig`, as shown on `reporting` above. Queries wait up to 30 seconds to acquire a connection from the pool before returning an error. To adjust pool timeouts, call `acquire_timeout`, `idle_timeout`, or `max_lifetime` on `ConnectionConfig` (for example, `.acquire_timeout(5.seconds())`).
+For additional connections, chain `max_connections` on `ConnectionConfig`, as shown on `reporting` above. Queries wait up to 30 seconds to acquire a connection from the pool before returning an error. The error responds with a `503 Service Unavailable` rather than a `500`, since the pool is out of capacity and not broken. To adjust pool timeouts, call `acquire_timeout`, `idle_timeout`, or `max_lifetime` on `ConnectionConfig` (for example, `.acquire_timeout(5.seconds())`).
+
+Under a load the database can't keep up with, every query that waits holds its request for the whole timeout before it fails. To refuse the excess at once instead, call `max_waiting` on `ConnectionConfig` with the most queries that may wait for a connection of each host's pool at one time:
+
+```rust
+ConnectionConfig::new(env.get("REPORTING_DATABASE_URL").unwrap_or_default())
+    .max_connections(20)
+    .max_waiting(100);
+```
+
+A query past the limit fails immediately with the same error and `503` as a query whose wait ran out, and `max_waiting(0)` lets no query wait. By default, any number of queries wait.
+
+> [!NOTE]
+> The limit counts the queries that wait behind the framework's own queries and transactions. A connection you take with `acquire()` is not counted against it, so queries that wait behind such connections wait up to `acquire_timeout` as before.
 
 Laravel opens connection pools lazily on the first query, so an unreachable database does not prevent your application from booting unless your own boot hooks query it.
 

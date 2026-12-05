@@ -9,7 +9,7 @@ use futures_util::future::{BoxFuture, join_all};
 use sqlx::pool::{PoolConnection, PoolOptions};
 use sqlx::{ConnectOptions as _, Connection as _, Pool, SqlStr};
 use sqlx_core::transaction::TransactionManager;
-use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore, TryAcquireError};
 
 use crate::config::database::{ConnectionConfig, Endpoint, Host as EndpointHost, Source};
 use crate::{Error, Result};
@@ -77,7 +77,19 @@ const LEASE_MAX: Duration = Duration::from_mins(1);
 /// connections that queries hold, so a query waits for a parked connection instead of in `SQLx`.
 pub(super) struct Parking<DB: Backend> {
     permits: Arc<Semaphore>,
+    /// The queries waiting for a permit, and the most that may wait: `ConnectionConfig::max_waiting`.
+    waiting: AtomicUsize,
+    max_waiting: Option<usize>,
     parked: Mutex<Vec<Parked<DB>>>,
+}
+
+/// A query's place among those that wait for a permit.
+struct Waiting<'a>(&'a AtomicUsize);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 struct Parked<DB: Backend> {
@@ -87,15 +99,29 @@ struct Parked<DB: Backend> {
 }
 
 impl<DB: Backend> Parking<DB> {
-    fn new(max_connections: u32) -> Arc<Self> {
+    fn new(max_connections: u32, max_waiting: Option<u32>) -> Arc<Self> {
         let parking = Arc::new(Self {
             permits: Arc::new(Semaphore::new(max_connections as usize)),
+            waiting: AtomicUsize::new(0),
+            max_waiting: max_waiting.map(|max| max as usize),
             parked: Mutex::default(),
         });
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(sweep(Arc::downgrade(&parking)));
         }
         parking
+    }
+
+    /// Take a place among the queries that wait for a permit, unless `max_waiting` already wait.
+    /// The place is free again when the returned guard drops, however the wait ends.
+    fn wait(&self) -> Option<Waiting<'_>> {
+        let max = self.max_waiting.unwrap_or(usize::MAX);
+        self.waiting
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |waiting| {
+                (waiting < max).then_some(waiting + 1)
+            })
+            .ok()
+            .map(|_| Waiting(&self.waiting))
     }
 
     fn take(&self) -> Option<Parked<DB>> {
@@ -433,6 +459,7 @@ impl Group {
         let start = self.preferred(state, pools.len())?;
         let mut last_error = sqlx::Error::PoolClosed;
         let mut last_host = None;
+        let mut refused = false;
         for offset in 0..pools.len() {
             let index = (start + offset) % pools.len();
             // SQLx's acquire future holds its whole connect and TLS handshake. `Backend::acquire_from` boxes
@@ -448,8 +475,13 @@ impl Group {
                     }
                     return Ok(connection);
                 }
-                Err(error) => {
-                    last_error = error;
+                Err(unleased) => {
+                    refused = matches!(unleased, Unleased::Refused);
+                    // A refused query fails as one whose wait ran out, so an application handles both alike.
+                    last_error = match unleased {
+                        Unleased::Refused => sqlx::Error::PoolTimedOut,
+                        Unleased::Failed(error) => error,
+                    };
                     last_host = Some(&pools[index]);
                 }
             }
@@ -460,7 +492,12 @@ impl Group {
 
         // A pool with no connection timed out connecting, not waiting for a connection in use.
         let held = pools.iter().any(|host| host.pool.size() > 0);
-        let context = if is_connection_refused(&last_error) {
+        let context = if refused {
+            format!(
+                "couldn't acquire a connection to database `{}`: too many queries are already waiting for one",
+                entry.name
+            )
+        } else if is_connection_refused(&last_error) {
             match last_host.and_then(|host| host_endpoint::<DB>(&host.pool.connect_options())) {
                 Some(address) => format!(
                     "couldn't connect to database `{}` at `{address}`; make sure the database server is running",
@@ -493,12 +530,25 @@ impl Group {
     }
 }
 
+/// Why a host gave no connection.
+enum Unleased {
+    /// `max_waiting` queries already waited for one, so this one did not wait.
+    Refused,
+    Failed(sqlx::Error),
+}
+
+impl From<sqlx::Error> for Unleased {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Failed(error)
+    }
+}
+
 /// Check out a connection from `host` by `deadline`: a parked one when there is one, otherwise one from
 /// `SQLx`.
 fn lease<DB: Backend>(
     host: &Host<DB>,
     deadline: tokio::time::Instant,
-) -> impl Future<Output = sqlx::Result<Lease<DB>>> + 'static {
+) -> impl Future<Output = Result<Lease<DB>, Unleased>> + 'static {
     let pool = host.pool.clone();
     let parking = host.parking.clone();
     async move {
@@ -511,10 +561,17 @@ fn lease<DB: Backend>(
                 clean: false,
             });
         };
-        let permit = tokio::time::timeout_at(deadline, Arc::clone(&parking.permits).acquire_owned())
-            .await
-            .map_err(|_| sqlx::Error::PoolTimedOut)?
-            .map_err(|_| sqlx::Error::PoolClosed)?;
+        let permit = match Arc::clone(&parking.permits).try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(TryAcquireError::Closed) => return Err(Unleased::Failed(sqlx::Error::PoolClosed)),
+            Err(TryAcquireError::NoPermits) => {
+                let _waiting = parking.wait().ok_or(Unleased::Refused)?;
+                tokio::time::timeout_at(deadline, Arc::clone(&parking.permits).acquire_owned())
+                    .await
+                    .map_err(|_| sqlx::Error::PoolTimedOut)?
+                    .map_err(|_| sqlx::Error::PoolClosed)?
+            }
+        };
         let (connection, leased_at) = match parking.take() {
             Some(parked) => (parked.connection, parked.leased_at),
             // `SQLx`'s own acquire timeout stays as a backstop.
@@ -574,6 +631,16 @@ async fn acquire_from_pool<DB: Backend>(
 fn is_connection_refused(error: &sqlx::Error) -> bool {
     matches!(error, sqlx::Error::Io(io) if io.kind() == std::io::ErrorKind::ConnectionRefused)
 }
+
+/// A pool that gave no connection in time is out of capacity for now, not broken, so its error responds with a
+/// `503`. An application's own status for `sqlx::Error` comes first, as it does for a type's `#[status(..)]`.
+fn pool_timeout_status(error: &Error) -> Option<(http::StatusCode, &(dyn std::error::Error + 'static))> {
+    let timed_out = error.downcast_ref::<sqlx::Error>()?;
+
+    matches!(timed_out, sqlx::Error::PoolTimedOut).then_some((http::StatusCode::SERVICE_UNAVAILABLE, timed_out as _))
+}
+
+inventory::submit! { crate::errors::__Status { of: pool_timeout_status } }
 
 fn host_endpoint<DB: Backend>(options: &<DB::Connection as sqlx::Connection>::Options) -> Option<String> {
     let options: &dyn Any = options;
@@ -658,7 +725,8 @@ fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mo
                     }),
                 Mode::Test { pinned, .. } => test_pool(config, statements, *pinned),
             };
-            let parking = matches!(mode, Mode::Configured).then(|| Parking::new(config.max_connections));
+            let parking =
+                matches!(mode, Mode::Configured).then(|| Parking::new(config.max_connections, config.max_waiting));
             Ok(Host {
                 pool: pool.min_connections(0).connect_lazy_with(options),
                 parking,
@@ -824,7 +892,7 @@ mod tests {
             .connect("sqlite::memory:")
             .await?;
         let connection = pool.acquire().await?;
-        let parking = Parking::<Sqlite>::new(1);
+        let parking = Parking::<Sqlite>::new(1, None);
 
         let guard = parking.parked.lock().unwrap();
         let started = Arc::new(Barrier::new(2));

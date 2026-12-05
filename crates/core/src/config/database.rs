@@ -198,6 +198,9 @@ pub struct ConnectionConfig {
     /// How long acquiring a connection from each host's pool may take, including opening the
     /// connection. The default is 30 seconds.
     pub acquire_timeout: ExactDuration,
+    /// The most queries that may wait for a connection of each host's pool at one time. A query
+    /// past it fails at once instead of waiting. The default is `None`, for no limit.
+    pub max_waiting: Option<u32>,
     /// How long an unused physical connection stays open. The default is 10 minutes.
     pub idle_timeout: Option<ExactDuration>,
     /// How long the pool uses a physical connection before replacing it. The default is 30
@@ -303,6 +306,7 @@ impl ConnectionConfig {
             max_connections: 10,
             time_precision: 6,
             acquire_timeout: ExactDuration::new(Duration::from_secs(30)),
+            max_waiting: None,
             idle_timeout: Some(ExactDuration::new(Duration::from_secs(600))),
             max_lifetime: Some(ExactDuration::new(Duration::from_mins(30))),
             write: None,
@@ -388,6 +392,24 @@ impl ConnectionConfig {
         self
     }
 
+    /// Sets the most queries that may wait for a connection of each host's pool at one time. A
+    /// query past it fails at once, with the error of a wait that ran out, instead of joining the
+    /// wait. With 0, no query waits. Without it, any number of queries wait.
+    ///
+    /// ```
+    /// use laravel::config::database::ConnectionConfig;
+    ///
+    /// let connection = ConnectionConfig::new("postgres://app@10.0.0.5/reporting").max_waiting(50);
+    ///
+    /// assert_eq!(connection.max_waiting, Some(50));
+    /// ```
+    #[must_use]
+    pub const fn max_waiting(mut self, max: u32) -> Self {
+        self.max_waiting = Some(max);
+
+        self
+    }
+
     /// Sets the number of fractional digits of seconds that times keep, from 0 for whole seconds
     /// to 6 for microseconds. The default is 6.
     ///
@@ -449,6 +471,7 @@ impl fmt::Debug for ConnectionConfig {
             .field("max_connections", &self.max_connections)
             .field("time_precision", &self.time_precision)
             .field("acquire_timeout", &self.acquire_timeout)
+            .field("max_waiting", &self.max_waiting)
             .field("idle_timeout", &self.idle_timeout)
             .field("max_lifetime", &self.max_lifetime)
             .field("write", &self.write)
