@@ -21,7 +21,7 @@
 
 pub(crate) use laravel_http::routing::*;
 #[doc(hidden)]
-pub use laravel_http::routing::{__AddAction, __Missing, __Parameter, __Probe, __SkipAction, __debug};
+pub use laravel_http::routing::{__AddAction, __Missing, __Parameter, __Probe, __SkipAction, __configured_by, __debug};
 #[doc(inline)]
 pub use laravel_http::routing::{
     Action, Actions, Bound, CurrentRoute, Handler, Params, Resource, ResourceRoutes, Route, RouteGroup, RouteHandler,

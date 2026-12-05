@@ -50,9 +50,27 @@ pub mod tls;
 pub mod type_map;
 #[doc(hidden)]
 pub mod validation;
+#[cfg(feature = "wayfinder")]
+pub mod wayfinder;
 
 #[doc(hidden)]
 pub use inventory as __inventory;
+
+/// Expand to the items when the `wayfinder` feature is on, and to nothing otherwise, so macros
+/// can always describe their types for `wayfinder:generate`.
+#[cfg(feature = "wayfinder")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __wayfinder {
+    ($($item:tt)*) => { $($item)* };
+}
+
+#[cfg(not(feature = "wayfinder"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __wayfinder {
+    ($($item:tt)*) => {};
+}
 
 pub use crate::clock::now;
 pub use crate::config::config;

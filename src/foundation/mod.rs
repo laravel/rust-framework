@@ -604,8 +604,12 @@ impl ApplicationBuilder {
     ///
     /// The callback runs after every service provider has added its routes. It receives the final
     /// configuration, so it can decide which routes to add.
-    pub fn with_routing(self, configure: impl FnOnce(&mut Routing, &Config) + 'static) -> Self {
-        self.registration(|app, config| configure(app.routing(), config))
+    pub fn with_routing<F: FnOnce(&mut Routing, &Config) + 'static>(self, configure: F) -> Self {
+        self.registration(|app, config| {
+            let routing = app.routing();
+            crate::routing::__configured_by::<F>(routing);
+            configure(routing, config);
+        })
     }
 
     /// Configure global middleware and the `web` and `api` groups.

@@ -22,8 +22,11 @@ pub mod signed;
 pub mod table;
 #[doc(hidden)]
 pub mod url;
+#[cfg(feature = "wayfinder")]
+#[doc(hidden)]
+pub mod wayfinder;
 
-pub use self::files::Routing;
+pub use self::files::{Routing, configured_by as __configured_by};
 #[doc(hidden)]
 pub use self::handler::HandlerId;
 pub use self::handler::{__debug, Handler, RouteHandler};
