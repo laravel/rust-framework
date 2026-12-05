@@ -225,6 +225,7 @@ fn built_in_sections_keep_their_variables_and_defaults() {
     assert_eq!(config.session.lifetime, Duration::from_mins(30));
     assert_eq!(config.server.shutdown_timeout, Duration::from_secs(5));
     assert_eq!(config.session.cookie, "laravel_session");
+    assert_eq!(config.session.remember_cookie, "remember_web");
     assert_eq!(config.server.port, 8000);
     assert_eq!(config.session.files.to_str(), Some("storage/framework/sessions"));
 

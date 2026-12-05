@@ -738,6 +738,35 @@ async fn remember_cookies_log_users_in_until_they_log_out() {
 }
 
 #[tokio::test]
+async fn remember_cookies_take_the_configured_name() {
+    let users = Arc::new(Users::default());
+    let app = configure(&users)
+        .with_config(|config, _| config.session.remember_cookie = "remember_admin".to_owned())
+        .create();
+    let password = app.scope(async || hash::make("secret-password").await).await.unwrap();
+    users.add("taylor@example.com", Some(password));
+
+    let response = log_in(&app, "secret-password", true).await;
+    assert!(response.cookie("remember_web").is_none());
+    let remember = response.cookie("remember_admin").expect("a remember cookie");
+
+    app.get("/dashboard")
+        .cookie("remember_admin", &remember)
+        .await
+        .assert_ok()
+        .assert_see("Hello, taylor@example.com");
+    app.get("/dashboard")
+        .cookie("remember_web", &remember)
+        .await
+        .assert_redirect_to("http://localhost/login");
+
+    app.post("/logout")
+        .cookie("remember_admin", &remember)
+        .await
+        .assert_cookie_expired("remember_admin");
+}
+
+#[tokio::test]
 async fn users_are_guests_once_their_session_and_remember_cookies_expire() {
     let (app, _) = with_taylor().await;
     app.freeze_time();

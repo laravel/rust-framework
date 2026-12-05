@@ -26,9 +26,6 @@ const TOKEN_LENGTH: usize = 60;
 /// The message a failed [`Auth::attempt`] gives the user type's login field.
 const FAILED: &str = "These credentials do not match our records.";
 
-/// The session guard's remember cookie.
-const COOKIE: &str = "remember_web";
-
 /// The session guard's settings for user type `U`: how to resolve its user provider and, when `U`
 /// derives `MustVerifyEmail`, how to tell whether a user has verified their email.
 pub struct Definition<U: Authenticatable> {
@@ -189,6 +186,8 @@ struct Stateful<U: Authenticatable> {
     session: Session,
     encrypter: Encrypter,
     cookies: Option<QueuedCookies>,
+    /// The remember cookie's name, from `SESSION_REMEMBER_COOKIE`.
+    remember_cookie: String,
     remembered: Option<Remembered<U::Id>>,
 }
 
@@ -339,17 +338,21 @@ impl<U: Authenticatable> Auth<U> {
 
         // A request guard's user goes without the session guard on routes without both...
         let session = match (registry.find::<U>(), extensions.get::<Session>()) {
-            (Some(definition), Some(session)) => Some(Stateful {
-                encrypter: crate::crypt::of_request(extensions)?,
-                provider: (definition.provider)(services).await?,
-                session: session.clone(),
-                cookies: extensions.get::<QueuedCookies>().cloned(),
-                remembered: extensions
-                    .get::<EncryptCookies>()
-                    .filter(|cookies| cookies.encrypts(COOKIE))
-                    .and_then(|_| crate::cookie::parse(headers).find(|cookie| cookie.name() == COOKIE))
-                    .and_then(|cookie| serde_json::from_str(cookie.value()).ok()),
-            }),
+            (Some(definition), Some(session)) => {
+                let remember_cookie = crate::config::config_of(extensions).session.remember_cookie.clone();
+                Some(Stateful {
+                    encrypter: crate::crypt::of_request(extensions)?,
+                    provider: (definition.provider)(services).await?,
+                    session: session.clone(),
+                    cookies: extensions.get::<QueuedCookies>().cloned(),
+                    remembered: extensions
+                        .get::<EncryptCookies>()
+                        .filter(|cookies| cookies.encrypts(&remember_cookie))
+                        .and_then(|_| crate::cookie::parse(headers).find(|cookie| cookie.name() == remember_cookie))
+                        .and_then(|cookie| serde_json::from_str(cookie.value()).ok()),
+                    remember_cookie,
+                })
+            }
             _ if preset.is_some() => None,
             (None, _) => return Err(super::no_session_guard::<U>()),
             (Some(_), None) => {
@@ -725,7 +728,7 @@ impl<U: Authenticatable> Auth<U> {
             token: token.clone(),
             fingerprint: fingerprint(user, state.encrypter.key()),
         })?;
-        cookies.queue(Cookie::new(COOKIE, value).forever());
+        cookies.queue(Cookie::new(state.remember_cookie.clone(), value).forever());
         self.current().remember_token = Some(token);
 
         Ok(())
@@ -735,7 +738,7 @@ impl<U: Authenticatable> Auth<U> {
         if (state.remembered.is_some() || self.current().remember_token.is_some())
             && let Some(cookies) = &state.cookies
         {
-            cookies.queue(Removal::from(COOKIE).into());
+            cookies.queue(Removal::from(state.remember_cookie.clone()).into());
         }
     }
 
@@ -779,8 +782,9 @@ impl<U: Authenticatable> fmt::Debug for PendingLogin<'_, U> {
 
 impl<U: Authenticatable> PendingLogin<'_, U> {
     /// Sets whether to also remember the user with a cookie, so they stay logged in after the
-    /// session ends. With `true`, the encrypted `remember_web` cookie lasts 400 days and holds the
-    /// user's remember token. `false` is the default.
+    /// session ends. With `true`, the encrypted remember cookie, `remember_web` unless
+    /// `SESSION_REMEMBER_COOKIE` names another, lasts 400 days and holds the user's remember token.
+    /// `false` is the default.
     pub fn remember(mut self, remember: bool) -> Self {
         self.remember = remember;
         self
@@ -817,8 +821,9 @@ impl<U: Authenticatable> fmt::Debug for PendingAttempt<'_, U> {
 
 impl<U: Authenticatable> PendingAttempt<'_, U> {
     /// Sets whether to also remember the user with a cookie, so they stay logged in after the
-    /// session ends. With `true`, the encrypted `remember_web` cookie lasts 400 days and holds the
-    /// user's remember token. `false` is the default.
+    /// session ends. With `true`, the encrypted remember cookie, `remember_web` unless
+    /// `SESSION_REMEMBER_COOKIE` names another, lasts 400 days and holds the user's remember token.
+    /// `false` is the default.
     pub fn remember(mut self, remember: bool) -> Self {
         self.remember = remember;
         self
