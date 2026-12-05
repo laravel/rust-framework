@@ -31,7 +31,7 @@
 
 Sending transactional email such as order confirmations and password resets should be clean and predictable. With `laravel::mail`, you represent each type of email as a mailable struct whose fields populate an email [view](views.md), and deliver it through Resend, Amazon SES, or a custom transport.
 
-Laravel does not bundle an SMTP transport out of the box, though applications and packages may add one by [writing a custom transport](#writing-a-transport).
+Laravel does not bundle an SMTP transport out of the box, though applications and packages may add one by [writing a custom transport](#writing-a-transport). The community-maintained [smtp-for-laravel](https://github.com/teneo-be/smtp-for-laravel) crate provides one.
 
 <a name="configuration"></a>
 ## Configuration
