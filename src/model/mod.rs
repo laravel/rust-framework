@@ -63,6 +63,8 @@ pub use laravel_database::model::{
     Ordered, Relation, RelationCount, RelationQuery, Replica, Stamp, SyncChanges, Unique, UpdateValue, Updated,
     without_events,
 };
+#[doc(inline)]
+pub use laravel_events::broadcast::{BroadcastsEvents, ModelEvent};
 
 /// Derives [`Fill`], which fills a model's columns from a struct's fields of the same names.
 ///

@@ -9,7 +9,7 @@ use syn::{Attribute, Field, Fields, Ident, ItemStruct, LitStr, Meta, Path, Token
 use crate::relation::{Marker, Relation, Rename, Serde};
 use crate::syntax;
 
-/// `#[model(table = "..", connection = "..", route_key = "..", morph = "..", hooks)]`.
+/// `#[model(table = "..", connection = "..", route_key = "..", morph = "..", hooks, broadcasts)]`.
 #[derive(Default)]
 pub(crate) struct Options {
     table: Option<LitStr>,
@@ -19,6 +19,8 @@ pub(crate) struct Options {
     morph: Option<LitStr>,
     /// The application implements `Hooks` for the model.
     hooks: bool,
+    /// The model broadcasts its writes, and the application implements `BroadcastsEvents` for it.
+    broadcasts: bool,
     /// The model is searchable, and the application implements `Searchable` for it.
     searchable: Option<crate::search::Searchable>,
 }
@@ -43,10 +45,17 @@ impl Parse for Options {
                     options.hooks = true;
                     continue;
                 }
+                Meta::Path(path) if path.is_ident("broadcasts") => {
+                    if options.broadcasts {
+                        return Err(syn::Error::new_spanned(path, "`broadcasts` is given twice"));
+                    }
+                    options.broadcasts = true;
+                    continue;
+                }
                 option => {
                     return Err(syn::Error::new_spanned(
                         option,
-                        "expected an option such as `table = \"people\"`: `table`, `connection`, `route_key`, `morph`, `hooks` or `searchable`",
+                        "expected an option such as `table = \"people\"`: `table`, `connection`, `route_key`, `morph`, `hooks`, `broadcasts` or `searchable`",
                     ));
                 }
             };
@@ -59,7 +68,7 @@ impl Parse for Options {
                 _ => {
                     return Err(syn::Error::new_spanned(
                         &option.path,
-                        "`#[model]` takes `table`, `connection`, `route_key`, `morph`, `hooks` and `searchable`",
+                        "`#[model]` takes `table`, `connection`, `route_key`, `morph`, `hooks`, `broadcasts` and `searchable`",
                     ));
                 }
             };
@@ -215,6 +224,14 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
     };
     let parameter = LitStr::new(&snake, name.span());
     let hooks = (!options.hooks).then(|| quote!(impl ::laravel::model::Hooks for #name {}));
+    let broadcasts = options.broadcasts.then(|| {
+        let events = [quote!(Created), quote!(Updated), quote!(Deleted)];
+        quote! {
+            #(::laravel::__inventory::submit! {
+                ::laravel::broadcast::__Registration::model::<#name, ::laravel::model::#events<#name>>()
+            })*
+        }
+    });
     let search = match &options.searchable {
         None => None,
         Some(_) if !cfg!(feature = "search") => Some(crate::search::disabled(name.span())),
@@ -619,6 +636,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
         }
 
         #hooks
+        #broadcasts
 
         #search
 
@@ -1692,7 +1710,7 @@ mod tests {
             (
                 "tables = \"users\"",
                 "struct User { id: i64 }",
-                "takes `table`, `connection`, `route_key`, `morph`, `hooks` and `searchable`",
+                "takes `table`, `connection`, `route_key`, `morph`, `hooks`, `broadcasts` and `searchable`",
             ),
             (
                 "table = \"a\", table = \"b\"",
@@ -1701,9 +1719,14 @@ mod tests {
             ),
             ("hooks, hooks", "struct User { id: i64 }", "`hooks` is given twice"),
             (
+                "broadcasts, broadcasts",
+                "struct User { id: i64 }",
+                "`broadcasts` is given twice",
+            ),
+            (
                 "hooks = true",
                 "struct User { id: i64 }",
-                "takes `table`, `connection`, `route_key`, `morph`, `hooks` and `searchable`",
+                "takes `table`, `connection`, `route_key`, `morph`, `hooks`, `broadcasts` and `searchable`",
             ),
             (
                 "route_key = \"slug\"",
