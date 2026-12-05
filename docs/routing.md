@@ -116,8 +116,25 @@ pub fn routes(route: &mut Router) {
 }
 ```
 
-The controller and its injected services must be registered in the container (for example with
-`#[singleton]` or `#[bind]`) so they can be resolved at request time.
+The router resolves the controller from the container as `Inject<HomeController>` on every request, then calls the method with `&self`. Register the controller and its injected services in the [container](container.md); a controller that isn't registered fails the request with a server error. The container decides how long an instance lives:
+
+- `#[singleton]` builds the controller once, and every request uses that instance.
+- `#[bind]` builds a new controller for every request, so requests never share its fields. Services the controller injects keep their own lifetime: a `#[singleton]` service is still shared.
+
+Requests run concurrently, so a singleton controller is shared by all of them through `&self`. It can only change its state through interior mutability that is safe across threads, such as atomics, `Mutex`, or `RwLock`, and the controller must be `Send + Sync + 'static`, which `StatefulHandler` requires.
+
+The future a method returns must be `Send`, as for any handler. Don't hold a `!Send` value, such as `Rc` or a `std::sync::MutexGuard`, across an `.await`; drop the guard first, or use `tokio::sync::Mutex`.
+
+A `&self` method takes the same extractors as any other handler, such as `Params`, `Query`, `Inject`, `Session`, and `Json`, with the same errors, and the extractor that reads the request body must be the last argument. A method can take up to fifteen extractors besides `&self`. Only `&self` methods are supported, not `&mut self` or `self`.
+
+`#[stateful_handler]` implements `laravel::routing::StatefulHandler` for the struct. If your crate depends on the framework under another name, pass the path to it:
+
+```rust
+#[stateful_handler(crate = ::my_laravel)]
+struct HomeController;
+```
+
+A controller can have type and const parameters, and they stay on the generated `impl`, along with any bounds and `where` clause. The container knows each instantiation as a separate type, so register and route the one you use, such as `Greeter::<English>::index`. A controller can't have lifetime parameters, because the container needs it to be `'static`.
 
 <a name="the-default-route-files"></a>
 ### The default route files
