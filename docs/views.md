@@ -312,6 +312,8 @@ impl ServiceProvider for MarkdownServiceProvider {
 
 Any view with that extension is then rendered by your engine, so `view("about", ())` renders `resources/views/about.md`.
 
+Your engine should offer templates Laravel's helpers in its own syntax. For links to routes, call [`url::route_named`](urls.md#routes-by-handler-name) with the name the template gives, such as `"posts::show"`, and the parameters in a `url::Params`.
+
 <a name="testing-views"></a>
 ## Testing views
 

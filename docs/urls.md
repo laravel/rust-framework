@@ -6,6 +6,7 @@
     - [Route parameters](#route-parameters)
     - [Domain parameters](#domain-parameters)
     - [Models and your own types](#models-and-your-own-types)
+    - [Routes by handler name](#routes-by-handler-name)
 - [URLs for paths](#urls-for-paths)
     - [Package assets](#package-assets)
 - [The current URL](#the-current-url)
@@ -140,6 +141,33 @@ impl RouteParam for Category {
 // "http://example.com/articles/engineering"
 let url = route!(articles::by_category, Category::Engineering)?;
 ```
+
+<a name="routes-by-handler-name"></a>
+### Routes by handler name
+
+Sometimes you only know a handler by its name as text, like in a template engine of your own. Pass the name to `url::route_named` instead. It accepts the same names as `route()` in templates: the handler's full path, or any end of it that starts after a `::`:
+
+```rust
+use laravel::url;
+
+url::route_named("users::show", 1)?; // "http://example.com/users/1"
+```
+
+If a name matches no handler, or more than one, `route_named` returns an error that lists the handlers it could mean. To build parameters at run time, push them onto `url::Params`:
+
+```rust
+use laravel::url::{self, Params};
+
+let mut params = Params::new();
+params.push(1);
+params.push(2);
+params.push_named("tab", "replies");
+
+// "http://example.com/posts/1/comments/2?tab=replies"
+url::route_named("comments::show", params)?;
+```
+
+When you can name the handler in Rust, prefer `route!`, since a mistyped name only fails when the URL is built.
 
 <a name="urls-for-paths"></a>
 ## URLs for paths

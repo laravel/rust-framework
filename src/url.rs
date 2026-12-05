@@ -1,8 +1,9 @@
 //! Generate URLs to routes, to paths, and to package assets.
 //!
-//! [`route`] finds a route by its handler and fills in its parameters. [`to`] builds a URL to a
-//! path, and [`vendor_asset`] builds one to a file a package published. A signed URL carries a
-//! signature, so the application can tell whether someone changed its parameters.
+//! [`route`] finds a route by its handler and fills in its parameters, and [`route_named`] finds
+//! one by its handler's name. [`to`] builds a URL to a path, and [`vendor_asset`] builds one to a
+//! file a package published. A signed URL carries a signature, so the application can tell
+//! whether someone changed its parameters.
 //!
 //! ```no_run
 //! # async fn show() {}
@@ -26,5 +27,6 @@
 pub use laravel_http::url::__private;
 #[doc(inline)]
 pub use laravel_http::url::{
-    InvalidSignature, RouteParam, RouteParams, route, signed_route, temporary_signed_route, to, vendor_asset,
+    InvalidSignature, Params, RouteParam, RouteParams, route, route_named, signed_route, temporary_signed_route, to,
+    vendor_asset,
 };
