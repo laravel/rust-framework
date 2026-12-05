@@ -70,8 +70,30 @@ pub fn refused(error: &Error) -> bool {
 /// A message that sending again can't deliver, without an HTTP error that says so, such as an
 /// email over the size limit or Slack's `channel_not_found`. A queued delivery fails without
 /// another attempt.
+///
+/// A mail transport or notification channel returns it inside an error, so a queued delivery
+/// stops retrying when the provider answers `200 OK` but reports that it can't deliver the
+/// message:
+///
+/// ```
+/// use laravel::queue::Refused;
+///
+/// let error = laravel::Error::new(500, Refused::new("every recipient bounced permanently"));
+///
+/// assert!(error.chain().any(|source| source.is::<Refused>()));
+/// ```
 #[derive(Debug)]
-pub struct Refused(#[doc(hidden)] pub String);
+pub struct Refused(String);
+
+impl Refused {
+    /// A refusal that explains why the message can't be delivered. The reason is the error's
+    /// message, so it appears in the failed job and the logs: don't put the recipient's address
+    /// or the message's contents in it.
+    #[must_use]
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self(reason.into())
+    }
+}
 
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

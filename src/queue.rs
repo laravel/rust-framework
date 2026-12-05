@@ -97,8 +97,8 @@ pub use laravel_queue::queue::{
     Drivers, Failed, Finally, HEARTBEAT, IntoBatchJob, IntoBatchJobs, IntoJobs, IntoMiddleware, Job, JobId, JobList,
     JobOptions, JobResult, JobTimedOut, JobTypes, LEASE, Middleware, MiddlewareGroup, MissingModels, Next,
     ParseIdError, PendingBatch, PendingBulk, PendingChain, PendingDispatch, Pushed, PushedBatch, QueueFake,
-    QueueManager, QueueSizes, Queueable, Reservation, ReservedJob, Then, batch, bulk, callback, cancel_batch, chain,
-    dispatch, dispatch_sync, events, fake, find_batch, job, manager, middleware,
+    QueueManager, QueueSizes, Queueable, Refused, Reservation, ReservedJob, Then, batch, bulk, callback, cancel_batch,
+    chain, dispatch, dispatch_sync, events, fake, find_batch, job, manager, middleware,
 };
 
 /// Define a migration's `migrate` function to create the `database` queue driver's tables.

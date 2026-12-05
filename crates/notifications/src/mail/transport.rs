@@ -180,7 +180,7 @@ impl Transport for SesUnavailable {
     async fn send(&self, _: &Email) -> Result<SentMessage> {
         Err(crate::Error::new(
             500,
-            crate::queue::delivery::Refused(format!("mailer `{}` needs the `ses` feature", self.0)),
+            crate::queue::delivery::Refused::new(format!("mailer `{}` needs the `ses` feature", self.0)),
         ))
     }
 }
