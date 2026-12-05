@@ -22,6 +22,8 @@ pub(crate) mod logging;
 pub(crate) mod opentelemetry;
 mod provider;
 mod providers;
+#[cfg(target_os = "linux")]
+mod systemd;
 pub(crate) use laravel_core::foundation::{cloud, shutdown, telemetry};
 
 use crate::cache::CacheManagerInternals as _;

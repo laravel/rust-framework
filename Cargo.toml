@@ -188,6 +188,9 @@ uuid.workspace = true
 [target.'cfg(unix)'.dependencies]
 signal-hook.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+
 [package.metadata.docs.rs]
 all-features = true
 

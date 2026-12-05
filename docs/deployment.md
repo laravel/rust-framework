@@ -6,6 +6,7 @@
 - [Environment configuration](#environment-configuration)
 - [Running the server](#running-the-server)
     - [Stopping gracefully](#stopping-gracefully)
+    - [Restarting without refusing connections](#restarting-without-refusing-connections)
     - [Behind a load balancer](#behind-a-load-balancer)
     - [Health checks](#health-checks)
     - [Limiting connections](#limiting-connections)
@@ -89,6 +90,45 @@ Run the server under a process manager, such as systemd or your container platfo
 When your process manager stops the previous server with `SIGTERM` (or when you press Ctrl+C), Laravel stops accepting new connections and gives in-flight requests time to finish. `SERVER_SHUTDOWN_TIMEOUT` controls how long the server waits, defaulting to 20 seconds. Any request still running when the timeout expires receives a `503` response. Keep this value shorter than your process manager's kill grace period so the server exits cleanly before being terminated.
 
 During shutdown, [event streams](responses.md#event-streams) close immediately so browsers reconnect to the new instance. [Ticks](tasks.md#ticks) stop scheduling new runs, and any tick marked `run_on_shutdown` executes one final time after active requests and [background work](tasks.md#managed-background-work) finish.
+
+<a name="restarting-without-refusing-connections"></a>
+### Restarting without refusing connections
+
+While your server restarts, nothing listens on its port, so connections that arrive in the meantime are refused. That window lasts from the moment the previous server stops accepting connections until the new one has booted.
+
+Under systemd, a socket unit removes it. systemd opens the port and holds it open across restarts, and new connections wait in its queue until the new server accepts them. Add a socket unit named after your service, with one `ListenStream=` for the address and port your application listens on:
+
+```ini
+# /etc/systemd/system/app.socket
+[Unit]
+Description=Application server socket
+
+[Socket]
+ListenStream=127.0.0.1:8000
+
+[Install]
+WantedBy=sockets.target
+```
+
+Then make the service require it:
+
+```ini
+# /etc/systemd/system/app.service
+[Unit]
+Description=Application server
+Requires=app.socket
+After=app.socket
+
+[Service]
+WorkingDirectory=/srv/app
+ExecStart=/srv/app/app
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Enable both with `systemctl enable --now app.socket app.service`. When systemd passes a socket, your application listens on it instead of `SERVER_HOST` and `SERVER_PORT`. To deploy, replace the binary and run `systemctl restart app`. Connections that arrive during the restart wait while the previous server finishes its requests, for up to `SERVER_SHUTDOWN_TIMEOUT`, and while the new one boots.
 
 <a name="behind-a-load-balancer"></a>
 ### Behind a load balancer
