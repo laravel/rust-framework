@@ -22,6 +22,7 @@ use crate::config::broadcasting::ConnectionConfig;
 use crate::context::{Context, Internals};
 use crate::queue::{Attempt, Job, JobOptions, Placement, delivery};
 
+pub use crate::config::broadcasting::{Envelope, Transport};
 pub use anonymous::{PendingChannel, PendingSend, presence, private, public};
 #[doc(hidden)]
 pub use fake::Fakes;
@@ -255,6 +256,16 @@ async fn publish(connection: &ConnectionConfig, message: &Message) -> Result<()>
             Ok(())
         }
         ConnectionConfig::Discard => Ok(()),
+        ConnectionConfig::Custom(transport) => {
+            transport
+                .publish(Envelope {
+                    name: &message.name,
+                    channels: &message.channels,
+                    data: &message.data,
+                    socket: message.socket.as_deref(),
+                })
+                .await
+        }
         _ => unreachable!("every broadcast connection the configuration defines is handled above"),
     }
 }
