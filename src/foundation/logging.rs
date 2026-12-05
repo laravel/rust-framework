@@ -1046,6 +1046,15 @@ mod tests {
         }
     }
 
+    /// Whether the subscriber in scope turns the span's callsite off. The span's own `is_disabled` can't say: it
+    /// follows the interest `tracing` caches for the whole process, which the subscriber of a test running at the
+    /// same time changes.
+    fn turned_off(span: &tracing::Span) -> bool {
+        let metadata = span.metadata().expect("the span should have a callsite");
+
+        tracing::dispatcher::get_default(|dispatch| dispatch.register_callsite(metadata).is_never())
+    }
+
     #[test]
     fn channels_tag_events_in_spans_of_their_own_with_the_work_spans_whatever_their_level() {
         let lines = Lines::default();
@@ -1064,11 +1073,14 @@ mod tests {
             ),
         );
 
+        // Stands in for the subscriber of a test running at the same time, which may want every span...
+        let _other = tracing::Dispatch::new(Registry::default());
+
         tracing::subscriber::with_default(Registry::default().with(layer), || {
             request_context.sync_scope(|| {
                 let span = tracing::info_span!(target: REQUEST_TARGET, "request", id = "abc");
                 assert!(
-                    span.is_disabled(),
+                    turned_off(&span),
                     "built-in channels shouldn't activate the request span"
                 );
                 let _charge = tracing::info_span!("charge", cents = 500).entered();
@@ -1503,11 +1515,14 @@ mod tests {
         state.set_route(std::sync::Arc::from("/orders/{order}"));
         let request_context = Context::new(std::sync::Arc::clone(&app.shared), Some(state));
 
+        // Stands in for the subscriber of a test running at the same time, which may want every span...
+        let _other = tracing::Dispatch::new(Registry::default());
+
         tracing::subscriber::with_default(Registry::default().with(layer), || {
             request_context.sync_scope(|| {
                 let span = tracing::info_span!(target: REQUEST_TARGET, "request", id = "req-1");
                 assert!(
-                    span.is_disabled(),
+                    turned_off(&span),
                     "built-in text channels shouldn't activate the request span"
                 );
                 let _charge = tracing::warn_span!("charge", cents = 500).entered();
