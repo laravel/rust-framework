@@ -55,6 +55,24 @@ pub fn take(item: &mut ItemStruct) -> syn::Result<Options> {
     Ok(options)
 }
 
+/// Whether one of the item's derives already describes it for `wayfinder:generate`, such as
+/// `db::Json` on a struct that is also request input, so an attribute macro on it mustn't again.
+#[must_use]
+pub fn derived(attrs: &[Attribute]) -> bool {
+    attrs.iter().filter(|attr| attr.path().is_ident("derive")).any(|attr| {
+        attr.parse_args_with(syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated)
+            .is_ok_and(|paths| {
+                paths.iter().any(|path| {
+                    path.segments.last().is_some_and(|last| {
+                        ["Json", "Embed", "Enum", "Newtype", "Wayfinder"]
+                            .iter()
+                            .any(|name| last.ident == name)
+                    })
+                })
+            })
+    })
+}
+
 /// What a `#[wayfinder(..)]` attribute says: `rename = ".."` gives a type another name in
 /// TypeScript, and `ignore` leaves a type, a field, or a variant out.
 #[derive(Default)]

@@ -100,14 +100,19 @@ pub(crate) fn expand(_: NoArguments, mut item: ItemStruct) -> syn::Result<TokenS
             }
         }
     });
-    let typescript = crate::syntax::typescript::expand(
-        &item.clone().into(),
-        &crate::syntax::typescript::Options {
-            input: true,
-            extra: extra.unwrap_or_default(),
-            ..typescript_options
-        },
-    )?;
+    let typescript = if crate::syntax::typescript::derived(&item.attrs) {
+        let extra = extra.unwrap_or_default();
+        quote!(::laravel::__wayfinder! { #extra })
+    } else {
+        crate::syntax::typescript::expand(
+            &item.clone().into(),
+            &crate::syntax::typescript::Options {
+                input: true,
+                extra: extra.unwrap_or_default(),
+                ..typescript_options
+            },
+        )?
+    };
 
     Ok(quote! {
         #[derive(

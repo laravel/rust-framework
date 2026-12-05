@@ -49,13 +49,18 @@ pub(crate) fn expand(input: Input, mut item: ItemStruct) -> syn::Result<TokenStr
             }
         }
     }
-    let typescript = crate::syntax::typescript::expand(
-        &item.clone().into(),
-        &crate::syntax::typescript::Options {
-            input: true,
-            ..typescript_options
-        },
-    )?;
+    // A JSON column that requests also fill is described by its column's derive...
+    let typescript = if crate::syntax::typescript::derived(&item.attrs) {
+        TokenStream::new()
+    } else {
+        crate::syntax::typescript::expand(
+            &item.clone().into(),
+            &crate::syntax::typescript::Options {
+                input: true,
+                ..typescript_options
+            },
+        )?
+    };
     let fill = input
         .fills
         .map(|model| quote!(#[derive(::laravel::model::Fill)] #[fills(#model)]));
