@@ -139,6 +139,52 @@ fn a_database_that_a_test_committed_to_is_rebuilt_for_the_next_test() -> laravel
 }
 
 #[test]
+fn on_sqlite_a_test_waits_for_the_previous_tests_connection_to_let_go_of_its_database() -> laravel::Result<()> {
+    use laravel::db::sqlx::{Connection, raw_sql, sqlite::SqliteConnection};
+
+    let root = TempDir::new("refresh-handover");
+    let url = sqlite(&root);
+
+    test(async || {
+        let app = application(&url, users());
+        assert_eq!(count(&app, "SELECT COUNT(*) FROM users").await?, 0);
+        Ok(())
+    })?;
+
+    // As a finished test's connection does while it closes, write in a transaction on the database
+    // after its lock is released, and roll back a moment later...
+    let slot = format!("sqlite://{}", root.join("database_unit_1.sqlite").display());
+    let (held, holding) = std::sync::mpsc::channel();
+    let previous = std::thread::spawn(move || -> laravel::Result<()> {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                let mut connection = SqliteConnection::connect(&slot).await?;
+                raw_sql("BEGIN").execute(&mut connection).await?;
+                raw_sql("INSERT INTO users (email) VALUES ('taylor@laravel.com')")
+                    .execute(&mut connection)
+                    .await?;
+                held.send(()).expect("the test should be waiting");
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                raw_sql("ROLLBACK").execute(&mut connection).await?;
+                connection.close().await?;
+                Ok(())
+            })
+    });
+    holding
+        .recv()
+        .expect("the previous connection should hold the write lock");
+
+    test(async || {
+        let app = application(&url, users());
+        assert_eq!(count(&app, "SELECT COUNT(*) FROM users").await?, 0);
+        Ok(())
+    })?;
+    previous.join().expect("the previous connection shouldn't panic")
+}
+
+#[test]
 fn a_new_build_of_the_migrations_rebuilds_the_database() -> laravel::Result<()> {
     let root = TempDir::new("refresh-changed");
     let url = sqlite(&root);

@@ -656,7 +656,7 @@ fn lazy_pools<DB: Backend>(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mo
                         let statements = Arc::clone(&statements);
                         Box::pin(async move { DB::initialize(connection, &statements).await })
                     }),
-                Mode::Test { pinned, .. } => test_pool(config, statements, *pinned),
+                Mode::Test { database, pinned } => test_pool(config, statements, *pinned, database.is_some()),
             };
             let parking = matches!(mode, Mode::Configured).then(|| Parking::new(config.max_connections));
             Ok(Host {
@@ -688,8 +688,20 @@ const ROLL_BACK: &[SqlStr] = &[
 /// an insert that violates a unique index, would break every later query in the test. On
 /// PostgreSQL, a pinned connection runs each checkout in a savepoint, which keeps a failure to the
 /// checkout, as it would be outside tests.
-fn test_pool<DB: Backend>(config: &ConnectionConfig, statements: Arc<Vec<SqlStr>>, pinned: bool) -> PoolOptions<DB> {
+///
+/// On SQLite, a pinned connection to a test's slot begins its transaction with `BEGIN IMMEDIATE`.
+/// The previous test's connection may still be rolling back when the slot changes hands, and a
+/// deferred transaction that reads before it writes gets `SQLITE_BUSY` at once instead of waiting
+/// for the busy timeout, since SQLite won't wait to upgrade a read lock. Taking the write lock at
+/// `BEGIN` waits for the rollback instead. Only the test holds the slot, so the lock blocks no one.
+fn test_pool<DB: Backend>(
+    config: &ConnectionConfig,
+    statements: Arc<Vec<SqlStr>>,
+    pinned: bool,
+    slot: bool,
+) -> PoolOptions<DB> {
     let savepoint = pinned && matches!(DB::DRIVER, Driver::Postgres);
+    let immediate = pinned && slot && matches!(DB::DRIVER, Driver::Sqlite);
     let pool = PoolOptions::<DB>::new()
         .max_connections(1)
         .acquire_timeout((*config.acquire_timeout).min(TEST_ACQUIRE_TIMEOUT))
@@ -700,7 +712,8 @@ fn test_pool<DB: Backend>(config: &ConnectionConfig, statements: Arc<Vec<SqlStr>
             Box::pin(async move {
                 DB::initialize(connection, &statements).await?;
                 if pinned {
-                    DB::TransactionManager::begin(connection, None).await?;
+                    let statement = immediate.then(|| SqlStr::from_static("BEGIN IMMEDIATE"));
+                    DB::TransactionManager::begin(connection, statement).await?;
                 }
                 // A new connection goes straight to its first checkout, without `before_acquire`.
                 if savepoint {
