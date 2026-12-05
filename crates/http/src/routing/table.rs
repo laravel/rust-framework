@@ -20,7 +20,7 @@ use super::domain::Domain;
 use super::handler::{HandlerId, RouteHandler};
 use super::model::__Parameter;
 use super::pattern::{Placeholder, Segment, encode_text};
-use super::router::{ANY, Route, ScopedBindings, Target, method_filter};
+use super::router::{ANY, Route, ScopedBindings, SessionBlock, Target, method_filter};
 use super::url::{Params, encode_path, encode_segment};
 use crate::context::{Context, Internals};
 use crate::error::{Error, Result, abort};
@@ -52,6 +52,7 @@ struct RouteIdentity {
     group: Option<Group>,
     head: Option<Arc<Head>>,
     scoped_bindings: ScopedBindings,
+    session_block: Option<SessionBlock>,
     fields: Vec<(String, String)>,
     location: &'static Location<'static>,
 }
@@ -129,6 +130,12 @@ impl CurrentRoute {
             ScopedBindings::All => true,
             ScopedBindings::None => false,
         }
+    }
+
+    /// How long the route holds its session's lock and waits for it, when it
+    /// [blocks its session](super::Route::block).
+    pub(crate) fn session_block(&self) -> Option<SessionBlock> {
+        self.route.session_block
     }
 
     /// The field that route model binding uses to find the model for the parameter `name`, when
@@ -826,6 +833,7 @@ fn identity(route: &Route) -> Arc<RouteIdentity> {
         group: route.group,
         head: (!route.head.is_empty()).then(|| Arc::new(route.head.clone())),
         scoped_bindings: route.scoped_bindings,
+        session_block: route.session_block,
         fields: super::pattern::fields(&route.uri),
         location: route.location,
     })

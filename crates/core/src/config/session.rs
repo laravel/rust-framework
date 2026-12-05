@@ -44,6 +44,21 @@ pub struct Session {
     /// The odds that a request also cleans up expired sessions. The default is 2 in 100.
     #[section(default = Lottery::odds(2, 100))]
     pub lottery: Lottery,
+    /// Whether every route that starts a session blocks it, as `Route::block` does, so the
+    /// session's requests run one at a time. The `cookie` driver's sessions are never blocked.
+    #[env("SESSION_BLOCK", default = false)]
+    pub block: bool,
+    /// The cache store that holds the locks of blocked sessions. `None` uses the default store.
+    #[env("SESSION_BLOCK_STORE")]
+    pub block_store: Option<String>,
+    /// How long a blocked request holds its session's lock at most, unless its route sets its own
+    /// duration with `Route::block`.
+    #[env("SESSION_BLOCK_LOCK_SECONDS", seconds, default = 10)]
+    pub block_lock: ExactDuration,
+    /// How long a blocked request waits for its session's lock, unless its route sets its own
+    /// duration with `Route::block`.
+    #[env("SESSION_BLOCK_WAIT_SECONDS", seconds, default = 10)]
+    pub block_wait: ExactDuration,
     /// The name of the session cookie, read from `SESSION_COOKIE`. The default comes from
     /// `APP_NAME`, so `My App` uses `my_app_session`.
     #[env(with = cookie_from_env, default = cookie_name(&App::default().name))]
@@ -131,6 +146,8 @@ impl FromStr for Driver {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     #[test]
@@ -145,6 +162,27 @@ mod tests {
         assert_eq!(session.connection.as_deref(), Some("sessions"));
         assert_eq!(session.table, "app.sessions");
         assert_eq!(Session::from_env(&Env::default()).table, "sessions");
+    }
+
+    #[test]
+    fn session_blocking_reads_its_store_and_durations() {
+        let session = Session::from_env(&Env::from_iter([
+            ("SESSION_BLOCK", "true"),
+            ("SESSION_BLOCK_STORE", "redis"),
+            ("SESSION_BLOCK_LOCK_SECONDS", "30"),
+            ("SESSION_BLOCK_WAIT_SECONDS", "5"),
+        ]));
+
+        assert!(session.block);
+        assert_eq!(session.block_store.as_deref(), Some("redis"));
+        assert_eq!(session.block_lock, Duration::from_secs(30));
+        assert_eq!(session.block_wait, Duration::from_secs(5));
+
+        let defaults = Session::from_env(&Env::default());
+        assert!(!defaults.block);
+        assert_eq!(defaults.block_store, None);
+        assert_eq!(defaults.block_lock, Duration::from_secs(10));
+        assert_eq!(defaults.block_wait, Duration::from_secs(10));
     }
 
     #[test]

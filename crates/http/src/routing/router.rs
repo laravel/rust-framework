@@ -5,6 +5,7 @@ use std::panic::Location;
 use super::handler::{Handler, HandlerId};
 use axum::routing::{MethodFilter, MethodRouter};
 use http::{Method, StatusCode};
+use jiff::ZonedDateTimeArithmetic;
 
 use super::redirect;
 use super::resource::{Resource, ResourceRoutes};
@@ -12,6 +13,7 @@ use super::table::{CurrentRoute, Group};
 use crate::head::Head;
 use crate::http::redirect::Redirect;
 use crate::http::{IntoMiddleware, MiddlewareGroup};
+use crate::time::ExactDuration;
 
 /// Registers routes. Each route file is a function that receives a `Router`:
 ///
@@ -88,6 +90,14 @@ pub(crate) enum ScopedBindings {
     All,
     /// No bindings, not even those with a custom key, as [`Route::without_scoped_bindings`] sets.
     None,
+}
+
+/// How long a route that [blocks its session](Route::block) holds the session's lock, and how long
+/// it waits for the lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SessionBlock {
+    pub(crate) lock: ExactDuration,
+    pub(crate) wait: ExactDuration,
 }
 
 impl Router {
@@ -397,6 +407,7 @@ impl Router {
             head: self.attributes.head.clone(),
             excluded: self.attributes.excluded.clone(),
             scoped_bindings: self.attributes.scoped_bindings,
+            session_block: None,
             target,
             problem: None,
             handler,
@@ -548,6 +559,7 @@ pub struct Route {
     pub(crate) head: Head,
     pub(crate) excluded: Vec<TypeId>,
     pub(crate) scoped_bindings: ScopedBindings,
+    pub(crate) session_block: Option<SessionBlock>,
     pub(crate) target: Target,
     pub(crate) problem: Option<String>,
     pub(crate) handler: MethodRouter,
@@ -661,6 +673,41 @@ impl Route {
     /// ```
     pub fn without_scoped_bindings(&mut self) -> &mut Self {
         self.scoped_bindings = ScopedBindings::None;
+        self
+    }
+
+    /// Block the route's session, so its requests run one at a time with the session's other
+    /// blocked requests. The route takes the session's lock before it reads the session, and releases it once it has
+    /// saved the session, so a request can't overwrite what a concurrent request of the same
+    /// session saved, such as flashed data.
+    ///
+    /// The route holds the lock for `lock` at most, and waits up to `wait` for another request
+    /// to release it. A request that waits longer fails with
+    /// [`LockTimeout`](crate::cache::LockTimeout), a `423 Locked` response.
+    ///
+    /// ```
+    /// use laravel::routing::Router;
+    /// use laravel::time::ToSpan;
+    ///
+    /// # async fn update() -> &'static str { "" }
+    /// fn routes(route: &mut Router) {
+    ///     route.put("/profile", update).block(10.seconds(), 10.seconds());
+    /// }
+    /// ```
+    ///
+    /// Requests to routes that don't block their session still run at the same time as blocked
+    /// ones. Set `SESSION_BLOCK=true` to block every route that starts a session. The locks are in
+    /// the cache store that `SESSION_BLOCK_STORE` names, or else the default store. The `cookie`
+    /// session driver keeps the session in the cookie itself, so its sessions are never blocked.
+    pub fn block(
+        &mut self,
+        lock: impl Into<ZonedDateTimeArithmetic>,
+        wait: impl Into<ZonedDateTimeArithmetic>,
+    ) -> &mut Self {
+        self.session_block = Some(SessionBlock {
+            lock: crate::clock::exact_duration(lock).into(),
+            wait: crate::clock::exact_duration(wait).into(),
+        });
         self
     }
 }
