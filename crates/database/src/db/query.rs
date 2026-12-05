@@ -132,6 +132,8 @@ pub struct Query<'c, DB: Backend> {
     arguments: std::result::Result<DB::Arguments, BoxDynError>,
     force_write: bool,
     bindings: Vec<Binding>,
+    /// The database types of the bindings on PostgreSQL, which `start` writes into the SQL.
+    types: String,
     replay: bool,
     location: &'static Location<'static>,
 }
@@ -158,6 +160,7 @@ impl<'c, DB: Backend> Query<'c, DB> {
             arguments: Ok(DB::Arguments::default()),
             force_write: false,
             bindings: Vec::new(),
+            types: String::new(),
             replay: false,
             location: Location::caller(),
         }
@@ -174,6 +177,12 @@ impl<'c, DB: Backend> Query<'c, DB> {
             type_name: std::any::type_name::<T>(),
             value: shown,
         });
+        if matches!(DB::DRIVER, Driver::Postgres) {
+            use std::fmt::Write;
+
+            let type_info = value.produces().unwrap_or_else(T::type_info);
+            write!(self.types, "{type_info},").expect("writing to a String cannot fail");
+        }
         if let Ok(arguments) = &mut self.arguments
             && let Err(error) = arguments.add(value)
         {
@@ -268,6 +277,14 @@ impl<'c, DB: Backend> Query<'c, DB> {
         entry.before_query(&info)?;
         let arguments = std::mem::replace(&mut self.arguments, Ok(DB::Arguments::default()))
             .map_err(|error| info.error(sqlx::Error::Encode(error)))?;
+        // SQLx caches a PostgreSQL statement by its SQL alone and keeps the parameter types it was
+        // prepared with, so the same SQL bound with an `f64` and later an `i64` would read the
+        // integer's bytes as a float. Naming the types in the SQL gives each set its own statement.
+        // shortcut: drop this once SQLx re-prepares on new types (transact-rs/sqlx#4569) is released.
+        if !self.types.is_empty() {
+            let sql = format!("/* {} */ {}", std::mem::take(&mut self.types), self.sql.as_str());
+            self.sql = sqlx::SqlSafeStr::into_sql_str(AssertSqlSafe(sql));
+        }
 
         Ok((info, entry, arguments))
     }

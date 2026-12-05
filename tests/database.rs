@@ -1088,6 +1088,42 @@ async fn postgres_canceled_begin_discards_the_lease_and_canceled_savepoint_inval
 #[cfg(feature = "database-postgres")]
 #[tokio::test]
 #[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn postgres_same_sql_with_another_binding_type_keeps_its_value() -> laravel::Result<()> {
+    use laravel::db::sqlx::Postgres;
+    let manager = application().resolve::<DatabaseManager>().await;
+    let connection = manager
+        .connect(ConnectionConfig::new(std::env::var("LARAVEL_TEST_POSTGRES_URL")?))?
+        .typed::<Postgres>()?;
+    // One transaction keeps every query on one connection, so they share its statement cache.
+    let mut tx = connection.begin().await?;
+    tx.query("CREATE TEMPORARY TABLE laravel_typed_prices (id bigint primary key, amount numeric(10, 2) not null)")
+        .unprepared()
+        .await?;
+    tx.query("INSERT INTO laravel_typed_prices VALUES (1, 10.00), (2, 100.00)")
+        .unprepared()
+        .await?;
+
+    let count = "SELECT COUNT(*) FROM laravel_typed_prices WHERE amount <= $1";
+    assert_eq!(tx.query(count).bind(75.25_f64).scalar::<i64>().await?, Some(1));
+    assert_eq!(tx.query(count).bind(100_i64).scalar::<i64>().await?, Some(2));
+
+    let update = "UPDATE laravel_typed_prices SET amount = $1 WHERE id = 1";
+    tx.query(update).bind(19.5_f64).update().await?;
+    tx.query(update).bind(250_i64).update().await?;
+    let amount = tx
+        .query("SELECT amount::text FROM laravel_typed_prices WHERE id = 1")
+        .scalar::<String>()
+        .await?;
+    assert_eq!(amount.as_deref(), Some("250.00"));
+
+    tx.rollback().await?;
+    connection.close().await;
+    Ok(())
+}
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
 async fn postgres_caught_statement_error_cannot_commit_or_dispatch_callbacks() -> laravel::Result<()> {
     use laravel::db::sqlx::Postgres;
     let manager = application().resolve::<DatabaseManager>().await;
