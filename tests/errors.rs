@@ -1500,3 +1500,66 @@ async fn a_reporter_that_panics_doesnt_stop_the_response() {
         .assert_ok()
         .assert_see("no recommendations today");
 }
+
+const CSP_NONCE: &str = "r4nd0m-n0nce";
+
+#[laravel::http::middleware]
+async fn with_csp_nonce(request: Request, next: laravel::http::Next) -> laravel::http::Response {
+    laravel::view::use_csp_nonce(CSP_NONCE);
+    next.run(request).await
+}
+
+fn csp_app(debug: bool) -> Application {
+    Application::configure()
+        .replace_env(Env::from_iter([("APP_DEBUG", if debug { "true" } else { "false" })]))
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route
+                    .get("/failure", || async { Err::<(), _>(laravel::Error::msg("boom")) })
+                    .middleware(with_csp_nonce);
+                route
+                    .get("/missing", || async { Err::<(), _>(laravel::abort(404)) })
+                    .middleware(with_csp_nonce);
+                route.get("/plain", || async { Err::<(), _>(laravel::abort(404)) });
+            });
+        })
+        .create()
+}
+
+fn assert_inline_tags_carry_the_nonce(html: &str) {
+    let tags = html.matches("<style").count() + html.matches("<script").count();
+    let nonced = html.matches(&format!(r#"<style nonce="{CSP_NONCE}">"#)).count()
+        + html.matches(&format!(r#"<script nonce="{CSP_NONCE}">"#)).count();
+
+    assert!(tags > 0, "the page has no inline tags: {html}");
+    assert_eq!(nonced, tags, "every inline tag carries the nonce: {html}");
+}
+
+#[tokio::test]
+async fn the_debug_page_carries_the_requests_csp_nonce() {
+    let html = csp_app(true)
+        .get("/failure")
+        .await
+        .assert_internal_server_error()
+        .text();
+
+    assert_inline_tags_carry_the_nonce(&html);
+}
+
+#[tokio::test]
+async fn status_pages_carry_the_requests_csp_nonce() {
+    let app = csp_app(false);
+
+    assert_inline_tags_carry_the_nonce(&app.get("/missing").await.assert_not_found().text());
+    assert_inline_tags_carry_the_nonce(&app.get("/failure").await.assert_internal_server_error().text());
+}
+
+#[tokio::test]
+async fn error_pages_have_no_nonce_without_one() {
+    csp_app(false)
+        .get("/plain")
+        .await
+        .assert_not_found()
+        .assert_see_html("<style>")
+        .assert_dont_see_html("nonce=");
+}
