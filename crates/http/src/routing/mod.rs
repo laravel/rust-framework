@@ -12,6 +12,8 @@ mod model;
 mod params;
 mod params_de;
 mod pattern;
+#[doc(hidden)]
+pub mod public;
 mod redirect;
 mod request;
 mod resource;

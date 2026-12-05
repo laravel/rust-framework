@@ -19,6 +19,7 @@ pub struct Routing {
     pub health: Option<String>,
     #[doc(hidden)]
     pub assets: Vec<(String, Embedded)>,
+    pub(super) public: Option<Embedded>,
 }
 
 impl Routing {
@@ -59,6 +60,20 @@ impl Routing {
             "`{namespace}` isn't an asset namespace: namespaces are plain names, like `inspire`"
         );
         self.assets.push((namespace.to_owned(), files));
+        self
+    }
+
+    /// Serve the application's public files, such as its favicon and the assets `npm run build`
+    /// writes to `public/build`, from files embedded with [`embed!`](crate::embed!) instead of the
+    /// `public` directory, as in `routing.public(laravel::embed!("public"))`. The
+    /// [`vite`](crate::view::vite) helper reads the build manifest from them too, from
+    /// `build/manifest.json`, where `laravel-vite-plugin` writes it, so the deployed binary needs no
+    /// `public` directory.
+    ///
+    /// In debug mode, Laravel serves the files from the embedded directory while it exists, so a
+    /// new build shows without a rebuild of the binary.
+    pub fn public(&mut self, files: Embedded) -> &mut Self {
+        self.public = Some(files);
         self
     }
 
