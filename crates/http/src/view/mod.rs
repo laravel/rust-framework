@@ -512,7 +512,8 @@ struct CspNonce(Mutex<Option<String>>);
 
 /// Sets a Content Security Policy nonce for the current request.
 ///
-/// Every tag that [`vite`] and [`vite_react_refresh`] render for this request includes `nonce="..."`,
+/// Every tag that [`vite`], [`vite_with_build_dir`], and [`vite_react_refresh`] render for this request
+/// includes `nonce="..."`,
 /// and templates can read the same value with `{{ csp_nonce() }}` for inline `<script>` or
 /// `<style>` tags. Passing an empty string clears the nonce.
 ///
@@ -584,6 +585,8 @@ fn nonce_in(context: &Context) -> Option<String> {
 /// While the dev server runs in debug mode, the page also reloads once the application restarts
 /// with new code. Before reloading, it dispatches a cancelable `laravel:restarted` event on the
 /// `document`, so a page can refresh its data its own way instead.
+///
+/// To load entry points from another Vite build, use [`vite_with_build_dir`].
 ///
 /// # Panics
 ///
