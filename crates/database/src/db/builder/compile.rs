@@ -60,6 +60,21 @@ pub(crate) enum Statement<'a> {
         returning: bool,
     },
     Delete(&'a Select),
+    DeleteReturning(&'a Select),
+    Trash {
+        query: &'a Select,
+        batch_id: uuid::Uuid,
+        table_name: &'a str,
+        key_column: &'a str,
+        trashed_at: crate::time::Timestamp,
+    },
+    TrashReturning {
+        query: &'a Select,
+        batch_id: uuid::Uuid,
+        table_name: &'a str,
+        key_column: &'a str,
+        trashed_at: crate::time::Timestamp,
+    },
     /// On SQLite this deletes the rows. Resetting the table's sequence is a separate statement.
     Truncate(&'a Source),
 }
@@ -111,6 +126,21 @@ pub(crate) fn compile(driver: Driver, statement: Statement<'_>) -> Result<Sql> {
             returning,
         } => compiler.update(query, values, returning)?,
         Statement::Delete(query) => compiler.delete(query)?,
+        Statement::DeleteReturning(query) => compiler.delete_returning(query)?,
+        Statement::Trash {
+            query,
+            batch_id,
+            table_name,
+            key_column,
+            trashed_at,
+        } => compiler.trash(query, batch_id, table_name, key_column, trashed_at, false)?,
+        Statement::TrashReturning {
+            query,
+            batch_id,
+            table_name,
+            key_column,
+            trashed_at,
+        } => compiler.trash(query, batch_id, table_name, key_column, trashed_at, true)?,
         Statement::Truncate(table) => compiler.truncate(table)?,
     }
 
@@ -1428,6 +1458,54 @@ impl Compiler<'_> {
         self.sql.push_str("from ");
         self.table("delete", &query.from, true)?;
         self.filter(" where ", &query.filter)
+    }
+
+    fn delete_returning(&mut self, query: &Select) -> Result<()> {
+        if !self.driver.returns_inserted_rows() {
+            return Err(crate::error::fail("MySQL can't return deleted rows"));
+        }
+        self.delete(query)?;
+        self.sql.push_str(" returning *");
+        Ok(())
+    }
+
+    fn trash(
+        &mut self,
+        query: &Select,
+        batch_id: uuid::Uuid,
+        table_name: &str,
+        key_column: &str,
+        trashed_at: crate::time::Timestamp,
+        return_deleted: bool,
+    ) -> Result<()> {
+        if self.driver != Driver::Postgres {
+            return Err(crate::error::fail(
+                "single-statement CTE `trash` runs only on PostgreSQL",
+            ));
+        }
+        self.sql.push_str("with \"__laravel_deleted\" as (");
+        self.delete(query)?;
+        self.sql.push_str(" returning *)");
+        if return_deleted {
+            self.sql.push_str(", \"__laravel_archived\" as (");
+        } else {
+            self.sql.push(' ');
+        }
+        self.sql.push_str(
+            "insert into \"graveyard\" (\"batch_id\", \"table_name\", \"record_key\", \"payload\", \"trashed_at\") select ",
+        );
+        self.bind(Value::Uuid(Some(batch_id)));
+        self.sql.push_str(", ");
+        self.bind(Value::Text(Some(table_name.to_owned().into())));
+        self.sql.push_str(", (\"__laravel_deleted\".");
+        self.identifier(key_column);
+        self.sql.push_str(")::text, to_jsonb(\"__laravel_deleted\".*), ");
+        self.bind(Value::Timestamp(Some(trashed_at)));
+        self.sql.push_str(" from \"__laravel_deleted\"");
+        if return_deleted {
+            self.sql.push_str(") select * from \"__laravel_deleted\"");
+        }
+        Ok(())
     }
 
     fn truncate(&mut self, table: &Source) -> Result<()> {

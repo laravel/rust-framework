@@ -988,6 +988,53 @@ impl<M> Builder<M> {
         async move { query.delete().await }
     }
 
+    /// Delete matching rows with `RETURNING *` and return them with their [`RowReader`].
+    #[track_caller]
+    pub(crate) fn delete_returning_rows(&self) -> impl Future<Output = Result<(Vec<AnyRow>, RowReader)>> + use<M> {
+        let query = self.prepare(Statement::DeleteReturning(&self.select));
+        let reader = query.row_reader();
+        async move { Ok((query.delete_returning_all().await?, reader)) }
+    }
+
+    /// Atomically `DELETE ... RETURNING *` into `graveyard` on PostgreSQL and return the count.
+    #[track_caller]
+    pub(crate) fn trash_rows_pg(
+        &self,
+        batch_id: uuid::Uuid,
+        table_name: &str,
+        key_column: &str,
+        trashed_at: crate::time::Timestamp,
+    ) -> impl Future<Output = Result<u64>> + use<M> {
+        let query = self.prepare(Statement::Trash {
+            query: &self.select,
+            batch_id,
+            table_name,
+            key_column,
+            trashed_at,
+        });
+        async move { Ok(query.insert().await?.rows_affected()) }
+    }
+
+    /// Atomically `DELETE ... RETURNING *` into `graveyard` on PostgreSQL and return the first deleted row.
+    #[track_caller]
+    pub(crate) fn trash_returning_pg(
+        &self,
+        batch_id: uuid::Uuid,
+        table_name: &str,
+        key_column: &str,
+        trashed_at: crate::time::Timestamp,
+    ) -> impl Future<Output = Result<Option<(AnyRow, RowReader)>>> + use<M> {
+        let query = self.prepare(Statement::TrashReturning {
+            query: &self.select,
+            batch_id,
+            table_name,
+            key_column,
+            trashed_at,
+        });
+        let reader = query.row_reader();
+        async move { Ok(query.delete_returning().await?.map(|row| (row, reader))) }
+    }
+
     /// Delete every row of the table and reset its auto-increment counter. On PostgreSQL,
     /// `truncate` also truncates the tables whose foreign keys reference this table. On SQLite,
     /// `truncate` deletes the rows and resets the counter in a transaction or savepoint.

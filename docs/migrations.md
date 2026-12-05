@@ -83,6 +83,7 @@ laravel::cache::tables!();
 | --- | --- |
 | `laravel::cache::tables!()` | The [cache store's](cache.md#the-database-store) `cache` and `cache_locks` tables |
 | `laravel::feature::table!()` | The [feature flag store's](feature-flags.md#the-features-table) `features` table |
+| `laravel::model::graveyard_table!()` | The [model graveyard](models.md#archiving-to-the-graveyard) `graveyard` table |
 | `laravel::queue::tables!()` | The [queue's](queues.md#the-jobs-table) `jobs`, `failed_jobs`, `job_batches`, and `job_batch_jobs` tables |
 | `laravel::session::table!()` | The [session driver's](session.md#the-database-session-table) `sessions` table |
 | `laravel::workflow::tables!()` | The [workflow store's](workflows.md#the-workflow-tables) five `workflow_*` tables |

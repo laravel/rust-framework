@@ -108,6 +108,12 @@ const GENERATED: &[&str] = &[
     "without_relations",
     "replicate",
     "delete_quietly",
+    "trash",
+    "trash_many",
+    "graveyard",
+    "restore_batch",
+    "restore_key",
+    "purge_batch",
     "fill",
     "quietly",
     "factory",
@@ -295,6 +301,18 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             let Embed { ident, ty, .. } = embed;
             let names = embed.names();
             quote_spanned!(ty.span()=> #ident: <#ty as ::laravel::model::Embed>::__decode(__laravel_row, Self::#names)?)
+        }))
+        .chain(relations.iter().map(|relation| relation.unloaded(name)))
+        .chain([quote!(__connection: ::core::default::Default::default())]);
+    let decoded_graveyard = columns
+        .iter()
+        .map(|Column { ident, ty, name, .. }| {
+            quote_spanned!(ty.span()=> #ident: ::laravel::model::__decode_graveyard_field::<#ty>(__laravel_map, #name)?)
+        })
+        .chain(embeds.iter().map(|embed| {
+            let Embed { ident, ty, .. } = embed;
+            let names = embed.names();
+            quote_spanned!(ty.span()=> #ident: <#ty as ::laravel::model::Embed>::__decode_graveyard(__laravel_map, Self::#names)?)
         }))
         .chain(relations.iter().map(|relation| relation.unloaded(name)))
         .chain([quote!(__connection: ::core::default::Default::default())]);
@@ -616,6 +634,15 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                     }
                 )*
             }
+
+            fn __from_graveyard(
+                __laravel_map: &::laravel::model::__serde_json::Map<
+                    ::std::string::String,
+                    ::laravel::model::__serde_json::Value,
+                >,
+            ) -> #result<Self> {
+                ::core::result::Result::Ok(Self { #(#decoded_graveyard),* })
+            }
         }
 
         #hooks
@@ -823,6 +850,52 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             #[track_caller]
             #vis fn delete_quietly(self) -> #future<Output = #result<()>> + #send {
                 ::laravel::model::without_events(::laravel::model::__delete(self))
+            }
+
+            /// Atomically `DELETE ... RETURNING *` this model's row into the `graveyard` table and return
+            /// its `batch_id`.
+            ///
+            /// Live unique indexes, foreign keys, and queries stay completely clean. Chain `.batch(id)` to
+            /// group several trashed rows under one batch, or `.quietly()` to mute `Trashed`.
+            #[track_caller]
+            #vis fn trash(self) -> ::laravel::model::TrashBuilder<Self> {
+                ::laravel::model::TrashBuilder::__new(self)
+            }
+
+            /// Find the models whose keys are in `keys` and atomically move each one to `graveyard` under a
+            /// shared `batch_id`, running `trashing` hooks and `Trashed` events.
+            #[track_caller]
+            #vis fn trash_many(
+                keys: impl ::core::iter::IntoIterator<Item: ::core::borrow::Borrow<#key_ty> + ::laravel::db::IntoExpr>,
+            ) -> ::laravel::model::TrashManyBuilder<Self> {
+                ::laravel::model::TrashManyBuilder::__new(keys)
+            }
+
+            /// Query archived `graveyard` entries belonging to this model's table.
+            #[track_caller]
+            #vis fn graveyard() -> ::laravel::model::GraveyardQuery<Self> {
+                ::laravel::model::GraveyardQuery::__new()
+            }
+
+            /// Atomically restore every archived row of this model in `batch_id` from `graveyard` back into
+            /// the live table.
+            #[track_caller]
+            #vis fn restore_batch(batch_id: ::laravel::str::Uuid) -> ::laravel::model::RestoreBatchBuilder<Self> {
+                ::laravel::model::RestoreBatchBuilder::__new(batch_id)
+            }
+
+            /// Atomically restore the most recently trashed row of this model with `key` from `graveyard`.
+            #[track_caller]
+            #vis fn restore_key(
+                key: impl ::laravel::model::ComparableTo<#key_ty> + ::std::string::ToString,
+            ) -> ::laravel::model::RestoreKeyBuilder<Self> {
+                ::laravel::model::RestoreKeyBuilder::__new(key)
+            }
+
+            /// Permanently delete archived `graveyard` entries of this model for `batch_id`.
+            #[track_caller]
+            #vis fn purge_batch(batch_id: ::laravel::str::Uuid) -> #future<Output = #result<u64>> + #send {
+                ::laravel::model::__purge_batch::<Self>(batch_id)
             }
 
             /// Load the model's row as the database has it now, or return `None` when the row is gone.

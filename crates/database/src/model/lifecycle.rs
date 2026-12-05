@@ -93,6 +93,30 @@ pub trait Hooks: Sized + Send + Sync + 'static {
     fn deleting(&self) -> impl Future<Output = Result<()>> + Send {
         async { Ok(()) }
     }
+
+    /// Runs before `trash` or `trash_many` moves the model's row into the `graveyard` table.
+    ///
+    /// By default, this calls [`Self::deleting`], so guards that forbid deleting a row also forbid
+    /// trashing it unless overridden.
+    ///
+    /// # Errors
+    ///
+    /// An error stops the trash operation and returns to the caller.
+    fn trashing(&self) -> impl Future<Output = Result<()>> + Send {
+        self.deleting()
+    }
+
+    /// Runs before `restore_batch` or `restore_key` inserts a trashed model back into its live
+    /// table.
+    ///
+    /// Mutating `self` writes the updated column values when the row is re-inserted.
+    ///
+    /// # Errors
+    ///
+    /// An error aborts the restoration, leaving the entry in the `graveyard` table.
+    fn restoring(&mut self) -> impl Future<Output = Result<()>> + Send {
+        async { Ok(()) }
+    }
 }
 
 /// The columns that a create is about to insert into a row of model `M`, which
@@ -396,6 +420,26 @@ pub struct Updated<M> {
 pub struct Deleted<M> {
     /// The model whose row was deleted.
     pub model: M,
+}
+
+/// The event that `trash` and `trash_many` dispatch after moving a model's row into the
+/// `graveyard` table.
+#[derive(Clone, Debug)]
+pub struct Trashed<M> {
+    /// The model whose row was moved to `graveyard`.
+    pub model: M,
+    /// The `batch_id` under which the row was archived in `graveyard`.
+    pub batch_id: uuid::Uuid,
+}
+
+/// The event that `restore_batch` and `restore_key` dispatch after restoring a model's row from
+/// the `graveyard` table back into its live table.
+#[derive(Clone, Debug)]
+pub struct Restored<M> {
+    /// The restored model, as stored back in its live table.
+    pub model: M,
+    /// The `batch_id` from which the row was restored.
+    pub batch_id: uuid::Uuid,
 }
 
 tokio::task_local! {

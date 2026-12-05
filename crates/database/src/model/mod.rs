@@ -8,6 +8,7 @@ mod create;
 pub(crate) mod embed;
 mod factory;
 mod faker;
+pub mod graveyard;
 mod join_row;
 #[doc(hidden)]
 pub mod lifecycle;
@@ -50,10 +51,18 @@ pub use self::factory::Factories;
 pub use self::factory::{__for_morph, Children, MorphShared, ParentQuery, Scope, Shared};
 pub use self::factory::{ChildrenQuery, Factory, ForMorph, ForParent, IntoChildren, IntoModels, Many};
 pub use self::faker::{FakeInteger, Faker, Unique};
+#[doc(hidden)]
+pub use self::graveyard::{__FromGraveyard, __decode_graveyard_field, __purge_batch};
+pub use self::graveyard::{
+    GRAVEYARD_TABLE, GraveyardEntry, GraveyardQuery, QueryTrashBuilder, RestoreBatchBuilder, RestoreKeyBuilder,
+    TrashBatch, TrashBuilder, TrashManyBuilder, purge_graveyard_before,
+};
 pub use self::join_row::{IntoJoinValue, JoinRow, JoinValues, Joined, JoinedQuery};
 #[doc(hidden)]
 pub use self::join_row::{JoinColumn, JoinItem};
-pub use self::lifecycle::{Change, Changes, Created, Deleted, Draft, Hooks, Updated, without_events};
+pub use self::lifecycle::{
+    Change, Changes, Created, Deleted, Draft, Hooks, Restored, Trashed, Updated, without_events,
+};
 pub use self::loaded::{
     BelongsTo, BelongsToMany, HasMany, HasManyThrough, HasOne, HasOneThrough, MorphMany, MorphOne, MorphToMany,
     MorphedByMany,
@@ -102,6 +111,8 @@ pub use crate::__model_joined as joined;
 
 #[doc(hidden)]
 pub use serde as __serde;
+#[doc(hidden)]
+pub use serde_json as __serde_json;
 
 /// A struct whose values are rows of a table.
 ///
@@ -149,6 +160,10 @@ pub trait Model:
     /// key, the timestamps, and the columns that `except` names.
     #[doc(hidden)]
     fn __replicate(&self, values: &mut Assignments<Self>, except: &[&str]);
+
+    /// Rebuilds the model from its archived `graveyard` JSONB column map.
+    #[doc(hidden)]
+    fn __from_graveyard(map: &serde_json::Map<String, serde_json::Value>) -> crate::Result<Self>;
 }
 
 /// What a query needs to know about a [`Model`].

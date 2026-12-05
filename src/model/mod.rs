@@ -40,29 +40,38 @@ mod users;
 pub(crate) use laravel_database::model::*;
 #[doc(hidden)]
 pub use laravel_database::model::{
-    __BelongsTo, __Connection, __Counts, __Date, __Embed, __Embedded, __Has, __HasMany, __Json, __MorphVariant,
-    __PicksOrOwns, __Reaches, __ReachesRows, __Related, __RelationMethod, __Text, __Time, __Variant, __Vector,
-    __concat_fields, __create_many, __delete, __destroy, __distinct_morphs, __find, __first_or_create, __for_morph,
-    __fresh, __hop, __insert, __is, __key, __load, __method_id, __morph_pair, __prefixed_bytes, __prefixed_len,
-    __prefixed_names, __query, __refresh, __require_columns, __serde, __stamp, __update_or_create, __update_values,
-    __upsert, __value, AnyRelation, Assignments, Children, ColumnsOf, CreateBuilder, Decrement, Definition, Embed,
-    FillRef, FillTarget, Hop, Increment, Inverse, IsMorphQuery, JoinColumn, JoinItem, JoinMorph, JoinMorphField,
-    JoinMorphPath, JoinRows, JoinTable, MassUpdateBuilder, MorphField, MorphPair, MorphParent, MorphShared, MorphSlot,
-    MorphToRelation, Null, OfMany, Parent, ParentQuery, QueryTable, RelationKeys, Scope, SerdeRename, Shared, Slot,
-    UpdateBuilder, Updates, Variant, joined,
+    __BelongsTo, __Connection, __Counts, __Date, __Embed, __Embedded, __FromGraveyard, __Has, __HasMany, __Json,
+    __MorphVariant, __PicksOrOwns, __Reaches, __ReachesRows, __Related, __RelationMethod, __Text, __Time, __Variant,
+    __Vector, __concat_fields, __create_many, __decode_graveyard_field, __delete, __destroy, __distinct_morphs, __find,
+    __first_or_create, __for_morph, __fresh, __hop, __insert, __is, __key, __load, __method_id, __morph_pair,
+    __prefixed_bytes, __prefixed_len, __prefixed_names, __purge_batch, __query, __refresh, __require_columns, __serde,
+    __serde_json, __stamp, __update_or_create, __update_values, __upsert, __value, AnyRelation, Assignments, Children,
+    ColumnsOf, CreateBuilder, Decrement, Definition, Embed, FillRef, FillTarget, Hop, Increment, Inverse, IsMorphQuery,
+    JoinColumn, JoinItem, JoinMorph, JoinMorphField, JoinMorphPath, JoinRows, JoinTable, MassUpdateBuilder, MorphField,
+    MorphPair, MorphParent, MorphShared, MorphSlot, MorphToRelation, Null, OfMany, Parent, ParentQuery, QueryTable,
+    RelationKeys, Scope, SerdeRename, Shared, Slot, UpdateBuilder, Updates, Variant, joined,
 };
 #[doc(inline)]
 pub use laravel_database::model::{
     BelongsTo, BelongsToMany, Change, Changes, ChildrenQuery, Column, Columns, ComparableList, ComparableTo,
     CreateMany, Created, Deleted, Draft, Eager, Factory, FakeInteger, Faker, Field, Fill, FillValue, FindOrCreate,
-    ForMorph, ForParent, ForeignKey, FoundOrCreated, HasMany, HasManyThrough, HasOne, HasOneThrough, Hooks,
-    IntoAggregate, IntoChildren, IntoCount, IntoCreate, IntoEager, IntoHas, IntoJoinValue, IntoKeys, IntoModels,
-    IntoMorph, IntoMorphParent, IntoParent, IntoRow, JoinMorphColumns, JoinRow, JoinValues, Joined, JoinedQuery,
-    KeySource, Many, ManyToMany, Meta, Model, ModelKey, ModelList, ModelNotFound, Morph, MorphEager, MorphKey,
-    MorphMany, MorphOf, MorphOne, MorphQuery, MorphRelation, MorphTo, MorphToMany, MorphType, MorphedByMany, Numeric,
-    Ordered, Relation, RelationCount, RelationQuery, Replica, Stamp, SyncChanges, Unique, UpdateValue, Updated,
-    without_events,
+    ForMorph, ForParent, ForeignKey, FoundOrCreated, GRAVEYARD_TABLE, GraveyardEntry, GraveyardQuery, HasMany,
+    HasManyThrough, HasOne, HasOneThrough, Hooks, IntoAggregate, IntoChildren, IntoCount, IntoCreate, IntoEager,
+    IntoHas, IntoJoinValue, IntoKeys, IntoModels, IntoMorph, IntoMorphParent, IntoParent, IntoRow, JoinMorphColumns,
+    JoinRow, JoinValues, Joined, JoinedQuery, KeySource, Many, ManyToMany, Meta, Model, ModelKey, ModelList,
+    ModelNotFound, Morph, MorphEager, MorphKey, MorphMany, MorphOf, MorphOne, MorphQuery, MorphRelation, MorphTo,
+    MorphToMany, MorphType, MorphedByMany, Numeric, Ordered, QueryTrashBuilder, Relation, RelationCount, RelationQuery,
+    Replica, RestoreBatchBuilder, RestoreKeyBuilder, Restored, Stamp, SyncChanges, TrashBatch, TrashBuilder,
+    TrashManyBuilder, Trashed, Unique, UpdateValue, Updated, purge_graveyard_before, without_events,
 };
+
+/// Define a migration's `migrate` function to create the `graveyard` table used by `.trash()`.
+///
+/// ```ignore
+/// // database/migrations/0001_01_01_000004_create_graveyard_table.rs
+/// laravel::model::graveyard_table!();
+/// ```
+pub use laravel_rust_database_macros::graveyard_table;
 
 /// Derives [`Fill`], which fills a model's columns from a struct's fields of the same names.
 ///

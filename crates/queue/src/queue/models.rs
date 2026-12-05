@@ -11,7 +11,7 @@ use super::__queueable::{
 };
 use super::{MissingModels, Queueable};
 use crate::Result;
-use crate::model::{__Models, __query, Changes, Created, Deleted, Model, Updated};
+use crate::model::{__Models, __query, Changes, Created, Deleted, Model, Restored, Trashed, Updated};
 
 /// The keys of model `M` that a restore needs, and the rows it read for them. A `required` key
 /// belongs to a bare or `Option` field, so its missing row fails the restore. A key only `Vec`
@@ -136,6 +136,30 @@ fn created<M: Model>(stored: serde_json::Value, rows: &mut ModelRows) -> Result<
     Ok(model.map(|model| Created { model }))
 }
 
+/// Stored as `{"model": 42, "batch_id": "..."}`, and restored by reading the live row again.
+impl<M: Model> Queueable for Restored<M> {
+    fn __store(&self, rows: &mut ModelRows) -> Result<serde_json::Value> {
+        record(rows, [&self.model]);
+        Ok(json!({ "model": key(&self.model, "model")?, "batch_id": self.batch_id }))
+    }
+
+    fn __assemble(stored: serde_json::Value, rows: &ModelRows) -> Result<Self> {
+        queueable::__assemble(stored, restored::<M>, rows)
+    }
+
+    async fn __restore(stored: serde_json::Value) -> Result<Self> {
+        queueable::__restore(stored, restored::<M>).await
+    }
+}
+
+fn restored<M: Model>(stored: serde_json::Value, rows: &mut ModelRows) -> Result<Pending<Restored<M>>> {
+    let mut fields = Fields::object(stored)?;
+    let batch_id = parse(fields.take("batch_id"), "batch_id")?;
+    let model = Field::<M>::new().collect(fields.take("model"), "model", rows)?;
+
+    Ok(model.map(move |model| Restored { model, batch_id }))
+}
+
 /// Stored as `{"model": 42, "changes": ["email", "updated_at"]}`, with the names of the changed
 /// columns but not their values. The worker reads the row again.
 impl<M: Model> Queueable for Updated<M> {
@@ -188,6 +212,20 @@ fn columns<M: Model>(stored: Vec<String>) -> Result<Vec<&'static str>> {
 pub trait __RowIsGone {}
 
 impl<M: Model + __RowIsGone> Queueable for Deleted<M> {
+    fn __store(&self, _: &mut ModelRows) -> Result<serde_json::Value> {
+        unreachable!("no model implements `__RowIsGone`")
+    }
+
+    fn __assemble(_: serde_json::Value, _: &ModelRows) -> Result<Self> {
+        unreachable!("no model implements `__RowIsGone`")
+    }
+
+    async fn __restore(_: serde_json::Value) -> Result<Self> {
+        unreachable!("no model implements `__RowIsGone`")
+    }
+}
+
+impl<M: Model + __RowIsGone> Queueable for Trashed<M> {
     fn __store(&self, _: &mut ModelRows) -> Result<serde_json::Value> {
         unreachable!("no model implements `__RowIsGone`")
     }

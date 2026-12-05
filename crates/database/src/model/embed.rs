@@ -25,6 +25,13 @@ pub trait Embed: Clone + Send + Sync + Sized + 'static {
     /// Reads the struct from a row whose columns have the given `names`, in field order.
     #[doc(hidden)]
     fn __decode(row: &AnyRow, names: &'static [&'static str]) -> Result<Self>;
+
+    /// Reads the struct from a `graveyard` JSONB map whose keys have the given `names`.
+    #[doc(hidden)]
+    fn __decode_graveyard(
+        map: &serde_json::Map<String, serde_json::Value>,
+        names: &'static [&'static str],
+    ) -> Result<Self>;
 }
 
 /// The columns that one setter of a create or an update writes.

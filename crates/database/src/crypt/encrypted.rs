@@ -91,6 +91,18 @@ impl<T: Encryptable> Encrypted<T> {
             previous_key: false,
         })
     }
+
+    /// Decode a stored ciphertext payload, such as from a `graveyard` JSONB archive.
+    #[doc(hidden)]
+    pub fn __from_ciphertext(payload: String) -> crate::Result<Self> {
+        let (value, previous_key) = T::__decrypt(&payload, Context::expect("laravel::crypt::Encrypted").encrypter()?)?;
+
+        Ok(Self {
+            value,
+            payload,
+            previous_key,
+        })
+    }
 }
 
 impl<T> Encrypted<T> {

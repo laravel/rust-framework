@@ -85,6 +85,11 @@ pub fn workflow_tables(input: TokenStream) -> TokenStream {
 }
 
 #[proc_macro]
+pub fn graveyard_table(input: TokenStream) -> TokenStream {
+    expand(input, |Nothing| Ok(tables::graveyard()))
+}
+
+#[proc_macro]
 pub fn schema(input: TokenStream) -> TokenStream {
     expand(input, schema::expand)
 }

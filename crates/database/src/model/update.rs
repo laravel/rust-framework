@@ -431,7 +431,7 @@ impl<M: Model> std::fmt::Debug for MassUpdateBuilder<M> {
 /// The subquery reads the keys through a derived table. MySQL can't update a table that a
 /// subquery reads directly, as a self-relation's `has` does, and it rejects a `LIMIT` directly
 /// inside `IN`.
-fn single_table<M: Model>(query: Builder<M>) -> Builder<M> {
+pub(super) fn single_table<M: Model>(query: Builder<M>) -> Builder<M> {
     let select = &query.select;
     let filters_its_table = select.joins.is_empty()
         && !select.filter.iter().any(Condition::has_subquery)

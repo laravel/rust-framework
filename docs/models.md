@@ -1448,6 +1448,37 @@ Model query deletes also support `order_by` and `limit`, making it easy to prune
 let deleted = Post::query().oldest(Post::created_at).limit(1000).delete().await?;
 ```
 
+<a name="archiving-to-the-graveyard"></a>
+### Archiving to the graveyard (`trash`)
+
+Adding a nullable `deleted_at` column to live tables breaks `UNIQUE` indexes, prevents foreign key `ON DELETE` rules from firing, and leaks deleted records whenever a global scope is omitted in a raw query, join, or aggregate. Instead, Laravel provides `.trash()`, which atomically removes rows from the live table (`DELETE ... RETURNING *` on PostgreSQL, SQLite, and MariaDB; locked `SELECT ... FOR UPDATE` + `DELETE` on MySQL) and archives their full JSONB payloads into a dedicated `graveyard` table keyed by `batch_id`:
+
+```rust
+// Create the graveyard table in a migration:
+// laravel::model::graveyard_table!();
+
+// Trash a single model (returns a UUIDv7 batch_id):
+let batch_id = post.trash().await?;
+
+// Group parent and child deletions under one batch_id under strict foreign keys:
+let batch_id = laravel::db::transaction(async |_| {
+    let batch_id = laravel::str::uuid7();
+    post.comments().trash().batch(batch_id).await?;
+    post.trash().batch(batch_id).await?;
+    Ok(batch_id)
+})
+.await?;
+
+// Restore in parent-then-child order, or restore a single row by key:
+let posts = Post::restore_batch(batch_id).await?;
+let comments = Comment::restore_batch(batch_id).await?;
+let post = Post::restore_key(42).await?;
+
+// Purge archived batches or expired entries:
+Post::purge_batch(batch_id).await?;
+laravel::model::purge_graveyard_before(laravel::now().timestamp() - 30.days()).await?;
+```
+
 [Bulk updates](#updating-many-rows) support `order_by` and `limit` as well. For example, this query publishes the ten oldest drafts:
 
 ```rust

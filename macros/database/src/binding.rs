@@ -75,12 +75,26 @@ pub(crate) fn expand_json(input: DeriveInput) -> TokenStream {
         }
     });
     let (implementation, types, constraints) = input.generics.split_for_impl();
+    let predicates = constraints.into_iter().flat_map(|clause| clause.predicates.iter());
+    let from_graveyard = quote! {
+        impl #implementation ::laravel::model::__FromGraveyard for #name #types
+        where
+            #(#predicates,)*
+            for<'__decode> #name #types: ::laravel::db::__DeserializeOwned,
+        {
+            fn from_graveyard(__laravel_val: &::laravel::model::__serde_json::Value) -> ::laravel::Result<Self> {
+                <::laravel::db::Json<Self> as ::laravel::model::__FromGraveyard>::from_graveyard(__laravel_val)
+                    .map(|__laravel_json| __laravel_json.0)
+            }
+        }
+    };
+    let (implementation, types, constraints) = input.generics.split_for_impl();
     let json_column = quote! {
         impl #implementation ::laravel::model::__Json for #name #types #constraints {}
     };
     let binding = binding(name, input.generics, format_ident!("json"), format_ident!("Json"));
 
-    quote!(#binding #decode #encryptable #project #json_column)
+    quote!(#binding #decode #from_graveyard #encryptable #project #json_column)
 }
 
 pub(crate) fn expand_enum(input: DeriveInput) -> syn::Result<TokenStream> {
@@ -121,10 +135,25 @@ pub(crate) fn expand_enum(input: DeriveInput) -> syn::Result<TokenStream> {
             }
         }
     };
+    let (implementation, types, constraints) = input.generics.split_for_impl();
+    let predicates = constraints.into_iter().flat_map(|clause| clause.predicates.iter());
+    let from_graveyard = quote! {
+        impl #implementation ::laravel::model::__FromGraveyard for #name #types
+        where
+            #(#predicates,)*
+            for<'__decode> #name #types: ::laravel::db::__DeserializeOwned,
+        {
+            fn from_graveyard(__laravel_val: &::laravel::model::__serde_json::Value) -> ::laravel::Result<Self> {
+                ::core::result::Result::Ok(
+                    ::laravel::model::__serde_json::from_value(::core::clone::Clone::clone(__laravel_val))?,
+                )
+            }
+        }
+    };
     let binding = binding(&name, input.generics, format_ident!("__enum"), format_ident!("Text"));
 
     Ok(quote! {
-        ::laravel::__database! { #binding #decode }
+        ::laravel::__database! { #binding #decode #from_graveyard }
         #project
     })
 }
@@ -185,6 +214,11 @@ pub(crate) fn expand_newtype(input: DeriveInput) -> syn::Result<TokenStream> {
         impl ::laravel::db::Decode for #name {
             fn decode(__laravel_row: &::laravel::db::AnyRow, __laravel_index: usize) -> ::laravel::Result<Self> {
                 <#inner as ::laravel::db::Decode>::decode(__laravel_row, __laravel_index).map(#construct)
+            }
+        }
+        impl ::laravel::model::__FromGraveyard for #name {
+            fn from_graveyard(__laravel_val: &::laravel::model::__serde_json::Value) -> ::laravel::Result<Self> {
+                <#inner as ::laravel::model::__FromGraveyard>::from_graveyard(__laravel_val).map(#construct)
             }
         }
         impl ::laravel::model::__Text for #name where for<'__laravel> #inner: ::laravel::model::__Text {}
