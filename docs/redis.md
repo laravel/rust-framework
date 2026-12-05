@@ -73,7 +73,7 @@ Then add the file to `src/config/mod.rs`:
 mod redis;
 ```
 
-By default, connections use a 1-second connect timeout and a 5-second response timeout. You can override either on `ConnectionConfig`, such as `.response_timeout(10.seconds())`.
+By default, connections use a 1-second connect timeout and a 5-second response timeout. You can override either on `ConnectionConfig`, such as `.response_timeout(10.seconds())`. [Lost connections](#lost-connections) describes how often opening a connection is retried.
 
 > [!WARNING]
 > Queue keys, such as `queues:{default}`, and the keys you store yourself have no application prefix. If your production and staging environments share a Redis server, give each its own databases with `REDIS_DB` and `REDIS_CACHE_DB`. Otherwise one environment's queue workers run the other's jobs.
@@ -324,6 +324,29 @@ let upload: Option<[String; 2]> = worker.blpop("uploads", 5.0).await?;
 When Redis restarts or fails over, Laravel automatically opens a fresh connection on the next command. Read commands such as `GET` that were in flight when the connection dropped are retried once, while write commands return an error because the server may already have executed them.
 
 Some Redis servers and proxies close idle connections. If the server hasn't answered for over five seconds, Laravel sends a `PING` before the next command. If the connection is lost, Laravel opens a new one before sending the command.
+
+When Redis is unreachable, opening a connection tries 3 more times before the command fails. The first retry waits 100 milliseconds, and each later retry waits twice as long, up to 1 second, plus a random jitter of up to the same again. To change these for the `default` and `cache` connections, set `REDIS_MAX_RETRIES`, and `REDIS_BACKOFF_BASE` and `REDIS_BACKOFF_CAP` in milliseconds:
+
+```ini
+REDIS_MAX_RETRIES=5
+REDIS_BACKOFF_BASE=200
+REDIS_BACKOFF_CAP=2000
+```
+
+On a connection that you add, call `max_retries` and `backoff` instead:
+
+```rust
+use laravel::time::ToSpan;
+
+redis.add_connection(
+    "reports",
+    ConnectionConfig::new("redis://reports.internal:6379")
+        .max_retries(5)
+        .backoff(200.milliseconds(), 2.seconds()),
+);
+```
+
+A [cluster](#clusters) connection instead sends a command again after a lost connection or a change in the cluster, such as a moved slot, up to 16 times by default. Each wait is a random time between the backoff's base and cap, 1.28 and 655.36 seconds by default, and the longest possible wait grows with each retry.
 
 <a name="adding-connections-at-runtime"></a>
 ## Adding connections at runtime

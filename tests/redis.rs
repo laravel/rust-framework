@@ -84,6 +84,44 @@ async fn tls_connections_reach_the_handshake() {
     assert!(error.is_io_error(), "{error:?}");
 }
 
+async fn closes_every_connection() -> (String, Arc<AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("redis://{}", listener.local_addr().unwrap());
+    let connections = Arc::new(AtomicUsize::new(0));
+    let accepted = Arc::clone(&connections);
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            accepted.fetch_add(1, Ordering::SeqCst);
+            drop(socket);
+        }
+    });
+
+    (url, connections)
+}
+
+#[tokio::test]
+async fn opening_a_connection_tries_again_as_many_times_as_configured() {
+    let (url, connections) = closes_every_connection().await;
+    let (once_url, once_connections) = closes_every_connection().await;
+    let manager = manager([
+        ("default", ConnectionConfig::new(url)),
+        ("once", ConnectionConfig::new(once_url).max_retries(0)),
+    ]);
+
+    let mut default = manager.default_connection().unwrap();
+    let mut once = manager.connection("once").unwrap();
+
+    let error = default.set("name", "Taylor").await.unwrap_err();
+    let attempts = connections.load(Ordering::SeqCst);
+    let once_error = once.set("name", "Taylor").await.unwrap_err();
+    let once_attempts = once_connections.load(Ordering::SeqCst);
+
+    assert!(error.is_io_error(), "{error:?}");
+    assert_eq!(attempts, 4);
+    assert!(once_error.is_io_error(), "{once_error:?}");
+    assert_eq!(once_attempts, 1);
+}
+
 async fn demoted_primary() -> (String, Arc<AtomicUsize>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("redis://{}", listener.local_addr().unwrap());
