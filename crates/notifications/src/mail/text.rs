@@ -261,6 +261,11 @@ impl Writer {
 
     fn list(&mut self, element: &Element) {
         let ordered = element.name == "ol";
+        // An ordered list counts from its `start` attribute, as browsers number it.
+        let start = element
+            .attribute("start")
+            .and_then(|start| start.trim().parse::<i64>().ok())
+            .unwrap_or(1);
         let items: Vec<String> = element
             .children
             .iter()
@@ -271,7 +276,7 @@ impl Writer {
             .enumerate()
             .map(|(index, item)| {
                 let marker = if ordered {
-                    format!("{}. ", index + 1)
+                    format!("{}. ", start.saturating_add_unsigned(index as u64))
                 } else {
                     "- ".to_owned()
                 };
@@ -443,6 +448,17 @@ mod tests {
              1. First\n2. Second\n   more\n\n\
              Line one\nLine two\n\n  keep\n    this\n\n---"
         );
+    }
+
+    #[test]
+    fn ordered_lists_number_from_their_start_attribute() {
+        let text = from_html(
+            "<ol start=\"3\"><li>Third</li><li>Fourth</li></ol>\
+             <ol start=\"-1\"><li>Minus one</li><li>Zero</li></ol>\
+             <ol start=\"x\"><li>One</li></ol>",
+        );
+
+        assert_eq!(text, "3. Third\n4. Fourth\n\n-1. Minus one\n0. Zero\n\n1. One");
     }
 
     #[test]
