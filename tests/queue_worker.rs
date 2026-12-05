@@ -207,7 +207,8 @@ fn at(seconds: i64) -> Timestamp {
     Timestamp::from_second(seconds).unwrap()
 }
 
-/// The time `seconds` after the epoch as an SQL literal.
+/// The time `seconds` after the epoch as an SQL literal, in SQLite's text format for timestamps.
+/// `statement` drops the offset on MySQL and MariaDB.
 fn sql_at(seconds: i64) -> String {
     format!("'{}'", at(seconds).strftime("%Y-%m-%dT%H:%M:%S+00:00"))
 }
@@ -300,10 +301,14 @@ async fn dispatch<J: laravel::queue::Job>(app: &Application, job: J) -> JobId {
 
 async fn statement(app: &Application, sql: &str) {
     app.scope(async || {
-        db::default_connection()?
-            .query(db::sqlx::AssertSqlSafe(sql.to_owned()))
-            .statement()
-            .await
+        let connection = db::default_connection()?;
+        // MariaDB rejects an offset in a DATETIME literal. MySQL and MariaDB sessions run in UTC,
+        // so dropping `sql_at`'s `+00:00` keeps the same instant.
+        let sql = match connection.driver() {
+            db::Driver::MySql | db::Driver::MariaDb => sql.replace("+00:00'", "'"),
+            _ => sql.to_owned(),
+        };
+        connection.query(db::sqlx::AssertSqlSafe(sql)).statement().await
     })
     .await
     .unwrap();
