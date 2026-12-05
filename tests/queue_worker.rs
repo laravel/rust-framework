@@ -1284,3 +1284,262 @@ async fn serve(app: &Application, options: &str) -> TestCommandResult {
         .await
         .expect("the worker should restart")
 }
+
+/// What a Laravel PHP application can put on a queue for a Rust worker today, through the
+/// version 1 payload that `Payload::decode` reads. These tests record current behavior for the
+/// RFC in `docs/rfcs/0001-php-queue-interop.md`, they don't promise it.
+#[cfg(feature = "database-sqlite")]
+mod php_interop {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const ENVELOPE: &str = include_str!("fixtures/queue/php_envelope_v1.json");
+    const ID: &str = "0199f3c2-0000-7000-8000-0000000000a1";
+
+    #[derive(Queueable)]
+    struct SendInvoice {
+        invoice_id: i64,
+        note: Option<String>,
+    }
+
+    #[job(name = "invoices.send", tries = 3)]
+    impl SendInvoice {
+        async fn handle(self, records: Inject<Records>) {
+            records.push(format!("invoice {} note {:?}", self.invoice_id, self.note));
+        }
+
+        async fn failed(self, records: Inject<Records>) {
+            records.push(format!("failed hook for invoice {}", self.invoice_id));
+        }
+    }
+
+    #[derive(Queueable)]
+    struct Tick;
+
+    #[job(name = "interop.tick", tries = 3)]
+    impl Tick {
+        async fn handle(self, records: Inject<Records>) {
+            records.push("tick");
+        }
+    }
+
+    #[derive(Queueable)]
+    struct Options {
+        limit: Option<u32>,
+    }
+
+    #[job(name = "interop.options", tries = 3)]
+    impl Options {
+        async fn handle(self, records: Inject<Records>) {
+            records.push(format!("options {:?}", self.limit));
+        }
+    }
+
+    fn envelope() -> Value {
+        serde_json::from_str(ENVELOPE).unwrap()
+    }
+
+    /// Put `payload` on the `default` queue as a foreign producer would, then run a worker until
+    /// the queue is empty.
+    async fn run(payload: &Value) -> (Application, crate::support::TempDir) {
+        let (directory, url) = sqlite("queue-php-interop");
+        let app = application(url).await;
+        let literal = payload.to_string().replace('\'', "''");
+        statement(
+            &app,
+            &format!(
+                "INSERT INTO jobs (queue, payload, attempts, available_at, created_at) VALUES \
+                 ('default', '{literal}', 0, {epoch}, {epoch})",
+                epoch = sql_at(0)
+            ),
+        )
+        .await;
+        work(&app, "").await.assert_successful();
+
+        (app, directory)
+    }
+
+    async fn failures(app: &Application) -> Vec<(String, String)> {
+        failed(app)
+            .await
+            .into_iter()
+            .map(|failure| (failure.job_id, failure.error))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_fixture_decodes_and_runs_a_registered_job_once() {
+        let (app, _directory) = run(&envelope()).await;
+
+        assert_eq!(records(&app).await, ["invoice 42 note Some(\"from php\")"]);
+        assert!(rows(&app).await.is_empty());
+        assert!(failures(&app).await.is_empty());
+        assert_eq!(seen(&app).await, ["invoices.send succeeded"]);
+    }
+
+    #[tokio::test]
+    async fn unknown_fields_are_ignored() {
+        let mut payload = envelope();
+        payload["tags"] = json!(["exports"]);
+        payload["future"] = json!({ "nested": [1, 2] });
+        payload["data"]["extra"] = json!(true);
+        let (app, _directory) = run(&payload).await;
+
+        assert_eq!(records(&app).await, ["invoice 42 note Some(\"from php\")"]);
+        assert!(failures(&app).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_missing_optional_data_field_is_none() {
+        let mut payload = envelope();
+        payload["data"] = json!({ "invoice_id": 7 });
+        let (app, _directory) = run(&payload).await;
+
+        assert_eq!(records(&app).await, ["invoice 7 note None"]);
+    }
+
+    #[tokio::test]
+    async fn another_version_fails_for_good_without_running_or_retrying() {
+        for version in [0, 2] {
+            let mut payload = envelope();
+            payload["version"] = json!(version);
+            let (app, _directory) = run(&payload).await;
+
+            // The failed hook still restores the job from the foreign data, so it runs...
+            assert_eq!(records(&app).await, ["failed hook for invoice 42"], "version {version}");
+            assert!(
+                rows(&app).await.is_empty(),
+                "version {version} was released for a retry"
+            );
+            assert_eq!(
+                failures(&app).await,
+                [(
+                    ID.to_owned(),
+                    format!(
+                        "the job `invoices.send` was queued in payload format {version}, which this application can't read"
+                    )
+                )]
+            );
+        }
+    }
+
+    /// The payload Laravel PHP writes for a queued job: `uuid`, `displayName` and `job` name a
+    /// class, and `data.command` holds a PHP-serialized object.
+    #[tokio::test]
+    async fn a_php_payload_fails_without_running_anything() {
+        let php = json!({
+            "uuid": ID,
+            "displayName": "App\\Jobs\\SendInvoice",
+            "job": "Illuminate\\Queue\\CallQueuedHandler@call",
+            "maxTries": null,
+            "maxExceptions": null,
+            "failOnTimeout": false,
+            "backoff": null,
+            "timeout": null,
+            "retryUntil": null,
+            "data": {
+                "commandName": "App\\Jobs\\SendInvoice",
+                "command": "O:21:\"App\\Jobs\\SendInvoice\":1:{s:2:\"id\";i:42;}"
+            },
+            "createdAt": 1_800_000_000,
+            "delay": null,
+            "attempts": 0,
+        });
+        let (app, _directory) = run(&php).await;
+
+        assert!(records(&app).await.is_empty());
+        assert!(rows(&app).await.is_empty(), "the job isn't retried");
+        let failures = failures(&app).await;
+        assert_eq!(failures.len(), 1);
+        // The job has no `id`, so the failed job gets a fresh one, and is named after PHP's
+        // `job` field, which is a handler string and not the class...
+        assert_ne!(failures[0].0, ID);
+        assert_eq!(
+            failures[0].1,
+            "a queued job couldn't be read: missing field `version` at line 1 column 405"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unregistered_job_name_fails_once_and_is_recorded() {
+        let mut payload = envelope();
+        payload["job"] = json!("invoices.unknown");
+        let (app, _directory) = run(&payload).await;
+
+        assert!(records(&app).await.is_empty());
+        assert!(rows(&app).await.is_empty(), "the job isn't retried");
+        assert_eq!(
+            failures(&app).await,
+            [(
+                ID.to_owned(),
+                "no job named `invoices.unknown` is registered: was it renamed, or removed, after it was dispatched?"
+                    .to_owned()
+            )]
+        );
+        assert_eq!(seen(&app).await.len(), 2, "a JobFailed and a JobProcessed event");
+    }
+
+    /// PHP's `json_encode([])` is `[]`, not `{}`.
+    #[tokio::test]
+    async fn empty_data_as_a_list_or_an_object() {
+        for (job, data, expected) in [
+            ("interop.tick", json!({}), "([\"tick\"], [])"),
+            ("interop.tick", json!([]), "([\"tick\"], [])"),
+            ("interop.options", json!({}), "([\"options None\"], [])"),
+            (
+                "interop.options",
+                json!([]),
+                "([], [(\"0199f3c2-0000-7000-8000-0000000000a1\", \"the job `interop.options` couldn't be decoded: expected an object, found []\")])",
+            ),
+        ] {
+            let mut payload = envelope();
+            payload["job"] = json!(job);
+            payload["data"] = data.clone();
+            let (app, _directory) = run(&payload).await;
+
+            let outcome = (records(&app).await, failures(&app).await);
+            assert_eq!(format!("{outcome:?}"), expected, "{job} with {data}");
+        }
+    }
+
+    #[tokio::test]
+    async fn data_of_the_wrong_type_fails_for_good_without_retrying() {
+        for (data, expected) in [
+            (
+                json!({ "invoice_id": "forty-two" }),
+                "field `invoice_id`: invalid type: string \"forty-two\", expected i64",
+            ),
+            (json!({}), "missing field `invoice_id`"),
+            (json!("42"), "expected an object, found \"42\""),
+            (json!(null), "expected an object, found null"),
+        ] {
+            let mut payload = envelope();
+            payload["data"] = data.clone();
+            let (app, _directory) = run(&payload).await;
+
+            assert!(records(&app).await.is_empty(), "{data} ran");
+            assert!(rows(&app).await.is_empty(), "{data} was released for a retry");
+            let failures = failures(&app).await;
+            assert_eq!(failures.len(), 1, "{data}");
+            assert_eq!(
+                failures[0].1,
+                format!("the job `invoices.send` couldn't be decoded: {expected}"),
+                "{data}"
+            );
+        }
+    }
+
+    /// Fields beyond the envelope's contract are read as they are for a Rust-dispatched job, so
+    /// a producer that can write a payload can also queue any registered job after this one.
+    #[tokio::test]
+    async fn a_foreign_chain_runs_the_next_registered_job() {
+        let mut payload = envelope();
+        payload["chain"] = json!({
+            "jobs": [{ "id": "0199f3c2-0000-7000-8000-0000000000b2", "job": "interop.tick", "data": {} }]
+        });
+        let (app, _directory) = run(&payload).await;
+
+        assert_eq!(records(&app).await, ["invoice 42 note Some(\"from php\")", "tick"]);
+    }
+}

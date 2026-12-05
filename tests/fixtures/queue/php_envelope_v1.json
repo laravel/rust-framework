@@ -1,0 +1,10 @@
+{
+    "version": 1,
+    "id": "0199f3c2-0000-7000-8000-0000000000a1",
+    "job": "invoices.send",
+    "data": {
+        "invoice_id": 42,
+        "note": "from php"
+    },
+    "dispatched_at": 1800000000
+}
