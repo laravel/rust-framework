@@ -2126,3 +2126,52 @@ async fn csp_nonce_applies_to_hot_vite_tags_react_refresh_and_reload_script() {
         "dev reload script should include the escaped CSP nonce: {tags}"
     );
 }
+
+#[tokio::test]
+async fn vite_reads_a_build_directory_given_per_call() {
+    let manifest = r#"{
+        "resources/js/admin.ts": {
+            "file": "assets/admin-5e6f.js",
+            "css": ["assets/admin-7a8b.css"]
+        }
+    }"#;
+    let root = root(
+        "vite-build-dir",
+        &[
+            ("public/admin-build/.vite/manifest.json", manifest),
+            (
+                "resources/views/admin.html",
+                r#"{{ vite("resources/js/admin.ts", build_dir="admin-build") }}"#,
+            ),
+            (
+                "resources/views/typo.html",
+                r#"{{ vite("resources/js/admin.ts", build_dirr="admin-build") }}"#,
+            ),
+        ],
+    );
+
+    let app = Application::configure()
+        .for_testing(&root)
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/template", || async { view("admin", ()) });
+                route.get("/handler", || async {
+                    laravel::view::vite_with_build_dir(["resources/js/admin.ts"], "admin-build").into_string()
+                });
+                route.get("/typo", || async { view("typo", ()) });
+            });
+        })
+        .create();
+
+    let expected = concat!(
+        r#"<link rel="stylesheet" href="/admin-build/assets/admin-7a8b.css">"#,
+        "\n",
+        r#"<script type="module" src="/admin-build/assets/admin-5e6f.js"></script>"#,
+    );
+    let template = app.get("/template").await.assert_ok().text();
+    assert_eq!(template, expected);
+    let handler = app.get("/handler").await.assert_ok().text();
+    assert_eq!(handler, expected);
+
+    app.get("/typo").await.assert_internal_server_error();
+}
