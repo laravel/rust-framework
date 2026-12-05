@@ -10,8 +10,8 @@ use crate::time::ExactDuration;
 
 /// The named broadcast connections, and the queue that delivers broadcast events.
 ///
-/// The defaults define the `reverb`, `log`, and `discard` connections, and select `discard`,
-/// which delivers nothing. The application refuses to start in these cases:
+/// The defaults define the `reverb`, `sockudo`, `log`, and `discard` connections, and select
+/// `discard`, which delivers nothing. The application refuses to start in these cases:
 ///
 /// - The default connection isn't defined.
 /// - The default connection is a Reverb connection with invalid settings.
@@ -37,6 +37,10 @@ impl Default for Broadcasting {
             default: "discard".into(),
             connections: BTreeMap::from([
                 ("reverb".into(), Reverb::default().into()),
+                (
+                    "sockudo".into(),
+                    Reverb::default().endpoint("http://127.0.0.1:6001").into(),
+                ),
                 ("log".into(), ConnectionConfig::Log),
                 ("discard".into(), ConnectionConfig::Discard),
             ]),
@@ -48,8 +52,9 @@ impl Default for Broadcasting {
 
 impl Broadcasting {
     /// Reads the section from `BROADCAST_CONNECTION`, `BROADCAST_QUEUE_CONNECTION`, and
-    /// `BROADCAST_QUEUE`, and reads the `reverb` connection with [`Reverb::from_env`]. A missing
-    /// or empty `BROADCAST_CONNECTION` selects `discard`.
+    /// `BROADCAST_QUEUE`, reads the `reverb` connection with [`Reverb::from_env`], and reads the
+    /// `sockudo` connection with [`Reverb::from_sockudo_env`]. A missing or empty
+    /// `BROADCAST_CONNECTION` selects `discard`.
     pub fn from_env(env: &Env) -> Self {
         let mut config = Self {
             default: env.get("BROADCAST_CONNECTION").unwrap_or_else(|| "discard".into()),
@@ -58,6 +63,7 @@ impl Broadcasting {
             ..Self::default()
         };
         config.add_connection("reverb", Reverb::from_env(env));
+        config.add_connection("sockudo", Reverb::from_sockudo_env(env));
 
         config
     }
@@ -97,7 +103,8 @@ impl Broadcasting {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum ConnectionConfig {
-    /// Publishes events to a Reverb server.
+    /// Publishes events to a Reverb server, or to another server that speaks the Pusher HTTP API,
+    /// such as Sockudo.
     Reverb(Reverb),
     /// Logs each event's name, channels, payload, and excluded socket at the `info` level, and
     /// publishes nothing.
@@ -174,19 +181,35 @@ impl Reverb {
     /// port to `8080`, and the scheme to `http`. You may write an IPv6 host without brackets,
     /// such as `REVERB_HOST=::1`.
     pub fn from_env(env: &Env) -> Self {
-        let host = env.get::<String>("REVERB_HOST").unwrap_or_else(|| "localhost".into());
+        Self::from_prefixed_env(env, "REVERB", "localhost", 8080)
+    }
+
+    /// Reads a connection to a [Sockudo](https://sockudo.io) server, which serves the Pusher HTTP
+    /// API, from `SOCKUDO_APP_ID`, `SOCKUDO_APP_KEY`, `SOCKUDO_APP_SECRET`, `SOCKUDO_HOST`,
+    /// `SOCKUDO_PORT`, and `SOCKUDO_SCHEME`. The host defaults to `127.0.0.1`, the port to
+    /// `6001`, and the scheme to `http`.
+    pub fn from_sockudo_env(env: &Env) -> Self {
+        Self::from_prefixed_env(env, "SOCKUDO", "127.0.0.1", 6001)
+    }
+
+    fn from_prefixed_env(env: &Env, prefix: &str, default_host: &str, default_port: u16) -> Self {
+        let host = env
+            .get::<String>(&format!("{prefix}_HOST"))
+            .unwrap_or_else(|| default_host.into());
         let host = if host.parse::<std::net::Ipv6Addr>().is_ok() {
             format!("[{host}]")
         } else {
             host
         };
-        let port = env.get::<u16>("REVERB_PORT").unwrap_or(8080);
-        let scheme = env.get::<String>("REVERB_SCHEME").unwrap_or_else(|| "http".into());
+        let port = env.get::<u16>(&format!("{prefix}_PORT")).unwrap_or(default_port);
+        let scheme = env
+            .get::<String>(&format!("{prefix}_SCHEME"))
+            .unwrap_or_else(|| "http".into());
 
         Self::new(
-            env.get::<String>("REVERB_APP_ID").unwrap_or_default(),
-            env.get::<String>("REVERB_APP_KEY").unwrap_or_default(),
-            env.get::<String>("REVERB_APP_SECRET").unwrap_or_default(),
+            env.get::<String>(&format!("{prefix}_APP_ID")).unwrap_or_default(),
+            env.get::<String>(&format!("{prefix}_APP_KEY")).unwrap_or_default(),
+            env.get::<String>(&format!("{prefix}_APP_SECRET")).unwrap_or_default(),
         )
         .endpoint(format!("{scheme}://{host}:{port}"))
     }
@@ -267,6 +290,37 @@ mod tests {
         assert_eq!(settings.secret, "secret");
         assert_eq!(settings.endpoint, "https://[::1]:8443");
         assert!(validate(settings).is_ok());
+    }
+
+    #[test]
+    fn reads_the_sockudo_connection_from_its_own_variables() {
+        let env = Env::from_iter([
+            ("BROADCAST_CONNECTION", "sockudo"),
+            ("SOCKUDO_APP_ID", "app-2"),
+            ("SOCKUDO_APP_KEY", "sockudo-key"),
+            ("SOCKUDO_APP_SECRET", "sockudo-secret"),
+            ("REVERB_APP_ID", "app-1"),
+        ]);
+        let broadcasting = Broadcasting::from_env(&env);
+        let ConnectionConfig::Reverb(settings) = broadcasting.connection("sockudo").unwrap() else {
+            panic!("expected Pusher-compatible settings");
+        };
+
+        assert_eq!(broadcasting.default, "sockudo");
+        assert_eq!(settings.app_id, "app-2");
+        assert_eq!(settings.key, "sockudo-key");
+        assert_eq!(settings.secret, "sockudo-secret");
+        assert_eq!(settings.endpoint, "http://127.0.0.1:6001");
+
+        let env = Env::from_iter([
+            ("SOCKUDO_HOST", "sockudo.internal"),
+            ("SOCKUDO_PORT", "443"),
+            ("SOCKUDO_SCHEME", "https"),
+        ]);
+        let ConnectionConfig::Reverb(settings) = &Broadcasting::from_env(&env).connections["sockudo"] else {
+            panic!("expected Pusher-compatible settings");
+        };
+        assert_eq!(settings.endpoint, "https://sockudo.internal:443");
     }
 
     #[test]

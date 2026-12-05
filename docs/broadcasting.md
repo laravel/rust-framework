@@ -2,6 +2,7 @@
 
 - [Introduction](#introduction)
 - [Configuration](#configuration)
+    - [Sockudo](#sockudo)
 - [Broadcasting events](#broadcasting-events)
     - [Channels](#channels)
     - [The payload](#the-payload)
@@ -35,6 +36,7 @@ The `BROADCAST_CONNECTION` environment variable controls how Laravel publishes b
 | Connection | Behavior |
 | --- | --- |
 | `reverb` | Publishes events to a Reverb server. |
+| `sockudo` | Publishes events to a [Sockudo](https://sockudo.io) server. |
 | `log` | Writes each broadcast's event name, channels, and payload to the log instead of publishing. New applications use this for local development. |
 | `discard` | Drops all broadcasts without logging. Selected when `BROADCAST_CONNECTION` is unset or empty. |
 
@@ -68,6 +70,24 @@ laravel reverb:start
 To learn more about configuring and running the local server, check out the [WebSockets guide](websockets.md). In production, use Laravel Cloud's managed [Reverb server](https://laravel.com/cloud/docs/resources/websockets) instead of running `reverb:start`.
 
 Laravel delivers broadcasts through your [queue](queues.md). For events to reach the browser locally, your application, a [queue worker](queues.md#running-the-worker), and `laravel reverb:start` all need to be running. Because `laravel dev` starts your application, queue worker, and Vite, run `laravel reverb:start` in a separate terminal alongside `laravel dev`. You may choose a dedicated queue connection or queue name using `BROADCAST_QUEUE_CONNECTION` and `BROADCAST_QUEUE`, which default to your application's default queue connection and queue. If a broadcast needs to reach browsers without waiting for a worker, you may [publish it immediately](#delivery-and-transactions).
+
+<a name="sockudo"></a>
+### Sockudo
+
+[Sockudo](https://sockudo.io) is an open-source realtime server that speaks the Pusher protocol, so the `sockudo` connection publishes the same way as `reverb` and channel authorization works unchanged. Set `BROADCAST_CONNECTION` to `sockudo` and point the `SOCKUDO_*` variables at your server:
+
+```ini
+BROADCAST_CONNECTION=sockudo
+
+SOCKUDO_APP_ID=my-app
+SOCKUDO_APP_KEY=my-app-key
+SOCKUDO_APP_SECRET=my-app-secret
+SOCKUDO_HOST=127.0.0.1
+SOCKUDO_PORT=6001
+SOCKUDO_SCHEME=http
+```
+
+The host defaults to `127.0.0.1`, the port to `6001`, and the scheme to `http`. Sockudo must serve its HTTP API at the root of that address, without a path prefix. On the client, use Laravel Echo's `sockudo` broadcaster with the `@sockudo/client` package, which also resumes missed messages after a reconnect. Sockudo's documentation covers [the Echo connector and Laravel Rust](https://sockudo.io/docs/server-sdks/laravel-rust).
 
 <a name="broadcasting-events"></a>
 ## Broadcasting events
