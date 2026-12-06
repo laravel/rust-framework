@@ -186,12 +186,7 @@ impl Disk {
             result => return result,
         }
 
-        let file = spool.into_std().await;
-        let (file, upload) = crate::task::spawn_blocking(move || -> std::io::Result<_> {
-            let upload = file.try_clone()?;
-            Ok((file, upload))
-        })
-        .await??;
+        let upload = spool.try_clone().await?;
         if let Err(error) = self.write_boxed(path, super::local::stream_file(upload)).await {
             if promotion == Promotion::Required {
                 return Err(error);
@@ -199,11 +194,10 @@ impl Disk {
             crate::report(error);
         }
 
-        let mut spool = tokio::fs::File::from_std(file);
         spool.rewind().await?;
         Ok(ReadFile {
             metadata: read.metadata,
-            stream: super::local::stream_file(spool.into_std().await),
+            stream: super::local::stream_file(spool),
         })
     }
 
@@ -312,8 +306,7 @@ impl Disk {
                 format!("{directory}/{name}")
             };
             let source = tokio::fs::File::open(file.path()).await?;
-            self.write_boxed(&path, super::local::stream_file(source.into_std().await))
-                .await?;
+            self.write_boxed(&path, super::local::stream_file(source)).await?;
             Ok(path)
         })
     }
@@ -875,7 +868,7 @@ impl Disk {
     }
 }
 
-/// Calls the same method on whichever driver the store holds...
+/// Calls the same method on whichever driver the store holds.
 macro_rules! on_driver {
     ($store:expr, $driver:ident => $call:expr) => {
         match $store {
@@ -1059,7 +1052,13 @@ macro_rules! borrowed_contents {
     )*};
 }
 
-borrowed_contents!(str, String, [u8], Vec<u8>, Bytes);
+borrowed_contents!(str, String, [u8], Vec<u8>);
+
+impl Contents for &Bytes {
+    fn into_bytes(self) -> Bytes {
+        self.clone()
+    }
+}
 
 impl<const N: usize> Contents for &[u8; N] {
     fn into_bytes(self) -> Bytes {

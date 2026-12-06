@@ -230,7 +230,8 @@ impl Local {
 
     pub fn list(self: Arc<Self>, path: String, recursive: bool, directories: bool) -> EntryStream {
         Box::pin(async_stream::try_stream! {
-            let root = self.dir().await?;
+            let dir = self.dir().await?;
+            let root = Arc::clone(&dir);
             let mut stack = crate::task::spawn_blocking(move || -> Result<_> {
                 let entries = match root.read_dir(if path.is_empty() { "." } else { &path }) {
                     Ok(entries) => entries,
@@ -240,7 +241,7 @@ impl Local {
                 Ok(vec![(path, entries)])
             }).await??;
             loop {
-                let root = self.dir().await?;
+                let root = Arc::clone(&dir);
                 let (next_stack, entry) = crate::task::spawn_blocking(move || -> Result<_> {
                     while let Some((prefix, entries)) = stack.last_mut() {
                         let Some(entry) = entries.next() else { stack.pop(); continue; };
@@ -372,9 +373,9 @@ fn ignore_missing(result: io::Result<()>) -> Result<()> {
     }
 }
 
-pub(crate) fn stream_file(file: std::fs::File) -> ByteStream {
+pub(crate) fn stream_file(file: impl Into<tokio::fs::File>) -> ByteStream {
+    let mut file = file.into();
     Box::pin(async_stream::try_stream! {
-        let mut file = tokio::fs::File::from_std(file);
         let mut buffer = vec![0; 64 * 1024];
         loop {
             let count = file.read(&mut buffer).await?;
