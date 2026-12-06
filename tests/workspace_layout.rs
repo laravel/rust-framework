@@ -18,7 +18,7 @@ fn a_feature_enables_itself_in_every_internal_crate_that_has_it() {
         for (feature, enables) in &package.features {
             for (rename, dependency) in &package.internal {
                 let forwarded = format!("{rename}/{feature}");
-                // An optional crate takes the feature with `rename?/feature`, which doesn't enable the crate itself.
+                // An optional crate takes the feature with `rename?/feature`, which doesn't enable the crate itself...
                 let optional = format!("{rename}?/{feature}");
                 if workspace.packages[dependency].features.contains_key(feature)
                     && !enables.contains(&forwarded)
@@ -286,7 +286,7 @@ const FRAMEWORK_ONLY_MEMBERS: &[(&str, usize)] = &[
     ("cache", 4),
     ("client", 5),
     ("console", 7),
-    ("core", 20),
+    ("core", 17),
     ("database", 31),
     ("events", 6),
     ("feature", 3),
@@ -348,7 +348,7 @@ fn framework_only_members(directory: &Path) -> Vec<String> {
         let source = std::fs::read_to_string(&path).expect("a source file");
         let lines: Vec<&str> = source.lines().collect();
         for (index, line) in lines.iter().enumerate() {
-            // A member is indented. An item of the crate isn't, and the facade decides who sees it.
+            // A member is indented. An item of the crate isn't, and the facade decides who sees it...
             if line.trim() != "#[doc(hidden)]" || !line.starts_with(' ') {
                 continue;
             }

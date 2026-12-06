@@ -83,12 +83,12 @@ fn testing_applications_read_dotenv_and_prefer_env_testing_with_code_overrides()
     assert_eq!(app.config().hashing.rounds, 4);
     assert_eq!(app.config().section::<Billing>().currency, "eur");
 
-    // Removing a code override lets the `.env` value take effect.
+    // Removing a code override lets the `.env` value take effect...
     let from_dotenv = Application::configure().for_testing(&dir).create();
     assert_eq!(from_dotenv.config().cache.default, "database");
     assert_eq!(from_dotenv.config().hashing.rounds, 12);
 
-    // `.env.testing` replaces `.env` when present, and blank `APP_KEY=` falls back to a fresh key.
+    // `.env.testing` replaces `.env` when present, and blank `APP_KEY=` falls back to a fresh key...
     std::fs::write(
         dir.join(".env.testing"),
         "APP_NAME=\"Acme Testing\"\nAPP_KEY=\nBILLING_CURRENCY=gbp\n",

@@ -99,11 +99,6 @@ impl Env {
         self.vars.extend(vars);
     }
 
-    #[doc(hidden)]
-    pub fn take_dotenv(&mut self) -> Vec<(String, String)> {
-        std::mem::take(&mut self.dotenv)
-    }
-
     /// Returns a variable parsed into `T`, or `None` when the variable is missing, empty, or
     /// invalid, so a default can follow:
     ///
@@ -239,6 +234,9 @@ pub trait EnvInternals {
     /// Records a problem with `key`, such as a combination of variables a section can't use, for
     /// [`Env::validate`].
     fn record_problem(&self, key: &str, message: String);
+
+    /// Takes the `.env` file's variables, which `Application::run` exports to the process.
+    fn take_dotenv(&mut self) -> Vec<(String, String)>;
 }
 
 impl EnvInternals for Env {
@@ -263,6 +261,10 @@ impl EnvInternals for Env {
 
     fn record_problem(&self, key: &str, message: String) {
         self.record(key, message);
+    }
+
+    fn take_dotenv(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.dotenv)
     }
 }
 
