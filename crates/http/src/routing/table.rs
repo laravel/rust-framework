@@ -2,7 +2,6 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::panic::Location;
-use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll};
@@ -24,6 +23,7 @@ use super::domain::Domain;
 use super::handler::{HandlerId, RouteHandler};
 use super::model::__Parameter;
 use super::pattern::{Placeholder, Segment, encode_text};
+use super::public::{Public, ServePublic};
 use super::router::{ANY, Route, ScopedBindings, Target, method_filter};
 use super::url::{Params, encode_path, encode_segment};
 use crate::context::{Context, Internals};
@@ -556,7 +556,7 @@ pub fn compile<B: BoundaryLayer>(
     health: Option<&str>,
     middleware: &MiddlewareConfig,
     serving: &Serving<B>,
-    public_path: &Path,
+    public: &Arc<Public>,
     assets: &Arc<Assets>,
 ) -> std::result::Result<(axum::Router, RouteTable), Vec<String>> {
     let (table, domains) = partition(files, middleware);
@@ -564,7 +564,7 @@ pub fn compile<B: BoundaryLayer>(
     let mut problems = Vec::new();
     let mut hosts = Vec::new();
     for (pattern, routes) in &domains {
-        match compile_host(pattern.as_deref(), routes, middleware, serving, public_path, assets) {
+        match compile_host(pattern.as_deref(), routes, middleware, serving, public, assets) {
             Ok(host) => hosts.push(host),
             Err(mut host_problems) => problems.append(&mut host_problems),
         }
@@ -634,7 +634,7 @@ fn compile_host<B: BoundaryLayer>(
     routes: &DomainRoutes,
     middleware: &MiddlewareConfig,
     serving: &Serving<B>,
-    public_path: &Path,
+    public: &Arc<Public>,
     assets: &Arc<Assets>,
 ) -> std::result::Result<super::dispatch::HostRoutes, Vec<String>> {
     let domain = pattern
@@ -712,7 +712,7 @@ fn compile_host<B: BoundaryLayer>(
             fallback_paths,
             middleware,
             serving,
-            public_path,
+            public,
             Arc::clone(assets),
         ),
     })
@@ -734,7 +734,7 @@ fn compile_paths<B: BoundaryLayer>(
     fallbacks: Vec<(&Route, Vec<String>)>,
     middleware: &MiddlewareConfig,
     serving: &Serving<B>,
-    public_path: &Path,
+    public: &Arc<Public>,
     assets: Arc<Assets>,
 ) -> axum::Router {
     let mut by_path: IndexMap<String, (MethodRouter, Option<&Route>)> = IndexMap::new();
@@ -783,9 +783,18 @@ fn compile_paths<B: BoundaryLayer>(
         fallback.fallback_service(root_fallback.unwrap_or_else(|| axum::routing::get(not_found).fallback(not_found)));
 
     let unmatched = serving.unmatched;
-    let static_files = ServeDir::new(public_path)
-        .call_fallback_on_method_not_allowed(true)
-        .fallback(ServeAssets { assets, fallback });
+    let assets = ServeAssets { assets, fallback };
+    let static_files = match public.embedded() {
+        Some(_) => StaticFiles::Embedded(ServePublic {
+            public: Arc::clone(public),
+            fallback: assets,
+        }),
+        None => StaticFiles::Directory(
+            ServeDir::new(public.directory())
+                .call_fallback_on_method_not_allowed(true)
+                .fallback(assets),
+        ),
+    };
 
     router
         .fallback_service(axum::routing::any(move |request: axum::extract::Request| {
@@ -793,11 +802,7 @@ fn compile_paths<B: BoundaryLayer>(
             async move {
                 match unmatched(request).await {
                     Ok(response) => response,
-                    Err(request) => static_files
-                        .oneshot(request)
-                        .await
-                        .expect("file serving is infallible")
-                        .into_response(),
+                    Err(request) => static_files.serve(request).await,
                 }
             }
         }))
@@ -810,6 +815,26 @@ async fn method_not_allowed(method: Method) -> axum::response::Response {
         StatusCode::OK.into_response()
     } else {
         abort(405).into_response()
+    }
+}
+
+/// The application's public files, then the packages' assets, for requests no route matches.
+#[derive(Clone)]
+enum StaticFiles {
+    Directory(ServeDir<ServeAssets<axum::Router>>),
+    Embedded(ServePublic<ServeAssets<axum::Router>>),
+}
+
+impl StaticFiles {
+    async fn serve(self, request: axum::extract::Request) -> axum::response::Response {
+        match self {
+            Self::Directory(files) => files
+                .oneshot(request)
+                .await
+                .expect("file serving is infallible")
+                .into_response(),
+            Self::Embedded(files) => files.oneshot(request).await.unwrap_or_else(|never| match never {}),
+        }
     }
 }
 

@@ -28,13 +28,13 @@ pub use self::engine::{DataLayers, Engine, Template, TemplateError};
 pub use self::finder::{ViewError, ViewFile, ViewFinder, ViewSource};
 #[cfg(feature = "minijinja")]
 pub use self::jinja::MiniJinja;
-use crate::config::Config;
 use crate::context::{Context, Internals};
 use crate::error::ErrorInternals as _;
 use crate::error::Result;
 pub use crate::http::html::Html;
 use crate::http::response_headers::PendingHeaders;
 use crate::http::{IntoResponse, Response};
+use crate::routing::public::Public;
 use crate::session::{Session, SessionInternals as _};
 
 /// A view to render with some data, returned from a handler or rendered with
@@ -664,12 +664,19 @@ pub fn js(value: impl Serialize) -> Result<Html> {
     Ok(Html::raw(script))
 }
 
-pub(crate) fn assets(config: &Config) -> ::vite::Vite {
-    ::vite::Vite::with_public_dir(config.app.public_path("")).watch(config.app.debug)
+pub(crate) fn assets(context: &Context) -> ::vite::Vite {
+    let public = context.part::<Public>();
+    let vite = ::vite::Vite::with_public_dir(public.directory()).watch(context.config().app.debug);
+
+    // Where `laravel-vite-plugin` writes the manifest, since `embed!` skips Vite's own `.vite` directory...
+    match public.embedded().and_then(|files| files.get("build/manifest.json")) {
+        Some(manifest) => vite.manifest(manifest),
+        None => vite,
+    }
 }
 
 fn assets_for(context: &Context, nonce: Option<&str>) -> ::vite::Vite {
-    let vite = assets(context.config());
+    let vite = assets(context);
     match nonce {
         Some(nonce) => vite.csp_nonce(nonce),
         None => vite,

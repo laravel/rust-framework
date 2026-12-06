@@ -17,7 +17,7 @@ use crate::embed::{Embedded, EmbeddedInternals as _};
 /// namespace, such as a package's views, have names like `billing::invoice`. An application
 /// overrides them with its own files in `resources/views/vendor/billing`.
 pub struct ViewFinder {
-    directory: PathBuf,
+    views: ViewSource,
     namespaces: BTreeMap<String, ViewSource>,
     extensions: Vec<String>,
     debug: bool,
@@ -107,7 +107,9 @@ impl fmt::Debug for ViewFile {
 
 enum Location<'a> {
     Directory(Cow<'a, Path>),
-    Embedded(&'a Embedded),
+    /// Embedded files, and the directory among them that the views are in, such as
+    /// `vendor/billing/`, or empty for all of them.
+    Embedded(&'a Embedded, String),
 }
 
 /// Why a view's file can't be found.
@@ -159,13 +161,13 @@ fn list(paths: &[PathBuf]) -> String {
 
 impl ViewFinder {
     pub(super) fn new(
-        directory: PathBuf,
+        views: ViewSource,
         namespaces: BTreeMap<String, ViewSource>,
         extensions: Vec<String>,
         debug: bool,
     ) -> Self {
         Self {
-            directory,
+            views,
             namespaces,
             extensions,
             debug,
@@ -244,9 +246,10 @@ impl ViewFinder {
                         let found = path.is_file();
                         (path, None, found)
                     }
-                    Location::Embedded(files) => {
-                        let embedded = files.get(relative);
-                        (files.path(relative), embedded, embedded.is_some())
+                    Location::Embedded(files, directory) => {
+                        let relative = format!("{directory}{relative}");
+                        let embedded = files.get(&relative);
+                        (files.path(&relative), embedded, embedded.is_some())
                     }
                 };
 
@@ -269,7 +272,7 @@ impl ViewFinder {
 
     fn locations<'a>(&'a self, name: &'a str) -> Result<(Vec<Location<'a>>, &'a str), ViewError> {
         let Some((namespace, view)) = name.split_once("::") else {
-            return Ok((vec![Location::Directory(Cow::Borrowed(&self.directory))], name));
+            return Ok((vec![self.location(&self.views, None)], name));
         };
         let Some(source) = self.namespaces.get(namespace) else {
             return Err(ViewError::UnknownNamespace {
@@ -278,14 +281,29 @@ impl ViewFinder {
             });
         };
 
-        let overrides = Location::Directory(Cow::Owned(self.directory.join("vendor").join(namespace)));
-        let source = match source {
-            ViewSource::Directory(directory) => Location::Directory(Cow::Borrowed(directory)),
-            // In debug mode, a package's views are read from its source directory when it exists...
-            ViewSource::Embedded(files) if files.on_disk(self.debug) => Location::Directory(Cow::Owned(files.path(""))),
-            ViewSource::Embedded(files) => Location::Embedded(files),
+        Ok((
+            vec![self.location(&self.views, Some(namespace)), self.location(source, None)],
+            view,
+        ))
+    }
+
+    /// Where a source's views are, or, for a namespace, where the application's views that
+    /// override the namespace's views are: in the source's `vendor/<namespace>` directory.
+    fn location<'a>(&self, source: &'a ViewSource, overrides: Option<&str>) -> Location<'a> {
+        let directory = match source {
+            ViewSource::Directory(directory) => Cow::Borrowed(directory.as_path()),
+            // In debug mode, embedded views are read from their source directory when it exists...
+            ViewSource::Embedded(files) if files.on_disk(self.debug) => Cow::Owned(files.path("")),
+            ViewSource::Embedded(files) => {
+                let directory = overrides.map_or_else(String::new, |namespace| format!("vendor/{namespace}/"));
+                return Location::Embedded(files, directory);
+            }
         };
-        Ok((vec![overrides, source], view))
+
+        match overrides {
+            Some(namespace) => Location::Directory(Cow::Owned(directory.join("vendor").join(namespace))),
+            None => Location::Directory(directory),
+        }
     }
 }
 
@@ -306,7 +324,7 @@ fn relative_path(name: &str, separator: char) -> Option<String> {
 impl fmt::Debug for ViewFinder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ViewFinder")
-            .field("directory", &self.directory)
+            .field("views", &self.views)
             .field("namespaces", &self.namespaces)
             .field("extensions", &self.extensions)
             .finish_non_exhaustive()
@@ -328,7 +346,10 @@ mod tests {
 
         let namespaces = BTreeMap::from([("package".to_owned(), ViewSource::Directory(root.join("package")))]);
         let extensions = vec!["html".to_owned(), "txt".to_owned()];
-        (ViewFinder::new(root.join("views"), namespaces, extensions, true), root)
+        (
+            ViewFinder::new(root.join("views").into(), namespaces, extensions, true),
+            root,
+        )
     }
 
     #[test]
@@ -403,7 +424,10 @@ mod tests {
         let source = ViewSource::Embedded(Embedded::__new(directory, EMBEDDED));
         let namespaces = BTreeMap::from([("package".to_owned(), source)]);
         let extensions = vec!["html".to_owned()];
-        (ViewFinder::new(root.join("views"), namespaces, extensions, debug), root)
+        (
+            ViewFinder::new(root.join("views").into(), namespaces, extensions, debug),
+            root,
+        )
     }
 
     #[test]
@@ -413,5 +437,42 @@ mod tests {
         let file = finder.find("package::welcome").unwrap();
         assert!(!file.is_embedded());
         assert_eq!(file.contents().unwrap(), "");
+    }
+
+    static APPLICATION: &[(&str, &[u8])] = &[("app.html", b"root"), ("vendor/package/welcome.html", b"override")];
+
+    fn application_finder(name: &str, files: &[&str], debug: bool) -> (ViewFinder, PathBuf) {
+        let (_, root) = finder(name, files);
+        let embedded = |directory: &str, files| {
+            let directory: &'static str = Box::leak(root.join(directory).to_str().unwrap().to_owned().into_boxed_str());
+            ViewSource::Embedded(Embedded::__new(directory, files))
+        };
+        let namespaces = BTreeMap::from([("package".to_owned(), embedded("package", EMBEDDED))]);
+        let extensions = vec!["html".to_owned()];
+        (
+            ViewFinder::new(embedded("views", APPLICATION), namespaces, extensions, debug),
+            root,
+        )
+    }
+
+    #[test]
+    fn the_applications_views_and_its_overrides_of_a_packages_may_be_embedded() {
+        let (finder, _) = application_finder("embedded-application", &[], false);
+
+        let root = finder.find("app").unwrap();
+        assert!(root.is_embedded());
+        assert_eq!(root.contents().unwrap(), "root");
+        assert_eq!(finder.find("package::welcome").unwrap().contents().unwrap(), "override");
+        assert!(matches!(finder.find("missing"), Err(ViewError::NotFound { .. })));
+    }
+
+    #[test]
+    fn embedded_application_views_are_read_from_their_directory_in_debug_mode() {
+        let (finder, root) = application_finder("embedded-application-debug", &["views/app.html"], true);
+
+        let file = finder.find("app").unwrap();
+        assert!(!file.is_embedded());
+        assert_eq!(file.path, root.join("views/app.html"));
+        assert_eq!(finder.find("package::welcome").unwrap().contents().unwrap(), "embedded");
     }
 }

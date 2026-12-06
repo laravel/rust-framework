@@ -53,6 +53,7 @@ use crate::head::HeadConfig;
 use crate::http::MiddlewareConfig;
 use crate::queue::QueueManagerInternals as _;
 use crate::routing::assets::Assets;
+use crate::routing::public::Public;
 use crate::routing::{RouteTable, Routing, table};
 use crate::schedule::{Schedule, ScheduleInternals as _};
 use crate::task::Ticks;
@@ -1197,6 +1198,7 @@ fn assemble(
 
     let health_path = routing.health.clone();
     let assets = Arc::new(Assets::new(std::mem::take(&mut routing.assets), config.app.debug));
+    let public = Arc::new(Public::new(&config, &mut routing));
     crate::storage::web::validate(&config.filesystems).map_err(StartupError::Routes)?;
     routing.routes(crate::workflow::routes);
     let files = routing.collect();
@@ -1211,15 +1213,8 @@ fn assemble(
             })
         },
     };
-    let (router, table) = table::compile(
-        files,
-        health_path.as_deref(),
-        &middleware,
-        &serving,
-        &config.app.public_path(""),
-        &assets,
-    )
-    .map_err(StartupError::Routes)?;
+    let (router, table) = table::compile(files, health_path.as_deref(), &middleware, &serving, &public, &assets)
+        .map_err(StartupError::Routes)?;
     auth_problems.extend(auth_pages.check_routes(&table));
 
     let shared = Arc::new_cyclic(|shared| {
@@ -1228,6 +1223,7 @@ fn assemble(
         parts.insert(Boot::new(Weak::clone(shared), providers, booted));
         parts.insert(views);
         parts.insert_shared(assets);
+        parts.insert_shared(public);
         parts.insert(head);
         parts.insert(crate::task::ticks::Ticking::default());
         parts.insert(AuthProblems(auth_problems));

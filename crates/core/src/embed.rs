@@ -58,6 +58,9 @@ pub trait EmbeddedInternals {
 
     /// The path to `path` inside the embedded source directory.
     fn path(&self, path: &str) -> PathBuf;
+
+    /// Whether `path`, such as `docs`, is a directory of embedded files.
+    fn is_directory(&self, path: &str) -> bool;
 }
 
 impl EmbeddedInternals for Embedded {
@@ -83,6 +86,16 @@ impl EmbeddedInternals for Embedded {
 
     fn path(&self, path: &str) -> PathBuf {
         self.directory().join(path)
+    }
+
+    fn is_directory(&self, path: &str) -> bool {
+        if !is_plain_path(path) {
+            return false;
+        }
+
+        let prefix = format!("{path}/");
+        let first = self.files.partition_point(|(name, _)| *name < prefix.as_str());
+        self.files.get(first).is_some_and(|(name, _)| name.starts_with(&prefix))
     }
 }
 
@@ -128,6 +141,16 @@ mod tests {
 
         std::fs::remove_dir_all(&directory).unwrap();
         assert_eq!(files.read("css/app.css", true).as_deref(), Some(&b"embedded"[..]));
+    }
+
+    #[test]
+    fn directories_are_the_paths_files_are_under() {
+        let files = embedded("/nowhere");
+
+        assert!(files.is_directory("css"));
+        for path in ["", "cs", "css/app.css", "index.html", "../css", "/css"] {
+            assert!(!files.is_directory(path), "{path}");
+        }
     }
 
     #[test]

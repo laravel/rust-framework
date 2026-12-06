@@ -634,7 +634,7 @@ Your application's fallback, `async || laravel::abort(404)`, renders unknown pag
 A fallback handles `GET` and `HEAD` requests. Any other request to an unknown URI, such as a form posted to a page that doesn't exist, gets a `404` without running the fallback or its middleware. That way, a `POST` to a missing page gets a `404` rather than a `419` from CSRF protection. Under `/api`, that `404` is JSON too.
 
 <a name="static-files"></a>
-Before a request reaches your fallback, Laravel serves a matching file from your `public` directory, if there is one.
+Before a request reaches your fallback, Laravel serves a matching file from your `public` directory, if there is one. If you [embed the directory](deployment.md#embedding-views-and-assets) in your binary with `routing.public(laravel::embed!("public"))`, Laravel serves the embedded files instead.
 
 <a name="form-method-spoofing"></a>
 ## Form method spoofing

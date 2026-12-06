@@ -23,6 +23,7 @@ use crate::http::middleware::TrustProxies;
 use crate::http::request::lazy_origin;
 use crate::http::request_id::{self, RequestIdInternals};
 use crate::http::{ChainLayer, RequestId, call_next};
+use crate::routing::public::Public;
 use crate::session::Flash;
 
 pub(super) struct Kernel {
@@ -459,7 +460,7 @@ where
     S: Service<axum::extract::Request, Response = Response, Error = Infallible> + Send + 'static,
     S::Future: Send,
 {
-    trim_trailing_slashes(&mut request, &kernel.app.config).await;
+    trim_trailing_slashes(&mut request, kernel.app.part::<Public>()).await;
 
     let id = RequestId::of(request.headers());
     let handling = kernel.handling(&request);
@@ -718,10 +719,10 @@ impl Drop for Logged {
 pub(crate) struct RecordRoot(pub(crate) Arc<OnceLock<String>>);
 
 /// Route `/users/` as `/users`, so routing and everything after it sees
-/// the path without the slash. A directory in `public/` keeps its slash.
+/// the path without the slash. A directory of public files keeps its slash.
 /// The file server redirects `/docs` to `/docs/` to serve its `index.html`,
 /// so trimming the slash would cause a redirect loop.
-async fn trim_trailing_slashes(request: &mut axum::extract::Request, config: &crate::config::Config) {
+async fn trim_trailing_slashes(request: &mut axum::extract::Request, public: &Public) {
     let path = request.uri().path();
     if path.len() <= 1 || !path.ends_with('/') {
         return;
@@ -731,12 +732,7 @@ async fn trim_trailing_slashes(request: &mut axum::extract::Request, config: &cr
     let trimmed = if trimmed.is_empty() { "/" } else { trimmed };
 
     let decoded = percent_encoding::percent_decode_str(path).decode_utf8_lossy();
-    let in_public = config.app.public_path(decoded.trim_start_matches('/'));
-    if !decoded.contains("..")
-        && tokio::fs::metadata(&in_public)
-            .await
-            .is_ok_and(|metadata| metadata.is_dir())
-    {
+    if !decoded.contains("..") && public.is_directory(decoded.trim_start_matches('/')).await {
         return;
     }
 

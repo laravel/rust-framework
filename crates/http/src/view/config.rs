@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 
 use super::{Engine, ViewError, ViewFile, ViewFinder, ViewSource};
 use crate::config::Config;
+use crate::embed::Embedded;
 
 /// Configures views: engines, namespaces, shared data, and the `MiniJinja` environment. A service
 /// provider receives it through its registrar, and an application receives it in
@@ -28,6 +29,7 @@ pub struct ViewConfig {
     namespaces: BTreeMap<String, ViewSource>,
     shared: Map<String, Value>,
     base_path: PathBuf,
+    embedded: Option<Embedded>,
     #[cfg(feature = "minijinja")]
     minijinja: Vec<super::jinja::Configure>,
 }
@@ -65,6 +67,18 @@ impl ViewConfig {
             source => source,
         };
         self.namespaces.insert(namespace.to_owned(), source);
+        self
+    }
+
+    /// Finds the application's own views, such as the root view and mail views, in files embedded
+    /// with [`embed!`](crate::embed!) instead of the `resources/views` directory, so the deployed
+    /// binary includes them, as in `views.embed(laravel::embed!("resources/views"))`.
+    ///
+    /// Overrides of a package's views, in `vendor/<namespace>`, come from the embedded files too.
+    /// In debug mode, Laravel reads the views from the embedded directory while it exists, so
+    /// edits show without a rebuild.
+    pub fn embed(&mut self, files: Embedded) -> &mut Self {
+        self.embedded = Some(files);
         self
     }
 
@@ -134,6 +148,7 @@ impl ViewConfigInternals for ViewConfig {
             namespaces: BTreeMap::new(),
             shared: Map::new(),
             base_path: config.app.base_path.clone(),
+            embedded: None,
             #[cfg(feature = "minijinja")]
             minijinja: Vec::new(),
         }
@@ -142,7 +157,8 @@ impl ViewConfigInternals for ViewConfig {
     fn build(self, config: &Config) -> Views {
         let extensions = self.engines.iter().map(|(extension, _)| extension.clone()).collect();
         let finder = ViewFinder::new(
-            config.app.resource_path("views"),
+            self.embedded
+                .map_or_else(|| config.app.resource_path("views").into(), ViewSource::Embedded),
             self.namespaces,
             extensions,
             config.app.debug,
@@ -166,6 +182,7 @@ impl fmt::Debug for ViewConfig {
                 &self.engines.iter().map(|(extension, _)| extension).collect::<Vec<_>>(),
             )
             .field("namespaces", &self.namespaces)
+            .field("embedded", &self.embedded)
             .field("shared", &self.shared.keys().collect::<Vec<_>>())
             .finish()
     }

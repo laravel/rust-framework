@@ -346,6 +346,10 @@ url = "2"
 uuid = { version = "1", default-features = false, features = ["std", "serde"] }
 zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 
+# Drop this once a laravel-vite-rust release has `Vite::manifest`, which embedded public files need.
+[patch.crates-io]
+laravel-vite-rust = { git = "https://github.com/bravechamp/vite-rust", branch = "embedded-manifest" }
+
 [profile.dev]
 debug = "line-tables-only"
 
