@@ -244,7 +244,7 @@ impl Run<'_> {
             Err(_) => (
                 Outcome::Failed {
                     error: JobTimedOut::new(self.timeout).into(),
-                    retry: true,
+                    retry: !self.options.fail_on_timeout,
                 },
                 None,
             ),

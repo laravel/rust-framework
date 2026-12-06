@@ -616,10 +616,20 @@ With these options, a failing job waits 10 seconds before its second attempt and
 | `debounce_for`, `max_wait` | Deduplication window for [debounced jobs](#debounced-jobs) | Not debounced |
 | `name = "podcasts.process"` | Stable [job name](#job-names) stored in the queue payload | The type's path |
 | `fail_when_missing_models` | Fails the job when [a model row is missing](#models-in-jobs) | Deletes the job |
+| `fail_on_timeout` | Fails the job when an attempt times out | Retries the job |
 
 Job options are attached to the job type, so updating them applies to jobs already sitting on the queue once you deploy the new code.
 
 When a job exceeds its `timeout`, the worker cancels it at its next `.await` point and fails the attempt with a `JobTimedOut` error. Because Rust futures can only be cancelled at `.await` points, move CPU-bound or blocking work into [`task::spawn_blocking`](tasks.md#blocking-work).
+
+Like any failed attempt, a timed-out attempt is retried while the job has tries left. A job cancelled partway may have already done some of its work, such as charging a card without recording the payment. To fail such a job for good on its first timeout, so you can inspect it before [retrying it by hand](#failed-jobs), add `fail_on_timeout`:
+
+```rust
+#[job(tries = 3, timeout = 30.seconds(), fail_on_timeout)]
+impl ChargeInvoice {
+    // ...
+}
+```
 
 When an attempt fails and the job will be retried, the worker logs the error as a warning. Once a job fails permanently, the worker records it in the [failed jobs table](#failed-jobs), invokes its [`failed` hook](#handling-failures), and reports the error through your [error handler](errors.md#reporting-errors). A job with a `retry_for` fails permanently as soon as its window would end before its next attempt, and the failed job keeps that attempt's error.
 

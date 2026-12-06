@@ -120,6 +120,9 @@ pub struct JobOptions {
     /// Whether to fail the job for good, rather than delete it, when the row of one of its models
     /// is gone.
     pub fail_when_missing_models: bool,
+    /// Whether an attempt that runs past its timeout fails the job for good, rather than leaving
+    /// it to be retried.
+    pub fail_on_timeout: bool,
 }
 
 impl JobOptions {
@@ -196,6 +199,16 @@ impl JobOptions {
     #[must_use]
     pub const fn fail_when_missing_models(mut self) -> Self {
         self.fail_when_missing_models = true;
+        self
+    }
+
+    /// Fail the job for good when an attempt runs past its timeout, rather than retry it.
+    ///
+    /// A job that may have half-finished its work when it timed out, such as one that charges a
+    /// card, shouldn't run again on its own.
+    #[must_use]
+    pub const fn fail_on_timeout(mut self) -> Self {
+        self.fail_on_timeout = true;
         self
     }
 }

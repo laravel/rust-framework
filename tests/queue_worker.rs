@@ -154,6 +154,28 @@ impl Slow {
 }
 
 #[derive(Queueable)]
+struct Hang;
+
+#[job(tries = 3, timeout = 100.milliseconds())]
+impl Hang {
+    async fn handle(self, records: Inject<Records>, attempt: &Attempt) {
+        records.push(format!("hang ran as attempt {}", attempt.number()));
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    }
+}
+
+#[derive(Queueable)]
+struct Charge;
+
+#[job(tries = 3, timeout = 100.milliseconds(), fail_on_timeout)]
+impl Charge {
+    async fn handle(self, records: Inject<Records>, attempt: &Attempt) {
+        records.push(format!("charge ran as attempt {}", attempt.number()));
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    }
+}
+
+#[derive(Queueable)]
 struct Meet(u32);
 
 #[derive(Default)]
@@ -722,6 +744,35 @@ mod sqlite {
         let failures = failed(&app).await;
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].error, "the job ran longer than its timeout of 100ms");
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_job_is_retried_unless_it_fails_on_timeout() {
+        let (_directory, url) = sqlite("queue-fail-on-timeout");
+        let app = application(url).await;
+        dispatch(&app, Hang).await;
+        dispatch(&app, Charge).await;
+
+        work(&app, "").await.assert_successful();
+        let mut ran = records(&app).await;
+        ran.sort();
+        assert_eq!(
+            ran,
+            [
+                "charge ran as attempt 1",
+                "hang ran as attempt 1",
+                "hang ran as attempt 2",
+                "hang ran as attempt 3",
+            ]
+        );
+        let failures = failed(&app).await;
+        assert_eq!(failures.len(), 2);
+        assert!(
+            failures
+                .iter()
+                .all(|failure| failure.error == "the job ran longer than its timeout of 100ms")
+        );
+        assert!(rows(&app).await.is_empty());
     }
 
     /// An attempt that will retry logs a warning with the job and its error, and only the last
