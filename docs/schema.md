@@ -180,6 +180,8 @@ Each column decodes into the same Rust type across every supported database, whe
 
 When a column is marked `.nullable()`, wrap its corresponding Rust field type in `Option<T>`.
 
+On PostgreSQL, a `ulid` column is `varchar(26)`, which matches the `text` type that a `Ulid` binds as, so a lookup by ULID can use the column's index. Laravel doesn't change `ulid` columns that versions before 0.1.5 created as `char(26)`. PostgreSQL compares such a column with a bound `Ulid` by casting the column, so the lookup reads the whole table. To change one, redefine it in a migration with `.change()`, such as `table.ulid("ulid").change()`, and include the column's other modifiers as [changing columns](#changing-columns) describes.
+
 <a name="column-modifiers"></a>
 ### Column modifiers
 
