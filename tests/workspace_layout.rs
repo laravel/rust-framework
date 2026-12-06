@@ -296,7 +296,7 @@ const FRAMEWORK_ONLY_MEMBERS: &[(&str, usize)] = &[
     ("redis", 0),
     ("schedule", 0),
     ("search", 0),
-    ("workflow", 3),
+    ("workflow", 1),
 ];
 
 #[test]

@@ -2,15 +2,14 @@
 
 #![cfg(feature = "database-sqlite")]
 
-use crate::context::Internals;
-use crate::workflow::RunId;
+use crate::context::{Context, Internals};
+use crate::workflow::Manager;
 use crate::workflow::store_contract::contract;
 
 #[tokio::test]
 async fn the_database_store_keeps_the_contract() {
-    let directory = std::env::temp_dir().join(format!("laravel-workflow-store-{}", RunId::generate()));
-    std::fs::create_dir_all(&directory).unwrap();
-    let url = format!("sqlite://{}?mode=rwc", directory.join("store.sqlite").display());
+    let directory = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}?mode=rwc", directory.path().join("store.sqlite").display());
     let app = crate::Application::configure()
         .replace_env(crate::config::Env::default())
         .with_config(move |config, _| {
@@ -49,15 +48,9 @@ async fn the_database_store_keeps_the_contract() {
                 .await
                 .unwrap();
         }
-        let database = crate::context::Context::expect("a test")
-            .services()
-            .built::<crate::db::DatabaseManager>()
-            .unwrap();
-        let store =
-            crate::workflow::DatabaseStore::new(database, &crate::config::workflow::DatabaseStore::new()).unwrap();
+        let store = Manager::of(Context::expect("a test").services()).store().unwrap();
 
-        contract(&store).await;
+        contract(&*store).await;
     })
     .await;
-    std::fs::remove_dir_all(directory).unwrap();
 }

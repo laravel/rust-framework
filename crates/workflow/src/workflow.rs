@@ -49,8 +49,6 @@ pub use self::run::{
     CurrentStep, Inbox, Run, Sleep, Step, StepFailed, TimedWait, Wait, current_step, fatal, retry_after,
 };
 pub use self::start::{PendingStart, Started};
-#[cfg(feature = "database")]
-pub use self::store::database::DatabaseStore;
 pub use self::token::Token;
 #[doc(hidden)]
 pub use self::url::TakesResume;

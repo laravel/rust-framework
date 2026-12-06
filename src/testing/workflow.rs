@@ -122,17 +122,15 @@ impl<W: Workflow> TestWorkflow<W> {
                     .unwrap_or_else(|error| panic!("the workflow's queue isn't defined: {error}"));
                 let input = crate::queue::store_queueable("workflow", W::NAME, &workflow, &mut ModelRows::new())
                     .unwrap_or_else(|error| panic!("the workflow doesn't encode: {error}"));
-                let id = RunId::generate();
-                let now = crate::workflow::now();
                 let mut run = NewRun::__starting(
-                    id,
                     W::NAME.to_owned(),
                     input.to_string(),
                     crate::workflow::encode_context(&context).unwrap_or_default(),
                     (connection, queue),
-                    now,
+                    crate::workflow::now(),
                 );
                 run.tokens = tokens;
+                let id = run.id;
                 match store(&context).create(run).await {
                     Ok(Created::Saved) => {}
                     Ok(Created::Taken { token, owner }) => {

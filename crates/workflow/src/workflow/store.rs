@@ -75,11 +75,10 @@ pub struct NewRun {
 }
 
 impl NewRun {
-    /// A run that starts now, with no attributes, as a test starts one.
+    /// A run with a new ID that starts now, with no attributes, as a test starts one.
     #[doc(hidden)]
     #[must_use]
     pub fn __starting(
-        id: RunId,
         workflow: String,
         input: String,
         context: String,
@@ -87,7 +86,7 @@ impl NewRun {
         now: Timestamp,
     ) -> Self {
         Self {
-            id,
+            id: RunId::generate(),
             workflow,
             input,
             context,
@@ -248,7 +247,6 @@ impl RunRecord {
         self.error = reason;
     }
 
-    /// Deletes the run's input, context, output and error.
     fn forget_data(&mut self) {
         self.input = PURGED_INPUT.to_owned();
         self.context = PURGED_CONTEXT.to_owned();
