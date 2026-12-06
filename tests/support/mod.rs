@@ -171,6 +171,22 @@ pub fn failure(assertion: impl FnOnce()) -> String {
     let panic =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(assertion)).expect_err("the assertion should fail");
 
+    panic_message(&*panic)
+}
+
+/// The message of the panic that awaiting `future`, or dropping its output, fails with.
+pub async fn awaited_failure(future: impl std::future::IntoFuture) -> String {
+    use futures_util::FutureExt;
+
+    let panic = std::panic::AssertUnwindSafe(async { drop(future.await) })
+        .catch_unwind()
+        .await
+        .expect_err("awaiting should fail");
+
+    panic_message(&*panic)
+}
+
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
     panic
         .downcast_ref::<String>()
         .cloned()

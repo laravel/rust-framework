@@ -1,6 +1,4 @@
-use crate::support::{failure, received_cookie};
-
-use std::panic::AssertUnwindSafe;
+use crate::support::{awaited_failure, failure, received_cookie};
 
 use bytes::Bytes;
 use laravel::Application;
@@ -598,12 +596,6 @@ fn invalid_uris_fail_when_the_request_is_made() {
 }
 
 #[tokio::test]
-#[should_panic(expected = "followed 10 redirects without arriving at a page")]
-async fn redirect_loops_fail() {
-    app().get("/redirect/loop").follow_redirects().await;
-}
-
-#[tokio::test]
 async fn removed_cookies_arent_sent_back() {
     let app = app();
     let set = app.get("/api/cookies/set").await;
@@ -751,16 +743,6 @@ async fn cookies_expire_at_the_applications_time() {
         .assert_see("none");
 }
 
-#[tokio::test]
-#[should_panic(expected = "files can't be attached to a JSON or raw body")]
-async fn files_cant_be_attached_to_json_bodies() {
-    app()
-        .post("/echo")
-        .json(json!({ "title": "Hello" }))
-        .attach("avatar", Attachment::from_data("GIF89a", "taylor.gif"))
-        .await;
-}
-
 #[rstest]
 #[case::quotes("my \"best\" photo.gif", "my %22best%22 photo.gif")]
 #[case::line_breaks("two\r\nlines.gif", "two%0D%0Alines.gif")]
@@ -777,24 +759,14 @@ async fn multipart_names_arrive_escaped_as_a_browser_sends_them(#[case] name: &s
 
 #[tokio::test]
 async fn bodies_that_fail_part_way_can_be_asserted() {
-    let response = app().get("/api/broken").await;
+    let app = app();
+    let broken = app.get("/api/broken").await;
+    let complete = app.get("/").await;
 
-    response.assert_ok().assert_body_failed();
-    assert_eq!(response.text(), "first chunk");
-}
-
-#[tokio::test]
-#[should_panic(expected = "the response's body failed: the disk is gone; use `assert_body_failed()`")]
-async fn bodies_that_fail_part_way_fail_the_test_unless_asserted() {
-    app().get("/api/broken").await.assert_ok().assert_see("first chunk");
-}
-
-#[tokio::test]
-async fn complete_bodies_havent_failed() {
-    let response = app().get("/").await;
-
+    broken.assert_ok().assert_body_failed();
+    assert_eq!(broken.text(), "first chunk");
     let message = failure(|| {
-        response.assert_body_failed();
+        complete.assert_body_failed();
     });
 
     assert!(message.starts_with("expected the body to fail part way"), "{message}");
@@ -940,20 +912,6 @@ async fn requests_send_built_headers_cookies_and_bearer_tokens() {
         .assert_see("Bearer token-7 team-7 7");
 }
 
-#[tokio::test]
-async fn header_failures_show_the_response() {
-    let response = app().get("/").await;
-
-    let message = failure(|| {
-        response.assert_header("x-missing", "1");
-    });
-
-    assert!(
-        message.starts_with("expected the `x-missing` header to be `1`, but it's missing\n\n200 OK"),
-        "{message}"
-    );
-}
-
 #[cfg(feature = "inertia")]
 #[tokio::test]
 async fn inertia_assertions_on_other_responses_show_the_response() {
@@ -991,36 +949,25 @@ async fn seen_text_matches_escaped_values_and_a_templates_own_text() {
         .assert_see_html("<p>O&#039;Reilly")
         .assert_dont_see_html("O'Reilly");
 
-    let out_of_order = std::panic::catch_unwind(AssertUnwindSafe(|| {
+    let message = failure(|| {
         response.assert_see_in_order(&["Don't", "O'Reilly"]);
-    }))
-    .expect_err("texts out of order should fail the assertion");
-    let message = out_of_order.downcast_ref::<String>().cloned().unwrap_or_default();
+    });
     assert!(message.contains("not `O'Reilly` after those before it"), "{message}");
 }
 
-async fn awaited_failure(future: impl std::future::IntoFuture) -> String {
-    use futures_util::FutureExt;
-
-    let panic = AssertUnwindSafe(async { drop(future.await) })
-        .catch_unwind()
-        .await
-        .expect_err("awaiting should fail");
-
-    panic.downcast_ref::<String>().cloned().unwrap_or_default()
-}
-
-fn at(line: u32) -> String {
-    format!("\n\nat {}:{line}:", file!())
+#[track_caller]
+fn assert_failed_at(message: &str, reason: &str, line: u32) {
+    assert!(message.contains(reason), "{message}");
+    assert!(message.contains(&format!("\n\nat {}:{line}:", file!())), "{message}");
 }
 
 #[tokio::test]
-async fn awaited_request_failures_name_the_line_that_made_the_request() {
+async fn awaited_request_failures_say_why_and_name_the_line_that_made_the_request() {
     let app = app();
 
     let line = line!() + 1;
     let message = awaited_failure(app.get("/redirect/loop").follow_redirects()).await;
-    assert!(message.contains(&at(line)), "{message}");
+    assert_failed_at(&message, "followed 10 redirects without arriving at a page", line);
 
     let line = line!() + 2;
     let message = awaited_failure(
@@ -1029,15 +976,19 @@ async fn awaited_request_failures_name_the_line_that_made_the_request() {
             .attach("avatar", Attachment::from_data("GIF89a", "taylor.gif")),
     )
     .await;
-    assert!(message.contains(&at(line)), "{message}");
+    assert_failed_at(&message, "files can't be attached to a JSON or raw body", line);
 
     let line = line!() + 1;
     let message = awaited_failure(app.post("/echo").attach("avatar", Attachment::from_path("missing.gif"))).await;
-    assert!(message.contains(&at(line)), "{message}");
+    assert_failed_at(&message, "missing.gif", line);
 
     let line = line!() + 1;
     let message = awaited_failure(app.get("/api/broken")).await;
-    assert!(message.contains(&at(line)), "{message}");
+    assert_failed_at(
+        &message,
+        "the response's body failed: the disk is gone; use `assert_body_failed()`",
+        line,
+    );
 
     let failing = Application::configure()
         .replace_env(Env::default())
@@ -1045,7 +996,7 @@ async fn awaited_request_failures_name_the_line_that_made_the_request() {
         .create();
     let line = line!() + 1;
     let message = awaited_failure(failing.get("/")).await;
-    assert!(message.contains(&at(line)), "{message}");
+    assert_failed_at(&message, "no database", line);
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1120,22 +1071,15 @@ async fn test_callbacks_see_a_batch_whose_jobs_have_all_run_as_finished() {
 #[tokio::test]
 async fn json_and_form_bodies_arrive_with_their_content_types() {
     let app = app();
-    let json = json!({ "name": "Taylor & Abigail" });
 
-    for response in [
-        app.post("/plain/body").json(&json).await,
-        app.post("/plain/body").json(json).await,
-    ] {
-        response.assert_see("application/json application/json Taylor & Abigail");
-    }
-
-    let form = vec![("name".to_owned(), "Taylor & Abigail".to_owned())];
-    for response in [
-        app.post("/plain/body").form(&form).await,
-        app.post("/plain/body").form(form).await,
-    ] {
-        response.assert_see("application/x-www-form-urlencoded  Taylor & Abigail");
-    }
+    app.post("/plain/body")
+        .json(json!({ "name": "Taylor & Abigail" }))
+        .await
+        .assert_see("application/json application/json Taylor & Abigail");
+    app.post("/plain/body")
+        .form([("name", "Taylor & Abigail")])
+        .await
+        .assert_see("application/x-www-form-urlencoded  Taylor & Abigail");
 }
 
 #[tokio::test]
@@ -1383,12 +1327,16 @@ async fn signed_redirects_must_go_to_the_given_route() {
 }
 
 #[tokio::test]
-async fn headers_are_asserted_present_or_by_part_of_their_value() {
+async fn headers_are_asserted_by_value_presence_or_part_of_their_value() {
     let response = app().get("/api/list").await;
 
     response
+        .assert_header("content-type", "application/json")
         .assert_header_present("content-type")
         .assert_header_contains("content-type", "json");
+    let missing = failure(|| {
+        response.assert_header("x-missing", "1");
+    });
     let absent = failure(|| {
         response.assert_header_present("x-powered-by");
     });
@@ -1396,6 +1344,10 @@ async fn headers_are_asserted_present_or_by_part_of_their_value() {
         response.assert_header_contains("content-type", "html");
     });
 
+    assert!(
+        missing.starts_with("expected the `x-missing` header to be `1`, but it's missing\n\n200 OK"),
+        "{missing}"
+    );
     assert!(absent.contains("expected a `x-powered-by` header"), "{absent}");
     assert!(
         other_value.contains("expected the `content-type` header to contain `html`, but it's `application/json`"),
