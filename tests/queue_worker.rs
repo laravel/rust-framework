@@ -248,7 +248,11 @@ async fn application_with(url: impl Into<String>, configure: impl FnOnce(&mut Co
         })
         .with_events(|events, _| {
             events.listen(|event: Event<JobProcessed>, seen: Inject<Seen>| async move {
-                seen.0.push(format!("{} {}", event.job.name, event.outcome));
+                let line = format!("{} {}", event.job.name, event.outcome);
+                seen.0.push(match &event.error {
+                    Some(error) => format!("{line}: {error}"),
+                    None => line,
+                });
             });
             events.listen(|event: Event<JobFailed>, seen: Inject<Seen>| async move {
                 seen.0
@@ -419,13 +423,13 @@ async fn worker_contract(app: &Application) {
     assert_eq!(
         seen(app).await,
         [
-            format!("{flaky} retrying"),
-            format!("{flaky} retrying"),
-            format!("{flaky} retrying"),
-            format!("{flaky} retrying"),
+            format!("{flaky} retrying: flaky 1 broke"),
+            format!("{flaky} retrying: flaky 2 broke"),
+            format!("{flaky} retrying: flaky 1 broke"),
+            format!("{flaky} retrying: flaky 2 broke"),
             format!("{flaky} succeeded"),
             format!("{flaky} failed for good: flaky 2 broke"),
-            format!("{flaky} failed"),
+            format!("{flaky} failed: flaky 2 broke"),
         ]
     );
     let failures = failed(app).await;

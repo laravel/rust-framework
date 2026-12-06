@@ -51,6 +51,8 @@ pub struct JobProcessed {
     pub outcome: JobOutcome,
     /// How long the attempt took, including its `failed` hook.
     pub duration: ExactDuration,
+    /// Why the attempt failed, if it did.
+    pub error: Option<crate::Error>,
 }
 
 /// The event dispatched when a job fails for good, after the job's `failed` hook runs.
