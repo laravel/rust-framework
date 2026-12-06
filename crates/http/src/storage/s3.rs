@@ -4,7 +4,7 @@ use crate::Result;
 use crate::config::filesystems::S3Disk;
 use aws_sdk_s3::{
     Client,
-    config::{Credentials, Region},
+    config::{Credentials, Region, timeout::TimeoutConfig},
     primitives::{ByteStream as AwsStream, DateTime},
     types::{CompletedMultipartUpload, CompletedPart},
 };
@@ -55,7 +55,15 @@ impl S3 {
     async fn client(&self) -> &Client {
         self.client
             .get_or_init(|| async {
+                let mut timeouts = TimeoutConfig::builder();
+                if let Some(timeout) = self.config.connect_timeout {
+                    timeouts = timeouts.connect_timeout(*timeout);
+                }
+                if let Some(timeout) = self.config.timeout {
+                    timeouts = timeouts.operation_attempt_timeout(*timeout);
+                }
                 let mut config = aws_config::defaults(aws_config::BehaviorVersion::latest())
+                    .timeout_config(timeouts.build())
                     .http_client(
                         aws_smithy_http_client::Builder::new()
                             .tls_provider(Provider::Rustls(CryptoMode::Ring))
@@ -348,4 +356,41 @@ fn content_type(key: &str) -> Option<String> {
 /// A part's number, which [`Bucket::write`] keeps within 10,000.
 fn part_number(number: usize) -> i32 {
     i32::try_from(number).expect("a multipart upload has at most 10,000 parts")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::time::ToSpan;
+    use rstest::rstest;
+    use std::time::Duration;
+
+    const SDK_CONNECT_TIMEOUT: Duration = Duration::from_millis(3100);
+
+    #[rstest]
+    #[case::by_default(S3Disk::new("reports", "us-east-1"), Some(SDK_CONNECT_TIMEOUT), None)]
+    #[case::with_a_timeout(
+        S3Disk::new("reports", "us-east-1").timeout(30.seconds()),
+        Some(SDK_CONNECT_TIMEOUT),
+        Some(Duration::from_secs(30))
+    )]
+    #[case::with_both(
+        S3Disk::new("reports", "us-east-1").connect_timeout(1.seconds()).timeout(30.seconds()),
+        Some(Duration::from_secs(1)),
+        Some(Duration::from_secs(30))
+    )]
+    #[tokio::test]
+    async fn clients_time_out_as_the_disk_says(
+        #[case] disk: S3Disk,
+        #[case] connect: Option<Duration>,
+        #[case] attempt: Option<Duration>,
+    ) {
+        let s3 = S3::new(disk.credentials("storage-test", "storage-test-secret"));
+        let timeouts = s3.client().await.config().timeout_config().unwrap();
+
+        assert_eq!(timeouts.connect_timeout(), connect);
+        assert_eq!(timeouts.operation_attempt_timeout(), attempt);
+        assert_eq!(timeouts.read_timeout(), None);
+        assert_eq!(timeouts.operation_timeout(), None);
+    }
 }
