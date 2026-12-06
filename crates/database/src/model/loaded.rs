@@ -231,10 +231,7 @@ impl RelationKeys {
     /// Returns the key made of the field's name followed by `suffix`, such as `posts_count`.
     fn key(&self, suffix: &str) -> Cow<'static, str> {
         if suffix.is_empty() {
-            return match self.rename.apply(self.field) {
-                Cow::Borrowed(_) => Cow::Borrowed(self.field),
-                Cow::Owned(key) => Cow::Owned(key),
-            };
+            return self.rename.apply(self.field);
         }
         Cow::Owned(self.rename.apply(&format!("{}{suffix}", self.field)).into_owned())
     }
@@ -411,13 +408,13 @@ macro_rules! single {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
         pub struct $name<T> {
-            /// Boxed, so a model can refer to its own type, as in a tree of categories...
+            // Boxed, so a model can refer to its own type, as in a tree of categories...
             value: Option<Box<T>>,
             aggregates: Aggregates,
             relation: &'static str,
         }
 
-        // SAFETY: a `Model` is `Send + Sync`, and so are the other fields.
+        // SAFETY: a `Model` is `Send + Sync`, and so are the other fields...
         unsafe impl<T: Model> Send for $name<T> {}
         unsafe impl<T: Model> Sync for $name<T> {}
         unsafe impl<T: Model> Send for $name<Option<T>> {}
@@ -633,7 +630,7 @@ macro_rules! list {
             relation: &'static str,
         }
 
-        // SAFETY: a `JoinItem`'s item is `Send + Sync`, and so are the other fields.
+        // SAFETY: a `JoinItem`'s item is `Send + Sync`, and so are the other fields...
         unsafe impl<T: Model $(, $join: JoinItem<T>)?> Send for $name<T $(, $join)?> {}
         unsafe impl<T: Model $(, $join: JoinItem<T>)?> Sync for $name<T $(, $join)?> {}
 
@@ -802,10 +799,7 @@ macro_rules! list {
             }
         }
 
-        impl<N: Model $(, $join: JoinItem<N>)?> Slot<N> for $name<N $(, $join)?>
-        where
-            list!(@item N $($join)?): Send + Sync,
-        {
+        impl<N: Model $(, $join: JoinItem<N>)?> Slot<N> for $name<N $(, $join)?> {
             type Join = list!(@join $($join)?);
 
             fn fill(&mut self, related: Vec<(N, Self::Join)>, _relation: &'static str) -> Result<()> {

@@ -414,7 +414,7 @@ pub struct MorphTo<T> {
     relation: &'static str,
 }
 
-// SAFETY: a `Morph` is `Send + Sync`, and so is the relation's name.
+// SAFETY: a `Morph` is `Send + Sync`, and so is the relation's name...
 unsafe impl<T: Morph> Send for MorphTo<T> {}
 unsafe impl<T: Morph> Sync for MorphTo<T> {}
 unsafe impl<T: Morph> Send for MorphTo<Option<T>> {}
@@ -446,7 +446,7 @@ impl<T> MorphTo<T> {
     where
         T: Serialize,
     {
-        serialize_entries(serializer, keys, self.value.as_deref(), &Aggregates::default())
+        serialize_entries(serializer, keys, self.value.as_deref(), &Aggregates::NONE)
     }
 
     #[doc(hidden)]

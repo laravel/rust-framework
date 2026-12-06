@@ -539,16 +539,16 @@ impl Relation {
     /// The traits that mark the model as having a relation of this kind to the related model, such
     /// as `__BelongsTo<User>`, which factories' bounds check.
     pub(crate) fn markers(&self, model: &Ident) -> Vec<Marker> {
-        let markers = match self.kind {
-            Kind::BelongsTo => vec!["__BelongsTo"],
-            Kind::HasOne | Kind::MorphOne => vec!["__Has"],
-            Kind::HasMany | Kind::MorphMany => vec!["__Has", "__HasMany"],
+        let markers: &[&str] = match self.kind {
+            Kind::BelongsTo => &["__BelongsTo"],
+            Kind::HasOne | Kind::MorphOne => &["__Has"],
+            Kind::HasMany | Kind::MorphMany => &["__Has", "__HasMany"],
             Kind::BelongsToMany
             | Kind::MorphTo
             | Kind::MorphToMany
             | Kind::MorphedByMany
             | Kind::HasOneThrough
-            | Kind::HasManyThrough => vec![],
+            | Kind::HasManyThrough => return Vec::new(),
         };
         let related = &self.related;
         // The path's segments without its leading `crate`, `self`, and `super`, so `User` and...
@@ -561,8 +561,8 @@ impl Relation {
             .map(|segment| if segment == "Self" { model.to_string() } else { segment })
             .collect();
         markers
-            .into_iter()
-            .map(|marker| {
+            .iter()
+            .map(|&marker| {
                 let trait_name = format_ident!("{marker}");
                 Marker {
                     marker,
@@ -628,7 +628,7 @@ impl Relation {
 
     /// The marker type of a `#[morph_to]` relation.
     fn marker(&self, model: &Ident) -> Ident {
-        format_ident!("__laravel_morph_{model}_{}", self.ident.unraw().to_string())
+        format_ident!("__laravel_morph_{model}_{}", self.ident.unraw())
     }
 
     /// A `#[morph_to]` relation's type and key columns, such as `commentable_type` and
@@ -670,7 +670,7 @@ impl Relation {
     }
 
     fn static_name(&self, model: &Ident) -> Ident {
-        format_ident!("__LARAVEL_{model}_{}", self.ident.unraw().to_string())
+        format_ident!("__LARAVEL_{model}_{}", self.ident.unraw())
     }
 
     /// The columns that a `#[belongs_to]` or `#[morph_to]` relation's setter sets.
@@ -1124,7 +1124,7 @@ impl Attribute {
             let is_option = kind.options().contains(&option.as_str());
             let leading = parsed.options.is_empty() && parsed.of_many.is_none() && parsed.filter.is_none();
             if leading && parsed.paths.len() < kind.paths() && !is_option && !meta.input.peek(Token![=]) {
-                parsed.paths.push(syn::parse2(meta.path.to_token_stream())?);
+                parsed.paths.push(meta.path);
                 return Ok(());
             }
             if kind.options().is_empty() {
