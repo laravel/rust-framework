@@ -263,8 +263,8 @@ impl Relation {
                         ),
                     ));
                 }
-                // The intermediate model's hidden `__laravel_hop_<field>` function, at the path of
-                // the relation it describes.
+                // The intermediate model's hidden `__laravel_hop_<field>` function, at the path of...
+                // the relation it describes...
                 let leading = &second.leading_colon;
                 let init = second.segments.iter().take(second.segments.len().saturating_sub(1));
                 let last = second
@@ -551,7 +551,7 @@ impl Relation {
             | Kind::HasManyThrough => vec![],
         };
         let related = &self.related;
-        // The path's segments without its leading `crate`, `self`, and `super`, so `User` and
+        // The path's segments without its leading `crate`, `self`, and `super`, so `User` and...
         // `crate::models::User` compare alike...
         let path: Vec<String> = related
             .to_string()
@@ -956,7 +956,7 @@ impl Relation {
         model: &Ident,
         columns: &[Column],
     ) -> syn::Result<Option<(TokenStream, TokenStream)>> {
-        // A relation that picks one of many rows doesn't say which rows a parent owns.
+        // A relation that picks one of many rows doesn't say which rows a parent owns...
         if self.kind == Kind::MorphTo || self.of_many.is_some() {
             return Ok(None);
         }
