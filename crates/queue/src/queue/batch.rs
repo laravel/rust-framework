@@ -199,7 +199,7 @@ async fn push(
                 }
                 if !bulk.goes_to(&connection, &queue) {
                     if let Err((error, unpushed)) = bulk.flush(context).await {
-                        return skip(store, id, error, [unpushed, members], jobs, context).await;
+                        return skip(store, id, error, [unpushed, members].concat(), jobs, context).await;
                     }
                     bulk = Bulk::new(connection, queue);
                 }
@@ -209,12 +209,12 @@ async fn push(
             Ok(Err(chain)) => chain,
             Err(error) => {
                 let waiting = std::mem::take(&mut bulk.members);
-                return skip(store, id, error, [waiting, members], jobs, context).await;
+                return skip(store, id, error, [waiting, members].concat(), jobs, context).await;
             }
         };
 
         if let Err((error, unpushed)) = bulk.flush(context).await {
-            return skip(store, id, error, [unpushed, members], jobs, context).await;
+            return skip(store, id, error, [unpushed, members].concat(), jobs, context).await;
         }
         let connection = chain
             .connection
@@ -228,12 +228,12 @@ async fn push(
             continue;
         }
 
-        return skip(store, id, error, [members, Vec::new()], jobs, context).await;
+        return skip(store, id, error, members, jobs, context).await;
     }
 
     match bulk.flush(context).await {
         Ok(()) => Ok(()),
-        Err((error, unpushed)) => skip(store, id, error, [unpushed, Vec::new()], jobs, context).await,
+        Err((error, unpushed)) => skip(store, id, error, unpushed, jobs, context).await,
     }
 }
 
@@ -241,16 +241,12 @@ async fn skip(
     store: &Store,
     id: BatchId,
     error: Error,
-    unpushed: [Vec<uuid::Uuid>; 2],
+    mut unpushed: Vec<uuid::Uuid>,
     rest: impl Iterator<Item = Chain>,
     context: &Context,
 ) -> Result<()> {
     store.cancel(id).await?;
-    let unpushed: Vec<_> = unpushed
-        .into_iter()
-        .flatten()
-        .chain(rest.flat_map(|chain| chain.member_ids().collect::<Vec<_>>()))
-        .collect();
+    unpushed.extend(rest.flat_map(|chain| chain.member_ids().collect::<Vec<_>>()));
     if let Some((first, rest)) = unpushed.split_first() {
         record(
             id,
@@ -427,11 +423,15 @@ async fn fire(id: BatchId, reached: Reached, error: Option<&Error>, context: &Co
                     continuation.chain.call_catch(error, context).await;
                 }
             }
-            for callback in options.then.iter().filter(|_| then) {
-                callback.call(Point::Then(&batch), context).await;
+            if then {
+                for callback in &options.then {
+                    callback.call(Point::Then(&batch), context).await;
+                }
             }
-            for callback in options.finally.iter().filter(|_| finally) {
-                callback.call(Point::Finally(&batch), context).await;
+            if finally {
+                for callback in &options.finally {
+                    callback.call(Point::Finally(&batch), context).await;
+                }
             }
         }
         Ok(None) => {}
@@ -729,15 +729,9 @@ impl IntoBatchJob for super::PendingChain {
     }
 }
 
-impl<J: Job> IntoBatchJobs for J {
+impl<B: IntoBatchJob> IntoBatchJobs for B {
     fn into_chains(self) -> Result<Vec<Chain>> {
-        Ok(vec![IntoBatchJob::into_chain(self)?])
-    }
-}
-
-impl IntoBatchJobs for super::PendingChain {
-    fn into_chains(self) -> Result<Vec<Chain>> {
-        Ok(vec![IntoBatchJob::into_chain(self)?])
+        Ok(vec![self.into_chain()?])
     }
 }
 

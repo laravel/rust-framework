@@ -290,6 +290,11 @@ pub(crate) async fn stopped(stop: &mut watch::Receiver<bool>) {
 }
 
 #[cfg(any(feature = "database", feature = "redis", feature = "sqs"))]
+pub(crate) fn is_stopped(stop: Option<&watch::Receiver<bool>>) -> bool {
+    stop.is_some_and(|stop| *stop.borrow())
+}
+
+#[cfg(any(feature = "database", feature = "redis", feature = "sqs"))]
 pub(crate) trait ReserveUntil: Driver {
     fn reserve_until(
         &self,
@@ -423,8 +428,8 @@ pub(crate) type Factory =
 
 pub struct Factories(pub(super) HashMap<String, Factory>);
 
-impl std::fmt::Debug for Factories {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for Factories {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.debug_struct("Factories").finish_non_exhaustive()
     }
 }

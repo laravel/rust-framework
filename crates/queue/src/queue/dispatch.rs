@@ -142,8 +142,8 @@ impl<J: Job> PendingDispatch<J> {
     }
 }
 
-// Boxed here so the drivers it reaches compile once, in this crate, rather than again in every crate that
-// dispatches a job: rustc compiles an awaited `async fn`'s body in each crate that awaits it.
+// Boxed so the drivers it reaches compile once, in this crate, rather than in every crate that dispatches...
+// rustc compiles an awaited `async fn`'s body in each crate that awaits it...
 pub(super) fn send(
     manager: Inject<QueueManager>,
     mut payload: Payload,
