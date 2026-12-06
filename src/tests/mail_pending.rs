@@ -1,14 +1,12 @@
 //! Tests of `mail::pending` that need an application.
-use crate::mail::pending::Deliver;
-
-use crate::mail::Email;
-use crate::queue::delivery;
 
 use crate::config::Env;
 use crate::config::mail::Resend;
 use crate::crypt::{Cipher, Encrypter};
 use crate::http::client;
-use crate::mail::Message;
+use crate::mail::pending::Deliver;
+use crate::mail::{Email, Message};
+use crate::queue::delivery;
 
 fn app() -> crate::Application {
     crate::Application::configure()
