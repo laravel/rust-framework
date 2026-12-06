@@ -554,7 +554,8 @@ fn skip(meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Result<()> {
 }
 
 /// The documentation comment of an item or field.
-fn docs(attrs: &[Attribute]) -> String {
+#[must_use]
+pub fn docs(attrs: &[Attribute]) -> String {
     attrs
         .iter()
         .filter_map(|attr| match &attr.meta {

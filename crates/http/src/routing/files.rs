@@ -40,7 +40,12 @@ pub fn configured_by<F>(routing: &mut Routing) {
 impl Routing {
     /// Register web routes, such as pages and forms, which run within the `web` middleware group.
     pub fn web<F: FnOnce(&mut Router) + 'static>(&mut self, routes: F) -> &mut Self {
-        self.files.push((Some(Group::Web), crate_of::<F>(), Box::new(routes)));
+        self.web_of::<F>(routes)
+    }
+
+    /// Register web routes as the route file of the crate that defines `C`.
+    pub(crate) fn web_of<C>(&mut self, routes: impl FnOnce(&mut Router) + 'static) -> &mut Self {
+        self.files.push((Some(Group::Web), crate_of::<C>(), Box::new(routes)));
         self
     }
 

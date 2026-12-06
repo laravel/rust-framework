@@ -170,6 +170,9 @@ pub struct RouteTable {
     /// The application's crate for each route that one of its route files registered, in the
     /// order of `routes`.
     pub(crate) applications: Vec<Option<&'static str>>,
+    /// The broadcast channels that the routes authorize, with the application's crate when one of
+    /// its route files registered them.
+    pub(crate) channels: Vec<(super::ChannelInfo, Option<&'static str>)>,
     pub(crate) handlers: HashMap<HandlerId, Vec<usize>>,
     /// For each name that a template's `route("..")` accepts, the handlers it can mean.
     names: HashMap<&'static str, Vec<HandlerId>>,
@@ -235,6 +238,12 @@ impl RouteTable {
         self.routes.push(info);
         self.arguments.push(route.arguments.clone());
         self.applications.push(route.application);
+        self.channels.extend(
+            route
+                .channels
+                .iter()
+                .map(|channel| (channel.clone(), route.application)),
+        );
     }
 
     #[cfg(feature = "minijinja")]

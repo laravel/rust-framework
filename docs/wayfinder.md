@@ -15,6 +15,7 @@
 - [Form input](#form-input)
 - [Page props and other data](#page-props-and-other-data)
     - [Shared data](#shared-data)
+- [Broadcasting](#broadcasting)
 - [Environment variables](#environment-variables)
 - [Matching your JSON](#matching-your-json)
 - [Leaving things out](#leaving-things-out)
@@ -26,7 +27,7 @@
 
 Your frontend and your backend share a lot of knowledge. A page that links to a post needs to know the post's URL, and a component that shows a post needs to know which fields it has. Usually, that knowledge gets copied by hand into your TypeScript, and nothing tells you when a copy falls out of date. If you rename a route or remove a column, you find out when a user does.
 
-Wayfinder generates that TypeScript for you. Laravel reads your routes, models, enums, and form input, and writes a function for each of your handlers and a type for each piece of data your frontend sends or receives. Wayfinder is the Laravel Rust version of [Laravel Wayfinder](https://github.com/laravel/wayfinder).
+Wayfinder generates that TypeScript for you. Laravel reads your routes, models, enums, form input, and broadcast events, and writes a function for each of your handlers and a type for each piece of data your frontend sends or receives. Wayfinder is the Laravel Rust version of [Laravel Wayfinder](https://github.com/laravel/wayfinder).
 
 For example, imagine a handler in `src/http/handlers/posts.rs` that shows a post:
 
@@ -415,6 +416,38 @@ const { user } = usePage().props;
 ```
 
 Only one struct may be shared with every page, so `wayfinder:generate` fails if you mark more than one. Marking a struct works without the `wayfinder` feature too, so you may return it from `share` either way.
+
+<a name="broadcasting"></a>
+## Broadcasting
+
+When your application [broadcasts events](broadcasting.md), Laravel writes a function for each of your channels and a type for each event's payload, so listening with Echo is typed from end to end.
+
+Each channel's function is named after its authorization callback, just like route functions are named after handlers. So the `post` callback in `src/routes/channels.rs` becomes `post`, imported from `@/wayfinder/routes/channels`. Its parameters are typed the same way a route's are, so a model parameter accepts the model or its route key:
+
+```rust
+pub fn routes(channel: &mut Channels) {
+    channel.private("posts.{post}", post);
+}
+
+async fn post(post: Post, user: Authenticated<User>) -> bool {
+    post.user_id == user.id
+}
+```
+
+```tsx
+import { useEcho } from "@laravel/echo-react";
+import { post as postChannel } from "@/wayfinder/routes/channels";
+
+useEcho(postChannel(post), "PostPublished", (event) => {
+    console.log(event.post.title);
+});
+```
+
+Each event that lists its channels in `#[event(broadcast(..))]` has a type for its payload, written next to your other types, such as `@/wayfinder/events`. The type follows the same rules as the payload itself, so it has the event's `pub` fields, renamed with `#[event(rename = "..")]` and without those marked `#[event(skip)]`.
+
+Laravel also writes `echo.d.ts`, which tells Echo the payload of each event by the name you listen for, so `useEcho` types your callback's `event` without a type parameter. An event with a dot in its name, such as `order.shipped`, is listed with its leading dot, `.order.shipped`, just as you listen for it.
+
+Channels registered with closures are left out, as are events that [build their own payload](broadcasting.md#custom-broadcasts), since Laravel can't know their shape. Two events that broadcast under the same name can't be told apart, so `wayfinder:generate` fails and names both of them.
 
 <a name="environment-variables"></a>
 ## Environment variables

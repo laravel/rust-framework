@@ -137,6 +137,17 @@ export const segment = (value: unknown, name: string): string => {
 };
 
 /**
+ * A broadcast channel parameter's value, as one segment of the channel's name.
+ */
+export const channelSegment = (value: unknown, name: string): string => {
+    if (!present(value)) {
+        throw new Error(`Missing channel parameter "${name}". Unable to generate a channel name.`);
+    }
+
+    return String(value);
+};
+
+/**
  * A wildcard parameter's value, such as `{*path}`, which keeps its slashes.
  */
 export const wildcard = (value: unknown, name: string): string =>

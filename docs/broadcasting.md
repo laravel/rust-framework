@@ -316,7 +316,7 @@ useEcho(`orders.${order.id}`, ['OrderShipped', 'OrderCancelled'], (event) => {
 });
 ```
 
-In TypeScript, pass a type parameter to type the event payload:
+In TypeScript, [Wayfinder](wayfinder.md#broadcasting) can type every event's payload and your channel names for you. Otherwise, pass a type parameter to type the event payload:
 
 ```ts
 type OrderShippedPayload = {

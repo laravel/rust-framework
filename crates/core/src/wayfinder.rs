@@ -368,6 +368,17 @@ pub struct __Shared {
 
 inventory::collect!(__Shared);
 
+/// An event that broadcasts the payload its `pub` fields make, by the name it broadcasts as.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct __Event {
+    pub name: &'static str,
+    pub path: &'static str,
+    pub describe: fn(&mut Types) -> String,
+}
+
+inventory::collect!(__Event);
+
 /// A handler that `#[laravel::wayfinder(ignore)]` leaves out of `wayfinder:generate`, by its path,
 /// such as `app::handlers::webhooks::stripe`.
 #[doc(hidden)]

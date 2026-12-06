@@ -400,6 +400,7 @@ impl Router {
             scoped_bindings: self.attributes.scoped_bindings,
             target,
             arguments: H::__arguments(),
+            channels: Vec::new(),
             problem: None,
             handler,
             location: Location::caller(),
@@ -556,9 +557,23 @@ pub struct Route {
     pub(crate) target: Target,
     /// The types of the handler's arguments, for `wayfinder:generate`.
     pub(crate) arguments: Vec<TypeId>,
+    /// The broadcast channels that the route authorizes, for `wayfinder:generate`.
+    pub(crate) channels: Vec<ChannelInfo>,
     pub(crate) problem: Option<String>,
     pub(crate) handler: MethodRouter,
     pub(crate) location: &'static Location<'static>,
+}
+
+/// A channel that [`Channels`](crate::broadcast::Channels) authorizes, for `wayfinder:generate`.
+#[derive(Clone, Debug)]
+#[cfg_attr(not(feature = "wayfinder"), allow(dead_code))]
+pub(crate) struct ChannelInfo {
+    pub(crate) presence: bool,
+    pub(crate) pattern: String,
+    /// The path of the handler, such as `app::routes::channels::order`.
+    pub(crate) handler: &'static str,
+    /// The types of the handler's arguments, which type the channel's parameters.
+    pub(crate) arguments: Vec<std::any::TypeId>,
 }
 
 /// What a route runs, which decides whether [`url::route`](crate::url::route) can link to the
