@@ -478,9 +478,9 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    /// A null-safe comparison. MySQL has only the null-safe equality `<=>`, so it negates that...
+    /// A null-safe comparison. MySQL has only the null-safe equality `<=>`, so it negates that.
     fn distinct(&mut self, left: &Expr, right: &Expr, negated: bool) -> Result<()> {
-        if matches!(&right.0, ExprKind::Value(value) if value.is_null()) || matches!(right.0, ExprKind::Null) {
+        if right.is_null_value() {
             return self.is_null(left, !negated);
         }
         let mysql = matches!(self.driver, Driver::MySql | Driver::MariaDb);
@@ -549,7 +549,7 @@ impl Compiler<'_> {
             }
             Driver::MySql | Driver::MariaDb => {
                 self.expr(expr)?;
-                // A JSON path reads as binary text, which would compare case...
+                // A JSON path reads as binary text, which would compare case-sensitively...
                 if case == Case::Insensitive && matches!(expr.0, ExprKind::Json(_)) {
                     self.sql.push_str(" collate utf8mb4_unicode_ci");
                 }
@@ -1131,8 +1131,13 @@ impl Compiler<'_> {
         for (target, value) in &values.0 {
             let name = match target {
                 Target::Column(column) => assigned_name(column)?,
-                Target::Json(path) if json_columns.contains(&assigned_name(&path.column)?) => continue,
-                Target::Json(path) => assigned_name(&path.column)?,
+                Target::Json(path) => {
+                    let name = assigned_name(&path.column)?;
+                    if json_columns.contains(&name) {
+                        continue;
+                    }
+                    name
+                }
             };
             self.separator(assigned, ", ");
             assigned += 1;

@@ -1342,16 +1342,20 @@ pub trait IntoUpdates {
 
 impl<const N: usize> IntoUpdates for [&str; N] {
     fn into_updates(self) -> Values {
-        self.into_iter().collect::<Vec<_>>().into_updates()
+        updates_from_columns(self)
     }
 }
 
 impl IntoUpdates for Vec<&str> {
     fn into_updates(self) -> Values {
-        self.into_iter().fold(Values::new(), |values, column| {
-            values.set(column, super::excluded(column))
-        })
+        updates_from_columns(self)
     }
+}
+
+fn updates_from_columns<'a>(columns: impl IntoIterator<Item = &'a str>) -> Values {
+    columns.into_iter().fold(Values::new(), |values, column| {
+        values.set(column, super::excluded(column))
+    })
 }
 
 impl IntoUpdates for Values {
