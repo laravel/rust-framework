@@ -1,10 +1,11 @@
 use std::fmt;
+use std::future;
 
-use crate::http::{IntoResponse, Response};
 use axum::body::{Body, Bytes};
 use futures_util::future::BoxFuture;
 use futures_util::{FutureExt, Stream, StreamExt, stream};
 use http::{HeaderValue, header};
+use laravel_core::errors::panic;
 use serde::Serialize;
 use tokio::sync::mpsc;
 use tracing::Instrument;
@@ -12,7 +13,7 @@ use tracing::Instrument;
 use super::response_headers::PendingHeaders;
 use crate::context::{Context, Internals};
 use crate::error::{Error, Result};
-use laravel_core::errors::panic;
+use crate::http::{IntoResponse, Response};
 
 /// A response sent chunk by chunk as it's made, such as an AI model's answer as it arrives. It
 /// works with the `useStream` hooks in `@laravel/stream-react` and `@laravel/stream-vue`.
@@ -287,17 +288,16 @@ impl JsonStream {
             .enumerate()
             .map(|(index, item)| {
                 let item = item.map_err(failed)?;
-                let json = serde_json::to_vec(&item).map_err(|error| {
+                let mut chunk = Vec::with_capacity(128);
+                if index > 0 {
+                    chunk.push(b',');
+                }
+                serde_json::to_writer(&mut chunk, &item).map_err(|error| {
                     failed(crate::error::fail(format!(
                         "a streamed JSON item can't be serialized: {error}"
                     )))
                 })?;
 
-                let mut chunk = Vec::with_capacity(json.len() + 1);
-                if index > 0 {
-                    chunk.push(b',');
-                }
-                chunk.extend(json);
                 Ok(Bytes::from(chunk))
             })
             .boxed();
@@ -326,9 +326,9 @@ impl IntoResponse for JsonStream {
             },
         );
 
-        let chunks = stream::once(async move { Ok(Bytes::from(open)) })
+        let chunks = stream::once(future::ready(Ok(Bytes::from(open))))
             .chain(self.items)
-            .chain(stream::once(async move { Ok(Bytes::from_static(close.as_bytes())) }));
+            .chain(stream::once(future::ready(Ok(Bytes::from_static(close.as_bytes())))));
 
         let mut response = Response::new(Body::from_stream(chunks));
         response
