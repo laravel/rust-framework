@@ -35,7 +35,7 @@ pub fn try_random(length: usize) -> Result<String, getrandom::Error> {
     // Bytes at or above the largest multiple of 62 would favor the first characters, so they're skipped...
     const LIMIT: u8 = 248;
 
-    // Each draw fills a buffer, so a session ID or CSRF token costs one system call, not one per character.
+    // Each draw fills a buffer, so a session ID or CSRF token costs one system call, not one per character...
     let mut string = String::with_capacity(length);
     let mut bytes = [0; 64];
     while string.len() < length {

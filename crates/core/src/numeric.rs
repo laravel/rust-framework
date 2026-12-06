@@ -240,8 +240,7 @@ impl Hash for Decimal {
 
 impl fmt::Display for Decimal {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // BigDecimal switches to an exponent past a few leading or trailing zeros (`0.0000001` is
-        // `1E-7`), so write plain digits whenever they would parse back as a `Decimal`...
+        // BigDecimal writes `0.0000001` as `1E-7`, so write plain digits whenever they parse back as a `Decimal`...
         if formatter.precision().is_some()
             || (self.0.is_zero() && self.0.fractional_digit_count() <= 0)
             || plain_digit_count(&self.0) > MAX_DECIMAL_DIGITS as u128
@@ -323,7 +322,7 @@ impl<'de> Deserialize<'de> for Decimal {
             }
 
             fn visit_f64<E: de::Error>(self, value: f64) -> Result<Self::Value, E> {
-                // Parse the shortest text that round-trips, so JSON `19.99` isn't the float's binary expansion.
+                // Parse the shortest text that round-trips, so JSON `19.99` isn't the float's binary expansion...
                 value.to_string().parse().map_err(de::Error::custom)
             }
         }
