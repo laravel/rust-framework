@@ -17,7 +17,7 @@ use tower::Service;
 use tracing::{Instrument, Span};
 
 use super::telemetry::REQUEST_TARGET;
-use crate::context::{App, Context, InContext, Internals, LazyOrigin, RequestState};
+use crate::context::{App, Context, CutOff, InContext, Internals, LazyOrigin, RequestState};
 use crate::errors::{Handled, ResponseBoundary};
 use crate::http::middleware::TrustProxies;
 use crate::http::request::lazy_origin;
@@ -146,7 +146,7 @@ struct BootService<S> {
 
 enum BootFuture<F> {
     Ready(F),
-    Booting(futures_util::future::BoxFuture<'static, Result<Response, Infallible>>),
+    Booting(BoxFuture<'static, Result<Response, Infallible>>),
 }
 
 impl<F> Future for BootFuture<F>
@@ -258,7 +258,7 @@ enum KernelFuture<F> {
     Fast {
         fut: ScopedFuture<F>,
         id: Option<RequestId>,
-        cut_off: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
+        cut_off: CutOff,
     },
     Slow(BoxFuture<'static, Result<Response, Infallible>>),
 }
@@ -275,12 +275,7 @@ where
             Self::Immediate(response) => Poll::Ready(Ok(response.take().expect("KernelFuture polled after Ready"))),
             Self::Fast { fut, id, cut_off } => {
                 let mut id = || id.take().expect("id taken once");
-                if fut.context.is_cut_off() {
-                    return Poll::Ready(Ok(with_request_id(stopped(), id())));
-                }
-                if let Some(cut_off) = cut_off.as_mut()
-                    && cut_off.as_mut().poll(cx).is_ready()
-                {
+                if cut_off.is_ready(&fut.context, cx) {
                     return Poll::Ready(Ok(with_request_id(stopped(), id())));
                 }
 
@@ -295,12 +290,11 @@ where
                     }
                     Poll::Ready(Err(never)) => match never {},
                     Poll::Pending => {
-                        let context = &fut.context;
-                        let cut_off = cut_off.get_or_insert_with(|| Box::pin(context.cutting_off()));
-                        if cut_off.as_mut().poll(cx).is_ready() {
-                            return Poll::Ready(Ok(with_request_id(stopped(), id())));
+                        if cut_off.watch(&fut.context, cx) {
+                            Poll::Ready(Ok(with_request_id(stopped(), id())))
+                        } else {
+                            Poll::Pending
                         }
-                        Poll::Pending
                     }
                 }
             }
@@ -408,7 +402,7 @@ where
         KernelFuture::Fast {
             fut: ScopedFuture::new(context, fut),
             id: Some(id),
-            cut_off: None,
+            cut_off: CutOff::default(),
         }
     }
 }
@@ -573,25 +567,20 @@ where
     F: Future<Output = Response>,
 {
     tokio::pin!(fut);
-    let mut cut_off: Option<Pin<Box<dyn Future<Output = ()> + Send>>> = None;
+    let mut cut_off = CutOff::default();
 
     std::future::poll_fn(|cx| {
-        if context.is_cut_off() {
-            return Poll::Ready(None);
-        }
-        if let Some(cut_off) = cut_off.as_mut()
-            && cut_off.as_mut().poll(cx).is_ready()
-        {
+        if cut_off.is_ready(context, cx) {
             return Poll::Ready(None);
         }
         match fut.as_mut().poll(cx) {
             Poll::Ready(response) => Poll::Ready(Some(response)),
             Poll::Pending => {
-                let cut_off = cut_off.get_or_insert_with(|| Box::pin(context.cutting_off()));
-                if cut_off.as_mut().poll(cx).is_ready() {
-                    return Poll::Ready(None);
+                if cut_off.watch(context, cx) {
+                    Poll::Ready(None)
+                } else {
+                    Poll::Pending
                 }
-                Poll::Pending
             }
         }
     })
@@ -785,16 +774,14 @@ const UNHEALTHY: &str = r#"<!DOCTYPE html><html lang="en"><head><meta charset="u
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-    use std::time::Duration;
-
-    use tokio::sync::Notify;
-
     use std::pin::Pin;
+    use std::sync::Arc;
     use std::task::{self, Poll};
+    use std::time::Duration;
 
     use axum::body::{Body, Bytes};
     use http_body::{Body as HttpBody, Frame, SizeHint};
+    use tokio::sync::Notify;
 
     use crate::Application;
     use crate::context::Context;

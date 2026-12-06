@@ -586,7 +586,7 @@ impl<'writer> FormatFields<'writer> for JsonChannelFields {
             return Ok(());
         }
 
-        let parse = |object: &str| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(object);
+        let parse = |object: &str| serde_json::from_str::<Map<String, Value>>(object);
         let mut object = parse(&current.fields).map_err(|_| fmt::Error)?;
         object.extend(parse(&added).map_err(|_| fmt::Error)?);
         current.fields = serde_json::to_string(&object).map_err(|_| fmt::Error)?;
@@ -1407,10 +1407,7 @@ mod tests {
         let _ = provider.shutdown();
         let request_span = exported.iter().find(|span| span.name == "request").unwrap();
         let bytes = lines.0.lock().unwrap();
-        let lines: Vec<Value> = String::from_utf8_lossy(&bytes)
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
+        let lines = json_lines(&String::from_utf8_lossy(&bytes));
 
         assert_eq!(lines.len(), 4, "{lines:?}");
         assert_eq!(lines[0]["message"], "inside traced request");

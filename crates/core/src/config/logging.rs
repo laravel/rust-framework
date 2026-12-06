@@ -372,7 +372,7 @@ mod tests {
     }
 
     #[test]
-    fn php_laravels_levels_are_their_closest_level() {
+    fn syslog_levels_map_to_their_closest_tracing_level() {
         for (level, closest) in [
             ("notice", "info"),
             ("WARNING", "warn"),
