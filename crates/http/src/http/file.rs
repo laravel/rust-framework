@@ -212,7 +212,7 @@ impl Drop for DeleteAfterSend {
         }
         let delete = move || warn_unless_deleted(&path, std::fs::remove_file(&path));
 
-        // Avoid blocking a Tokio worker thread if the response body is dropped early.
+        // Deleting the file blocks, and a dropped body may drop it on a Tokio worker thread...
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
                 handle.spawn_blocking(delete);
