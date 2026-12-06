@@ -496,6 +496,7 @@ impl Requalify<'_> {
                 order.iter_mut().for_each(|order| self.expr(&mut order.expr));
             }
             ExprKind::Sequence(matches) => matches.iter_mut().for_each(|condition| self.condition(condition)),
+            ExprKind::Row(items) => items.iter_mut().for_each(|expr| self.expr(expr)),
             ExprKind::Value(_)
             | ExprKind::Excluded(_)
             | ExprKind::Null
@@ -596,6 +597,8 @@ pub(crate) enum ExprKind {
     Sequence(Vec<Condition>),
     /// `row_number() over (partition by .. order by ..)`.
     RowNumber(Vec<Expr>, Vec<Order>),
+    /// A row value, `(a, b)`, which compares column by column, such as a composite key.
+    Row(Vec<Expr>),
     Raw(Raw),
 }
 
@@ -692,6 +695,7 @@ impl Expr {
             }
             ExprKind::Condition(condition) => condition.has_subquery(),
             ExprKind::Sequence(conditions) => conditions.iter().any(Condition::has_subquery),
+            ExprKind::Row(items) => items.iter().any(Expr::has_subquery),
             ExprKind::Column(_)
             | ExprKind::Json(_)
             | ExprKind::Value(_)
@@ -1608,6 +1612,27 @@ impl IntoExpr for Option<Expr> {
         self.unwrap_or(Expr(ExprKind::Null))
     }
 }
+
+/// A tuple becomes a row value, `(a, b)`, such as the key of a model with a composite key.
+macro_rules! row_value {
+    ($($item:ident),+) => {
+        impl<$($item: IntoExpr),+> IntoExpr for ($($item,)+) {
+            #[allow(non_snake_case)]
+            fn into_expr(self) -> Expr {
+                let ($($item,)+) = self;
+                Expr(ExprKind::Row(vec![$($item.into_expr()),+]))
+            }
+        }
+    };
+}
+
+row_value!(A, B);
+row_value!(A, B, C);
+row_value!(A, B, C, D);
+row_value!(A, B, C, D, E);
+row_value!(A, B, C, D, E, F);
+row_value!(A, B, C, D, E, F, G);
+row_value!(A, B, C, D, E, F, G, H);
 
 /// A query in a value position becomes a subquery that returns one value.
 impl<M> IntoExpr for Builder<M> {
