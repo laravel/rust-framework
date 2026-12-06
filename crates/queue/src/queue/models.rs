@@ -11,15 +11,18 @@ use super::__queueable::{
 };
 use super::{MissingModels, Queueable};
 use crate::Result;
-use crate::model::{__Models, __query, Changes, Created, Deleted, Model, Updated};
+use crate::model::{__Models, __QueuedKey, __query, Changes, Created, Deleted, Model, Updated};
 
 /// The keys of model `M` that a restore needs, and the rows it read for them. A `required` key
 /// belongs to a bare or `Option` field, so its missing row fails the restore. A key only `Vec`
 /// fields hold may be missing: those fields leave it out.
+///
+/// Each key names the connection its row is read from, so two models with the same key on
+/// different connections stay apart.
 struct Rows<M: Model> {
-    required: Vec<M::Key>,
-    optional: Vec<M::Key>,
-    found: HashMap<M::Key, M>,
+    required: Vec<__QueuedKey<M::Key>>,
+    optional: Vec<__QueuedKey<M::Key>>,
+    found: HashMap<__QueuedKey<M::Key>, M>,
 }
 
 impl<M: Model> Default for Rows<M> {
@@ -35,18 +38,37 @@ impl<M: Model> Default for Rows<M> {
 impl<M: Model> Group for Rows<M> {
     fn load(&mut self) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
-            let keys: HashSet<_> = self.required.iter().chain(&self.optional).cloned().collect();
-            let models = __query::<M>().use_write_connection().find_many(keys).await?;
-            self.found = models
-                .into_iter()
-                .map(|model| (M::META.key.get(&model).clone(), model))
-                .collect();
+            let mut connections: HashMap<Option<String>, HashSet<M::Key>> = HashMap::new();
+            for stored in self.required.iter().chain(&self.optional) {
+                connections
+                    .entry(stored.connection.clone())
+                    .or_default()
+                    .insert(stored.key.clone());
+            }
+            let mut connections: Vec<_> = connections.into_iter().collect();
+            connections.sort_by(|(one, _), (other, _)| one.cmp(other));
+            for (connection, keys) in connections {
+                let query = match &connection {
+                    Some(name) => __query::<M>().connection(name.as_str()),
+                    None => __query::<M>(),
+                };
+                for model in query.use_write_connection().find_many(keys).await? {
+                    let key = M::META.key.get(&model).clone();
+                    self.found.insert(
+                        __QueuedKey {
+                            key,
+                            connection: connection.clone(),
+                        },
+                        model,
+                    );
+                }
+            }
 
             let mut missing: Vec<String> = self
                 .required
                 .iter()
                 .filter(|key| !self.found.contains_key(key))
-                .map(ToString::to_string)
+                .map(|stored| stored.key.to_string())
                 .collect();
             missing.sort_unstable();
             missing.dedup();
@@ -60,7 +82,7 @@ impl<M: Model> Group for Rows<M> {
 }
 
 fn key<M: Model>(model: &M, name: &str) -> Result<serde_json::Value> {
-    serde_json::to_value(M::META.key.get(model)).map_err(|error| __undecodable(format!("field `{name}`: {error}")))
+    serde_json::to_value(__QueuedKey::of(model)).map_err(|error| __undecodable(format!("field `{name}`: {error}")))
 }
 
 fn parse<T: serde::de::DeserializeOwned>(stored: Option<serde_json::Value>, name: &str) -> Result<T> {
@@ -73,8 +95,7 @@ fn parse<T: serde::de::DeserializeOwned>(stored: Option<serde_json::Value>, name
 fn record<'a, M: Model>(rows: &mut ModelRows, models: impl IntoIterator<Item = &'a M>) {
     let rows = rows.group::<Rows<M>>();
     for model in models {
-        rows.found
-            .insert(M::META.key.get(model).clone(), model.__without_relations());
+        rows.found.insert(__QueuedKey::of(model), model.__without_relations());
     }
 }
 
@@ -114,7 +135,8 @@ impl<M: Model> DefaultKind<Vec<M>> for ModelKind {
     }
 }
 
-/// Stored as `{"model": 42}`, and restored by reading the row again.
+/// Stored as `{"model": 42}`, and restored by reading the row again. A model read from another
+/// connection than its default stores `{"model": {"key": 42, "connection": "tenant"}}`.
 impl<M: Model> Queueable for Created<M> {
     fn __store(&self, rows: &mut ModelRows) -> Result<serde_json::Value> {
         record(rows, [&self.model]);

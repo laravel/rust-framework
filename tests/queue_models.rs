@@ -201,6 +201,7 @@ struct Processed(Mutex<Vec<String>>);
 async fn application(name: &str) -> (TempDir, Application) {
     let directory = TempDir::new(name);
     let url = format!("sqlite://{}?mode=rwc", directory.join("models.sqlite").display());
+    let tenant = format!("sqlite://{}?mode=rwc", directory.join("tenant.sqlite").display());
     let reported = Reported::default();
     let app = Application::configure()
         .replace_env(Env::default())
@@ -211,6 +212,10 @@ async fn application(name: &str) -> (TempDir, Application) {
                 .database
                 .connections
                 .insert("primary".into(), ConnectionConfig::new(url));
+            config
+                .database
+                .connections
+                .insert("tenant".into(), ConnectionConfig::new(tenant));
         })
         .with_services({
             let reported = reported.clone();
@@ -246,6 +251,10 @@ async fn application(name: &str) -> (TempDir, Application) {
             "CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, title TEXT NOT NULL)",
         ] {
             connection.query(db::sqlx::AssertSqlSafe(table)).statement().await?;
+            db::connection("tenant")?
+                .query(db::sqlx::AssertSqlSafe(table))
+                .statement()
+                .await?;
         }
         let queries = Arc::clone(&laravel::resolve::<Queries>().await?.0);
         connection.listen(move |query| queries.lock().unwrap().push(query.sql.to_string()));
@@ -567,6 +576,90 @@ async fn model_events_queue_their_keys_and_updated_keeps_only_the_changed_column
              listener that isn't queued"
         ),
         "{errors:?}"
+    );
+}
+
+/// Creates the users that `tenant` holds: Tenant Taylor, then Tenant Abigail. Their keys, 1 and
+/// 2, are also the keys of the users `seed` creates on the default connection.
+async fn seed_tenant(app: &Application) {
+    app.scope(async || {
+        db::using_connection("tenant", async {
+            for (name, email) in [
+                ("Tenant Taylor", "taylor@tenant.test"),
+                ("Tenant Abigail", "abigail@tenant.test"),
+            ] {
+                create!(User { name, email }).quietly().await?;
+            }
+            Ok::<_, laravel::Error>(())
+        })
+        .await
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn model_fields_are_read_again_from_the_connection_they_were_read_from() {
+    let (_directory, app) = application("queue-models-connections").await;
+    let (taylor, _abigail, _posts) = seed(&app).await;
+    seed_tenant(&app).await;
+    app.scope(async || {
+        let author = User::query().connection("tenant").find_or_fail(1).await?;
+        let reader = db::using_connection("tenant", User::query().find_or_fail(2)).await?;
+        Announce {
+            author,
+            readers: vec![taylor, reader],
+        }
+        .dispatch()
+        .await
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(
+        queued(&app).await,
+        [json!({
+            "author": { "key": 1, "connection": "tenant" },
+            "readers": [1, { "key": 2, "connection": "tenant" }],
+        })]
+    );
+
+    work(&app).await.assert_successful();
+
+    assert_eq!(
+        records(&app).await,
+        [r#"Tenant Taylor announced to ["Taylor", "Tenant Abigail"]"#]
+    );
+}
+
+#[tokio::test]
+async fn queued_listeners_read_the_model_again_from_its_connection() {
+    let (_directory, app) = application("queue-models-listener-connections").await;
+    seed(&app).await;
+    seed_tenant(&app).await;
+    app.scope(async || {
+        let mut user = User::query().connection("tenant").find_or_fail(1).await?;
+        update!(user {
+            email: "new@tenant.test"
+        })
+        .await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+
+    let queued = queued(&app).await;
+    assert_eq!(queued.len(), 2, "{queued:?}");
+    assert_eq!(
+        queued[0],
+        json!({ "model": { "key": 1, "connection": "tenant" }, "changes": ["email"] })
+    );
+
+    work(&app).await.assert_successful();
+
+    assert_eq!(
+        records(&app).await,
+        [r#"reverify Tenant Taylor <new@tenant.test>: true ["email"]"#]
     );
 }
 

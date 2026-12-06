@@ -400,6 +400,8 @@ impl ProcessPodcast {
 
 Pass the model directly when dispatching (`ProcessPodcast { podcast }.dispatch().await?`). `Option<Podcast>` and `Vec<Podcast>` fields also store keys and reload the models when the job runs. Relationships are not serialized, so load any relationships `handle` needs, for example `self.podcast.load(Podcast::episodes).await?`.
 
+The worker reloads each model from the database connection it was read from. A model read with `Podcast::query().connection("tenant")`, or inside `db::using_connection("tenant", ...)`, is stored with its connection's name, so a job dispatched for one tenant never reloads another tenant's row with the same key. Queued listeners that take a model event, such as `Updated<Podcast>`, reload the model the same way.
+
 If a model's row no longer exists when the job runs, the worker deletes the job without running it. For example, there's no reason to process a podcast that its author has since deleted, and retrying the job couldn't bring the record back anyway. The worker logs each job it deletes this way at the `info` level, naming the missing model and its keys, and the [`JobProcessed`](#events) event for the job reports the `MissingModels` outcome. For a `Vec<Podcast>` field, the worker leaves out the deleted records and runs the job with the remaining models.
 
 When the deleted job is part of a [chain](#job-chains), the rest of the chain doesn't run, and the [chain's `catch` callback](#chain-failures) isn't called, since no job failed. In a [batch](#job-batches), the job and the rest of its chain count as skipped, so the batch can still finish and run its `then` callbacks.
