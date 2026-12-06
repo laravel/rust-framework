@@ -392,8 +392,8 @@ fn read_with(
         let skip_immediately = matches!(failure.kind, Kind::Duplicate);
         let (path, message, kind) = failure.resolve();
 
-        // If a custom sequence visitor rejected a shortened sequence (or a parent rejected it),
-        // retry without skipping those sequences rather than recording a bogus error.
+        // A custom sequence visitor, or a parent, may reject a shortened sequence, so read again...
+        // without skipping those sequences rather than record a bogus error...
         if !skipped_seqs.is_empty() {
             let mut disabled = false;
             for (seq_key, seq_path) in &skipped_seqs {
@@ -2081,7 +2081,7 @@ mod tests {
             .expect("large RawValue is cached and bounded across retries");
         assert!(count < MAX_READINGS, "RawValue weight bounds retries: {count}");
 
-        // Small RawValue + a couple of missing fields still recovers the complete payload.
+        // A small `RawValue` beside a missing field still recovers the complete payload...
         let small = json!({ "payload": { "a": 1 }, "items": [{}] });
         let small = crate::http::input::from_json_map(small.as_object().unwrap().clone());
         let outcome = decode_for_validation::<WithRaw>(&small);

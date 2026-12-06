@@ -128,7 +128,7 @@ impl Entry {
                     format!("`{name}` configures the struct, so it belongs in `#[validate(..)]` above the struct"),
                 ));
             }
-            // `in` is a keyword, so it can't start a custom rule's expression.
+            // `in` is a keyword, so it can't start a custom rule's expression...
             if name == "in" {
                 return Err(unknown_rule(&ident));
             }
