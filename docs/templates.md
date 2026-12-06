@@ -42,6 +42,14 @@ Laravel's [views](views.md) use [Jinja](https://jinja.palletsprojects.com) templ
 > [!NOTE]
 > To learn where view files live and how handlers pass data to them, check out the [views guide](views.md). For the full template language reference, check out [MiniJinja's syntax documentation](https://docs.rs/minijinja/latest/minijinja/syntax/index.html).
 
+To scaffold a view, run `make:view` with its name in dot notation:
+
+```bash
+laravel make:view posts.create
+```
+
+The command creates `resources/views/posts/create.html` with a starter template, and refuses to replace a file that already exists. Pass `--force` (or `-f`) to replace it. It is available when the `minijinja` feature is enabled, which is the default.
+
 <a name="displaying-data"></a>
 ## Displaying data
 

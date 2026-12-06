@@ -36,6 +36,8 @@ mod feature_templates;
 mod hashing;
 mod logging;
 mod lottery;
+#[cfg(feature = "minijinja")]
+mod make_view;
 mod module_layers;
 mod once_attribute;
 #[cfg(feature = "redis")]

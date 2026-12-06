@@ -460,6 +460,7 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
         "mail:send",
         "make",
         "make:migration",
+        "make:view",
         "migrate",
         "migrate:fresh",
         "migrate:status",
@@ -508,7 +509,6 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
             || ![
                 "db",
                 "db:seed",
-                "make",
                 "make:migration",
                 "migrate",
                 "migrate:fresh",
@@ -522,6 +522,8 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
             ]
             .contains(name)
     });
+    expected.retain(|name| cfg!(feature = "database") || cfg!(feature = "minijinja") || *name != "make");
+    expected.retain(|name| cfg!(feature = "minijinja") || *name != "make:view");
     expected.retain(|name| cfg!(feature = "search") || !name.starts_with("search"));
     expected.retain(|name| cfg!(feature = "reverb") || !name.starts_with("reverb"));
 
