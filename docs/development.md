@@ -90,9 +90,31 @@ build-dir = "{cargo-cache-home}/build/laravel-rust"
 
 With this setting in place, Cargo stores compiled dependencies and intermediate artifacts in one shared directory under your Cargo cache home (`~/.cargo/build/laravel-rust` on macOS and Linux by default). Each application's own `target/` directory stays small because it holds only your project's final binaries.
 
-When you create a second Laravel application, or check out a new Git worktree for a feature branch, Cargo reuses the dependencies it already compiled. A fresh build compiles your application's own code in seconds instead of rebuilding the entire dependency graph and writing another gigabyte or more to disk.
+When you create a second Laravel application, Cargo reuses the dependencies it already compiled. A fresh build compiles your application's own code in seconds instead of rebuilding the entire dependency graph and writing another gigabyte or more to disk.
 
 If you'd rather keep an application's build artifacts isolated inside its own `target/` directory, remove the `build-dir` line from `.cargo/config.toml`.
+
+> [!WARNING]
+> Don't share one build directory between several checkouts of the same application, such as Git worktrees. Cargo identifies your application's own crate by its path inside the workspace, not by where the checkout lives on disk, so every checkout shares a single set of build artifacts for your application and Cargo tells them apart by file modification times alone. A build in one worktree can then print `Finished` without compiling and leave you with a binary built from another worktree's source. The same happens when two worktrees build at the same time.
+
+If you work in Git worktrees, which is common when several AI agents work on one application side by side, give each checkout its own build directory by adding Cargo's `{workspace-path-hash}` template to the path:
+
+```toml
+[build]
+build-dir = "{cargo-cache-home}/build/laravel-rust/{workspace-path-hash}"
+```
+
+Each checkout then compiles its dependencies once. To skip that first build in a new worktree, copy an existing checkout's build directory before you build. Find a checkout's build directory by running `cargo metadata --format-version 1 --no-deps` inside it and reading `build_directory`. On file systems that support copy-on-write clones, the copy is instant and takes no extra space until the two directories diverge:
+
+```shell
+# macOS (APFS)
+cp -c -R <existing-build-directory> <new-build-directory>
+
+# Linux (Btrfs, XFS)
+cp --reflink=auto -R <existing-build-directory> <new-build-directory>
+```
+
+Cargo finds the copied dependencies up to date and rebuilds only your application's own code.
 
 <a name="faster-smaller-development-builds"></a>
 ### Faster, smaller development builds
