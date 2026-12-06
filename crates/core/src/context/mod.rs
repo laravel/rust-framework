@@ -179,10 +179,9 @@ impl LazyOrigin {
 
     #[must_use]
     pub fn into_string(mut self) -> String {
-        if let Some(s) = self.formatted.take() {
-            return s;
-        }
-        format!("{}://{}", self.scheme_str(), self.host_str())
+        self.formatted
+            .take()
+            .unwrap_or_else(|| format!("{}://{}", self.scheme_str(), self.host_str()))
     }
 }
 

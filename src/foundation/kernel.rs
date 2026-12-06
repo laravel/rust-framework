@@ -46,7 +46,7 @@ pub(super) fn wrap(
         tower::ServiceBuilder::new()
             .layer(KernelLayer(kernel))
             .layer(boundary)
-            // Enforce LimitBody and LimitUploads for framework input and Axum extractors, not Axum's default limit.
+            // Enforce LimitBody and LimitUploads for framework input and Axum extractors, not Axum's default limit...
             .layer(DisableDefaultBodyLimitLayer)
             .layer(boot)
             .option_layer(global_chain)
@@ -156,7 +156,7 @@ where
     type Output = Result<Response, Infallible>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<Self::Output> {
-        // SAFETY: we never move the inner future out of `self`; both variants are structurally pinned.
+        // SAFETY: we never move the inner future out of `self`; both variants are structurally pinned...
         match unsafe { self.get_unchecked_mut() } {
             Self::Ready(fut) => unsafe { Pin::new_unchecked(fut) }.poll(cx),
             Self::Booting(fut) => fut.as_mut().poll(cx),
@@ -237,7 +237,7 @@ impl<F: Future> Future for ScopedFuture<F> {
     type Output = F::Output;
 
     fn poll(self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<Self::Output> {
-        // SAFETY: `fut` is structurally pinned and never moved out of `self`.
+        // SAFETY: `fut` is structurally pinned and never moved out of `self`...
         let this = unsafe { self.get_unchecked_mut() };
         let fut = unsafe { Pin::new_unchecked(&mut *this.fut) };
         this.context.clone().sync_scope(|| fut.poll(cx))
@@ -246,7 +246,7 @@ impl<F: Future> Future for ScopedFuture<F> {
 
 impl<F> Drop for ScopedFuture<F> {
     fn drop(&mut self) {
-        // SAFETY: `fut` is dropped once here and never accessed again.
+        // SAFETY: `fut` is dropped once here and never accessed again...
         self.context
             .clone()
             .sync_scope(|| unsafe { ManuallyDrop::drop(&mut self.fut) });
@@ -652,7 +652,7 @@ impl Drop for RequestLine {
             let duration_ms = crate::foundation::telemetry::duration_ms(elapsed);
             let status = self.status;
             let _entered = (!self.span.is_disabled()).then(|| self.span.enter());
-            // In the request's context, so the line carries its request metadata, values, and Laravel
+            // In the request's context, so the line carries its request metadata, values, and Laravel...
             // Cloud's request ID. The macros format the elapsed time only when a channel takes the line...
             self.context.clone().sync_scope(|| {
                 let request = self.context.request();
@@ -677,8 +677,8 @@ impl Drop for RequestLine {
                 }
             });
         }
-        // End the OpenTelemetry span now so detached `task::background` work holding a parent
-        // handle doesn't inflate the HTTP request span's duration.
+        // End the OpenTelemetry span now so detached `task::background` work holding a parent...
+        // handle doesn't inflate the HTTP request span's duration...
         if !self.span.is_disabled() {
             super::telemetry::end_now(&self.span);
         }
@@ -717,8 +717,8 @@ impl HttpBody for Logged {
 
 impl Drop for Logged {
     fn drop(&mut self) {
-        // The server stops polling a body that reports its end, such as an empty one or the last
-        // frame of one with a known length.
+        // The server stops polling a body that reports its end, such as an empty one or the last...
+        // frame of one with a known length...
         if self.body.is_end_stream() {
             self.line.status = self.status;
         }
