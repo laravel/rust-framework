@@ -7,6 +7,7 @@
 - [Resetting the password](#resetting-the-password)
     - [Logging the user in after a reset](#logging-in-after-a-reset)
     - [Checking a link before showing the form](#checking-a-link)
+    - [Cancelling a link](#cancelling-a-link)
 - [Customizing the reset email](#customizing-the-reset-email)
 - [Testing](#testing)
 
@@ -192,6 +193,15 @@ pub async fn show_reset_password(
         props! { "token" => token, "email" => email },
     ))
 }
+```
+
+<a name="cancelling-a-link"></a>
+### Cancelling a link
+
+`reset` deletes the token, so each link works once. When the password changes some other way, such as on a settings page, call `delete_token` so a link sent earlier stops working too:
+
+```rust
+passwords.delete_token(&user).await?;
 ```
 
 <a name="customizing-the-reset-email"></a>

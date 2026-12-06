@@ -14,6 +14,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::Instrument;
 
+pub use self::control::restart;
 use self::control::{Next, Signals};
 use super::QueueManager;
 use super::driver::stopped;

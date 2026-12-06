@@ -60,8 +60,8 @@ pub use laravel_http::auth::{__Page, __PageKind, __VerifiedUser, __authenticated
 #[doc(inline)]
 pub use laravel_http::auth::{
     Ability, Access, Auth, AuthConfig, Authenticatable, Authenticate, AuthenticateVia, Authenticated, Authorizable,
-    Decision, MustVerifyEmail, PendingAttempt, PendingLogin, RedirectIfAuthenticated, RememberToken, RequestGuard,
-    RequireVerifiedEmail, UserProvider, page, policy,
+    Decision, MustVerifyEmail, PageKind, PendingAttempt, PendingLogin, RedirectIfAuthenticated, RememberToken,
+    RequestGuard, RequireVerifiedEmail, UserProvider, page, policy, unauthenticated, user_provider,
 };
 
 pub use self::passwords::{Passwords, ResetPasswordEmail};

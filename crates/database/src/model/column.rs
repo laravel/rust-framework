@@ -144,14 +144,32 @@ impl<M, T> Column<M, T> {
     }
 
     /// Returns the model's value for this column.
-    #[doc(hidden)]
+    ///
+    /// The model's field holds the same value, so `Post::title.get(&post)` is `&post.title`. Use
+    /// it in code that only knows the model as `M: Model` and takes its columns as values, such as
+    /// a package that reads the key of any model:
+    ///
+    /// ```
+    /// use laravel::model::Model;
+    ///
+    /// fn key_of<M: Model>(model: &M) -> &M::Key {
+    ///     M::META.key.get(model)
+    /// }
+    /// ```
     pub fn get<'a>(&self, model: &'a M) -> &'a T {
         (self.get)(model)
     }
 
+    /// Returns the model's field for this column, to change the value in memory.
+    ///
+    /// As with setting `post.title` directly, the change stays in memory until an update writes it.
+    pub fn get_mut<'a>(&self, model: &'a mut M) -> &'a mut T {
+        (self.get_mut)(model)
+    }
+
     #[doc(hidden)]
     pub fn __get_mut<'a>(&self, model: &'a mut M) -> &'a mut T {
-        (self.get_mut)(model)
+        self.get_mut(model)
     }
 }
 
@@ -562,8 +580,8 @@ impl<M, T, V: ComparableTo<T>> InOrderOfColumn<V> for Column<M, T> {
 /// A type whose columns a query of model `M` can name.
 ///
 /// The type is either `M` itself or a [`JoinRow`](super::JoinRow), whose table a relation's query
-/// joins.
-#[doc(hidden)]
+/// joins. Methods such as `with_sum` take a `Column<C, T>` where `C: QueryTable<R::Related>`; use
+/// the same bound to pass such a column through a function of your own.
 #[diagnostic::on_unimplemented(
     message = "a column of `{Self}` isn't a column of a `{M}` query",
     label = "expected a column of `{M}`, or of a join row",

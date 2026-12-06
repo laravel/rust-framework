@@ -285,6 +285,22 @@ impl<U: Authenticatable> Passwords<U> {
         Ok(user)
     }
 
+    /// Deletes the user's reset token, so the link that was sent to them stops working.
+    ///
+    /// [`reset`](Self::reset) deletes the token itself. Call `delete_token` when the password
+    /// changes some other way, such as on a settings page, or after a reset of your own that
+    /// checked the token with [`validate`](Self::validate). Deleting a token that doesn't exist
+    /// does nothing.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the cache fails.
+    pub async fn delete_token(&self, user: &U) -> Result<()> {
+        self.cache.forget(&self.key(user)?).await?;
+
+        Ok(())
+    }
+
     /// The cache key of the user's reset token.
     fn key(&self, user: &U) -> Result<String> {
         Ok(format!("password_reset:web:{}", super::id_string(&user.auth_id())?))

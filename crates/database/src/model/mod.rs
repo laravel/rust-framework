@@ -35,8 +35,8 @@ use crate::time::Timestamp;
 
 pub use self::aggregate::{Numeric, Ordered, RelationCount};
 #[doc(hidden)]
-pub use self::column::{__Date, __Json, __Text, __Time, __Vector, QueryTable};
-pub use self::column::{Column, ComparableList, ComparableTo};
+pub use self::column::{__Date, __Json, __Text, __Time, __Vector};
+pub use self::column::{Column, ComparableList, ComparableTo, QueryTable};
 #[doc(hidden)]
 pub use self::create::{__Related, __create_many, __require_columns, CreateBuilder, Parent};
 pub use self::create::{CreateMany, IntoCreate, IntoParent, IntoRow, Replica};
@@ -86,10 +86,11 @@ pub use self::relation::{
 pub use self::relation::{
     Eager, ForeignKey, IntoAggregate, IntoCount, IntoEager, IntoHas, ModelList, Relation, RelationQuery,
 };
+pub use self::update::UpdateBuilder;
 #[doc(hidden)]
 pub use self::update::save;
 #[doc(hidden)]
-pub use self::update::{__update_values, MassUpdateBuilder, UpdateBuilder, Updates};
+pub use self::update::{__update_values, MassUpdateBuilder, Updates};
 #[doc(hidden)]
 pub use self::write::{
     __delete, __destroy, __first_or_create, __fresh, __insert, __refresh, __update_or_create, __upsert, Assignments,
@@ -149,6 +150,71 @@ pub trait Model:
     /// key, the timestamps, and the columns that `except` names.
     #[doc(hidden)]
     fn __replicate(&self, values: &mut Assignments<Self>, except: &[&str]);
+
+    /// Start a query on the model's table.
+    ///
+    /// `#[model]` gives each model a `query` function of its own, so `Post::query()` already works.
+    /// This method is for code that only knows the model as `M: Model`, such as a package function
+    /// that takes the application's user model:
+    ///
+    /// ```no_run
+    /// use laravel::model::Model;
+    ///
+    /// async fn find_user<U: Model>(id: U::Key) -> laravel::Result<Option<U>> {
+    ///     U::query().find(id).await
+    /// }
+    /// ```
+    ///
+    /// The query runs on the model's connection, as `Post::query()` does.
+    fn query() -> crate::db::Builder<Self> {
+        query::__query()
+    }
+
+    /// Insert `rows`, each a `row!` or a [`Fill`] struct, as the model's own
+    /// `insert` does, and return how many rows were inserted.
+    ///
+    /// The insert sets both timestamps, runs no hooks, and dispatches no events. Use it in code that
+    /// only knows the model as `M: Model`.
+    #[track_caller]
+    fn insert<V: IntoRow<Self>>(rows: impl IntoIterator<Item = V>) -> impl Future<Output = crate::Result<u64>> + Send {
+        write::__insert(rows)
+    }
+
+    /// Insert `rows` as [`insert`](Self::insert) does, and update the rows that conflict on the
+    /// `unique_by` columns with the `updates` columns instead, as the model's own `upsert` does.
+    ///
+    /// Returns the number of affected rows. MySQL counts an updated row twice.
+    #[track_caller]
+    fn upsert<V: IntoRow<Self>>(
+        rows: impl IntoIterator<Item = V>,
+        unique_by: impl Columns<Self>,
+        updates: impl Columns<Self>,
+    ) -> impl Future<Output = crate::Result<u64>> + Send {
+        write::__upsert(rows, unique_by, updates)
+    }
+
+    /// Start creating one model from `row`, a `row!` or a [`Fill`] struct.
+    ///
+    /// Await the returned builder to insert the row and return the model as the database stored
+    /// it. Unlike [`insert`](Self::insert), the create runs the model's `creating` hook and
+    /// dispatches its `Created` event, as `create!` does. Use it in code that only knows the model as
+    /// `M: Model`:
+    ///
+    /// ```no_run
+    /// use laravel::model::{IntoRow, Model};
+    ///
+    /// async fn import<M: Model>(rows: Vec<impl IntoRow<M>>) -> laravel::Result<Vec<M>> {
+    ///     let mut models = Vec::new();
+    ///     for row in rows {
+    ///         models.push(M::create_from(row).await?);
+    ///     }
+    ///     Ok(models)
+    /// }
+    /// ```
+    #[track_caller]
+    fn create_from(row: impl IntoRow<Self>) -> Self::Create {
+        Self::Create::from(row.__into_row(std::panic::Location::caller()))
+    }
 }
 
 /// What a query needs to know about a [`Model`].

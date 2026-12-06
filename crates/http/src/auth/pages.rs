@@ -1,13 +1,16 @@
 use std::collections::HashSet;
+use std::fmt;
+use std::panic::Location;
 
 use super::AuthConfig;
 use crate::routing::HandlerId;
 use crate::routing::table::RouteTable;
 
-/// A page that authentication sends users to, which `#[laravel::auth::page(..)]` marks.
-#[doc(hidden)]
+/// A page that authentication sends users to, which `#[laravel::auth::page(..)]` marks, or
+/// [`AuthConfig::page`] names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum __PageKind {
+#[non_exhaustive]
+pub enum PageKind {
     /// Where [`Authenticate`](super::Authenticate) sends guests.
     Login,
     /// Where password reset emails link to, with the token in its path.
@@ -21,7 +24,10 @@ pub enum __PageKind {
     VerifyEmail,
 }
 
-impl __PageKind {
+#[doc(hidden)]
+pub use PageKind as __PageKind;
+
+impl PageKind {
     const fn attribute(self) -> &'static str {
         match self {
             Self::Login => "#[laravel::auth::page(login)]",
@@ -56,12 +62,29 @@ inventory::collect!(__Page);
 #[derive(Debug, Clone, Copy)]
 pub struct Page {
     pub handler: HandlerId,
-    location: &'static str,
+    location: Marked,
+}
+
+/// Where a handler was marked: by `#[laravel::auth::page(..)]`, or by a call to
+/// [`AuthConfig::page`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Marked {
+    Attribute(&'static str),
+    Call(&'static Location<'static>),
+}
+
+impl fmt::Display for Marked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Attribute(location) => f.write_str(location),
+            Self::Call(location) => write!(f, "{}:{}", location.file(), location.line()),
+        }
+    }
 }
 
 impl Page {
     /// Names the handler, its mark, and where it was marked, to start a startup error.
-    fn describe(self, kind: __PageKind) -> String {
+    fn describe(self, kind: PageKind) -> String {
         format!(
             "`{}` is marked `{}` at {}",
             self.handler.name,
@@ -82,23 +105,23 @@ pub struct Pages {
 }
 
 impl Pages {
-    fn slot(&mut self, kind: __PageKind) -> &mut Option<Page> {
+    fn slot(&mut self, kind: PageKind) -> &mut Option<Page> {
         match kind {
-            __PageKind::Login => &mut self.login,
-            __PageKind::ResetPassword => &mut self.reset_password,
-            __PageKind::Home => &mut self.home,
-            __PageKind::VerificationNotice => &mut self.verification_notice,
-            __PageKind::VerifyEmail => &mut self.verify_email,
+            PageKind::Login => &mut self.login,
+            PageKind::ResetPassword => &mut self.reset_password,
+            PageKind::Home => &mut self.home,
+            PageKind::VerificationNotice => &mut self.verification_notice,
+            PageKind::VerifyEmail => &mut self.verify_email,
         }
     }
 
-    fn marked(&self) -> impl Iterator<Item = (__PageKind, Page)> {
+    fn marked(&self) -> impl Iterator<Item = (PageKind, Page)> {
         [
-            (__PageKind::Login, self.login),
-            (__PageKind::ResetPassword, self.reset_password),
-            (__PageKind::Home, self.home),
-            (__PageKind::VerificationNotice, self.verification_notice),
-            (__PageKind::VerifyEmail, self.verify_email),
+            (PageKind::Login, self.login),
+            (PageKind::ResetPassword, self.reset_password),
+            (PageKind::Home, self.home),
+            (PageKind::VerificationNotice, self.verification_notice),
+            (PageKind::VerifyEmail, self.verify_email),
         ]
         .into_iter()
         .filter_map(|(kind, page)| Some((kind, page?)))
@@ -147,8 +170,8 @@ impl Pages {
         }
 
         [
-            (__PageKind::VerificationNotice, self.verification_notice),
-            (__PageKind::VerifyEmail, self.verify_email),
+            (PageKind::VerificationNotice, self.verification_notice),
+            (PageKind::VerifyEmail, self.verify_email),
         ]
         .into_iter()
         .filter_map(|(kind, page)| {
@@ -171,7 +194,7 @@ pub(crate) struct Marks {
 }
 
 impl Marks {
-    pub(crate) fn mark(&mut self, kind: __PageKind, handler: HandlerId, location: &'static str) {
+    pub(crate) fn mark(&mut self, kind: PageKind, handler: HandlerId, location: Marked) {
         match self.pages.slot(kind) {
             Some(page) if page.handler != handler => self.conflicts.push(format!(
                 "`{}` at {} and `{}` at {} are both marked `{}`: mark one page of each kind",
