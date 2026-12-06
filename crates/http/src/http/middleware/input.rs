@@ -156,7 +156,7 @@ fn build_empty_to_null_transform(except: Arc<[String]>) -> Transform {
 
 impl Default for ConvertEmptyStringsToNull {
     fn default() -> Self {
-        Self::except(Vec::<String>::new())
+        Self::except(std::iter::empty::<String>())
     }
 }
 

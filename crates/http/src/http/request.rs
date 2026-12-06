@@ -65,7 +65,7 @@ pub struct Request {
     loaded: Option<Loaded>,
     input: Arc<InputObject>,
     conflicts: Vec<Vec<String>>,
-    /// The exact path segments that validation found holding passwords...
+    /// The exact path segments that validation found holding passwords.
     passwords: Mutex<Vec<Vec<String>>>,
     /// Lazily resolved from `Context` or extensions when `encrypter()`, `id()`, or `current_route()` is read.
     encrypter: OnceLock<Encrypter>,

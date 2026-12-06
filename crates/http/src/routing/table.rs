@@ -119,6 +119,15 @@ impl CurrentRoute {
         &self.params
     }
 
+    pub(super) fn with_from_parts<R>(parts: &http::request::Parts, f: impl FnOnce(&Self) -> R) -> Option<R> {
+        if let Some(route) = parts.extensions.get::<Self>() {
+            return Some(f(route));
+        }
+
+        let from_context = Context::with_current(|ctx| ctx.request()?.current_route().cloned()).flatten()?;
+        from_context.downcast_ref::<Self>().map(f)
+    }
+
     pub(crate) fn group(&self) -> Option<Group> {
         self.route.group
     }
