@@ -3,6 +3,9 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
+
+use futures_util::future::BoxFuture;
 use std::time::Duration;
 
 use super::Env;
@@ -89,6 +92,28 @@ pub enum ConnectionConfig {
     Log,
     /// Delivers nothing, and logs nothing.
     Discard,
+    /// Publishes through an application-provided transport.
+    Custom(Arc<dyn Transport>),
+}
+
+/// A broadcaster used by both immediate broadcasts and queued broadcast delivery.
+pub trait Transport: fmt::Debug + Send + Sync + 'static {
+    /// Deliver the event to the named wire channels. An excluded socket, when present, must
+    /// be omitted from delivery or reported as unsupported.
+    fn publish<'a>(&'a self, message: Envelope<'a>) -> BoxFuture<'a, crate::Result<()>>;
+}
+
+/// The checked event data a broadcast transport receives.
+#[derive(Clone, Copy, Debug)]
+pub struct Envelope<'a> {
+    /// The event name clients listen for.
+    pub name: &'a str,
+    /// Wire channel names, including any private or presence prefix.
+    pub channels: &'a [String],
+    /// The serialized JSON object.
+    pub data: &'a str,
+    /// A socket ID to omit when sending to subscribers.
+    pub socket: Option<&'a str>,
 }
 
 impl From<Reverb> for ConnectionConfig {

@@ -1279,3 +1279,74 @@ async fn broadcast_props_are_sent_under_the_inertia_key_beside_the_payload() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn custom_transport_receives_immediate_and_queued_messages() {
+    type Record = (String, Vec<String>, String, Option<String>);
+
+    #[derive(Debug, Default)]
+    struct Publisher(std::sync::Mutex<Vec<Record>>);
+
+    impl broadcast::Transport for Publisher {
+        fn publish<'a>(
+            &'a self,
+            message: broadcast::Envelope<'a>,
+        ) -> futures_util::future::BoxFuture<'a, laravel::Result<()>> {
+            Box::pin(async move {
+                self.0.lock().unwrap().push((
+                    message.name.to_owned(),
+                    message.channels.to_vec(),
+                    message.data.to_owned(),
+                    message.socket.map(str::to_owned),
+                ));
+                Ok(())
+            })
+        }
+    }
+
+    let publisher = Arc::new(Publisher::default());
+    let app = configure()
+        .with_config({
+            let publisher = publisher.clone();
+            move |config, _| {
+                config.broadcasting.default = "custom".into();
+                config.broadcasting.queue_connection = Some("sync".into());
+                config.broadcasting.add_connection(
+                    "custom",
+                    laravel::config::broadcasting::ConnectionConfig::Custom(publisher),
+                );
+            }
+        })
+        .create();
+
+    app.scope(async || {
+        broadcast::private("exports.42")
+            .send_now("requested", json!({"status": "queued"}))
+            .await
+            .unwrap();
+        broadcast::private("exports.42")
+            .send("completed", json!({"status": "ready"}))
+            .except_socket("12.34")
+            .await
+            .unwrap();
+    })
+    .await;
+
+    assert_eq!(
+        *publisher.0.lock().unwrap(),
+        [
+            (
+                "requested".into(),
+                vec!["private-exports.42".into()],
+                r#"{"status":"queued"}"#.into(),
+                None
+            ),
+            (
+                "completed".into(),
+                vec!["private-exports.42".into()],
+                r#"{"status":"ready"}"#.into(),
+                Some("12.34".into())
+            ),
+        ]
+    );
+}
