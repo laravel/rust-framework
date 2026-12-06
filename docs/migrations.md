@@ -216,6 +216,8 @@ To seed the database immediately after rebuilding it, pass `--seed` to run your 
 laravel migrate:fresh --seed
 ```
 
+Before dropping all tables, `migrate:fresh` dispatches `laravel::db::events::DatabaseRefreshing` with the target `connection` name and a `default` flag indicating whether it is the application's default connection. Returning an error from a listener aborts `migrate:fresh` before any table is dropped, which lets packages clean up external resources (such as per-tenant databases or schemas) while central tables are still intact. After migrations and any `--seed` seeder succeed, `migrate:fresh` dispatches `laravel::db::events::DatabaseRefreshed`.
+
 <a name="choosing-a-connection"></a>
 ### Choosing a connection
 
