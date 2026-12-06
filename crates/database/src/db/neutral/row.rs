@@ -5,6 +5,8 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use jiff::civil::{Date, DateTime, Time};
 use sqlx::TypeInfo as _;
+#[cfg(feature = "database-postgres")]
+use sqlx::postgres::PgTypeKind;
 use sqlx::{Column as _, Row as _, ValueRef as _};
 use ulid::Ulid;
 use uuid::Uuid;
@@ -334,24 +336,7 @@ pub trait Decode: Sized {
 
 #[doc(hidden)]
 pub fn __decode_enum<T: serde::de::DeserializeOwned>(row: &AnyRow, index: usize) -> Result<T> {
-    let value = match row {
-        #[cfg(feature = "database-postgres")]
-        AnyRow::Postgres(native_row) => {
-            use sqlx::postgres::PgTypeKind;
-            use sqlx::{Column, Row};
-
-            let column = native_row.try_column(index)?;
-
-            if matches!(column.type_info().kind(), PgTypeKind::Enum(_)) {
-                native_row.try_get_unchecked::<String, _>(index)?
-            } else {
-                String::decode(row, index)?
-            }
-        }
-        #[allow(unreachable_patterns)]
-        _ => String::decode(row, index)?,
-    };
-
+    let value = String::decode(row, index)?;
     Ok(serde_json::from_value(serde_json::Value::String(value))?)
 }
 
@@ -479,10 +464,18 @@ impl Decode for String {
     fn decode(row: &AnyRow, index: usize) -> Result<Self> {
         match row {
             #[cfg(feature = "database-postgres")]
-            AnyRow::Postgres(native_row) => match native_row.try_get_raw(index)?.type_info().name() {
-                "UUID" => Ok(Uuid::decode(row, index)?.to_string()),
-                _ => native_row.try_get(index).map_err(native),
-            },
+            AnyRow::Postgres(native_row) => {
+                let value = native_row.try_get_raw(index)?;
+                let type_info = value.type_info();
+                match type_info.name() {
+                    "UUID" => Ok(Uuid::decode(row, index)?.to_string()),
+                    // SQLx reads `String` only from its own text types, but a native enum arrives as its label.
+                    _ if matches!(type_info.kind(), PgTypeKind::Enum(_)) => {
+                        native_row.try_get_unchecked(index).map_err(native)
+                    }
+                    _ => native_row.try_get(index).map_err(native),
+                }
+            }
             #[cfg(feature = "database-mysql")]
             AnyRow::MySql(row) => row.try_get(index).map_err(native),
             #[cfg(feature = "database-sqlite")]

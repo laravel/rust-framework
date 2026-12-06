@@ -1997,6 +1997,7 @@ async fn neutral_postgres_native_enum_decoding() -> laravel::Result<()> {
         .await?
         .unwrap();
 
+    assert_eq!(row.try_get::<String>("gender")?, "male");
     assert_eq!(row.try_get::<Gender>("gender")?, Gender::Male);
     assert_eq!(row.try_get::<Option<Gender>>("gender")?, Some(Gender::Male));
     assert_eq!(row.try_get::<Gender>("text_gender")?, Gender::Female);
