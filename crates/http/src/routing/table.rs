@@ -173,6 +173,25 @@ pub struct RouteInfo {
     pub middleware: Vec<String>,
 }
 
+/// The application's routes, the same table that `route:list` lists.
+///
+/// ```no_run
+/// for route in laravel::routing::routes().iter() {
+///     println!("{} {}", route.methods.join("|"), route.uri);
+/// }
+/// ```
+///
+/// Every caller shares one table, so `routes` only clones an `Arc`.
+///
+/// # Panics
+///
+/// Panics outside an application [`Context`](crate::context::Context).
+#[track_caller]
+#[must_use]
+pub fn routes() -> Arc<RouteTable> {
+    Context::expect("laravel::routing::routes()").shared_part()
+}
+
 /// The application's routes, including fallbacks, from
 /// [`Application::routes`](crate::foundation::Application::routes).
 #[derive(Debug, Default)]

@@ -189,6 +189,21 @@ laravel route:list
 
 You may also add a few options to the command. `-v` shows each route's middleware, and `--json` prints the list as JSON for scripts and other tools. To see only some of your routes, filter the list by URI with `--path=admin`, or by handler with `--handler=users`.
 
+To read the same list in your own code, such as a handler or middleware, call `laravel::routing::routes()`. It returns the application's `RouteTable`, and each route in it has its methods, URI, domain, handler, and middleware:
+
+```rust
+use laravel::prelude::*;
+
+pub async fn index() -> Json<Vec<String>> {
+    Json(
+        laravel::routing::routes()
+            .iter()
+            .map(|route| route.uri.clone())
+            .collect(),
+    )
+}
+```
+
 <a name="route-parameters"></a>
 ## Route parameters
 
