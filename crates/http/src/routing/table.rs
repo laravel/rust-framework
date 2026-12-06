@@ -853,7 +853,7 @@ fn compile_route<B: BoundaryLayer>(route: &Route, middleware: &MiddlewareConfig,
         limits,
     };
 
-    // A fallback's other methods skip its middleware but keep its route, so a `404` under the API
+    // A fallback's other methods skip its middleware but keep its route, so a `404` under the API...
     // prefix renders as JSON...
     if is_fallback {
         handler.fallback(not_found).layer(current_route)
