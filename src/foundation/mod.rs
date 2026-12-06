@@ -10,6 +10,7 @@
 //! [request lifecycle guide](https://github.com/laravel/rust-framework/blob/0.x/docs/lifecycle.md)
 //! and the [package development guide](https://github.com/laravel/rust-framework/blob/0.x/docs/packages.md).
 
+mod about;
 mod boot;
 mod commands;
 mod connections;

@@ -441,6 +441,7 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
         .create();
 
     let mut expected = vec![
+        "about",
         "alpha",
         "help",
         "list",
@@ -1557,4 +1558,50 @@ async fn awaited_command_failures_name_the_line_that_ran_the_command() {
     let message = panic.downcast_ref::<String>().cloned().unwrap_or_default();
 
     assert!(message.contains(&format!("\n\nat {}:{line}:", file!())), "{message}");
+}
+
+#[tokio::test]
+async fn about_shows_the_environment_drivers_and_features() {
+    let app = Application::configure()
+        .replace_env(Env::from_iter([
+            ("APP_NAME", "Bookings"),
+            ("APP_ENV", "staging"),
+            ("APP_DEBUG", "true"),
+            ("CACHE_STORE", "memory"),
+            ("QUEUE_CONNECTION", "sync"),
+            ("SESSION_DRIVER", "file"),
+        ]))
+        .create();
+
+    let about = app.command("about").await;
+    about
+        .assert_successful()
+        .assert_output_contains("Bookings")
+        .assert_output_contains(laravel::VERSION)
+        .assert_output_contains("staging")
+        .assert_output_contains("missing");
+    let line = |name: &str| {
+        about
+            .output()
+            .lines()
+            .find(|line| line.trim_start().starts_with(name))
+            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+            .unwrap_or_default()
+    };
+    assert_eq!(line("Debug mode"), "Debug mode enabled");
+    assert_eq!(line("Cache"), "Cache memory");
+    assert_eq!(line("Queue"), "Queue sync");
+    assert_eq!(line("Session"), "Session file");
+    assert_eq!(line("Logs"), "Logs stderr");
+
+    let json = app.command("about --json --only drivers").await;
+    json.assert_successful();
+    let value: serde_json::Value = serde_json::from_str(json.output()).expect("about prints JSON");
+    assert_eq!(value["drivers"]["queue"], "sync");
+    assert!(value.get("environment").is_none());
+
+    app.command("about --only nope")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("there is no `nope` section");
 }
