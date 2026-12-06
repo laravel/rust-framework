@@ -25,7 +25,7 @@
 //! app.get("/").await.assert_ok().assert_see("Welcome");
 //!
 //! app.post("/users")
-//!     .json(serde_json::json!({ "name": "Taylor" }))
+//!     .json(json!({ "name": "Taylor" }))
 //!     .await
 //!     .assert_redirect_to_route(users::show, 1);
 //! # }

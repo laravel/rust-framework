@@ -79,7 +79,7 @@ impl MakesConsoleRequests for Application {
             panic!("`{command}` has an unmatched quote or escape");
         };
 
-        TestCommand::new(self, arguments.into_iter().map(OsString::from).collect())
+        self.command_args(arguments)
     }
 
     #[track_caller]
