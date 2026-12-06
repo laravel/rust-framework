@@ -44,7 +44,8 @@ impl<R> Default for FakeStack<R> {
 
 impl<R> fmt::Debug for FakeStack<R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FakeStack").field("active", &self.lock().len()).finish()
+        let active = self.lock().len();
+        f.debug_struct("FakeStack").field("active", &active).finish()
     }
 }
 

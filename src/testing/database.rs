@@ -210,7 +210,6 @@ impl DatabaseAssertion {
         }
     }
 
-    /// An assertion on the row of `model`, found by its key.
     #[track_caller]
     fn of_model<M: Model>(
         application: &Application,
@@ -219,11 +218,10 @@ impl DatabaseAssertion {
     ) -> Self {
         let key = serde_json::to_value(M::META.key.get(model)).expect("a model's key serializes");
         let columns = Map::from_iter([(M::META.key.name().to_owned(), key)]);
-        let assertion = Self::new(application, M::META.table, expectation(columns));
-        match connection_of(model) {
-            Some(connection) => assertion.connection(connection),
-            None => assertion,
-        }
+        let mut assertion = Self::new(application, M::META.table, expectation(columns));
+        // Read the connection the model came from, or else its `#[model]` connection, matching model writes...
+        assertion.connection = model.__connection().name().or(M::META.connection).map(str::to_owned);
+        assertion
     }
 
     /// Read the table from the named connection instead of the default one.
@@ -367,12 +365,6 @@ fn column_values(columns: impl Serialize) -> Map<String, Value> {
     }
 
     columns
-}
-
-/// The connection that `model` was read from, or else the one its `#[model]` names. The model's
-/// own writes use the same connection.
-fn connection_of<M: Model>(model: &M) -> Option<String> {
-    model.__connection().name().or(M::META.connection).map(str::to_owned)
 }
 
 fn matches_all(row: &[Option<String>], columns: &Map<String, Value>) -> bool {
