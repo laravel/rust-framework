@@ -334,7 +334,24 @@ pub trait Decode: Sized {
 
 #[doc(hidden)]
 pub fn __decode_enum<T: serde::de::DeserializeOwned>(row: &AnyRow, index: usize) -> Result<T> {
-    let value = String::decode(row, index)?;
+    let value = match row {
+        #[cfg(feature = "database-postgres")]
+        AnyRow::Postgres(native_row) => {
+            use sqlx::postgres::PgTypeKind;
+            use sqlx::{Column, Row};
+
+            let column = native_row.try_column(index)?;
+
+            if matches!(column.type_info().kind(), PgTypeKind::Enum(_)) {
+                native_row.try_get_unchecked::<String, _>(index)?
+            } else {
+                String::decode(row, index)?
+            }
+        }
+        #[allow(unreachable_patterns)]
+        _ => String::decode(row, index)?,
+    };
+
     Ok(serde_json::from_value(serde_json::Value::String(value))?)
 }
 
