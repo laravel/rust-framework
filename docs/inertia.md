@@ -80,13 +80,13 @@ Inertia support is built into Laravel via the `inertia` Cargo feature, which is 
 You configure Inertia in your application's `HandleInertiaRequests` middleware inside `src/http/middleware`. It implements the `inertia::Middleware` trait, whose methods all have defaults so you only override what you need. By default, new applications share the application's name with every page and render errors using the `Error` page component:
 
 ```rust
-use laravel::inertia::{self, Props, props};
+use laravel::inertia::{self, props};
 use laravel::prelude::*;
 
 pub struct HandleInertiaRequests;
 
 impl inertia::Middleware for HandleInertiaRequests {
-    async fn share(&self, _request: &Request) -> laravel::Result<Props> {
+    async fn share(&self, _request: &Request) -> laravel::Result<impl inertia::Shared> {
         Ok(props! {
             name => laravel::config().app.name.clone(),
         })
@@ -369,14 +369,14 @@ Some data belongs on every page, like the logged-in user shown in your navigatio
 To share the logged-in user, call [`request.user()`](authentication.md#retrieving-the-logged-in-user). Pages receive `null` for guests:
 
 ```rust
-use laravel::inertia::{self, Props, props};
+use laravel::inertia::{self, props};
 use laravel::prelude::*;
 use serde_json::json;
 
 use crate::models::User;
 
 impl inertia::Middleware for HandleInertiaRequests {
-    async fn share(&self, request: &Request) -> laravel::Result<Props> {
+    async fn share(&self, request: &Request) -> laravel::Result<impl inertia::Shared> {
         let user: Option<User> = request.user().await?;
 
         Ok(props! {
@@ -389,7 +389,7 @@ impl inertia::Middleware for HandleInertiaRequests {
 `share` runs on every request before your handler. If a shared prop is expensive to compute or may be modified by your handler (a shopping cart count stored in the session, for example), wrap it in [`inertia::lazy`](#lazy-deferred-and-other-props) so Inertia evaluates it when the page renders after your handler returns. Because a lazy callback can't borrow `request`, clone the `Session` handle (which shares the request's session data) and move it into the closure:
 
 ```rust
-async fn share(&self, request: &Request) -> laravel::Result<Props> {
+async fn share(&self, request: &Request) -> laravel::Result<impl inertia::Shared> {
     let session = request.session()?.clone();
 
     Ok(props! {
@@ -401,6 +401,8 @@ async fn share(&self, request: &Request) -> laravel::Result<Props> {
 ```
 
 Because `share` reads the authenticated user before your handler runs, always redirect after logging a user in or out so the next page receives the updated user.
+
+`share` may also return a struct instead of `props!`. With [Wayfinder](wayfinder.md#shared-data), marking that struct with `#[wayfinder(shared)]` gives every page's `usePage().props` a TypeScript type.
 
 <a name="links-and-prefetching"></a>
 ## Links and prefetching
@@ -884,7 +886,7 @@ Keep both the `X-Inertia` header check and the `303` status code:
 Because `HandleInertiaRequests` hasn't run yet, use `Redirect::with` to store the notice as [session flash data](session.md#flash-data). To display the notice, read `status` from the session in `HandleInertiaRequests::share`. The destination page receives the notice as `props.status`, not in its `flash` field:
 
 ```rust
-async fn share(&self, request: &Request) -> laravel::Result<Props> {
+async fn share(&self, request: &Request) -> laravel::Result<impl inertia::Shared> {
     Ok(props! {
         status => request.session()?.get::<String>("status"),
     })

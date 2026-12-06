@@ -413,7 +413,7 @@ struct ShareUser;
 
 #[cfg(feature = "inertia")]
 impl laravel::inertia::Middleware for ShareUser {
-    async fn share(&self, request: &Request) -> laravel::Result<laravel::inertia::Props> {
+    async fn share(&self, request: &Request) -> laravel::Result<impl laravel::inertia::Shared> {
         let user: Option<User> = request.user().await?;
 
         Ok(laravel::inertia::props! { "email" => user.map(|user| user.email) })

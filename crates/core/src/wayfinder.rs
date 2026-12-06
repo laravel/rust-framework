@@ -358,6 +358,16 @@ pub struct __Declared {
 
 inventory::collect!(__Declared);
 
+/// The type marked `#[wayfinder(shared)]`, which the Inertia middleware shares with every page.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct __Shared {
+    pub path: &'static str,
+    pub describe: fn(&mut Types) -> String,
+}
+
+inventory::collect!(__Shared);
+
 /// A handler that `#[laravel::wayfinder(ignore)]` leaves out of `wayfinder:generate`, by its path,
 /// such as `app::handlers::webhooks::stripe`.
 #[doc(hidden)]

@@ -492,14 +492,14 @@ For abilities that every page needs, like whether the user may create posts, ret
 
 ```rust
 use laravel::http::Request;
-use laravel::inertia::{self, Props, props};
+use laravel::inertia::{self, props};
 use serde_json::json;
 
 use crate::models::User;
 use crate::policies::post::PostPolicy;
 
 impl inertia::Middleware for HandleInertiaRequests {
-    async fn share(&self, request: &Request) -> laravel::Result<Props> {
+    async fn share(&self, request: &Request) -> laravel::Result<impl inertia::Shared> {
         let user: Option<User> = request.user().await?;
 
         Ok(props! {

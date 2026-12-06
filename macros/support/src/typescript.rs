@@ -79,6 +79,8 @@ pub fn derived(attrs: &[Attribute]) -> bool {
 struct Wayfinder {
     rename: Option<String>,
     ignore: bool,
+    /// The type is the props that the application's Inertia middleware shares with every page.
+    shared: bool,
 }
 
 impl Wayfinder {
@@ -92,9 +94,13 @@ impl Wayfinder {
                     wayfinder.ignore = true;
                     return Ok(());
                 }
+                if meta.path.is_ident("shared") && of_type {
+                    wayfinder.shared = true;
+                    return Ok(());
+                }
                 if !meta.path.is_ident("rename") {
                     return Err(meta.error(if of_type {
-                        "`wayfinder` takes `rename = \"..\"` or `ignore`"
+                        "`wayfinder` takes `rename = \"..\"`, `ignore`, or `shared`"
                     } else {
                         "`wayfinder` takes `ignore` on a field or variant"
                     }));
@@ -169,6 +175,12 @@ pub fn expand(input: &DeriveInput, options: &Options) -> syn::Result<TokenStream
     };
 
     let wayfinder = Wayfinder::of(input.attrs.iter().chain(&options.attrs), true)?;
+    if wayfinder.shared && (generic || wayfinder.ignore) {
+        return Err(syn::Error::new_spanned(
+            name,
+            "the shared props are one type that `wayfinder:generate` writes, so they can't be generic or ignored",
+        ));
+    }
     let name_text = wayfinder.rename.unwrap_or_else(|| name.unraw().to_string());
     // An ignored type isn't declared, so the types that refer to it have `unknown` in its place...
     let typescript = if wayfinder.ignore {
@@ -217,8 +229,28 @@ pub fn expand(input: &DeriveInput, options: &Options) -> syn::Result<TokenStream
         }
     });
     let extra = &options.extra;
+    // The shared props may be returned from the Inertia middleware's `share`, with or without
+    // the `wayfinder` feature, and type every page's shared props when it's on...
+    let shared = wayfinder.shared.then(|| {
+        quote! {
+            ::laravel::__inertia! {
+                impl ::laravel::inertia::Shared for #name {}
+            }
+
+            ::laravel::__wayfinder! {
+                ::laravel::__inventory::submit! {
+                    ::laravel::wayfinder::__Shared {
+                        path: ::core::concat!(::core::module_path!(), "::", #name_text),
+                        describe: <#name as ::laravel::wayfinder::TypeScript>::typescript,
+                    }
+                }
+            }
+        }
+    });
 
     Ok(quote! {
+        #shared
+
         ::laravel::__wayfinder! {
             impl #implementation ::laravel::wayfinder::TypeScript for #name #types #constraints {
                 fn typescript(__types: &mut ::laravel::wayfinder::Types) -> ::std::string::String {

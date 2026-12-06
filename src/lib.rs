@@ -141,6 +141,8 @@ mod tests;
 
 pub use axum;
 #[doc(hidden)]
+pub use laravel_core::__inertia;
+#[doc(hidden)]
 pub use laravel_core::__inventory;
 #[doc(hidden)]
 pub use laravel_core::__wayfinder;

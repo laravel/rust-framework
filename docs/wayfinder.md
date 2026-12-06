@@ -14,6 +14,7 @@
 - [Models and enums](#models-and-enums)
 - [Form input](#form-input)
 - [Page props and other data](#page-props-and-other-data)
+    - [Shared data](#shared-data)
 - [Environment variables](#environment-variables)
 - [Matching your JSON](#matching-your-json)
 - [Leaving things out](#leaving-things-out)
@@ -375,6 +376,45 @@ impl TypeScript for Cents {
     }
 }
 ```
+
+<a name="shared-data"></a>
+### Shared data
+
+Data that you [share with every page](inertia.md#shared-data), such as the logged-in user, may be typed too. Return a struct from your `HandleInertiaRequests` middleware's `share` method, and mark it with `#[wayfinder(shared)]`:
+
+```rust
+use laravel::inertia;
+use laravel::prelude::*;
+use laravel::wayfinder::Wayfinder;
+
+use crate::models::User;
+
+#[derive(Serialize, Wayfinder)]
+#[wayfinder(shared)]
+pub struct SharedProps {
+    pub name: String,
+    pub user: Option<User>,
+}
+
+impl inertia::Middleware for HandleInertiaRequests {
+    async fn share(&self, request: &Request) -> laravel::Result<impl inertia::Shared> {
+        Ok(SharedProps {
+            name: laravel::config().app.name.clone(),
+            user: request.user().await?,
+        })
+    }
+}
+```
+
+Laravel writes `SharedProps` like any other type, and also writes `inertia.d.ts`, which tells Inertia that every page receives it. So `usePage` is typed in every component without importing anything:
+
+```tsx
+import { usePage } from "@inertiajs/react";
+
+const { user } = usePage().props;
+```
+
+Only one struct may be shared with every page, so `wayfinder:generate` fails if you mark more than one. Marking a struct works without the `wayfinder` feature too, so you may return it from `share` either way.
 
 <a name="environment-variables"></a>
 ## Environment variables
