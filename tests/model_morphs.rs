@@ -473,7 +473,7 @@ async fn doesnt_have_where_through_one_type_keeps_parents_that_miss_the_conditio
         assert_eq!(
             bodies(&elsewhere),
             ["c", "orphan"],
-            "as `whereDoesntHaveMorph` does, it keeps post comments only, so video 1's isn't one"
+            "keeps post comments only, so video 1's isn't one"
         );
 
         let unpinned = Post::query()
@@ -528,7 +528,7 @@ async fn query_updates_set_morph_columns_and_reach_rows_through_join_rows(app: A
     .await
 }
 
-async fn has_where_through_one_type_filters_as_where_has_morph_does(app: Application) -> laravel::Result<()> {
+async fn has_where_through_one_type_filters_by_the_morph_type_and_condition(app: Application) -> laravel::Result<()> {
     app.scope(async || {
         seed().await?;
         orphan().await?;
@@ -563,7 +563,7 @@ async fn has_where_through_one_type_filters_as_where_has_morph_does(app: Applica
         assert_eq!(
             bodies(&orphaned_posts),
             ["orphan"],
-            "as `whereDoesntHaveMorph` does, it keeps only post comments, so video 1's isn't one"
+            "keeps only post comments, so video 1's isn't one"
         );
 
         let video = Video::find_or_fail(1).await?;
@@ -1176,7 +1176,7 @@ on_each_database! {
     a_morph_to_loads_each_type_with_one_query_and_each_types_own_relations => "laravel_morphs_load",
     repeated_and_missing_loads_of_a_morph_to_keep_each_types_relations => "laravel_morphs_reload",
     morph_many_and_morph_one_read_only_the_rows_of_the_parents_type => "laravel_morphs_many",
-    has_where_through_one_type_filters_as_where_has_morph_does => "laravel_morphs_has",
+    has_where_through_one_type_filters_by_the_morph_type_and_condition => "laravel_morphs_has",
     doesnt_have_where_through_one_type_keeps_parents_that_miss_the_condition => "laravel_morphs_doesnt_have",
     query_updates_set_morph_columns_and_reach_rows_through_join_rows => "laravel_morphs_query_updates",
     writes_store_the_morph_name_and_key => "laravel_morphs_writes",

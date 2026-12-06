@@ -181,7 +181,7 @@ pub trait Relation<M: Model>: Copy + Send + Sync + 'static {
     /// Panics when `self` isn't a relation method that `#[model]` generated.
     #[track_caller]
     fn exists_where(self, condition: impl IntoCondition) -> Condition {
-        let query = __query::<Self::Related>().filter(condition.into_condition());
+        let query = __query::<Self::Related>().filter(condition);
         self.__relation().exists(query)
     }
 
@@ -206,7 +206,7 @@ pub trait Relation<M: Model>: Copy + Send + Sync + 'static {
     /// Panics when `self` isn't a relation method that `#[model]` generated.
     #[track_caller]
     fn count_where(self, condition: impl IntoCondition) -> RelationCount {
-        let query = __query::<Self::Related>().filter(condition.into_condition());
+        let query = __query::<Self::Related>().filter(condition);
         RelationCount::new(self.__relation().count(query))
     }
 
@@ -424,6 +424,7 @@ impl<M: Model, N: Model> Eager<M, N> {
 /// The query that loads a relation's rows, and whether it has clauses from [`Relation::query`].
 ///
 /// A later load of the same relation keeps these clauses unless it has clauses of its own.
+#[derive(Clone)]
 pub(super) struct RelatedQuery<N> {
     pub(super) query: Builder<N>,
     pub(super) has_clauses: bool,
@@ -657,10 +658,7 @@ impl<M: Model, N: Model> Loader<M> for Aggregated<M, N> {
         Some(Arc::new(Self {
             eager: Eager {
                 relation: later.eager.relation,
-                related: RelatedQuery {
-                    query: later.eager.related.query.clone(),
-                    has_clauses: later.eager.related.has_clauses,
-                },
+                related: later.eager.related.clone(),
             },
             aggregate: later.aggregate.clone(),
         }))
@@ -1116,6 +1114,9 @@ impl<M: Model> ModelList<M> for [M] {
         let location = Location::caller();
         let loaders = relations.__with(__query::<M>()).eager;
         Box::pin(async move {
+            if self.is_empty() {
+                return Ok(());
+            }
             let mut models: Vec<&mut M> = self.iter_mut().collect();
             for loader in &loaders {
                 loader.load_missing(&mut models, location).await?;
@@ -1995,18 +1996,10 @@ where
     /// Returns the related rows that `of_many` picks from, under aliases so they don't clash with
     /// an outer query's tables.
     fn candidates(&self, of_many: OfMany) -> Candidates<N> {
-        let alias = reserved_alias();
         let intermediate = reserved_alias();
         let mut query = self.joined(__query::<N>(), &intermediate);
-        let table: Vec<String> = N::META.table.split('.').map(str::to_owned).collect();
-        let requalify = Requalify {
-            table: &table,
-            alias: &alias,
-        };
-        requalify.select(&mut query.select);
         let mut partition = self.through_on(&intermediate);
-        requalify.expr(&mut partition);
-        query.select.from = Source::from(format!("{} as {alias}", N::META.table));
+        let alias = alias_query(&mut query, N::META.table, &mut partition);
 
         Candidates {
             query,
@@ -2079,6 +2072,15 @@ where
         self.distribute(parents, rows).map_err(|error| error.at(location))
     }
 
+    /// Prepares `query` to aggregate its related rows, dropping ordering, limit, and offset.
+    fn aggregate_query(&self, query: Builder<N>) -> Builder<N> {
+        let mut related = self.joined(query, self.intermediate());
+        related.select.order_by.clear();
+        related.select.limit = None;
+        related.select.offset = None;
+        related
+    }
+
     /// Computes `aggregate` from the related rows of `parents`.
     ///
     /// One parent's value comes from a query of its related rows alone, when
@@ -2093,21 +2095,15 @@ where
         location: &'static Location<'static>,
     ) -> Result<()> {
         let keys = self.keys(parents);
-        let mut rows = HashMap::new();
-        if !keys.is_empty() {
+        let rows = if keys.is_empty() {
+            HashMap::new()
+        } else {
             let through = self.through_column();
-            let mut related = self.joined(on_parents(query, parents), self.intermediate());
-            related.select.order_by.clear();
-            related.select.limit = None;
-            related.select.offset = None;
+            let related = self.aggregate_query(on_parents(query, parents));
 
-            let single = match &keys[..] {
-                [key] => self
-                    .per_parent(&related, &through, aggregate, location)?
-                    .map(|query| (key, query)),
-                _ => None,
-            };
-            if let Some((key, single)) = single {
+            if let [key] = keys.as_slice()
+                && let Some(single) = self.per_parent(&related, &through, aggregate, location)?
+            {
                 let single = single
                     .filter(through.eq(key.clone()))
                     .retyped::<()>()
@@ -2120,38 +2116,20 @@ where
                     }
                     return Ok(());
                 }
-                if let Some(row) = single.into_query().select().await?.into_iter().next() {
-                    rows.insert(key.clone(), row);
-                }
+                single
+                    .into_query()
+                    .select()
+                    .await?
+                    .into_iter()
+                    .next()
+                    .map(|row| (key.clone(), row))
+                    .into_iter()
+                    .collect()
             } else {
-                let mut owners = on_parents(__query::<P>(), parents).retyped::<()>().called_at(location);
-                if let Some(value) = self.correlated_aggregate(&related, &owners.on, &through, aggregate, location)? {
-                    if self.parent_column != P::META.key.name() {
-                        owners.select.group_by = vec![self.parent_column()];
-                    }
-                    owners.select.columns = vec![self.parent_column().alias(THROUGH), value.alias(AGGREGATE)];
-                    for keys in keys.chunks(CHUNK) {
-                        let chunk = owners.clone().filter(self.parent_column().is_in(keys.iter().cloned()));
-                        for row in chunk.into_query().select().await? {
-                            rows.insert(row.try_get::<K>(THROUGH)?, row);
-                        }
-                    }
-                } else {
-                    let mut grouped = related.retyped::<()>().called_at(location);
-                    grouped.select.columns = vec![through.clone().alias(THROUGH), aggregate.select()];
-                    grouped.select.group_by = vec![through.clone()];
-                    for keys in keys.chunks(CHUNK) {
-                        let chunk = self.apply_pick(
-                            grouped.clone().filter(through.clone().is_in(keys.iter().cloned())),
-                            Some(keys),
-                        );
-                        for row in chunk.into_query().select().await? {
-                            rows.insert(row.try_get::<K>(THROUGH)?, row);
-                        }
-                    }
-                }
+                self.aggregate_chunks(parents, &keys, related, through, aggregate, location)
+                    .await?
             }
-        }
+        };
         for parent in parents {
             let row = (self.parent_key)(parent).and_then(|key| rows.get(key));
             aggregate
@@ -2160,6 +2138,45 @@ where
         }
 
         Ok(())
+    }
+
+    /// Runs `aggregate` over `keys` in chunks, either correlated against the parent table or
+    /// grouped over the related rows, returning each result row keyed by its parent key.
+    async fn aggregate_chunks(
+        &self,
+        parents: &[&mut P],
+        keys: &[K],
+        related: Builder<N>,
+        through: Expr,
+        aggregate: &Aggregate,
+        location: &'static Location<'static>,
+    ) -> Result<HashMap<K, AnyRow>> {
+        let mut rows = HashMap::new();
+        let mut owners = on_parents(__query::<P>(), parents).retyped::<()>().called_at(location);
+        if let Some(value) = self.correlated_aggregate(&related, &owners.on, &through, aggregate, location)? {
+            if self.parent_column != P::META.key.name() {
+                owners.select.group_by = vec![self.parent_column()];
+            }
+            owners.select.columns = vec![self.parent_column().alias(THROUGH), value.alias(AGGREGATE)];
+            for keys in keys.chunks(CHUNK) {
+                let chunk = owners.clone().filter(self.parent_column().is_in(keys.iter().cloned()));
+                collect_rows(chunk, &mut rows).await?;
+            }
+            return Ok(rows);
+        }
+
+        let mut grouped = related.retyped::<()>().called_at(location);
+        grouped.select.columns = vec![through.clone().alias(THROUGH), aggregate.select()];
+        grouped.select.group_by = vec![through.clone()];
+        for keys in keys.chunks(CHUNK) {
+            let chunk = self.apply_pick(
+                grouped.clone().filter(through.clone().is_in(keys.iter().cloned())),
+                Some(keys),
+            );
+            collect_rows(chunk, &mut rows).await?;
+        }
+
+        Ok(rows)
     }
 
     /// Returns `related` reduced to `aggregate` over the rows of the one parent that a caller
@@ -2328,10 +2345,7 @@ where
         if matches!(query.on, On::Default) {
             query.on = parent_query.on.clone();
         }
-        let mut related = self.joined(query, self.intermediate());
-        related.select.order_by.clear();
-        related.select.limit = None;
-        related.select.offset = None;
+        let related = self.aggregate_query(query);
 
         let through = self.through_column();
         let Some(value) = self.correlated_aggregate(&related, &parent_query.on, &through, aggregate, location)? else {
@@ -2460,6 +2474,28 @@ where
     }
 }
 
+/// Requalifies `query`'s `table_name` references and `expr` under a fresh alias, returning it.
+fn alias_query<N>(query: &mut Builder<N>, table_name: &str, expr: &mut Expr) -> String {
+    let alias = reserved_alias();
+    let table: Vec<String> = table_name.split('.').map(str::to_owned).collect();
+    let requalify = Requalify {
+        table: &table,
+        alias: &alias,
+    };
+    requalify.select(&mut query.select);
+    requalify.expr(expr);
+    query.select.from = Source::from(format!("{table_name} as {alias}"));
+    alias
+}
+
+/// Inserts each row returned by `query` into `rows`, keyed by its `THROUGH` column.
+async fn collect_rows<K: Eq + Hash + Decode>(query: Builder, rows: &mut HashMap<K, AnyRow>) -> Result<()> {
+    for row in query.into_query().select().await? {
+        rows.insert(row.try_get::<K>(THROUGH)?, row);
+    }
+    Ok(())
+}
+
 /// Returns the condition that `query` returns a row whose `through` column holds
 /// `parent_column`, a column of the outer query's `parent_table`, as a correlated `exists`
 /// subquery.
@@ -2474,15 +2510,7 @@ fn correlate<N>(mut query: Builder<N>, mut through: Expr, parent_table: &str, pa
     // the outer table's columns stay correlated...
     let parent = TableName::parse(parent_table);
     if matches!(&query.select.from.0, SourceKind::Table { name, alias: None } if *name == parent) {
-        let alias = reserved_alias();
-        let table: Vec<String> = parent_table.split('.').map(str::to_owned).collect();
-        let requalify = Requalify {
-            table: &table,
-            alias: &alias,
-        };
-        requalify.select(&mut query.select);
-        requalify.expr(&mut through);
-        query.select.from = Source::from(format!("{parent_table} as {alias}"));
+        alias_query(&mut query, parent_table, &mut through);
     }
 
     query.filter(through.eq(parent_column))

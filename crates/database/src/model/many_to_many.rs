@@ -2,6 +2,7 @@
 //! and `update_join_row`.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::marker::PhantomData;
 use std::ops::Deref;
 use std::panic::Location;
@@ -282,19 +283,23 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
         related: K,
     ) -> impl Future<Output = Result<SyncChanges<N::Key>>> + Send + use<P, N, J, K> {
         let wanted = join_rows(related).distinct();
-        self.change(wanted, move |wanted, linked| {
+        self.change(wanted, |wanted, linked| {
             let keep: HashSet<&N::Key> = wanted.iter().map(|(key, _)| key).collect();
             let detached = linked.iter().filter(|key| !keep.contains(key)).cloned().collect();
             let linked: HashSet<N::Key> = linked.into_iter().collect();
-            let (kept, attached): (Vec<_>, Vec<_>) = wanted.iter().partition(|(key, _)| linked.contains(key));
+            let (mut attached, mut updated) = (Vec::new(), Vec::new());
+            for (key, values) in wanted {
+                if !linked.contains(key) {
+                    attached.push(key.clone());
+                } else if values.is_some() {
+                    updated.push(key.clone());
+                }
+            }
+
             SyncChanges {
-                attached: attached.into_iter().map(|(key, _)| key.clone()).collect(),
+                attached,
                 detached,
-                updated: kept
-                    .into_iter()
-                    .filter(|(_, values)| values.is_some())
-                    .map(|(key, _)| key.clone())
-                    .collect(),
+                updated,
             }
         })
     }
@@ -313,7 +318,7 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
         related: K,
     ) -> impl Future<Output = Result<SyncChanges<N::Key>>> + Send + use<P, N, J, K> {
         let wanted = join_rows(related).distinct();
-        self.change(wanted, move |wanted, linked| {
+        self.change(wanted, |wanted, linked| {
             let linked: HashSet<N::Key> = linked.into_iter().collect();
             let (detached, attached) = wanted
                 .iter()
@@ -518,8 +523,8 @@ impl<P: Model, N: Model, J> Clone for ManyToMany<P, N, J> {
     }
 }
 
-impl<P: Model, N: Model, J> std::fmt::Debug for ManyToMany<P, N, J> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<P: Model, N: Model, J> fmt::Debug for ManyToMany<P, N, J> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("ManyToMany")
             .field("table", &self.table)
@@ -608,8 +613,8 @@ fn join_values(filter: &Condition, table: &JoinTable) -> Values {
 #[doc(hidden)]
 pub struct JoinRows<N: Model>(Vec<(N::Key, Option<Values>)>);
 
-impl<N: Model> std::fmt::Debug for JoinRows<N> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<N: Model> fmt::Debug for JoinRows<N> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.debug_tuple("JoinRows").field(&self.0.len()).finish()
     }
 }
