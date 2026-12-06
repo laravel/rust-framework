@@ -1,14 +1,13 @@
-use crate::console::ConsoleInternals as _;
 use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use super::connections::LimitedListener;
-use super::{Application, LoggingError, shutdown_signal};
+use super::{Application, LoggingError, shutdown_signal, telemetry};
 use crate::config::dotenv;
 use crate::console::markup::clean;
-use crate::console::{CommandsInternals as _, Console};
+use crate::console::{CommandsInternals as _, Console, ConsoleInternals as _};
 use crate::context::{App, Context, Internals};
 use crate::error::ErrorInternals as _;
 use crate::errors::panic;
@@ -132,26 +131,23 @@ impl Application {
                 let code = match result {
                     Ok(code) => {
                         if code != 0 {
-                            crate::foundation::telemetry::fail(
-                                &span,
-                                &crate::foundation::telemetry::Summary::exit_code(i64::from(code)),
-                            );
+                            telemetry::fail(&span, &telemetry::Summary::exit_code(i64::from(code)));
                         }
                         code
                     }
                     Err(error) => {
                         let code = self.command_failed(&error, console);
                         if code != 0 {
-                            crate::foundation::telemetry::fail(&span, &error);
+                            telemetry::fail(&span, &error);
                         }
                         code
                     }
                 };
                 span.record("process.exit.code", i64::from(code));
                 tracing::debug!(
-                    target: super::telemetry::COMMAND_TARGET,
+                    target: telemetry::COMMAND_TARGET,
                     exit_code = code,
-                    duration_ms = crate::foundation::telemetry::duration_ms(started.elapsed()),
+                    duration_ms = telemetry::duration_ms(started.elapsed()),
                     "Command finished",
                 );
 
@@ -309,11 +305,11 @@ async fn finish(shared: &Arc<App>, interrupted: impl Future<Output = ()>) {
         biased;
         () = shared.shutdown.background_finished() => true,
         () = tokio::time::sleep_until(deadline) => {
-            tracing::warn!(target: super::telemetry::COMMAND_TARGET, "Cutting off background work still in progress after {grace}");
+            tracing::warn!(target: telemetry::COMMAND_TARGET, "Cutting off background work still in progress after {grace}");
             false
         }
         () = interrupted => {
-            tracing::warn!(target: super::telemetry::COMMAND_TARGET, "Interrupted: cutting off background work still in progress");
+            tracing::warn!(target: telemetry::COMMAND_TARGET, "Interrupted: cutting off background work still in progress");
             false
         }
     };
@@ -323,7 +319,7 @@ async fn finish(shared: &Arc<App>, interrupted: impl Future<Output = ()>) {
         && tokio::time::timeout_at(deadline, shared.part::<crate::task::ticks::Ticking>().finish(shared))
             .await
             .inspect_err(|_| {
-                tracing::warn!(target: super::telemetry::COMMAND_TARGET, "Cutting off shutdown ticks still running after {grace}");
+                tracing::warn!(target: telemetry::COMMAND_TARGET, "Cutting off shutdown ticks still running after {grace}");
             })
             .is_ok();
 
@@ -353,6 +349,41 @@ fn default_to_serve(arguments: &mut Vec<OsString>) {
 }
 
 const CLOSING: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The application a command runs in, for a command that takes `&Application`.
+#[derive(Default)]
+struct CommandApplication(std::sync::OnceLock<Application>);
+
+impl Application {
+    /// How a command runs another command in this application, as the scheduler does.
+    fn invoke(&self) -> crate::console::Invoke {
+        let app = self.clone();
+
+        crate::console::Invoke(Arc::new(move |arguments, console| {
+            let app = app.clone();
+            Box::pin(async move { app.run_command(OsString::from("app"), arguments, console).await })
+        }))
+    }
+
+    /// The application of the running command.
+    ///
+    /// `#[command]` passes this application to a handler that takes `&Application`.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside a console command.
+    #[doc(hidden)]
+    #[must_use]
+    #[track_caller]
+    pub fn __of_command() -> Self {
+        Context::expect("a command's `&Application` argument")
+            .local::<CommandApplication>()
+            .0
+            .get()
+            .cloned()
+            .expect("a command takes `&Application` only when the application runs it")
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -716,15 +747,8 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(5), entered.notified())
                 .await
                 .unwrap();
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
             let observer = app.clone();
-            let (stop, stopped) = tokio::sync::oneshot::channel();
-            let mut server = tokio::spawn(async move {
-                app.serve_on(listener, &mut Console::captured(), async {
-                    let _ = stopped.await;
-                })
-                .await
-            });
+            let (stop, mut server) = serving(app);
             stop.send(()).unwrap();
             tokio::time::timeout(Duration::from_secs(5), observer.shared.shutdown.begun())
                 .await
@@ -870,15 +894,8 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(5), entered.notified())
                 .await
                 .unwrap();
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let observer = app.clone();
-            let (stop, stopped) = tokio::sync::oneshot::channel();
-            let mut server = tokio::spawn(async move {
-                app.serve_on(listener, &mut Console::captured(), async {
-                    let _ = stopped.await;
-                })
-                .await
-            });
+            let (stop, mut server) = serving(app);
             stop.send(()).unwrap();
             tokio::time::timeout(Duration::from_secs(5), observer.shared.shutdown.begun())
                 .await
@@ -1235,40 +1252,5 @@ mod tests {
             let expected: &[&str] = if complete { &["held", "final"] } else { &[] };
             assert_eq!(*events.lock().unwrap(), expected);
         }
-    }
-}
-
-/// The application a command runs in, for a command that takes `&Application`.
-#[derive(Default)]
-struct CommandApplication(std::sync::OnceLock<Application>);
-
-impl Application {
-    /// How a command runs another command in this application, as the scheduler does.
-    fn invoke(&self) -> crate::console::Invoke {
-        let app = self.clone();
-
-        crate::console::Invoke(Arc::new(move |arguments, console| {
-            let app = app.clone();
-            Box::pin(async move { app.run_command(OsString::from("app"), arguments, console).await })
-        }))
-    }
-
-    /// The application of the running command.
-    ///
-    /// `#[command]` passes this application to a handler that takes `&Application`.
-    ///
-    /// # Panics
-    ///
-    /// Panics outside a console command.
-    #[doc(hidden)]
-    #[must_use]
-    #[track_caller]
-    pub fn __of_command() -> Self {
-        Context::expect("a command's `&Application` argument")
-            .local::<CommandApplication>()
-            .0
-            .get()
-            .cloned()
-            .expect("a command takes `&Application` only when the application runs it")
     }
 }
