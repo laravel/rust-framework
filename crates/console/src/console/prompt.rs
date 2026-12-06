@@ -776,7 +776,7 @@ impl Answer {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ExpectedKind {
+enum ExpectedKind {
     Text,
     Password,
     Confirmation,

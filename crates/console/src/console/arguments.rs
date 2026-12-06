@@ -126,19 +126,24 @@ pub(super) fn validate_global_options(command: &clap::Command) -> Result<(), Str
     Ok(())
 }
 
-fn is_reserved_option(argument: &clap::Arg) -> bool {
-    let reserved_long = |long: &str| GLOBAL_OPTIONS.iter().any(|(name, _)| *name == long);
-    let reserved_short = |short: char| GLOBAL_OPTIONS.iter().any(|(_, flag)| *flag == short);
+fn is_global_long(name: &str) -> bool {
+    GLOBAL_OPTIONS.iter().any(|(long, _)| *long == name)
+}
 
-    reserved_long(argument.get_id().as_str())
-        || argument.get_long().is_some_and(reserved_long)
-        || argument.get_short().is_some_and(reserved_short)
-        || argument.get_all_aliases().into_iter().flatten().any(reserved_long)
+fn is_global_short(flag: char) -> bool {
+    GLOBAL_OPTIONS.iter().any(|(_, short)| *short == flag)
+}
+
+fn is_reserved_option(argument: &clap::Arg) -> bool {
+    is_global_long(argument.get_id().as_str())
+        || argument.get_long().is_some_and(is_global_long)
+        || argument.get_short().is_some_and(is_global_short)
+        || argument.get_all_aliases().into_iter().flatten().any(is_global_long)
         || argument
             .get_all_short_aliases()
             .into_iter()
             .flatten()
-            .any(reserved_short)
+            .any(is_global_short)
 }
 
 pub(super) fn with_local_verbosity(mut command: clap::Command) -> clap::Command {
@@ -224,14 +229,11 @@ pub fn is_global_option(argument: &std::ffi::OsStr) -> bool {
     };
 
     if let Some(long) = argument.strip_prefix("--") {
-        return GLOBAL_OPTIONS.iter().any(|(name, _)| *name == long);
+        return is_global_long(long);
     }
-    argument.strip_prefix('-').is_some_and(|flags| {
-        !flags.is_empty()
-            && flags
-                .chars()
-                .all(|flag| GLOBAL_OPTIONS.iter().any(|(_, short)| *short == flag))
-    })
+    argument
+        .strip_prefix('-')
+        .is_some_and(|flags| !flags.is_empty() && flags.chars().all(is_global_short))
 }
 
 /// A parse error as console error text, with Laravel's headline and without clap's tips.

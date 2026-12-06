@@ -261,29 +261,29 @@ pub fn command_span(context: &Context) -> tracing::Span {
 pub trait CommandResult: sealed::Result {
     /// Normalize a handler's return value into a numeric exit status.
     #[doc(hidden)]
-    fn into_result(self) -> Result<u8>;
+    fn __into_result(self) -> Result<u8>;
 }
 
 impl CommandResult for () {
-    fn into_result(self) -> Result<u8> {
+    fn __into_result(self) -> Result<u8> {
         Ok(0)
     }
 }
 
 impl CommandResult for u8 {
-    fn into_result(self) -> Result<u8> {
+    fn __into_result(self) -> Result<u8> {
         Ok(self)
     }
 }
 
 impl CommandResult for Result<()> {
-    fn into_result(self) -> Result<u8> {
+    fn __into_result(self) -> Result<u8> {
         self.map(|()| 0)
     }
 }
 
 impl CommandResult for Result<u8> {
-    fn into_result(self) -> Result<u8> {
+    fn __into_result(self) -> Result<u8> {
         self
     }
 }
@@ -403,7 +403,7 @@ impl Commands {
         self
     }
 
-    fn listing(&self) -> clap::builder::StyledStr {
+    fn listing(&self, colors: Colors, heading: clap::builder::styling::Style) -> clap::builder::StyledStr {
         let mut commands: Vec<_> = self
             .registered
             .values()
@@ -419,8 +419,7 @@ impl Commands {
             .unwrap_or(0)
             // Line descriptions up with the global options above, whose widest is `-n, --no-interaction`...
             .max("-n, --no-interaction".len());
-        let heading = clap::builder::styling::Style::new().bold();
-        let literal = Tone::Accent.clap(Colors::stdout());
+        let literal = Tone::Accent.clap(colors);
         let mut listing = format!("{heading}Commands:{heading:#}\n");
         let mut previous_namespace = "";
 
@@ -499,7 +498,7 @@ impl CommandsInternals for Commands {
             .help_template(format!(
                 "{{name}} {{version}}\n\n{{usage-heading}} {{usage}}\n\n{heading}Options:{heading:#}\n{{options}}{{after-help}}"
             ))
-            .after_help(self.listing())
+            .after_help(self.listing(colors, heading))
             .disable_help_subcommand(true)
             .subcommand_required(true)
             .args(arguments::global_options())
@@ -526,7 +525,7 @@ impl CommandsInternals for Commands {
             }
         }
 
-        // Clap reports an invalid definition by panicking.
+        // Clap reports an invalid definition by panicking...
         for command in self.registered.values() {
             let name = command.definition.get_name();
             catch_quietly(|| command.definition.clone().debug_assert())

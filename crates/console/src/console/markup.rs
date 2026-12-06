@@ -46,7 +46,7 @@ pub(crate) fn render(text: &str, colors: Colors) -> String {
     let mut output = String::new();
     let mut literal = String::new();
     let mut style = Style::default();
-    let mut stack: Vec<(Style, bool)> = Vec::new();
+    let mut stack: Vec<Option<Style>> = Vec::new();
 
     while !remaining.is_empty() {
         if let Some(escaped) = remaining.strip_prefix('\\')
@@ -67,22 +67,16 @@ pub(crate) fn render(text: &str, colors: Colors) -> String {
             literal.clear();
 
             if tag == "/" {
-                if let Some((outer, recognized)) = stack.pop() {
-                    if !recognized {
-                        literal.push_str("</>");
-                    }
-                    style = outer;
-                } else {
-                    literal.push_str("</>");
+                match stack.pop().flatten() {
+                    Some(outer) => style = outer,
+                    None => literal.push_str("</>"),
                 }
+            } else if let Some(inner) = style.with_tag(tag) {
+                stack.push(Some(style));
+                style = inner;
             } else {
-                let parsed = style.with_tag(tag);
-                stack.push((style, parsed.is_some()));
-                if let Some(inner) = parsed {
-                    style = inner;
-                } else {
-                    literal.push_str(&remaining[..=end]);
-                }
+                stack.push(None);
+                literal.push_str(&remaining[..=end]);
             }
             remaining = &remaining[end + 1..];
         } else {
@@ -194,7 +188,7 @@ impl Color {
         }
         if let Some(hex) = value.strip_prefix('#') {
             let rgb = match hex.len() {
-                3 if hex.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+                3 => {
                     let mut rgb = [0; 3];
                     for (channel, byte) in rgb.iter_mut().zip(hex.bytes()) {
                         *channel = (byte as char).to_digit(16)? as u8 * 17;
