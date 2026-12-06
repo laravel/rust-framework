@@ -107,8 +107,8 @@ pub(crate) enum Lookup<V> {
     Missing(ScopeKey),
 }
 
-impl<V> std::fmt::Debug for Lookup<V> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<V> fmt::Debug for Lookup<V> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.debug_struct("Lookup").finish_non_exhaustive()
     }
 }

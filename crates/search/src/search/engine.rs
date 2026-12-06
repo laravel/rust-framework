@@ -369,34 +369,31 @@ impl Engines {
     }
 
     async fn get(&self, context: &Context) -> Result<Option<Arc<dyn ErasedEngine>>> {
-        let engine =
-            self.engine
-                .get_or_try_init(|| async {
-                    let config = context.config().get::<Settings>().cloned().unwrap_or_default().engine;
-                    Ok::<_, crate::Error>(match &config {
-                        EngineConfig::Database => None,
-                        EngineConfig::Meilisearch(settings) => {
-                            Some(Arc::new(super::engines::Meilisearch::new(settings.clone())) as Arc<dyn ErasedEngine>)
-                        }
-                        EngineConfig::Typesense(settings) => {
-                            Some(Arc::new(super::engines::Typesense::new(settings.clone())?) as _)
-                        }
-                        EngineConfig::Turbopuffer(settings) => {
-                            Some(Arc::new(super::engines::Turbopuffer::new(settings.clone())?) as _)
-                        }
-                        EngineConfig::Discard => Some(Arc::new(super::engines::Discard) as _),
-                        EngineConfig::Custom(CustomEngine { driver, .. }) => {
-                            let factory = self.factories.get(&driver.to_ascii_lowercase()).ok_or_else(|| {
-                                crate::error::fail(format!("search engine `{driver}` isn't registered"))
-                            })?;
-                            let definition = EngineDefinition { config: config.clone() };
-                            Some(factory(context.services().container(), definition).await?)
-                        }
-                    })
-                })
-                .await?;
+        let engine = self.engine.get_or_try_init(|| self.create(context)).await?;
 
         Ok(engine.clone())
+    }
+
+    /// The configured engine, or `None` for the `database` engine.
+    async fn create(&self, context: &Context) -> Result<Option<Arc<dyn ErasedEngine>>> {
+        let config = context.config().get::<Settings>().cloned().unwrap_or_default().engine;
+        let engine: Arc<dyn ErasedEngine> = match &config {
+            EngineConfig::Database => return Ok(None),
+            EngineConfig::Meilisearch(settings) => Arc::new(super::engines::Meilisearch::new(settings.clone())),
+            EngineConfig::Typesense(settings) => Arc::new(super::engines::Typesense::new(settings.clone())?),
+            EngineConfig::Turbopuffer(settings) => Arc::new(super::engines::Turbopuffer::new(settings.clone())?),
+            EngineConfig::Discard => Arc::new(super::engines::Discard),
+            EngineConfig::Custom(CustomEngine { driver, .. }) => {
+                let factory = self
+                    .factories
+                    .get(&driver.to_ascii_lowercase())
+                    .ok_or_else(|| crate::error::fail(format!("search engine `{driver}` isn't registered")))?;
+                let definition = EngineDefinition { config: config.clone() };
+                factory(context.services().container(), definition).await?
+            }
+        };
+
+        Ok(Some(engine))
     }
 }
 
@@ -482,7 +479,7 @@ pub(crate) mod database {
         let indexes_full_text = driver != Driver::Sqlite;
         let column = |name: &str| col(format!("{}.{name}", M::META.table));
         let terms = search.terms.trim();
-        // As in Scout, a row matches when one of its text fields holds the whole terms, and blank
+        // A row matches when one of its text fields holds the whole terms, and blank...
         // terms match every row...
         let mut query = base;
         let mut relevance = None;
@@ -501,10 +498,10 @@ pub(crate) mod database {
                 relevance = Some(db::search(full_text.clone(), terms));
             }
             if driver == Driver::Postgres && !full_text.is_empty() && !matches.is_empty() {
-                // On PostgreSQL, ORing a full-text predicate with an unindexed `ILIKE` keeps the
-                // full-text GIN index unused and parses every row with `to_tsvector`. Unioning the
-                // filtered keys lets each branch use its own indexes, pushes filters into both
-                // scans, and spills cleanly on common terms.
+                // On PostgreSQL, ORing a full-text predicate with an unindexed `ILIKE` keeps the...
+                // full-text GIN index unused and parses every row with `to_tsvector`. Unioning the...
+                // filtered keys lets each branch use its own indexes, pushes filters into both...
+                // scans, and spills cleanly on common terms...
                 let mut filtered = query.clone().unordered();
                 for filter in filters {
                     filtered = filtered.filter(filter.clone());
