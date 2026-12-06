@@ -35,6 +35,7 @@
 //! needs the native driver.
 
 mod commands;
+mod model_show;
 mod provider;
 mod seed;
 

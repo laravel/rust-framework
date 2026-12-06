@@ -5,6 +5,7 @@
 mod aggregate;
 mod column;
 mod create;
+mod described;
 pub(crate) mod embed;
 mod factory;
 mod faker;
@@ -40,6 +41,8 @@ pub use self::column::{Column, ComparableList, ComparableTo};
 #[doc(hidden)]
 pub use self::create::{__Related, __create_many, __require_columns, CreateBuilder, Parent};
 pub use self::create::{CreateMany, IntoCreate, IntoParent, IntoRow, Replica};
+#[doc(hidden)]
+pub use self::described::{__Description, __Registration, __describe};
 #[doc(hidden)]
 pub use self::embed::{
     __Embed, __Embedded, __concat_fields, __prefixed_bytes, __prefixed_len, __prefixed_names, ColumnsOf, Embed,

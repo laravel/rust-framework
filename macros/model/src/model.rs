@@ -555,6 +555,16 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
     let (embedded_constants, embedded_access): (Vec<_>, Vec<_>) = embedded.unzip();
 
     let derives = derives();
+    let described_fields = columns
+        .iter()
+        .map(|column| (&column.ident, &column.ty))
+        .chain(embeds.iter().map(|embed| (&embed.ident, &embed.ty)))
+        .map(|(ident, ty)| {
+            let field = ident.unraw().to_string();
+            let ty = type_text(ty);
+            quote!((#field, #ty))
+        });
+    let described_relations = relations.iter().map(Relation::described);
 
     Ok(quote! {
         #derives
@@ -615,6 +625,15 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                         __laravel_values.__set(Self::#replicated, ::core::clone::Clone::clone(&self.#replicated));
                     }
                 )*
+            }
+        }
+
+        ::laravel::__inventory::submit! {
+            ::laravel::model::__Registration {
+                path: ::core::concat!(::core::module_path!(), "::", #name_text),
+                fields: &[#(#described_fields),*],
+                relations: &[#(#described_relations),*],
+                describe: ::laravel::model::__describe::<#name>,
             }
         }
 
@@ -1593,6 +1612,11 @@ fn plural(snake: &str) -> String {
     } else {
         format!("{stem}_{word}")
     }
+}
+
+/// A type as its source spells it, such as `Option<String>`.
+fn type_text(ty: &TokenStream) -> String {
+    ty.to_string().replace(' ', "").replace(',', ", ")
 }
 
 #[cfg(test)]

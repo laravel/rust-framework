@@ -25,7 +25,8 @@ pub(crate) fn register(commands: &mut Commands) {
         .add::<Migrate>()
         .add::<Fresh>()
         .add::<Status>()
-        .add::<Dump>();
+        .add::<Dump>()
+        .add::<super::model_show::ModelShow>();
 }
 
 /// Create a migration.

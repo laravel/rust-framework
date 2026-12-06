@@ -9,6 +9,7 @@
     - [Enum columns](#enum-columns)
     - [JSON columns](#json-columns)
     - [Values over several columns](#values-over-several-columns)
+    - [Inspecting a model](#inspecting-a-model)
 - [Retrieving models](#retrieving-models)
     - [Filtering with typed columns](#filtering-with-typed-columns)
     - [Aggregates](#aggregates)
@@ -391,6 +392,17 @@ let others = Order::query().filter(Order::total.ne(&price)).get().await?;
 ```
 
 Updates only write the sub-columns that actually changed, and JSON serialization represents the field as a nested object (`"total": { "amount": 1500, "currency": "USD" }`).
+
+<a name="inspecting-a-model"></a>
+### Inspecting a model
+
+The `model:show` command shows how Laravel maps a model: its table, connection, key, timestamps, columns, and relations. It compares the model's columns with the table, so a column the model maps but the table lacks shows `missing` as its database type, and a column only the table has is marked `not in the model`:
+
+```shell
+laravel model:show User
+```
+
+Pass the model's struct name, in any case, or its full path, such as `app::models::User`, when two models share a name. Pass `--json` to print the description as JSON. If the table doesn't exist yet, the command describes the model without its database types.
 
 <a name="retrieving-models"></a>
 ## Retrieving models
