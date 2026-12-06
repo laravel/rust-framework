@@ -45,6 +45,7 @@
     - [Restarting workers](#restarting-workers)
     - [Pausing queues](#pausing-queues)
     - [Counting jobs](#counting-jobs)
+    - [Monitoring your queues](#monitoring-your-queues)
 - [Failed jobs](#failed-jobs)
 - [Events](#events)
 - [Writing a driver](#writing-a-driver)
@@ -1321,6 +1322,41 @@ if let Some(sizes) = queue::manager().sizes("database", "emails").await? {
 ```
 
 `pending` reports jobs ready to run, `delayed` reports jobs waiting out a delay, and `reserved` reports jobs currently being processed. `sizes` returns `None` for drivers that do not support queue depth queries, and SQS counts are approximate.
+
+<a name="monitoring-your-queues"></a>
+### Monitoring your queues
+
+The `queue:monitor` command counts the jobs on your queues, so you can hear about a queue backing up before its jobs fall behind. List the queues as `connection:queue`, or as a queue on the default connection, separated by commas:
+
+```shell
+laravel queue:monitor redis:default,redis:emails --max=100
+```
+
+For each queue with at least `--max` jobs, counting pending, delayed, and reserved jobs, the command dispatches a `laravel::queue::events::QueueBusy` event. `--max` defaults to 1,000. Queues on drivers that can't count their jobs are listed without counts and never raise an alert. Pass `--json` to print the counts as JSON instead of a table.
+
+Running the command alone doesn't notify anyone. Schedule it to run every minute:
+
+```rust
+schedule.command("queue:monitor redis:default,redis:emails --max=100").every_minute();
+```
+
+Then listen for `QueueBusy` in `src/app.rs` to notify you or your team:
+
+```rust
+use laravel::event::Event;
+use laravel::queue::events::QueueBusy;
+
+.with_events(|events, _| {
+    events.listen(|event: Event<QueueBusy>| async move {
+        tracing::warn!(
+            connection = %event.connection,
+            queue = %event.queue,
+            size = event.size,
+            "A queue is backing up",
+        );
+    });
+})
+```
 
 <a name="failed-jobs"></a>
 ## Failed jobs

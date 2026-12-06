@@ -282,6 +282,45 @@ async fn stopping_the_worker_cancels_a_reserve_that_is_waiting_for_a_job() {
 }
 
 #[tokio::test]
+async fn queue_monitor_lists_queues_their_driver_cant_count_without_counts() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.queue.default = "polling".into();
+            config
+                .queue
+                .add_connection("polling", ConnectionConfig::custom("polling"));
+        })
+        .with_services(|app| {
+            app.queue()
+                .extend("polling", |_app, _definition| async { Ok(PollingDriver) });
+        })
+        .create();
+
+    app.scope(async || {
+        let events = laravel::event::fake();
+        let monitor = app.command("queue:monitor polling: --max=1").await;
+        monitor.assert_successful();
+        assert!(
+            monitor
+                .output()
+                .lines()
+                .any(|line| line.trim_end() == "polling:default"),
+            "{}",
+            monitor.output()
+        );
+
+        let monitor = app.command("queue:monitor polling: --json").await;
+        monitor.assert_successful();
+        let listing: serde_json::Value = serde_json::from_str(monitor.output()).unwrap();
+        assert_eq!(listing[0]["size"], serde_json::Value::Null);
+        assert_eq!(listing[0]["status"], "OK");
+        events.assert_not_dispatched::<laravel::queue::events::QueueBusy>();
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn connections_using_an_unregistered_driver_stop_the_application() {
     let error = Application::configure()
         .replace_env(Env::default())
