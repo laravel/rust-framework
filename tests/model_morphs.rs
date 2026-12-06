@@ -1172,7 +1172,41 @@ async fn a_morph_enum_finds_the_model_a_type_and_key_name(app: Application) -> l
     Ok(())
 }
 
+async fn chaperone_puts_the_parent_into_morph_many_and_morph_one_without_a_query(
+    app: Application,
+) -> laravel::Result<()> {
+    app.scope(async || {
+        seed().await?;
+        let (posts, sql) = statements(async || {
+            Post::query()
+                .with((Post::comments.chaperone(), Post::image.chaperone()))
+                .order_by(Post::id)
+                .get()
+                .await
+        })
+        .await?;
+        assert_eq!(sql.len(), 3, "posts, comments, images: {sql:#?}");
+        let [first, second] = &posts[0].comments[..] else {
+            panic!("post 1 has two comments");
+        };
+        let (Commentable::Post(a), Commentable::Post(b)) = (&*first.commentable, &*second.commentable) else {
+            panic!("each comment holds its post");
+        };
+        assert_eq!((a.id, b.id), (1, 1));
+        assert!(
+            a.comments.try_loaded().is_none(),
+            "the held post leaves out its relations"
+        );
+        let image = posts[0].image.as_ref().expect("post 1 has an image");
+        assert!(matches!(&*image.imageable, Some(Imageable::Post(held)) if held.id == 1));
+
+        Ok(())
+    })
+    .await
+}
+
 on_each_database! {
+    chaperone_puts_the_parent_into_morph_many_and_morph_one_without_a_query => "laravel_morphs_chaperone",
     a_morph_to_loads_each_type_with_one_query_and_each_types_own_relations => "laravel_morphs_load",
     repeated_and_missing_loads_of_a_morph_to_keep_each_types_relations => "laravel_morphs_reload",
     morph_many_and_morph_one_read_only_the_rows_of_the_parents_type => "laravel_morphs_many",

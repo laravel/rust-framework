@@ -344,6 +344,33 @@ async fn eager_loading_fills_each_parents_relations() -> laravel::Result<()> {
 }
 
 #[tokio::test]
+async fn parents_of_one_model_share_it_and_a_change_stays_on_its_parent() -> laravel::Result<()> {
+    app()
+        .scope(async || {
+            seed().await?;
+            let mut posts = Post::query().with(Post::user).order_by(Post::id).get().await?;
+            assert!(std::ptr::eq(&*posts[0].user, &*posts[1].user), "one author, one copy");
+            assert!(!std::ptr::eq(&*posts[0].user, &*posts[3].user));
+
+            posts
+                .load_missing(Post::user.query(|users| users.with(User::profile)))
+                .await?;
+            let bios: Vec<Option<&str>> = posts
+                .iter()
+                .map(|post| post.user.profile.as_ref().map(|profile| profile.bio.as_str()))
+                .collect();
+            assert_eq!(bios, [None, None, None, Some("Hi")]);
+
+            posts[0].user.name = "Changed".to_owned();
+            let authors: Vec<&str> = posts.iter().map(|post| post.user.name.as_str()).collect();
+            assert_eq!(authors, ["Changed", "Taylor", "Taylor", "Abigail"]);
+
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn each_level_of_a_nested_eager_load_runs_one_query() -> laravel::Result<()> {
     app()
         .scope(async || {
@@ -2595,6 +2622,120 @@ async fn a_joined_model_serializes_its_join_row_under_join() -> laravel::Result<
             let back: User = serde_json::from_value(json)?;
             assert_eq!(back.roles[0].join, taylor.roles[0].join);
             assert_eq!(back.roles[0].name, "admin");
+
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn load_missing_keeps_a_shared_model_shared_and_loads_its_relations_once() -> laravel::Result<()> {
+    app()
+        .scope(async || {
+            seed().await?;
+            let mut posts = Post::query().with(Post::user).order_by(Post::id).get().await?;
+
+            let ((), sql) = statements(async || posts.load_missing(Post::user).await).await?;
+            assert_eq!(sql, Vec::<String>::new());
+            assert!(
+                std::ptr::eq(&*posts[0].user, &*posts[1].user),
+                "checking the relation doesn't copy it"
+            );
+
+            let ((), sql) = statements(async || posts.load_missing(Post::user.with(User::profile)).await).await?;
+            assert_eq!(sql.len(), 1, "one query for the profiles of both authors: {sql:#?}");
+            assert!(
+                std::ptr::eq(&*posts[0].user, &*posts[1].user),
+                "the authors' profiles load into the shared author"
+            );
+            assert!(std::ptr::eq(&*posts[1].user, &*posts[2].user));
+            assert!(posts.iter().all(|post| post.user.profile.is_loaded()));
+
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn chaperone_puts_the_parent_into_each_related_model_without_a_query() -> laravel::Result<()> {
+    app()
+        .scope(async || {
+            seed().await?;
+            let (users, sql) = statements(async || {
+                User::query()
+                    .with(User::posts.chaperone())
+                    .order_by(User::id)
+                    .get()
+                    .await
+            })
+            .await?;
+            assert_eq!(sql.len(), 2, "the users, then their posts: {sql:#?}");
+            let taylor = &users[0];
+            assert_eq!(taylor.posts.len(), 3);
+            for post in &taylor.posts {
+                assert_eq!(post.user.id, taylor.id);
+                assert!(!post.user.posts.is_loaded(), "the parent's copy holds no relations");
+            }
+            assert!(
+                std::ptr::eq(&*taylor.posts[0].user, &*taylor.posts[2].user),
+                "one copy per parent"
+            );
+            assert_eq!(users[1].posts[0].user.name, "Abigail");
+
+            let mut users = User::query().order_by(User::id).get().await?;
+            users[0].load(User::posts.chaperone()).await?;
+            assert!(users[0].posts.iter().all(|post| post.user.id == 1));
+
+            users.load_missing(User::posts.chaperone()).await?;
+            assert!(
+                users
+                    .iter()
+                    .all(|user| user.posts.iter().all(|post| post.user.id == user.id))
+            );
+
+            Ok(())
+        })
+        .await
+}
+
+#[test]
+#[should_panic(expected = "can't chaperone: `Tag` has no relation back to `Post`")]
+fn chaperone_needs_a_relation_back_to_the_parent() {
+    let _ = Post::tags.chaperone();
+}
+
+#[tokio::test]
+async fn a_relation_can_be_set_unset_and_left_out_of_a_copy() -> laravel::Result<()> {
+    app()
+        .scope(async || {
+            seed().await?;
+            let mut post = Post::query()
+                .with((Post::user, Post::comments))
+                .with_count(Post::tags)
+                .order_by(Post::id)
+                .first_or_fail()
+                .await?;
+
+            let copy = post.without_relation(Post::user);
+            assert!(!copy.user.is_loaded());
+            assert!(copy.comments.is_loaded(), "the other relations stay");
+            assert_eq!(copy.tags.count(), post.tags.count(), "counts stay");
+            assert!(post.user.is_loaded(), "the model itself keeps the relation");
+
+            post.user.unset();
+            assert!(!post.user.is_loaded());
+            post.comments.unset();
+            assert!(post.comments.try_loaded().is_none());
+            post.tags.unset();
+            assert_eq!(post.tags.count(), copy.tags.count(), "unset keeps the count");
+
+            post.user.set(User::find_or_fail(2).await?);
+            assert_eq!(post.user.name, "Abigail");
+            post.comments.set(Vec::new());
+            assert!(post.comments.is_empty());
+
+            let ((), sql) = statements(async || post.load_missing((Post::user, Post::comments)).await).await?;
+            assert_eq!(sql, Vec::<String>::new(), "a set relation counts as loaded");
 
             Ok(())
         })

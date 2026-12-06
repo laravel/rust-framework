@@ -106,6 +106,7 @@ const GENERATED: &[&str] = &[
     "load_min",
     "load_avg",
     "without_relations",
+    "without_relation",
     "replicate",
     "delete_quietly",
     "fill",
@@ -890,6 +891,14 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                     #(#unloaded,)*
                     __connection: ::core::clone::Clone::clone(&self.__connection),
                 }
+            }
+
+            /// Copy the model without the relation `relation`, like Eloquent's `withoutRelation`.
+            /// Its other relations and its counts stay.
+            #[must_use]
+            #[track_caller]
+            #vis fn without_relation<R: ::laravel::model::Relation<Self>>(&self, relation: R) -> Self {
+                ::laravel::model::__without_relation(self, relation)
             }
 
             /// The model's columns for a new row, without its key and timestamps.

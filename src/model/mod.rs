@@ -45,11 +45,11 @@ pub use laravel_database::model::{
     __concat_fields, __create_many, __delete, __destroy, __distinct_morphs, __find, __first_or_create, __for_morph,
     __fresh, __hop, __insert, __is, __key, __load, __method_id, __morph_pair, __prefixed_bytes, __prefixed_len,
     __prefixed_names, __query, __refresh, __require_columns, __serde, __stamp, __update_or_create, __update_values,
-    __upsert, __value, AnyRelation, Assignments, Children, ColumnsOf, CreateBuilder, Decrement, Definition, Embed,
-    FillRef, FillTarget, Hop, Increment, Inverse, IsMorphQuery, JoinColumn, JoinItem, JoinMorph, JoinMorphField,
-    JoinMorphPath, JoinRows, JoinTable, MassUpdateBuilder, MorphField, MorphPair, MorphParent, MorphShared, MorphSlot,
-    MorphToRelation, Null, OfMany, Parent, ParentQuery, QueryTable, RelationKeys, Scope, SerdeRename, Shared, Slot,
-    UpdateBuilder, Updates, Variant, joined,
+    __upsert, __value, __without_relation, AnyRelation, Assignments, Children, ColumnsOf, CreateBuilder, Decrement,
+    Definition, Embed, FillRef, FillTarget, Hop, Increment, Inverse, IsMorphQuery, JoinColumn, JoinItem, JoinMorph,
+    JoinMorphField, JoinMorphPath, JoinRows, JoinTable, MassUpdateBuilder, MorphField, MorphPair, MorphParent,
+    MorphShared, MorphSlot, MorphToRelation, Null, OfMany, Parent, ParentQuery, QueryTable, RelationKeys, Scope,
+    SerdeRename, Shared, Slot, UpdateBuilder, Updates, Variant, joined,
 };
 #[doc(inline)]
 pub use laravel_database::model::{
@@ -402,7 +402,7 @@ pub use laravel_rust_model_macros::join_row;
 /// field, such as `Person::slug`, and the methods `query`, `all`, `find`, `find_or_fail`,
 /// `find_many`, `first_where`, `create`, `destroy`, `first_or_create`, `update_or_create`,
 /// `upsert`, `update`, `increment`, `decrement`, `delete`, `delete_quietly`, `fresh`, `refresh`,
-/// `is`, `is_not`, `without_relations`, `replicate`, and `load`.
+/// `is`, `is_not`, `without_relations`, `without_relation`, `replicate`, and `load`.
 ///
 /// A field can't use one of those names, or `fill` or `quietly`, which the builders have. Give
 /// the field another name, and keep the column's name with `#[column("..")]`.

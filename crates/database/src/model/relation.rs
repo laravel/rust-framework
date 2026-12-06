@@ -157,6 +157,18 @@ pub trait Relation<M: Model>: Copy + Send + Sync + 'static {
         Eager::of::<Self>().query(clauses)
     }
 
+    /// Loads this relation and puts the parent into each related model, like
+    /// [`Eager::chaperone`].
+    ///
+    /// # Panics
+    ///
+    /// Panics when `self` isn't a relation method that `#[model]` generated, or when the related
+    /// model doesn't hold the parent back.
+    #[track_caller]
+    fn chaperone(self) -> Eager<M, Self::Related> {
+        Eager::of::<Self>().chaperone()
+    }
+
     /// Returns the condition that a model has at least one related row, as a correlated `exists`
     /// subquery.
     ///
@@ -386,6 +398,7 @@ impl<P: Model, N: Model, J: JoinItem<N>> RelationQuery for ManyToMany<P, N, J> {
 pub struct Eager<M: Model, N: Model> {
     relation: &'static dyn AnyRelation<M, N>,
     related: RelatedQuery<N>,
+    chaperone: bool,
 }
 
 impl<M: Model, N: Model> Eager<M, N> {
@@ -398,6 +411,7 @@ impl<M: Model, N: Model> Eager<M, N> {
                 query: __query::<N>(),
                 has_clauses: false,
             },
+            chaperone: false,
         }
     }
 
@@ -416,6 +430,31 @@ impl<M: Model, N: Model> Eager<M, N> {
     pub fn query(mut self, clauses: impl FnOnce(Builder<N>) -> Builder<N>) -> Self {
         self.related.query = clauses(self.related.query);
         self.related.has_clauses = true;
+        self
+    }
+
+    /// Puts the parent into each related model through the related model's relation back to it,
+    /// like Eloquent's `chaperone`, so `post.comments[0].post` reads the post without a query.
+    ///
+    /// The related models of one parent share one copy of it, which holds the parent's columns
+    /// but not its relations, so a model never holds itself.
+    ///
+    /// # Panics
+    ///
+    /// Panics unless the relation is a `#[has_one]` or `#[has_many]` relation whose related model
+    /// declares the `#[belongs_to]` relation with the same foreign key, or a `#[morph_one]` or
+    /// `#[morph_many]` relation.
+    #[track_caller]
+    pub fn chaperone(mut self) -> Self {
+        assert!(
+            self.relation.inverse().is_some(),
+            "{} can't chaperone: `{}` has no relation back to `{}`; declare its `#[belongs_to]` relation with the same \
+             foreign key",
+            self.relation.name(),
+            N::META.name,
+            M::META.name,
+        );
+        self.chaperone = true;
         self
     }
 }
@@ -593,7 +632,13 @@ pub(super) fn add<M>(loaders: &mut Vec<Arc<dyn Loader<M>>>, loader: Arc<dyn Load
 
 impl<M: Model, N: Model> Loader<M> for Eager<M, N> {
     fn load<'a>(&'a self, models: &'a mut [&mut M], location: &'static Location<'static>) -> BoxFuture<'a, Result<()>> {
-        self.relation.load(models, self.related.query.clone(), location)
+        Box::pin(async move {
+            self.relation.load(models, self.related.query.clone(), location).await?;
+            if self.chaperone {
+                self.relation.hold_parents(models).map_err(|error| error.at(location))?;
+            }
+            Ok(())
+        })
     }
 
     fn load_missing<'a>(
@@ -601,7 +646,23 @@ impl<M: Model, N: Model> Loader<M> for Eager<M, N> {
         models: &'a mut [&mut M],
         location: &'static Location<'static>,
     ) -> BoxFuture<'a, Result<()>> {
-        self.relation.load_missing(models, self.related.query.clone(), location)
+        Box::pin(async move {
+            let missing: Vec<bool> = models.iter_mut().map(|model| !self.relation.is_loaded(model)).collect();
+            self.relation
+                .load_missing(models, self.related.query.clone(), location)
+                .await?;
+            if self.chaperone {
+                let mut loaded: Vec<&mut M> = models
+                    .iter_mut()
+                    .zip(missing)
+                    .filter_map(|(model, missing)| missing.then_some(&mut **model))
+                    .collect();
+                self.relation
+                    .hold_parents(&mut loaded)
+                    .map_err(|error| error.at(location))?;
+            }
+            Ok(())
+        })
     }
 
     /// Merges this loader and `later` into one loader, like [`RelatedQuery::merge`].
@@ -614,6 +675,7 @@ impl<M: Model, N: Model> Loader<M> for Eager<M, N> {
         Some(Arc::new(Self {
             relation: self.relation,
             related: self.related.merge(&later.related),
+            chaperone: self.chaperone || later.chaperone,
         }))
     }
 
@@ -935,6 +997,14 @@ pub(super) async fn load_all<M>(
     }
 
     Ok(())
+}
+
+#[doc(hidden)]
+#[track_caller]
+pub fn __without_relation<M: Model, R: Relation<M>>(model: &M, relation: R) -> M {
+    let mut copy = model.clone();
+    relation.__relation().unset(&mut copy);
+    copy
 }
 
 #[doc(hidden)]
@@ -1263,6 +1333,27 @@ pub trait AnyRelation<P: Model, N: Model>: Send + Sync + 'static {
     /// `#[morph_one]` or `#[morph_many]` relation, it holds the parent through the `#[morph_to]`
     /// relation that the attribute names.
     fn inverse(&self) -> Option<Inverse<N, P>>;
+
+    /// Returns whether `parent` holds the relation.
+    fn is_loaded(&self, parent: &mut P) -> bool;
+
+    /// Empties the relation's field of `parent`. Aggregates stay.
+    fn unset(&self, parent: &mut P);
+
+    /// Puts the model that `source` holds into `target`, which share it rather than copy it.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the field holds a list of models.
+    fn share(&self, target: &mut P, source: &mut P);
+
+    /// Puts each parent, without its relations, into its related models through the inverse
+    /// relation, as [`Eager::chaperone`] asks. The related models of one parent share it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as the inverse field's `fill`.
+    fn hold_parents(&self, parents: &mut [&mut P]) -> Result<()>;
 
     /// Returns `query` joined to the parent's table under `parent`, which is the table's name or
     /// an alias, when this relation is the second relation of a through relation.
@@ -2050,14 +2141,15 @@ where
     }
 
     /// Returns the parents whose field doesn't meet `holds`.
-    fn lacking<'p>(&self, parents: &'p mut [&mut P], holds: impl Fn(&mut S) -> bool) -> Vec<&'p mut P> {
+    fn lacking<'p>(&self, parents: &'p mut [&mut P], holds: impl Fn(&S) -> bool) -> Vec<&'p mut P> {
         parents
             .iter_mut()
             .filter_map(|parent| (!holds((self.field)(parent))).then_some(&mut **parent))
             .collect()
     }
 
-    /// Puts each parent's related models into its field. Parents that share a key get copies.
+    /// Puts each parent's related models into its field. Parents that share a key share a field
+    /// that holds one model, and get copies of a list.
     fn distribute(&self, parents: &mut [&mut P], rows: Vec<(K, N, S::Join)>) -> Result<()> {
         let mut related: HashMap<K, Vec<(N, S::Join)>> = HashMap::new();
         for (key, model, join) in rows {
@@ -2065,12 +2157,24 @@ where
         }
         let mut sharing: HashMap<K, usize> = HashMap::new();
         for key in parents.iter().filter_map(|parent| (self.parent_key)(parent)) {
-            *sharing.entry(key.clone()).or_default() += 1;
+            let count = sharing.entry(key.clone()).or_default();
+            if !S::HOLDS_ONE || *count == 0 {
+                *count += 1;
+            }
         }
 
-        for parent in parents {
-            let models = match (self.parent_key)(parent).cloned() {
+        let mut first: HashMap<K, usize> = HashMap::new();
+        for index in 0..parents.len() {
+            let models = match (self.parent_key)(parents[index]).cloned() {
                 Some(key) => {
+                    if S::HOLDS_ONE {
+                        if let Some(&earlier) = first.get(&key) {
+                            let (done, rest) = parents.split_at_mut(index);
+                            (self.field)(rest[0]).share((self.field)(done[earlier]));
+                            continue;
+                        }
+                        first.insert(key.clone(), index);
+                    }
                     let remaining = sharing.get_mut(&key).expect("every parent key is counted");
                     *remaining -= 1;
                     if *remaining == 0 {
@@ -2081,7 +2185,7 @@ where
                 }
                 None => Vec::new(),
             };
-            (self.field)(parent).fill(models, self.name)?;
+            (self.field)(parents[index]).fill(models, self.name)?;
         }
 
         Ok(())
@@ -2403,19 +2507,47 @@ where
             // The nested relations load into the related models that were already loaded too, so
             // they load after this relation, into every related model.
             let nested = std::mem::take(&mut query.eager);
-            let mut missing = self.lacking(parents, |field| field.loaded_mut().is_some());
+            let mut missing = self.lacking(parents, Slot::is_loaded);
             self.load_into(&mut missing, query, location).await?;
+            if nested.is_empty() {
+                return Ok(());
+            }
+
+            // Parents that share one model lend it to the first of them while its relations
+            // load, so they load once and the model isn't copied.
+            let mut owners: HashMap<usize, usize> = HashMap::new();
+            let mut lent = Vec::new();
+            for (index, parent) in parents.iter_mut().enumerate() {
+                if let Some(model) = (self.field)(parent).shared() {
+                    match owners.get(&model) {
+                        Some(&owner) => lent.push((index, owner)),
+                        None => _ = owners.insert(model, index),
+                    }
+                }
+            }
+            for &(index, _) in &lent {
+                (self.field)(parents[index]).unset();
+            }
 
             let mut related: Vec<&mut N> = parents
                 .iter_mut()
                 .filter_map(|parent| (self.field)(parent).loaded_mut())
                 .flatten()
                 .collect();
+            let mut loaded = Ok(());
             for loader in &nested {
-                loader.load_missing(&mut related, location).await?;
+                loaded = loader.load_missing(&mut related, location).await;
+                if loaded.is_err() {
+                    break;
+                }
             }
+            drop(related);
 
-            Ok(())
+            for (index, owner) in lent {
+                let (done, rest) = parents.split_at_mut(index);
+                (self.field)(rest[0]).share((self.field)(done[owner]));
+            }
+            loaded
         })
     }
 
@@ -2470,6 +2602,47 @@ where
                 .map(Inverse::BelongsTo),
             Kind::BelongsTo(_) | Kind::BelongsToMany(_) | Kind::Through(_) => None,
         }
+    }
+
+    fn is_loaded(&self, parent: &mut P) -> bool {
+        (self.field)(parent).is_loaded()
+    }
+
+    fn unset(&self, parent: &mut P) {
+        (self.field)(parent).unset();
+    }
+
+    fn share(&self, target: &mut P, source: &mut P) {
+        (self.field)(target).share((self.field)(source));
+    }
+
+    fn hold_parents(&self, parents: &mut [&mut P]) -> Result<()> {
+        let Some(inverse) = self.inverse() else {
+            return Ok(());
+        };
+        for parent in parents.iter_mut() {
+            let held = parent.__without_relations();
+            let Some(mut children) = (self.field)(parent).loaded_mut() else {
+                continue;
+            };
+            match inverse {
+                Inverse::BelongsTo(relation) => {
+                    let Some((first, rest)) = children.split_first_mut() else {
+                        continue;
+                    };
+                    relation.put(first, vec![held])?;
+                    for child in rest {
+                        relation.share(child, first);
+                    }
+                }
+                Inverse::MorphTo(hold) => {
+                    for child in children {
+                        hold(child, held.clone())?;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn join_parent(&self, query: Builder<N>, parent: &str, through: &'static str) -> Builder<N> {

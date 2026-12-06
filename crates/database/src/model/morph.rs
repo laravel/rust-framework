@@ -436,6 +436,17 @@ impl<T> MorphTo<T> {
         self.value.is_some()
     }
 
+    /// Puts `value` into the field, as if the relation had loaded it, like Eloquent's
+    /// `setRelation`.
+    pub fn set(&mut self, value: T) {
+        self.value = Some(Box::new(value));
+    }
+
+    /// Empties the field, so the relation reads as not loaded, like Eloquent's `unsetRelation`.
+    pub fn unset(&mut self) {
+        self.value = None;
+    }
+
     #[doc(hidden)]
     pub fn __serialize<S: Serializer>(
         &self,
