@@ -890,16 +890,20 @@ fn definition(url: impl Into<String>) -> ConnectionConfig {
     config
 }
 
-/// Run the execution contract through an application whose default connection is `definition`.
-/// The tables are temporary, so runs on shared servers don't collide.
-async fn execution_contract(definition: ConnectionConfig) -> laravel::Result<()> {
-    let app = Application::configure()
+fn app(definition: ConnectionConfig) -> Application {
+    Application::configure()
         .replace_env(Env::default())
         .with_config(move |config, _| {
             config.database.default = "primary".into();
             config.database.connections.insert("primary".into(), definition);
         })
-        .create();
+        .create()
+}
+
+/// Run the execution contract through an application whose default connection is `definition`.
+/// The tables are temporary, so runs on shared servers don't collide.
+async fn execution_contract(definition: ConnectionConfig) -> laravel::Result<()> {
+    let app = app(definition);
 
     app.scope(async || {
         create_tables().await?;
@@ -2111,16 +2115,7 @@ async fn full_text_search() -> laravel::Result<()> {
 #[tokio::test]
 #[ignore = "requires LARAVEL_TEST_MARIADB_URL pointing to a disposable MariaDB 11.7 or later database"]
 async fn vectors_run_on_mariadb() -> laravel::Result<()> {
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_config(move |config, _| {
-            config.database.default = "primary".into();
-            config.database.connections.insert(
-                "primary".into(),
-                definition(std::env::var("LARAVEL_TEST_MARIADB_URL").unwrap()),
-            );
-        })
-        .create();
+    let app = app(definition(std::env::var("LARAVEL_TEST_MARIADB_URL")?));
 
     app.scope(async || {
         let connection = db::default_connection()?;
@@ -2183,16 +2178,7 @@ async fn vectors_run_on_mariadb() -> laravel::Result<()> {
 #[tokio::test]
 #[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database with the pgvector extension available"]
 async fn vectors_run_on_postgres_with_pgvector() -> laravel::Result<()> {
-    let app = Application::configure()
-        .replace_env(Env::default())
-        .with_config(move |config, _| {
-            config.database.default = "primary".into();
-            config.database.connections.insert(
-                "primary".into(),
-                definition(std::env::var("LARAVEL_TEST_POSTGRES_URL").unwrap()),
-            );
-        })
-        .create();
+    let app = app(definition(std::env::var("LARAVEL_TEST_POSTGRES_URL")?));
 
     app.scope(async || {
         let connection = db::default_connection()?;
