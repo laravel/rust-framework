@@ -39,14 +39,9 @@ impl Request {
             _ => passwords,
         };
         self.hide_passwords(passwords);
-        decoded
-            .map(|mut value| {
-                if T::HAS_TRANSFORM {
-                    value.transform();
-                }
-                value
-            })
-            .map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
+        let mut value = decoded.map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))?;
+        value.transform();
+        Ok(value)
     }
 
     /// Decodes and validates the request's input with the rules declared on `T`.
@@ -97,15 +92,13 @@ impl Request {
 
             let mut outcome = typed::decode_for_validation::<T>(input);
             self.hide_passwords(expand_password_confirmations(input, outcome.passwords));
-            if T::HAS_TRANSFORM
-                && let Some(decoded) = outcome.value.as_mut()
-            {
+            if let Some(decoded) = outcome.value.as_mut() {
                 decoded.transform();
             }
 
             let mut decoded_value = outcome.value.take();
             let mut validation = if let Some(decoded) = decoded_value.take() {
-                // A field that failed to decode holds a placeholder, so the rules `rules` builds from
+                // A field that failed to decode holds a placeholder, so the rules `rules` builds from...
                 // it only name passwords to hide, and the declared rules validate the input...
                 let rules = if outcome.errors.is_empty() {
                     decoded.rules(self, declared).await.map_err(ValidationError::Failed)?
@@ -116,14 +109,11 @@ impl Request {
                     declared
                 };
                 self.hide_passwords(rules.password_paths(input));
-                let ctx = ProjectContext::new(rules.has_confirmed());
-                let result = {
-                    let tree = decoded.__project_root(input, &ctx);
-                    rules
-                        .validate_decoded(&tree, input, &outcome.failed_paths, Some(self), ValidationMode::Request)
-                        .await
-                        .map_err(ValidationError::Failed)?
-                };
+                let tree = decoded.__project_root(input, &ProjectContext::new(rules.has_confirmed()));
+                let result = rules
+                    .validate_decoded(&tree, input, &outcome.failed_paths, Some(self), ValidationMode::Request)
+                    .await;
+                drop(tree);
                 decoded_value = Some(decoded);
                 result
             } else {
@@ -136,23 +126,24 @@ impl Request {
                         ValidationMode::Request,
                     )
                     .await
-                    .map_err(ValidationError::Failed)?
-            };
+            }
+            .map_err(ValidationError::Failed)?;
 
-            let decode_failed = !outcome.errors.is_empty() || decoded_value.is_none();
+            let decode_failed = !outcome.errors.is_empty();
             validation.merge_decode_errors(outcome.errors);
             for conflict in self.conflicts() {
                 validation.reject(conflict);
             }
 
-            if decode_failed || !validation.errors.is_empty() {
-                return Err(ValidationError::Invalid(
+            match decoded_value {
+                Some(value) if !decode_failed && validation.errors.is_empty() => {
+                    super::invalid_input::ValidatedForm::set(T::form());
+                    Ok(value)
+                }
+                _ => Err(ValidationError::Invalid(
                     validation.errors.for_form(submitted_form(input).unwrap_or(T::form())),
-                ));
+                )),
             }
-
-            super::invalid_input::ValidatedForm::set(T::form());
-            Ok(decoded_value.unwrap_or_else(|| unreachable!("input that decoded without errors has a value")))
         }
     }
 
@@ -177,14 +168,9 @@ impl Request {
         let input = self.non_file_input();
         let (decoded, passwords) = typed::deserialize_input_passwords::<T>(&input);
         self.hide_passwords(expand_password_confirmations(&input, passwords));
-        decoded
-            .map(|mut value| {
-                if T::HAS_TRANSFORM {
-                    value.transform();
-                }
-                value
-            })
-            .map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))
+        let mut value = decoded.map_err(|invalid| Error::new(StatusCode::UNPROCESSABLE_ENTITY, invalid))?;
+        value.transform();
+        Ok(value)
     }
 
     /// Deserializes and validates the query string alone into a [`QueryInput`] type, ignoring the
@@ -232,9 +218,7 @@ impl Request {
         loop {
             let mut outcome = typed::decode_for_validation::<T>(&current);
             self.hide_passwords(expand_password_confirmations(&input, outcome.passwords));
-            if T::HAS_TRANSFORM
-                && let Some(decoded) = outcome.value.as_mut()
-            {
+            if let Some(decoded) = outcome.value.as_mut() {
                 decoded.transform();
             }
 
@@ -257,19 +241,17 @@ impl Request {
 
             let mut decoded_value = outcome.value.take();
             let mut validation = if let Some(decoded) = decoded_value.take() {
-                let ctx = ProjectContext::new(has_confirmed);
-                let result = {
-                    let tree = decoded.__project_root(&current, &ctx);
-                    rules
-                        .validate_decoded(
-                            &tree,
-                            &current,
-                            &outcome.failed_paths,
-                            Some(self),
-                            ValidationMode::Query,
-                        )
-                        .await?
-                };
+                let tree = decoded.__project_root(&current, &ProjectContext::new(has_confirmed));
+                let result = rules
+                    .validate_decoded(
+                        &tree,
+                        &current,
+                        &outcome.failed_paths,
+                        Some(self),
+                        ValidationMode::Query,
+                    )
+                    .await;
+                drop(tree);
                 decoded_value = Some(decoded);
                 result
             } else {
@@ -281,8 +263,8 @@ impl Request {
                         Some(self),
                         ValidationMode::Query,
                     )
-                    .await?
-            };
+                    .await
+            }?;
 
             if validation.errors.is_full() {
                 return Err(Error::new(StatusCode::BAD_REQUEST, validation.errors));
@@ -296,14 +278,13 @@ impl Request {
                 continue;
             }
 
-            let decode_failed = !outcome.errors.is_empty() || decoded_value.is_none();
+            let decode_failed = !outcome.errors.is_empty();
             validation.merge_decode_errors(outcome.errors);
 
-            if decode_failed || !validation.errors.is_empty() {
-                return Err(Error::new(StatusCode::BAD_REQUEST, validation.errors));
-            }
-
-            return Ok(decoded_value.unwrap_or_else(|| unreachable!("query that decoded without errors has a value")));
+            return match decoded_value {
+                Some(value) if !decode_failed && validation.errors.is_empty() => Ok(value),
+                _ => Err(Error::new(StatusCode::BAD_REQUEST, validation.errors)),
+            };
         }
     }
 }

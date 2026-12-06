@@ -752,7 +752,6 @@ impl<'a> Decoded<'a> {
         }
     }
 
-    /// Compares this decoded value against a submitted confirmation `InputValue`.
     pub(crate) fn matches_confirmation(&self, confirmation: &InputValue) -> bool {
         match self {
             Self::Raw(raw) => raw_strict_eq(raw, confirmation),

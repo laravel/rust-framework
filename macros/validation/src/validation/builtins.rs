@@ -381,8 +381,8 @@ impl Arguments {
                     return Err(usage(span));
                 }
                 let ty = target.ty;
-                // The constructors record their caller, so spanning them with the rule's name points
-                // database errors at the field's attribute rather than the derive.
+                // The constructors record their caller, so spanning them with the rule's name points...
+                // database errors at the field's attribute rather than the derive...
                 let at = ident.span();
                 let lookup = match (table, typed) {
                     (Some(table), _) => {

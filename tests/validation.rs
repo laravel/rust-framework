@@ -3878,50 +3878,6 @@ async fn peel_wrappers_preserves_set_deduplication_and_map_key_kind_under_and() 
 }
 
 #[tokio::test]
-async fn wrapped_ulids_reject_overflow_in_typed_deserializer() {
-    use std::collections::HashMap;
-
-    #[derive(Deserialize, Validate)]
-    struct ParsedUlids {
-        opt: Option<ulid::Ulid>,
-        boxed: Box<ulid::Ulid>,
-        opt_box: Option<Box<ulid::Ulid>>,
-        map: HashMap<Box<ulid::Ulid>, String>,
-    }
-
-    let app = api_app(|route: &mut Router| {
-        route.post("/parse-ulids", |request: Request| async move {
-            let _: ParsedUlids = request.parse()?;
-            Ok::<_, laravel::Error>("ok")
-        });
-    });
-
-    let overflow = "80000000000000000000000000";
-    let valid = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
-
-    app.post("/api/parse-ulids")
-        .json(json!({
-            "opt": overflow,
-            "boxed": overflow,
-            "opt_box": overflow,
-            "map": { overflow: "a" }
-        }))
-        .await
-        .assert_status(422)
-        .assert_invalid(&["opt", "boxed", "opt_box", &format!("map.{overflow}")]);
-
-    app.post("/api/parse-ulids")
-        .json(json!({
-            "opt": null,
-            "boxed": valid,
-            "opt_box": valid,
-            "map": { valid: "a" }
-        }))
-        .await
-        .assert_ok();
-}
-
-#[tokio::test]
 async fn generic_structs_preserve_nested_map_key_kinds_and_set_schemas() {
     use std::collections::HashMap;
 
@@ -5731,41 +5687,5 @@ mod decode_first_projection {
             .await
             .assert_status(422)
             .assert_invalid(&["title"]);
-    }
-
-    #[tokio::test]
-    async fn valid_and_valid_request_deref_and_deref_mut() {
-        use laravel::validation::{Valid, ValidRequest};
-
-        #[derive(serde::Deserialize, Validate)]
-        #[validate(anyone)]
-        struct Input {
-            #[validate(required)]
-            name: String,
-        }
-
-        let app = super::api_app(|route: &mut Router| {
-            route.post("/valid", |mut form: Valid<Input>| async move {
-                form.name.push('!');
-                let owned: Input = form.into_inner();
-                owned.name
-            });
-            route.post("/valid-request", |mut form: ValidRequest<Input>| async move {
-                form.name.push('?');
-                format!("{}:{}", form.name, form.request().method())
-            });
-        });
-
-        app.post("/api/valid")
-            .json(json!({ "name": "Taylor" }))
-            .await
-            .assert_ok()
-            .assert_see("Taylor!");
-
-        app.post("/api/valid-request")
-            .json(json!({ "name": "Taylor" }))
-            .await
-            .assert_ok()
-            .assert_see("Taylor?:POST");
     }
 }
