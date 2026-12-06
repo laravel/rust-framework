@@ -10,7 +10,7 @@ use laravel::foundation::{ApplicationBuilder, ServiceProvider, StartupError};
 use laravel::schedule::events::{
     ScheduledTaskFailed, ScheduledTaskFinished, ScheduledTaskSkipped, ScheduledTaskStarting,
 };
-use laravel::schedule::{self, Schedule, TaskResult, Weekday};
+use laravel::schedule::{self, Schedule, TaskKind, TaskResult, Weekday};
 use laravel::testing::MakesConsoleRequests;
 use laravel::time::Timestamp;
 
@@ -2031,4 +2031,91 @@ fn misplaced_job_options_stop_startup() {
         .unwrap_err()
         .to_string();
     assert!(bad_queue.contains("only supported for scheduled jobs"), "{bad_queue}");
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct GraceTime(u32);
+
+#[tokio::test]
+async fn packages_read_each_task_and_the_values_they_attach_to_it() {
+    let app = configure()
+        .with_commands(|commands, _| {
+            commands.add::<Greet>();
+        })
+        .with_schedule(|schedule, _| {
+            schedule.call(|| async {}).name("prune").daily();
+            schedule
+                .job(ScheduledDigest {
+                    edition: "morning".to_owned(),
+                })
+                .hourly();
+            schedule
+                .command("greet Taylor")
+                .environments(["production"])
+                .every_five_minutes()
+                .extensions_mut()
+                .insert(GraceTime(10));
+            schedule.exec("printf").args(["%s", "done"]).weekly();
+            schedule.shell("echo done").monthly();
+        })
+        .with_events(|events, _| {
+            events.listen(
+                |event: Event<ScheduledTaskStarting>, records: Inject<Records>| async move {
+                    records.push(format!("{}:{:?}", event.task.name, event.task.kind));
+                },
+            );
+        })
+        .create();
+
+    let schedule = app.resolve::<Schedule>().await;
+    let tasks: Vec<_> = schedule
+        .tasks()
+        .iter()
+        .map(|task| {
+            let info = task.info();
+            (info.name, info.kind, info.expression, info.environments)
+        })
+        .collect();
+    assert_eq!(
+        tasks,
+        [
+            ("prune".to_owned(), TaskKind::Callback, "0 0 * * *".to_owned(), vec![]),
+            (
+                <ScheduledDigest as laravel::queue::Job>::NAME.to_owned(),
+                TaskKind::Job,
+                "0 * * * *".to_owned(),
+                vec![]
+            ),
+            (
+                "greet Taylor".to_owned(),
+                TaskKind::Command,
+                "*/5 * * * *".to_owned(),
+                vec!["production".to_owned()]
+            ),
+            ("printf".to_owned(), TaskKind::Exec, "0 0 * * 0".to_owned(), vec![]),
+            ("echo done".to_owned(), TaskKind::Shell, "0 0 1 * *".to_owned(), vec![]),
+        ]
+    );
+    assert_eq!(
+        schedule.tasks()[2].extensions().get::<GraceTime>(),
+        Some(&GraceTime(10))
+    );
+    assert_eq!(schedule.tasks()[0].extensions().get::<GraceTime>(), None);
+    assert_eq!(
+        serde_json::to_value(schedule.tasks()[3].info()).unwrap()["kind"],
+        serde_json::json!("exec")
+    );
+
+    at(&app, "2026-10-05T08:00:00Z");
+    let _queue = app.scope(async || laravel::queue::fake()).await;
+    app.command("schedule:run").await.assert_successful();
+    let mut started = records(&app).await;
+    started.sort();
+    assert_eq!(
+        started,
+        [
+            "greet Taylor:Command".to_owned(),
+            format!("{}:Job", <ScheduledDigest as laravel::queue::Job>::NAME),
+        ]
+    );
 }

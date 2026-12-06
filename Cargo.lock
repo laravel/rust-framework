@@ -3009,6 +3009,7 @@ dependencies = [
  "futures-util",
  "hex",
  "hmac",
+ "http",
  "inventory",
  "jiff 1.0.0",
  "laravel-rust",

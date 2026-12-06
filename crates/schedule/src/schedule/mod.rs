@@ -291,6 +291,28 @@ impl Schedule {
         self.push(command.clone(), Action::Shell(command))
     }
 
+    /// The scheduled tasks, in the order they were registered.
+    ///
+    /// Packages read the tasks to report on them, such as a monitor that records each task's
+    /// [`info`](Task::info) and the options it stores in the task's
+    /// [`extensions`](Task::extensions). Inject `Inject<Schedule>` to read the application's
+    /// schedule:
+    ///
+    /// ```
+    /// use laravel::schedule::{Schedule, TaskKind};
+    ///
+    /// let mut schedule = Schedule::default();
+    /// schedule.command("inspire").hourly();
+    /// schedule.shell("echo done").daily();
+    ///
+    /// let kinds: Vec<_> = schedule.tasks().iter().map(|task| task.info().kind).collect();
+    /// assert_eq!(kinds, [TaskKind::Command, TaskKind::Shell]);
+    /// ```
+    #[must_use]
+    pub fn tasks(&self) -> &[Task] {
+        &self.tasks
+    }
+
     fn push(&mut self, description: String, action: Action) -> &mut Task {
         self.tasks.push_mut(Task::new(description, action))
     }
@@ -317,6 +339,28 @@ pub struct TaskInfo {
     pub arguments: Vec<String>,
     /// The five-field cron expression.
     pub expression: String,
+    /// What the task runs: a callback, a job, an application command, a program, or a shell
+    /// command.
+    pub kind: TaskKind,
+    /// The environments the task runs in, or an empty list for every environment.
+    pub environments: Vec<String>,
+}
+
+/// What a scheduled task runs, as [`TaskInfo::kind`] reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum TaskKind {
+    /// An async callback from [`Schedule::call`].
+    Callback,
+    /// A queued job from [`Schedule::job`].
+    Job,
+    /// An application command from [`Schedule::command`].
+    Command,
+    /// A program from [`Schedule::exec`].
+    Exec,
+    /// A shell command from [`Schedule::shell`].
+    Shell,
 }
 
 /// How a scheduled task ended, for its `after`, `on_success`, and `on_failure` hooks.
