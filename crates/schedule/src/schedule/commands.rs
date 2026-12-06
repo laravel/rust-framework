@@ -503,6 +503,10 @@ impl List {
         } else {
             let verbose = console.is_verbose();
             let repeats = schedule.tasks.iter().any(|task| task.repeat_seconds.is_some());
+            let zones = schedule
+                .tasks
+                .iter()
+                .any(|task| task.timezone_name() != "UTC");
             let mut headers = vec!["Task"];
             if verbose {
                 headers.push("Command");
@@ -511,7 +515,10 @@ impl List {
             if repeats {
                 headers.push("Repeat");
             }
-            headers.push("Next run (UTC)");
+            headers.push("Next run");
+            if zones {
+                headers.push("Timezone");
+            }
 
             console.listing(
                 headers,
@@ -536,6 +543,9 @@ impl List {
                         || "No occurrence within four years".to_owned(),
                         |next| next.strftime("%Y-%m-%d %H:%M:%S").to_string(),
                     )));
+                    if zones {
+                        row.push(Cell::new(task.timezone_name()));
+                    }
                     row
                 }),
             );
@@ -551,7 +561,7 @@ struct JsonListing<'a> {
     description: Option<&'a str>,
     next_due_date: String,
     next_due_date_human: String,
-    timezone: &'static str,
+    timezone: &'a str,
     has_mutex: bool,
     repeat_seconds: Option<u8>,
     environments: &'a [String],
@@ -572,7 +582,7 @@ impl<'a> JsonListing<'a> {
             description: task.name.as_deref(),
             next_due_date: due_date(&next),
             next_due_date_human: from_now(now, &next)?,
-            timezone: "UTC",
+            timezone: task.timezone_name(),
             has_mutex,
             repeat_seconds: task.repeat_seconds,
             environments: &task.environments,
@@ -586,7 +596,7 @@ fn due_date(time: &ZonedDateTime) -> String {
 }
 
 fn from_now(now: Timestamp, next: &ZonedDateTime) -> Result<String> {
-    let current = now.to_zoned_datetime(jiff::tz::TimeZone::UTC);
+    let current = now.to_zoned_datetime(next.time_zone().clone());
     let months = (i64::from(next.year()) - i64::from(current.year())) * 12 + i64::from(next.month())
         - i64::from(current.month())
         - i64::from((next.day(), next.time()) < (current.day(), current.time()));

@@ -22,6 +22,7 @@ use std::pin::Pin;
 use bytes::Bytes;
 use futures_util::Stream;
 use futures_util::future::BoxFuture;
+use jiff::tz::TimeZone;
 use serde::Serialize;
 use tokio::io::AsyncReadExt;
 
@@ -56,12 +57,29 @@ enum Action {
 ///
 /// Each call adds a new task, so you may schedule the same command twice with different options.
 /// A new task runs every minute, concurrently with other tasks, until you set its frequency or
-/// mark it [`blocking`](Task::blocking). The scheduler reads all times in UTC.
-#[derive(Default)]
+/// mark it [`blocking`](Task::blocking). The scheduler reads times in the application's default
+/// timezone, or in UTC when the application sets none, unless a task sets its own with
+/// [`Task::timezone`].
 pub struct Schedule {
     pub(super) tasks: Vec<Task>,
     pub(super) cache_store: Option<String>,
     discovered_crates: HashSet<String>,
+    default_timezone: TimeZone,
+    default_timezone_set: bool,
+    invalid: Option<String>,
+}
+
+impl Default for Schedule {
+    fn default() -> Self {
+        Self {
+            tasks: Vec::new(),
+            cache_store: None,
+            discovered_crates: HashSet::new(),
+            default_timezone: TimeZone::UTC,
+            default_timezone_set: false,
+            invalid: None,
+        }
+    }
 }
 
 /// Mark the function that defines a crate's scheduled tasks. It takes the [`Schedule`], and
@@ -106,6 +124,11 @@ pub trait ScheduleInternals {
     /// Add the tasks of a crate's [`macro@tasks`] functions, once per crate.
     fn discover(&mut self, crate_name: &str, config: &Config);
 
+    /// Set the default timezone from the application's configuration, unless the application
+    /// already set one with [`Schedule::timezone`]. Tasks that set their own timezone keep it.
+    /// An unknown timezone stops the application from starting when [`check`](Self::check) runs.
+    fn apply_default_timezone(&mut self, timezone: &str);
+
     /// Validate all scheduled tasks and their injected dependencies against `app`.
     ///
     /// # Errors
@@ -130,7 +153,16 @@ impl ScheduleInternals for Schedule {
         }
     }
 
+    fn apply_default_timezone(&mut self, timezone: &str) {
+        if !self.default_timezone_set {
+            self.timezone(timezone);
+        }
+    }
+
     fn check(&self, app: &App) -> Result<(), String> {
+        if let Some(error) = &self.invalid {
+            return Err(error.clone());
+        }
         for task in &self.tasks {
             task.validate(app.part::<crate::console::Commands>())
                 .map_err(|error| format!("scheduled task `{}`: {error}", task.description))?;
@@ -158,6 +190,39 @@ impl Schedule {
     /// ```
     pub fn use_cache(&mut self, store: impl Into<String>) -> &mut Self {
         self.cache_store = Some(store.into());
+        self
+    }
+
+    /// Set the default timezone for tasks that don't set their own with [`Task::timezone`], such
+    /// as `Asia/Jakarta`. The application may set the same default without code through the
+    /// `SCHEDULE_TIMEZONE` environment variable; a default set here wins over that variable.
+    /// Tasks already registered without their own timezone switch to the new default, and tasks
+    /// registered afterwards start with it. An unknown timezone stops the application from
+    /// starting.
+    ///
+    /// ```
+    /// laravel::Application::configure().with_schedule(|schedule, _| {
+    ///     schedule.timezone("Asia/Jakarta");
+    ///     schedule.call(|| async {}).name("report").daily_at("08:00");
+    /// });
+    /// ```
+    pub fn timezone(&mut self, timezone: impl AsRef<str>) -> &mut Self {
+        let name = timezone.as_ref();
+        match TimeZone::get(name).ok().filter(|zone| zone.iana_name().is_some()) {
+            Some(zone) => {
+                self.default_timezone = zone.clone();
+                self.default_timezone_set = true;
+                for task in &mut self.tasks {
+                    if !task.timezone_explicit {
+                        task.timezone = zone.clone();
+                    }
+                }
+            }
+            None => {
+                self.invalid
+                    .get_or_insert_with(|| format!("unknown timezone `{name}`"));
+            }
+        }
         self
     }
 
@@ -292,7 +357,9 @@ impl Schedule {
     }
 
     fn push(&mut self, description: String, action: Action) -> &mut Task {
-        self.tasks.push_mut(Task::new(description, action))
+        let task = self.tasks.push_mut(Task::new(description, action));
+        task.timezone = self.default_timezone.clone();
+        task
     }
 }
 

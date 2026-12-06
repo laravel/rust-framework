@@ -29,6 +29,11 @@ pub struct App {
     /// built outside a request, such as in a queued job, start with this URL.
     #[env(with = url_from_env, default = "http://localhost")]
     pub url: String,
+    /// The timezone scheduled tasks use when they don't set their own with
+    /// [`Task::timezone`](crate::schedule::Task::timezone), such as `Asia/Jakarta`. Tasks that
+    /// set their own timezone keep it. An unknown timezone stops the application from starting.
+    #[env("SCHEDULE_TIMEZONE", default = "UTC")]
+    pub schedule_timezone: String,
     /// The encryption key, such as `base64:...`. Run `cargo run -- key:generate` to set it.
     #[env("APP_KEY")]
     pub key: Option<String>,
@@ -178,6 +183,7 @@ impl fmt::Debug for App {
             .field("key", &self.key.as_ref().map(|_| "[redacted]"))
             .field("previous_keys", &format!("[{} redacted]", self.previous_keys.len()))
             .field("cipher", &self.cipher)
+            .field("schedule_timezone", &self.schedule_timezone)
             .field("signed_url_ignore", &self.signed_url_ignore)
             .field("base_path", &self.base_path)
             .field("laravel_cloud", &self.laravel_cloud)

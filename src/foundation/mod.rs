@@ -1112,7 +1112,8 @@ fn register(
     crate::hash::valid_rounds(config.hashing.rounds).map_err(StartupError::Hashing)?;
 
     registrar.commands.validate().map_err(StartupError::Commands)?;
-    let schedule = std::mem::take(&mut registrar.schedule);
+    let mut schedule = std::mem::take(&mut registrar.schedule);
+    schedule.apply_default_timezone(&config.app.schedule_timezone);
     registrar.instance(schedule);
     crate::task::ticks::validate(&registrar.ticks).map_err(StartupError::Ticks)?;
     let ticks = std::mem::take(&mut registrar.ticks);

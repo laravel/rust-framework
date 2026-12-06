@@ -178,7 +178,7 @@ laravel schedule:work
 <a name="listing-tasks"></a>
 ### Listing tasks
 
-Run `schedule:list` to view every scheduled task along with its cron expression and next run time in UTC. Pass `-v` to include full command lines, or `--json` for machine-readable output:
+Run `schedule:list` to view every scheduled task along with its cron expression, timezone, and next run time in the task's timezone. Pass `-v` to include full command lines, or `--json` for machine-readable output:
 
 ```shell
 laravel schedule:list
@@ -187,7 +187,7 @@ laravel schedule:list
 <a name="frequencies-and-constraints"></a>
 ## Frequencies and constraints
 
-By default, scheduled tasks run every minute, and all frequencies are evaluated in UTC. You can customize the schedule using any of these frequency methods:
+By default, scheduled tasks run every minute, and frequencies are evaluated in the application's default timezone, or in UTC when the application sets none, unless a task configures its own [timezone](#timezones). You can customize the schedule using any of these frequency methods:
 
 | Method | Schedule |
 | --- | --- |
@@ -246,16 +246,20 @@ schedule
 <a name="timezones"></a>
 ### Timezones
 
-The scheduler evaluates all times in UTC. If a task must follow a local timezone across daylight saving transitions (for instance, sending a report at 8:00 AM Chicago time all year), schedule both candidate UTC hours and check the local hour in a `when` predicate:
+By default, the scheduler evaluates cron expressions and `between` / `unless_between` windows in UTC. To run a task on a local wall-clock schedule, including across daylight saving transitions, chain `timezone` with an IANA timezone name:
 
 ```rust
 schedule
     .command("reports:send")
-    .twice_daily(13, 14)
-    .when(async || -> laravel::Result<bool> {
-        Ok(laravel::now().in_tz("America/Chicago")?.hour() == 8)
-    });
+    .daily_at("08:00")
+    .timezone("America/Chicago");
 ```
+
+`timezone` applies to the task's frequency, `between` and `unless_between` windows, and the `next_due_date` reported by `schedule:list --json`. An unknown timezone stops the application from starting.
+
+To use one timezone for every task, set it once instead of repeating `timezone` on each task: call `schedule.timezone("Asia/Jakarta")` in `with_schedule`, or set the `SCHEDULE_TIMEZONE` environment variable. A default set in code wins over the variable, and a task's own `timezone` wins over both. Without either, tasks run in UTC.
+
+Daylight saving transitions follow the wall clock. A daily task at a time the clocks skip doesn't run that day, and a daily task at a time the clocks repeat runs twice, once in each offset. An hourly task runs once per real hour through both transitions. This differs from classic cron, which runs a job in a skipped hour right after the change and runs a job in a repeated hour only once.
 
 <a name="preventing-overlap"></a>
 ## Preventing overlap

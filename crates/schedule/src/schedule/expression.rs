@@ -5,9 +5,10 @@ use jiff::{Timestamp, ZonedDateTime};
 pub(super) struct Expression(Vec<Crontab>);
 
 impl Expression {
-    pub(super) fn parse(fields: &[String; 5]) -> Result<Self, String> {
+    pub(super) fn parse(fields: &[String; 5], timezone: &TimeZone) -> Result<Self, String> {
+        let zone = timezone.iana_name().unwrap_or("UTC");
         let parse = |fields: &[String; 5]| {
-            cronexpr::parse_crontab(&format!("{} UTC", fields.join(" "))).map_err(|error| error.to_string())
+            cronexpr::parse_crontab(&format!("{} {zone}", fields.join(" "))).map_err(|error| error.to_string())
         };
 
         // Separate restricted day fields so wildcard steps retain union semantics...
@@ -30,7 +31,7 @@ impl Expression {
             .any(|expression| expression.matches(timestamp).unwrap_or(false))
     }
 
-    pub(super) fn next(&self, timestamp: Timestamp) -> Option<ZonedDateTime> {
+    pub(super) fn next(&self, timestamp: Timestamp, timezone: &TimeZone) -> Option<ZonedDateTime> {
         let timestamp = cron_timestamp(timestamp);
         let next = self
             .0
@@ -39,7 +40,11 @@ impl Expression {
             .map(|next| next.timestamp().as_nanosecond())
             .min()?;
 
-        Some(Timestamp::from_nanosecond(next).ok()?.to_zoned_datetime(TimeZone::UTC))
+        Some(
+            Timestamp::from_nanosecond(next)
+                .ok()?
+                .to_zoned_datetime(timezone.clone()),
+        )
     }
 }
 

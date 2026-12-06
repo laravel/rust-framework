@@ -46,7 +46,7 @@ Always read the time with `laravel::now()`, not Jiff's `ZonedDateTime::now()` or
 <a name="timezones"></a>
 ### Timezones
 
-Laravel has no application-wide timezone setting. Its clock, time travel in tests, and [scheduled tasks](scheduling.md#timezones) all use UTC. Keep your dates in UTC while you calculate and store them, and convert them with `in_tz` when you show a user their local time:
+Laravel has no application-wide timezone setting for its clock: time travel in tests and `laravel::now()` default to UTC. [Scheduled tasks](scheduling.md#timezones) are the exception — they accept an app-wide default through the `SCHEDULE_TIMEZONE` environment variable or `schedule.timezone()`, and otherwise default to UTC too. Keep your dates in UTC while you calculate and store them, and convert them with `in_tz` when you show a user their local time:
 
 ```rust
 let chicago = laravel::now().in_tz("America/Chicago")?;
