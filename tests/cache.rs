@@ -790,9 +790,10 @@ async fn restored_locks_are_released_by_their_owner_token() -> laravel::Result<(
 
             let restored = cache::restore_lock("processing", lock.owner())?;
             assert!(restored.is_owned().await?);
+            let error = restored.acquire().await.unwrap_err();
             assert!(
-                restored.acquire().await.is_err(),
-                "a restored lock has no duration to take it for"
+                error.to_string().contains("needs a duration longer than zero"),
+                "a restored lock has no duration to take it for: {error}"
             );
             assert!(restored.refresh().await.is_err());
             assert!(restored.refresh_for(MINUTE).await?);
@@ -862,16 +863,6 @@ async fn lock_names_carry_the_prefix_and_stores_without_locks_fail() -> laravel:
         Ok(())
     })
     .await
-}
-
-#[tokio::test]
-async fn locks_need_a_duration() {
-    let error = app()
-        .scope(async || cache::lock("reports", Duration::ZERO)?.acquire().await)
-        .await
-        .unwrap_err();
-
-    assert!(error.to_string().contains("needs a duration longer than zero"));
 }
 
 #[tokio::test]

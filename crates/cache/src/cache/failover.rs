@@ -92,7 +92,7 @@ impl FailoverStore {
 impl Member {
     /// Whether to skip the store, because it failed less than [`COOLDOWN`] ago. Once the cooldown
     /// passes, the first operation to ask tries the store again, and the others skip it for another
-    /// cooldown...
+    /// cooldown.
     fn should_skip(&self) -> bool {
         let now = crate::clock::system_now();
         let mut retry_at = self.retry_at();

@@ -85,7 +85,7 @@ fn connection_failed(connection: &str, error: RedisError) -> Error {
 }
 
 /// A counter's error: the store's own error when the value isn't an integer or would overflow,
-/// since Redis works, otherwise the connection's error...
+/// since Redis works, otherwise the connection's error.
 fn counter_error(connection: &str, key: &str, error: RedisError) -> Error {
     let detail = error.detail().unwrap_or_default();
     if detail.contains("not an integer") {

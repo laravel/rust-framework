@@ -142,7 +142,7 @@ impl DatabaseStore {
     }
 
     /// Delete expired rows in batches, until a batch comes back short, so no statement holds
-    /// the table for long. Each batch deletes the keys it found only if they're still expired...
+    /// the table for long. Each batch deletes the keys it found only if they're still expired.
     async fn prune_expired(&self) -> Result<()> {
         for table in [self.values()?, self.locks()?] {
             loop {
@@ -205,7 +205,7 @@ impl Store for DatabaseStore {
     async fn increment(&self, key: &str, by: i64) -> Result<Option<i64>> {
         let values = self.values()?.filter(col("key").eq(key));
         loop {
-            // A locking read sees the latest committed value inside a transaction, where a snapshot read
+            // A locking read sees the latest committed value inside a transaction, where a snapshot read...
             // would keep returning the value the update below no longer matches...
             let row = values
                 .clone()

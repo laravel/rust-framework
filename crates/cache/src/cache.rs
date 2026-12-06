@@ -29,6 +29,7 @@ use crate::container::{Container, Inject};
 
 #[doc(hidden)]
 pub use self::drivers::Factories;
+use self::drivers::Factory;
 pub use self::drivers::{Drivers, StoreDefinition};
 pub use self::lock::{Block, Lock, LockTimeout, owner_token};
 #[doc(hidden)]
@@ -227,12 +228,7 @@ impl CacheManager {
 
     fn create(&self, name: &str, config: &StoreConfig) -> Result<Arc<dyn ErasedStore>> {
         if let Some(factory) = self.drivers.0.get(&config.driver().to_ascii_lowercase()) {
-            return Ok(Arc::new(lazy::LazyStore::new(
-                format!("cache store `{name}`"),
-                StoreDefinition::new(name, config.clone()),
-                Arc::clone(factory),
-                self.services.clone(),
-            )));
+            return Ok(self.lazy(name, config, Arc::clone(factory)));
         }
 
         match config {
@@ -276,10 +272,16 @@ impl CacheManager {
     }
 
     fn unavailable(&self, name: &str, config: &StoreConfig, message: &'static str) -> Arc<dyn ErasedStore> {
+        let factory: Factory = Arc::new(move |_, _| Box::pin(std::future::ready(Err(crate::error::fail(message)))));
+
+        self.lazy(name, config, factory)
+    }
+
+    fn lazy(&self, name: &str, config: &StoreConfig, factory: Factory) -> Arc<dyn ErasedStore> {
         Arc::new(lazy::LazyStore::new(
             format!("cache store `{name}`"),
             StoreDefinition::new(name, config.clone()),
-            Arc::new(move |_, _| Box::pin(std::future::ready(Err(crate::error::fail(message))))),
+            factory,
             self.services.clone(),
         ))
     }
