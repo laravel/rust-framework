@@ -103,21 +103,16 @@ impl FileResponse {
             .as_deref()
             .or(metadata.content_type.as_deref())
             .unwrap_or("application/octet-stream");
-        response
-            .headers_mut()
-            .insert(header::CONTENT_TYPE, HeaderValue::try_from(content_type)?);
-        response
-            .headers_mut()
-            .insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-        response.headers_mut().insert(
+        let response_headers = response.headers_mut();
+        response_headers.insert(header::CONTENT_TYPE, HeaderValue::try_from(content_type)?);
+        response_headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+        response_headers.insert(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static("sandbox; default-src 'none'"),
         );
-        response
-            .headers_mut()
-            .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+        response_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
         let disposition = if self.attachment { "attachment" } else { "inline" };
-        response.headers_mut().insert(
+        response_headers.insert(
             header::CONTENT_DISPOSITION,
             content_disposition(disposition, &self.name),
         );

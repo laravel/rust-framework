@@ -125,12 +125,11 @@ impl LaravelCloud {
             let value = value.to_str().map_err(backend)?.trim().to_owned();
             signed.insert(name.as_str().to_owned(), value);
         }
-        let scope = self.scope(&date);
+        let scope = scope(&date, &self.config.region);
         let (names, signature) = sign(
             &self.config.credentials.secret_key,
             &self.config.region,
             &date,
-            &scope,
             &method,
             &url,
             &signed,
@@ -166,10 +165,6 @@ impl LaravelCloud {
             code,
             message: element(&xml, "Message").unwrap_or_default(),
         }))
-    }
-
-    fn scope(&self, date: &str) -> String {
-        format!("{}/{}/s3/aws4_request", &date[..8], self.config.region)
     }
 
     pub fn public_url(&self) -> Option<String> {
@@ -223,7 +218,7 @@ impl LaravelCloud {
 
     fn presigned_url(&self, method: &Method, path: &str, now: SystemTime, seconds: u64) -> Result<String> {
         let date = amz_date(now)?;
-        let scope = self.scope(&date);
+        let scope = scope(&date, &self.config.region);
         let credential = format!("{}/{scope}", self.config.credentials.access_key);
         let expires = seconds.to_string();
         let mut query = vec![
@@ -242,7 +237,6 @@ impl LaravelCloud {
             &self.config.credentials.secret_key,
             &self.config.region,
             &date,
-            &scope,
             method,
             &url,
             &headers,
@@ -446,19 +440,22 @@ fn hmac(key: &[u8], data: &str) -> [u8; 32] {
     mac.finalize().into_bytes().into()
 }
 
+fn scope(date: &str, region: &str) -> String {
+    format!("{}/{region}/s3/aws4_request", &date[..8])
+}
+
 /// Signs a request with AWS Signature Version 4. `headers` holds every signed header, including
 /// `host`, by lowercase name. Returns the signed header names and the signature.
-#[expect(clippy::too_many_arguments, reason = "the parts of SigV4's canonical request")]
 fn sign(
     secret: &str,
     region: &str,
     date: &str,
-    scope: &str,
     method: &Method,
     url: &url::Url,
     headers: &BTreeMap<String, String>,
     payload: &str,
 ) -> (String, String) {
+    let scope = scope(date, region);
     let names = headers.keys().map(String::as_str).collect::<Vec<_>>().join(";");
     let mut canonical = format!("{method}\n{}\n{}\n", url.path(), url.query().unwrap_or_default());
     for (name, value) in headers {
@@ -567,7 +564,7 @@ mod tests {
             ("x-amz-date", DATE),
         ]);
         assert_eq!(
-            sign(SECRET, "us-east-1", DATE, SCOPE, &Method::GET, &url, &get, EMPTY_SHA256),
+            sign(SECRET, "us-east-1", DATE, &Method::GET, &url, &get, EMPTY_SHA256),
             (
                 "host;range;x-amz-content-sha256;x-amz-date".to_owned(),
                 "f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41".to_owned()
@@ -588,7 +585,7 @@ mod tests {
             ("x-amz-storage-class", "REDUCED_REDUNDANCY"),
         ]);
         assert_eq!(
-            sign(SECRET, "us-east-1", DATE, SCOPE, &Method::PUT, &url, &put, &payload).1,
+            sign(SECRET, "us-east-1", DATE, &Method::PUT, &url, &put, &payload).1,
             "98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd"
         );
 
@@ -602,17 +599,7 @@ mod tests {
         let url = url::Url::parse(&format!("https://examplebucket.s3.amazonaws.com/test.txt?{query}")).unwrap();
         let host = headers(&[("host", "examplebucket.s3.amazonaws.com")]);
         assert_eq!(
-            sign(
-                SECRET,
-                "us-east-1",
-                DATE,
-                SCOPE,
-                &Method::GET,
-                &url,
-                &host,
-                "UNSIGNED-PAYLOAD"
-            )
-            .1,
+            sign(SECRET, "us-east-1", DATE, &Method::GET, &url, &host, "UNSIGNED-PAYLOAD").1,
             "aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404"
         );
     }
