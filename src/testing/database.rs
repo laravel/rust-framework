@@ -257,7 +257,7 @@ impl DatabaseAssertion {
             }
             Expectation::Has(columns) => {
                 let mut found = self.rows(&connection, columns).await;
-                if !found.iter().any(|row| matching(row, columns) == columns.len()) {
+                if !found.iter().any(|row| matches_all(row, columns)) {
                     found.sort_by_key(|row| std::cmp::Reverse(matching(row, columns)));
                     self.fail(format_args!(
                         "expected {} to have a row matching {}, but {}",
@@ -269,10 +269,7 @@ impl DatabaseAssertion {
             }
             Expectation::Missing(columns) => {
                 let found = self.rows(&connection, columns).await;
-                let matches = found
-                    .iter()
-                    .filter(|row| matching(row, columns) == columns.len())
-                    .count();
+                let matches = found.iter().filter(|row| matches_all(row, columns)).count();
                 if matches > 0 {
                     self.fail(format_args!(
                         "expected {} to have no row matching {}, but it has {} matching",
@@ -301,13 +298,14 @@ impl DatabaseAssertion {
             Driver::MySql | Driver::MariaDb => "CHAR",
             _ => "TEXT",
         };
-        let selected = match columns.is_empty() {
-            true => "1".to_owned(),
-            false => columns
+        let selected = if columns.is_empty() {
+            "1".to_owned()
+        } else {
+            columns
                 .keys()
                 .map(|column| format!("CAST({} AS {text})", quote(driver, column)))
                 .collect::<Vec<_>>()
-                .join(", "),
+                .join(", ")
         };
         let sql = format!("SELECT {selected} FROM {}", quote(driver, &self.table));
 
@@ -375,6 +373,10 @@ fn column_values(columns: impl Serialize) -> Map<String, Value> {
 /// own writes use the same connection.
 fn connection_of<M: Model>(model: &M) -> Option<String> {
     model.__connection().name().or(M::META.connection).map(str::to_owned)
+}
+
+fn matches_all(row: &[Option<String>], columns: &Map<String, Value>) -> bool {
+    matching(row, columns) == columns.len()
 }
 
 fn matching(row: &[Option<String>], columns: &Map<String, Value>) -> usize {
