@@ -271,6 +271,7 @@ pub fn validate(config: &crate::config::Config) -> std::result::Result<(), Strin
     {
         return Err(format!("broadcast queue connection `{connection}` isn't configured"));
     }
+
     Ok(())
 }
 
@@ -325,6 +326,7 @@ fn registration(id: TypeId) -> Option<&'static __Registration> {
             .map(|entry| ((entry.type_id)(), entry))
             .collect()
     });
+
     REGISTRY.get(&id).copied()
 }
 
@@ -340,8 +342,8 @@ pub(crate) async fn dispatch(
     let Some(message) = (registration.prepare)(event)? else {
         return Ok(());
     };
-    let event = (id, name);
-    deliver(message, options, registration.now, Some(event)).await
+
+    deliver(message, options, registration.now, Some((id, name))).await
 }
 
 // Erased so broadcasting's HTTP and Redis client types stay out of every dispatching future's type...
@@ -359,14 +361,14 @@ fn deliver(
         let connection = config.connection(&name).map_err(|error| crate::error::fail(error))?;
         let queue = (!now)
             .then(|| {
-                let placement = &options.placement;
-                placement.resolve(
+                options.placement.resolve(
                     context.services(),
                     config.queue_connection.as_deref(),
                     config.queue.as_deref(),
                 )
             })
             .transpose()?;
+
         if let Some(recording) = context.part::<crate::broadcast::Fakes>().active() {
             let record = Broadcasted {
                 name: message.name,
@@ -385,9 +387,11 @@ fn deliver(
             }
             return crate::queue::after_commit(record).await;
         }
+
         let Some((queue_connection, queue)) = queue else {
             return publish(connection, &message).await;
         };
+
         // An anonymous broadcast has no event type, so its job shows the broadcast's name...
         let display_name = event.map_or_else(|| message.name.clone(), |(_, event_name)| event_name.to_owned());
         let job = Delivery {
