@@ -985,12 +985,6 @@ impl Rule {
         Self::new(Kind::Declined)
     }
 
-    /// A rule that queries the database, such as the `unique` and `exists` rules.
-    #[doc(hidden)]
-    pub fn __database(rule: impl DatabaseRule) -> Self {
-        Self::new(Kind::Database(Arc::new(rule)))
-    }
-
     /// Requires the logged-in user's password, such as on a form that changes it. Guests fail.
     ///
     /// The rule checks the session guard's user, so it reads the request. Validate input with this
@@ -1445,7 +1439,19 @@ impl Rule {
     }
 
     pub(super) fn stops_on_failure(&self) -> bool {
-        !matches!(self.kind, Kind::Custom(_)) && ValidationRule::implicit(self)
+        !matches!(self.kind, Kind::Custom(_)) && self.kind.implicit()
+    }
+}
+
+/// Framework-only [`Rule`] operations, unexported by `laravel`.
+pub trait RuleInternals {
+    /// Wraps a database rule, such as `unique` or `exists`.
+    fn database(rule: impl DatabaseRule) -> Self;
+}
+
+impl RuleInternals for Rule {
+    fn database(rule: impl DatabaseRule) -> Self {
+        Self::new(Kind::Database(Arc::new(rule)))
     }
 }
 
@@ -1830,8 +1836,8 @@ impl<T: ValidationRule + 'static> ErasedRule for T {
     }
 }
 
-impl std::fmt::Debug for CustomRule {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for CustomRule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("CustomRule(..)")
     }
 }
