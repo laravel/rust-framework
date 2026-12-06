@@ -352,6 +352,25 @@ pub async fn store() -> Redirect {
 }
 ```
 
+Your own middleware can turn guests away in the same way with `Redirect::guest`. Pass it the request, and it stores the page the guest asked for in the session, exactly as `Authenticate` does, before redirecting them to the route you pass it. For example, a middleware that keeps visitors on a launch page until your site opens can send them on to the page they wanted once they're let in:
+
+```rust
+use laravel::http::{IntoResponse, Next, Redirect, Request, Response, middleware};
+
+use crate::http::handlers::launch;
+
+#[middleware]
+pub async fn ensure_site_is_launched(request: Request, next: Next) -> Response {
+    if site_has_launched() {
+        return next.run(request).await;
+    }
+
+    Redirect::guest(&request, launch::show, ()).into_response()
+}
+```
+
+As with `Authenticate`, only a page visited with `GET` is stored, so a guest who submits a form isn't sent back to resubmit it.
+
 <a name="redirect-status-codes"></a>
 ### Redirect status codes
 

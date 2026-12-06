@@ -231,6 +231,16 @@ async fn dashboard(user: Authenticated<User>) -> String {
     format!("Hello, {}", user.email)
 }
 
+/// Turns every visitor away, as an application's own gate would, such as a launch page.
+#[laravel::http::middleware]
+async fn ensure_site_is_launched(request: Request, _next: laravel::http::Next) -> Response {
+    Redirect::guest(&request, show_login, ()).into_response()
+}
+
+async fn members() -> &'static str {
+    "Members"
+}
+
 async fn billing(user: Authenticated<User>) -> String {
     format!("Billing for {}", user.email)
 }
@@ -455,6 +465,11 @@ fn configure(users: &Arc<Users>) -> ApplicationBuilder {
                 route.post("/login", login);
                 route.get("/dashboard", dashboard).middleware(Authenticate);
                 route.get("/billing", billing);
+                route.prefix("/club").group(|route| {
+                    route.get("/members", members).middleware(ensure_site_is_launched);
+                    route.post("/members", members).middleware(ensure_site_is_launched);
+                    route.get("/billing", members).middleware(Authenticate);
+                });
                 route
                     .get("/settings", settings)
                     .middleware(Authenticate)
@@ -621,6 +636,56 @@ async fn guests_log_in_and_arrive_at_the_page_they_wanted() {
         .header("accept", "application/json")
         .await
         .assert_unauthorized();
+}
+
+#[tokio::test]
+async fn guests_that_redirect_guest_turns_away_arrive_at_the_page_they_wanted() {
+    let (app, _) = with_taylor().await;
+
+    let guest = app.get("/club/members?tab=news").await;
+    guest.assert_redirect_to("http://localhost/login");
+
+    let response = app
+        .post("/login")
+        .with_cookies_from(&guest)
+        .form(json!({ "email": "taylor@example.com", "password": "secret-password" }))
+        .await;
+    response.assert_redirect_to("http://localhost/club/members?tab=news");
+}
+
+#[tokio::test]
+async fn redirect_guest_remembers_the_same_url_as_authenticate() {
+    let (app, _) = with_taylor().await;
+
+    for (visited, intended) in [
+        ("/club/members/?tab=news", "http://localhost/club/members/?tab=news"),
+        ("/club/billing/?tab=news", "http://localhost/club/billing/?tab=news"),
+    ] {
+        let guest = app.get(visited).await;
+        guest.assert_redirect_to("http://localhost/login");
+
+        let response = app
+            .post("/login")
+            .with_cookies_from(&guest)
+            .form(json!({ "email": "taylor@example.com", "password": "secret-password" }))
+            .await;
+        response.assert_redirect_to(intended);
+    }
+}
+
+#[tokio::test]
+async fn redirect_guest_remembers_only_pages_visited_with_get() {
+    let (app, _) = with_taylor().await;
+
+    let guest = app.post("/club/members").form(json!({})).await;
+    guest.assert_redirect_to("http://localhost/login");
+
+    let response = app
+        .post("/login")
+        .with_cookies_from(&guest)
+        .form(json!({ "email": "taylor@example.com", "password": "secret-password" }))
+        .await;
+    response.assert_redirect_to("http://localhost/dashboard");
 }
 
 #[tokio::test]
