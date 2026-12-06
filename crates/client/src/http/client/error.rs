@@ -365,7 +365,7 @@ pub(super) fn full_url(url: &Url) -> String {
 /// The URL with only its scheme and host, omitting credentials, path, query string, and fragment.
 pub(super) fn origin(url: &Url) -> String {
     match url.origin() {
-        url::Origin::Tuple(..) => url.origin().ascii_serialization(),
+        origin @ url::Origin::Tuple(..) => origin.ascii_serialization(),
         url::Origin::Opaque(_) => "[redacted]".to_owned(),
     }
 }
