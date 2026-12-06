@@ -15,6 +15,7 @@
 - [Views](#views)
 - [Assets](#assets)
     - [Building assets with Vite](#building-assets-with-vite)
+    - [Precompressed assets](#precompressed-assets)
 - [Migrations](#migrations)
 - [Commands and scheduled tasks](#commands)
 - [Errors](#errors)
@@ -406,6 +407,21 @@ Before running `cargo publish`, build your frontend bundle with `npx vite build`
 npx vite build
 cargo package --list
 ```
+
+<a name="precompressed-assets"></a>
+### Precompressed assets
+
+A bundled frontend can be megabytes of JavaScript and CSS. To send less of it, put a Brotli or gzip copy next to each file, named after the file with `.br` or `.gz` added, such as `dist/app.js.br`. When a request's `Accept-Encoding` header allows it, Laravel sends the compressed copy in place of `app.js`, preferring Brotli, with a `Content-Encoding` header and the content type of `app.js`. Other requests get `app.js` itself.
+
+Compress the build after Vite writes it:
+
+```shell
+npx vite build
+gzip --best --keep dist/*.js dist/*.css
+brotli --best dist/*.js dist/*.css
+```
+
+The original file must be embedded too: Laravel only sends a compressed copy in place of a file that exists, and the `id` that `vendor_asset` adds is still the original file's hash.
 
 <a name="migrations"></a>
 ## Migrations

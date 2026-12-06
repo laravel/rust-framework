@@ -32,6 +32,13 @@ Cargo writes the binary to `target/release/`, named after your project, such as 
 
 If you use Inertia [server-side rendering](https://inertiajs.com/docs/v3/advanced/server-side-rendering), build with `npm run build:ssr` instead, and set `INERTIA_SSR=true` in your production environment.
 
+Laravel serves the files in `public/` as they are, except that a request whose `Accept-Encoding` header allows Brotli or gzip gets a compressed copy of a file when there's one next to it, such as `public/build/assets/app.js.br` or `app.js.gz`. To create them, compress your assets after building them:
+
+```shell
+gzip --best --keep public/build/assets/*.js public/build/assets/*.css
+brotli --best public/build/assets/*.js public/build/assets/*.css
+```
+
 <a name="what-goes-on-the-server"></a>
 ## What goes on the server
 
