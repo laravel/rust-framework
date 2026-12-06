@@ -335,6 +335,142 @@ async fn borrowed_named_parameters_generate_urls_without_consuming_the_collectio
     .await;
 }
 
+mod named {
+    pub mod posts {
+        pub async fn index() {}
+        pub async fn show() {}
+    }
+
+    pub mod admin {
+        pub mod posts {
+            pub async fn show() {}
+        }
+    }
+
+    pub mod comments {
+        pub async fn show() {}
+    }
+}
+
+fn named_routes(route: &mut Router) {
+    route.get("/posts", named::posts::index);
+    route.get("/posts/{post}", named::posts::show);
+    route.get("/admin/posts/{post}", named::admin::posts::show);
+    route.get("/posts/{post}/comments/{comment}", named::comments::show);
+}
+
+#[tokio::test]
+async fn route_urls_are_built_from_a_handler_named_by_its_path_or_an_end_of_it() {
+    let app = configure(named_routes).create();
+
+    app.scope(async || {
+        for name in [
+            "http::routing::named::posts::index",
+            "routing::named::posts::index",
+            "posts::index",
+            "index",
+        ] {
+            assert_eq!(
+                laravel::url::route_named(name, ()).unwrap(),
+                "http://example.com:8000/posts",
+                "{name}"
+            );
+        }
+        assert_eq!(
+            laravel::url::route_named("admin::posts::show", 1).unwrap(),
+            "http://example.com:8000/admin/posts/1"
+        );
+        assert_eq!(
+            laravel::url::route_named("comments::show", (1, 2)).unwrap(),
+            "http://example.com:8000/posts/1/comments/2"
+        );
+        assert_eq!(
+            laravel::url::route_named("index", [("page", 2)]).unwrap(),
+            "http://example.com:8000/posts?page=2"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn route_urls_by_name_explain_unknown_and_ambiguous_names() {
+    let app = configure(named_routes).create();
+
+    app.scope(async || {
+        let unknown = laravel::url::route_named("users::show", 1).unwrap_err().to_string();
+        assert!(
+            unknown.contains(
+                "no route's handler is `users::show`: did you mean `http::routing::named::admin::posts::show`, \
+                 `http::routing::named::comments::show`, `http::routing::named::posts::show`?"
+            ),
+            "{unknown}"
+        );
+
+        let unrelated = laravel::url::route_named("ndex", ()).unwrap_err().to_string();
+        assert!(
+            unrelated.contains("no route's handler is `ndex`: `route:list` lists them"),
+            "{unrelated}"
+        );
+
+        let ambiguous = laravel::url::route_named("posts::show", 1).unwrap_err().to_string();
+        assert!(
+            ambiguous.contains(
+                "`posts::show` could be the handler of more than one route: name more of its path, \
+                 such as `http::routing::named::admin::posts::show` or `http::routing::named::posts::show`"
+            ),
+            "{ambiguous}"
+        );
+
+        let missing = laravel::url::route_named("comments::show", 1).unwrap_err().to_string();
+        assert!(missing.contains("missing parameter `comment`"), "{missing}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn route_parameters_can_be_built_at_run_time() {
+    let app = configure(named_routes).create();
+
+    app.scope(async || {
+        let mut positional = laravel::url::Params::new();
+        for value in [1, 2] {
+            positional.push(value);
+        }
+        assert_eq!(
+            laravel::url::route_named("comments::show", positional).unwrap(),
+            "http://example.com:8000/posts/1/comments/2"
+        );
+
+        let mut by_name = laravel::url::Params::new();
+        by_name.push_named("comment", 2);
+        by_name.push_named("post", "first post".to_owned());
+        by_name.push_named("tag", "a");
+        by_name.push_named("tag", "b");
+        assert_eq!(
+            laravel::url::route_named("comments::show", by_name).unwrap(),
+            "http://example.com:8000/posts/first%20post/comments/2?tag=a&tag=b"
+        );
+
+        let mut repeated = laravel::url::Params::new();
+        repeated.push_named("post", 1);
+        repeated.push_named("post", 2);
+        repeated.push_named("comment", 3);
+        assert_eq!(
+            laravel::url::route_named("comments::show", repeated).unwrap(),
+            "http://example.com:8000/posts/1/comments/3?post=2"
+        );
+
+        let mut mixed = laravel::url::Params::new();
+        mixed.push(1);
+        mixed.push_named("tab", "posts");
+        assert_eq!(
+            laravel::url::route(named::posts::show, mixed).unwrap(),
+            "http://example.com:8000/posts/1?tab=posts"
+        );
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn redirects_to_the_root_route_match_their_assertions() {
     let app = configure(|route| {

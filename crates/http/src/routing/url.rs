@@ -66,6 +66,53 @@ pub fn route_to(handler: HandlerId, parameters: impl RouteParams) -> Result<Stri
     Ok(destination.url())
 }
 
+/// The absolute URL of the route whose handler has a name, for when the handler is only known as
+/// text, such as in a template.
+///
+/// The name is the handler's full path, such as `app::handlers::users::show`, or any end of it
+/// that starts right after a `::`, such as `users::show` or `show`. MiniJinja's `route()` takes
+/// the same names. The parameters are those that [`route`] takes. To build them at run time, use
+/// [`Params`].
+///
+/// ```no_run
+/// # fn handler() -> laravel::Result<()> {
+/// use laravel::url::{self, Params};
+///
+/// // http://localhost/users/1...
+/// let user = url::route_named("users::show", 1)?;
+///
+/// // http://localhost/posts/1/comments/2...
+/// let mut parameters = Params::new();
+/// parameters.push(1);
+/// parameters.push(2);
+/// let comment = url::route_named("comments::show", parameters)?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// Prefer [`route`] when you can name the handler in Rust, because a mistake in a name only shows
+/// when the URL is built.
+///
+/// # Errors
+///
+/// Fails with a `500` when no handler has the name, or when more than one does. The message lists
+/// the handlers the name could mean. It also fails when [`route`] would.
+///
+/// # Panics
+///
+/// Panics outside an application [`Context`](crate::context::Context).
+#[track_caller]
+pub fn route_named(name: &str, parameters: impl RouteParams) -> Result<String> {
+    let context = Context::expect("laravel::url::route_named()");
+    let destination = context.part::<crate::routing::RouteTable>().destination_named(
+        name,
+        parameters.into_params(),
+        context.origin(),
+    )?;
+
+    Ok(destination.url())
+}
+
 /// The absolute URL of a path. For example, `to("/about")` returns `http://localhost/about`.
 ///
 /// The URL starts with the current request's scheme and host, or with `APP_URL` outside a
@@ -172,7 +219,23 @@ impl<T: RouteParam> RouteParam for Option<T> {
 /// fills it, as `{post:slug}` does.
 pub(crate) type Param<'a> = Box<dyn RouteParam + 'a>;
 
-/// Route parameters by position and by name, built from a [`RouteParams`] value.
+/// Route parameters by position and by name, for when they're only known at run time.
+///
+/// Positional values fill the route's placeholders in order. Named values fill the placeholder
+/// with their name, or else become the query string.
+///
+/// ```no_run
+/// # fn handler() -> laravel::Result<()> {
+/// use laravel::url::{self, Params};
+///
+/// // http://localhost/users/1?tab=posts...
+/// let mut parameters = Params::new();
+/// parameters.push(1);
+/// parameters.push_named("tab", "posts");
+/// let url = url::route_named("users::show", parameters)?;
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Default)]
 pub struct Params<'a> {
     pub(crate) positional: Vec<Param<'a>>,
@@ -195,6 +258,24 @@ impl std::fmt::Debug for Params<'_> {
 }
 
 impl<'a> Params<'a> {
+    /// Creates empty parameters.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a value that fills the next placeholder in order.
+    pub fn push(&mut self, value: impl RouteParam + 'a) {
+        self.positional.push(Box::new(value));
+    }
+
+    /// Adds a value that fills the placeholder with this name, or else goes in the query string. A
+    /// name added twice keeps both values, as `[(name, value)]` pairs do: the first fills the
+    /// placeholder with that name, if the route has one, and the others go in the query string.
+    pub fn push_named(&mut self, name: impl Into<String>, value: impl RouteParam + 'a) {
+        self.named.push((name.into(), Box::new(value)));
+    }
+
     pub(super) fn take(&mut self, name: &str) -> Option<Param<'a>> {
         match self.named.iter().position(|(key, _)| key == name) {
             Some(index) => Some(self.named.remove(index).1),
