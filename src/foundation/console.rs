@@ -3,6 +3,9 @@ use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use axum::serve::ListenerExt as _;
+use futures_util::{FutureExt, future::FusedFuture};
+
 use super::connections::LimitedListener;
 use super::{Application, LoggingError, shutdown_signal, telemetry};
 use crate::config::dotenv;
@@ -11,8 +14,6 @@ use crate::console::{CommandsInternals as _, Console, ConsoleInternals as _};
 use crate::context::{App, Context, Internals};
 use crate::error::ErrorInternals as _;
 use crate::errors::panic;
-use axum::serve::ListenerExt as _;
-use futures_util::{FutureExt, future::FusedFuture};
 
 impl Application {
     /// Run the console command given on the command line, or serve the application when there's
@@ -609,22 +610,19 @@ mod tests {
 
     #[test]
     fn the_process_stops_when_its_log_files_cant_be_written() {
-        let file = std::env::temp_dir().join(format!("laravel-unwritable-logs-{}", std::process::id()));
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("base");
         std::fs::write(&file, "").unwrap();
         let app = Application::configure()
             .replace_env(crate::config::Env::default())
-            .with_config({
-                let file = file.clone();
-                move |config, _| {
-                    config.app.base_path = file;
-                    config.logging.channels = vec![LogChannel::stderr(), LogChannel::daily()];
-                }
+            .with_config(move |config, _| {
+                config.app.base_path = file;
+                config.logging.channels = vec![LogChannel::stderr(), LogChannel::daily()];
             })
             .create();
 
         let code = app.run_with("app".into(), vec!["route:list".into()]);
 
-        let _ = std::fs::remove_file(file);
         assert_eq!(code, ExitCode::FAILURE);
     }
 
@@ -748,7 +746,7 @@ mod tests {
                 .await
                 .unwrap();
             let observer = app.clone();
-            let (stop, mut server) = serving(app);
+            let (stop, server) = serving(app);
             stop.send(()).unwrap();
             tokio::time::timeout(Duration::from_secs(5), observer.shared.shutdown.begun())
                 .await
@@ -758,13 +756,7 @@ mod tests {
                 "in-flight work may still acquire database connections"
             );
             release.notify_one();
-            let result = tokio::time::timeout(Duration::from_secs(4), &mut server).await;
-            if result.is_err() {
-                server.abort();
-            }
-            result
-                .expect("held native leases cannot hang server shutdown")
-                .unwrap()?;
+            stopped(server).await?;
             assert_eq!(finished.load(Ordering::SeqCst), 1);
             assert!(pool.is_closed());
             drop(lease);
@@ -844,12 +836,6 @@ mod tests {
     #[tokio::test]
     async fn an_idle_server_waits_for_background_work_then_enforces_its_deadline() {
         for (complete, event) in [(true, true), (false, true), (true, false), (false, false)] {
-            struct Payload(Arc<AtomicUsize>);
-            impl Drop for Payload {
-                fn drop(&mut self) {
-                    self.0.fetch_add(1, Ordering::SeqCst);
-                }
-            }
             let entered = Arc::new(Notify::new());
             let release = Arc::new(Notify::new());
             let dropped = Arc::new(AtomicUsize::new(0));
@@ -862,7 +848,7 @@ mod tests {
                     let entered = Arc::clone(&entered);
                     let release = Arc::clone(&release);
                     move |events, _| {
-                        events.listen(move |event: Event<Payload>| {
+                        events.listen(move |event: Event<Dropped>| {
                             let entered = Arc::clone(&entered);
                             let release = Arc::clone(&release);
                             async move {
@@ -875,7 +861,7 @@ mod tests {
                 })
                 .create();
             app.scope(async || {
-                let payload = Payload(Arc::clone(&dropped));
+                let payload = Dropped(Arc::clone(&dropped));
                 if event {
                     event::dispatch_background(payload).unwrap();
                 } else {
@@ -895,7 +881,7 @@ mod tests {
                 .await
                 .unwrap();
             let observer = app.clone();
-            let (stop, mut server) = serving(app);
+            let (stop, server) = serving(app);
             stop.send(()).unwrap();
             tokio::time::timeout(Duration::from_secs(5), observer.shared.shutdown.begun())
                 .await
@@ -909,14 +895,7 @@ mod tests {
             if complete {
                 release.notify_one();
             }
-            let result = tokio::time::timeout(Duration::from_secs(5), &mut server).await;
-            if result.is_err() {
-                server.abort();
-            }
-            result
-                .expect("shutdown is bounded")
-                .expect("server did not panic")
-                .unwrap();
+            stopped(server).await.unwrap();
             assert_eq!(dropped.load(Ordering::SeqCst), 1);
         }
     }
@@ -938,11 +917,12 @@ mod tests {
         (stop, server)
     }
 
-    async fn stopped(server: tokio::task::JoinHandle<std::io::Result<()>>) -> std::io::Result<()> {
-        tokio::time::timeout(Duration::from_secs(5), server)
-            .await
-            .expect("shutdown is bounded")
-            .expect("server did not panic")
+    async fn stopped(mut server: tokio::task::JoinHandle<std::io::Result<()>>) -> std::io::Result<()> {
+        let result = tokio::time::timeout(Duration::from_secs(5), &mut server).await;
+        if result.is_err() {
+            server.abort();
+        }
+        result.expect("shutdown is bounded").expect("server did not panic")
     }
 
     #[tokio::test]
@@ -974,10 +954,10 @@ mod tests {
                 .create();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
-            let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+            let (stop, shutdown) = tokio::sync::oneshot::channel::<()>();
             let server = tokio::spawn(async move {
                 app.serve_on(listener, &mut Console::captured(), async {
-                    let _ = stopped.await;
+                    let _ = shutdown.await;
                 })
                 .await
             });
@@ -999,11 +979,7 @@ mod tests {
 
             drop(second);
             stop.send(()).unwrap();
-            tokio::time::timeout(Duration::from_secs(5), server)
-                .await
-                .expect("shutdown is bounded")
-                .unwrap()
-                .unwrap();
+            stopped(server).await.unwrap();
         }
     }
 
@@ -1233,7 +1209,7 @@ mod tests {
                     }
                 })
                 .create();
-            let (stop, mut server) = serving(app);
+            let (stop, server) = serving(app);
             tokio::time::timeout(Duration::from_secs(5), entered.notified())
                 .await
                 .unwrap();
@@ -1244,11 +1220,7 @@ mod tests {
             if complete {
                 release.notify_one();
             }
-            let result = tokio::time::timeout(Duration::from_secs(5), &mut server).await;
-            if result.is_err() {
-                server.abort();
-            }
-            result.expect("shutdown is bounded").unwrap().unwrap();
+            stopped(server).await.unwrap();
             let expected: &[&str] = if complete { &["held", "final"] } else { &[] };
             assert_eq!(*events.lock().unwrap(), expected);
         }
