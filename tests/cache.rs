@@ -51,7 +51,7 @@ pub(crate) async fn eventually(mut done: impl AsyncFnMut() -> laravel::Result<bo
 /// What every store with locks keeps, checked here on the memory store and in `cache_database` on
 /// each database. Run it inside a scope of `app`.
 pub(crate) async fn store_contract(app: &Application, cache: &Repository) -> laravel::Result<()> {
-    // Database rows expire on whole seconds, so start on one to keep each lifetime exact...
+    // Start on a whole second so database expiration rounding doesn't skew lifetimes...
     app.travel_to("2026-10-12T12:00:00Z".parse::<laravel::time::Timestamp>()?);
 
     cache.put("user", vec!["Taylor", "Abigail"], MINUTE).await?;
