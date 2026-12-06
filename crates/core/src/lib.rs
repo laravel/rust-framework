@@ -15,6 +15,8 @@ pub mod context;
 #[doc(hidden)]
 pub mod cookie;
 pub mod crypt;
+#[doc(hidden)]
+pub mod debug;
 #[cfg(feature = "database")]
 #[doc(hidden)]
 pub mod db;
@@ -58,6 +60,7 @@ pub use crate::clock::now;
 pub use crate::config::config;
 pub use crate::container::resolve;
 pub use crate::context::{once, once_for};
+pub use crate::debug::{dd, dump};
 pub use crate::error::{Error, ErrorContext, OrAbort, Result, abort, abort_if, abort_unless, abort_with, report};
 
 /// The framework's version, which every crate of the framework shares.
