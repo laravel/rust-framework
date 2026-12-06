@@ -1,13 +1,12 @@
 //! Tests of `sms::pending` that need an application.
-use crate::sms::pending::Deliver;
-
-use crate::queue::delivery;
-use crate::sms::Sms;
 
 use crate::config::Env;
 use crate::config::sms::Telnyx;
 use crate::crypt::{Cipher, Encrypter};
 use crate::http::client;
+use crate::queue::delivery;
+use crate::sms::Sms;
+use crate::sms::pending::Deliver;
 
 fn app() -> crate::Application {
     crate::Application::configure()
