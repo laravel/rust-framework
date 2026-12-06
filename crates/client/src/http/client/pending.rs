@@ -35,7 +35,7 @@ use crate::clock::exact_duration;
 /// The request's `Debug` output leaves out values that may hold secrets. It omits the
 /// `Authorization`, `Proxy-Authorization`, and `Cookie` headers, the credentials and query
 /// strings of its URLs, and the values of its query and URL parameters.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 #[must_use = "a pending request does nothing unless it's awaited"]
 pub struct PendingRequest {
     pub(super) client: Option<Arc<Client>>,
@@ -60,25 +60,7 @@ pub struct PendingRequest {
 impl PendingRequest {
     /// A `GET` request without a URL, to configure as a template.
     pub fn new() -> Self {
-        Self {
-            client: None,
-            configure_transport: Vec::new(),
-            method: Method::GET,
-            base_url: None,
-            url: None,
-            query: Vec::new(),
-            url_parameters: None,
-            headers: HeaderMap::new(),
-            payload: Payload::Empty,
-            attachments: Vec::new(),
-            timeout: None,
-            total_timeout: Duration::ZERO,
-            retry: None,
-            retry_when: None,
-            ensure_successful: false,
-            redact_url: false,
-            invalid: None,
-        }
+        Self::default()
     }
 
     /// The request's method, for inspecting it in a [`Client::before_sending`] hook.
@@ -699,12 +681,6 @@ fn scalar(value: &Value) -> Option<String> {
         Value::Number(number) => Some(number.to_string()),
         Value::Bool(boolean) => Some(boolean.to_string()),
         _ => None,
-    }
-}
-
-impl Default for PendingRequest {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

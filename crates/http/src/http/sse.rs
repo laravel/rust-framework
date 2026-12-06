@@ -11,9 +11,6 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::context::{Context, Internals};
-use crate::error::{Error, Result};
-use crate::http::{ClientGone, IntoResponse, Response};
 use axum::response::sse::{self, KeepAlive, Sse};
 use futures_util::future::BoxFuture;
 use futures_util::stream::{self, BoxStream, Stream, StreamExt};
@@ -24,6 +21,9 @@ use tokio::sync::mpsc;
 use super::html::Html;
 use super::response_headers::PendingHeaders;
 use super::streamed::{channel, report, spawn_producer};
+use crate::context::{Context, Internals};
+use crate::error::{Error, Result};
+use crate::http::{ClientGone, IntoResponse, Response};
 
 /// A stream of server-sent events, sent as a response.
 ///
@@ -86,13 +86,7 @@ impl EventStream {
     where
         E: Into<Event> + 'static,
     {
-        Self {
-            events: events.map(|event| ChannelItem::Event(event.into())).boxed(),
-            producer: None,
-            keep_alive: Duration::from_secs(15),
-            end: Some(Event::from("</stream>")),
-            headers: PendingHeaders::default(),
-        }
+        Self::with_events(events.map(|event| ChannelItem::Event(event.into())).boxed(), None)
     }
 
     /// Send each event a producer sends, as soon as it sends it. The producer runs as its own task
@@ -124,10 +118,16 @@ impl EventStream {
     {
         let (producer, events) = channel(|sender| produce(Sender(sender)), ChannelItem::Failed);
 
+        Self::with_events(events, Some(producer))
+    }
+
+    fn with_events(events: BoxStream<'static, ChannelItem>, producer: Option<BoxFuture<'static, ()>>) -> Self {
         Self {
             events,
-            producer: Some(producer),
-            ..Self::new(stream::empty::<Event>())
+            producer,
+            keep_alive: Duration::from_secs(15),
+            end: Some(Event::from("</stream>")),
+            headers: PendingHeaders::default(),
         }
     }
 
