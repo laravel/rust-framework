@@ -148,7 +148,7 @@ async fn retry_from_cloud(manager: &QueueManager, url: &str, console: &mut Conso
     retried
 }
 
-pub(super) async fn retry_job(manager: &QueueManager, failed: &Failed, job: &FailedJob) -> Result<()> {
+pub(crate) async fn retry_job(manager: &QueueManager, failed: &Failed, job: &FailedJob) -> Result<()> {
     requeue(manager, &job.connection, &job.queue, &job.payload).await?;
     failed.forget(job.id).await.map(drop)
 }
