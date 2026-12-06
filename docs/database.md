@@ -28,6 +28,7 @@
     - [Adding connections at runtime](#laziness-and-dynamic-connections)
 - [Read and write connections](#read-and-write-connections)
     - [Preventing stale reads across requests](#preventing-stale-database-reads)
+- [Inspecting your databases](#inspecting-your-databases)
 - [Listening for queries](#query-diagnostics)
 - [Native SQLx access](#native-sqlx-access)
 - [Testing](#testing)
@@ -1042,6 +1043,24 @@ web.append(PreventStaleDatabaseReads::new(5.seconds()));
 ```
 
 The middleware must run after `StartSession`. When you use the database session driver, Laravel loads the session from the writer even before the middleware runs. Reads from other sessions and on other connections keep their usual routing.
+
+<a name="inspecting-your-databases"></a>
+## Inspecting your databases
+
+The `db:show` command shows a connection's driver and its tables. Pass `--counts` to count each table's rows, which can be slow on a large database, and `--views` to list the views too:
+
+```shell
+laravel db:show
+laravel db:show --database reporting --counts --views
+```
+
+To see one table's columns, indexes, and foreign keys, pass its name to `db:table`:
+
+```shell
+laravel db:table users
+```
+
+Both commands use your default connection unless you pass `--database`, and print JSON with `--json`. To read the same information from code, use the [schema builder's inspection methods](schema.md#inspecting-the-schema).
 
 <a name="query-diagnostics"></a>
 ## Listening for queries

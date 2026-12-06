@@ -419,6 +419,71 @@ async fn production_asks_for_confirmation_unless_forced() -> laravel::Result<()>
     Ok(())
 }
 
+#[tokio::test]
+async fn db_show_lists_tables_with_counts_and_views() -> laravel::Result<()> {
+    let app = application("testing", [users()]);
+    app.command("migrate").await.assert_successful();
+    let connection = app.resolve::<DatabaseManager>().await.connection("primary")?;
+    connection
+        .query(
+            "INSERT INTO users (email) VALUES ('a@example.com'), ('b@example.com'); \
+             CREATE VIEW user_emails AS SELECT email FROM users;",
+        )
+        .unprepared()
+        .await?;
+
+    let show = app.command("db:show --counts --views").await;
+    show.assert_successful()
+        .assert_output_contains("SQLite")
+        .assert_output_contains("user_emails");
+    assert_eq!(status_line(show.output(), "users "), "users main 2");
+    assert_eq!(status_line(show.output(), "Tables"), "Tables 2");
+
+    let json = app.command("db:show --json").await;
+    json.assert_successful();
+    let value: serde_json::Value = serde_json::from_str(json.output()).expect("db:show prints JSON");
+    assert_eq!(value["connection"], "primary");
+    assert_eq!(value["tables"][1]["name"], "users");
+    assert!(value["tables"][1]["rows"].is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn db_table_shows_columns_indexes_and_foreign_keys() -> laravel::Result<()> {
+    let app = application("testing", [users()]);
+    app.command("migrate").await.assert_successful();
+    let connection = app.resolve::<DatabaseManager>().await.connection("primary")?;
+    connection
+        .query(
+            "CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, \
+             user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE, title TEXT DEFAULT 'Untitled')",
+        )
+        .statement()
+        .await?;
+
+    let table = app.command("db:table posts").await;
+    table.assert_successful();
+    assert_eq!(status_line(table.output(), "title"), "title TEXT nullable 'Untitled'");
+    assert_eq!(status_line(table.output(), "primary"), "primary id primary");
+    assert_eq!(status_line(table.output(), "user_id "), "user_id INTEGER");
+    assert_eq!(
+        status_line(table.output(), "users(id)"),
+        "user_id users(id) no action cascade"
+    );
+
+    let json = app.command("db:table posts --json").await;
+    json.assert_successful();
+    let value: serde_json::Value = serde_json::from_str(json.output()).expect("db:table prints JSON");
+    assert_eq!(value["columns"][0]["auto_increment"], true);
+    assert_eq!(value["foreign_keys"][0]["on_delete"], "cascade");
+
+    app.command("db:table missing")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("table `missing` doesn't exist on connection `primary`");
+    Ok(())
+}
+
 #[test]
 fn two_migrations_with_the_same_name_stop_the_application() {
     let error = Application::configure()

@@ -25,7 +25,231 @@ pub(crate) fn register(commands: &mut Commands) {
         .add::<Migrate>()
         .add::<Fresh>()
         .add::<Status>()
-        .add::<Dump>();
+        .add::<Dump>()
+        .add::<Show>()
+        .add::<ShowTable>();
+}
+
+/// Show the database's connection, tables, and views.
+#[derive(clap::Parser)]
+#[command(name = "db:show")]
+struct Show {
+    /// The database connection to use.
+    #[arg(long, value_name = "CONNECTION")]
+    database: Option<String>,
+    /// Count each table's rows.
+    #[arg(long)]
+    counts: bool,
+    /// List the views too.
+    #[arg(long)]
+    views: bool,
+    /// Print the information as JSON.
+    #[arg(long)]
+    json: bool,
+}
+
+#[crate::console::command]
+impl Show {
+    async fn handle(self, manager: Inject<DatabaseManager>, console: &mut Console) -> Result<()> {
+        let connection = connection(&manager, self.database.as_deref())?;
+        let tables = connection.schema().tables().await?;
+        let mut counts = Vec::with_capacity(tables.len());
+        if self.counts {
+            for table in &tables {
+                counts.push(Some(
+                    connection.table(qualified(&table.schema, &table.name)).count().await?,
+                ));
+            }
+        } else {
+            counts.resize(tables.len(), None);
+        }
+        let views = match self.views {
+            true => Some(connection.schema().views().await?),
+            false => None,
+        };
+
+        if self.json {
+            let json = serde_json::json!({
+                "connection": connection.name(),
+                "driver": connection.driver_name(),
+                "tables": tables.iter().zip(&counts).map(|(table, rows)| serde_json::json!({
+                    "schema": table.schema,
+                    "name": table.name,
+                    "rows": rows,
+                })).collect::<Vec<_>>(),
+                "views": views.as_ref().map(|views| views.iter().map(|view| serde_json::json!({
+                    "schema": view.schema,
+                    "name": view.name,
+                })).collect::<Vec<_>>()),
+            });
+            console.line(serde_json::to_string_pretty(&json)?);
+            return Ok(());
+        }
+
+        console.listing(
+            vec!["Connection", connection.name()],
+            [
+                vec![Cell::new("Driver"), Cell::new(connection.driver_name())],
+                vec![Cell::new("Tables"), Cell::new(tables.len())],
+            ],
+        );
+        if !tables.is_empty() {
+            console.new_line();
+            let mut headers = vec!["Table", "Schema"];
+            if self.counts {
+                headers.push("Rows");
+            }
+            console.listing(
+                headers,
+                tables.iter().zip(&counts).map(|(table, rows)| {
+                    let mut row = vec![Cell::new(&table.name), Cell::new(&table.schema)];
+                    if let Some(rows) = rows {
+                        row.push(Cell::new(rows));
+                    }
+                    row
+                }),
+            );
+        }
+        if let Some(views) = views.filter(|views| !views.is_empty()) {
+            console.new_line();
+            console.listing(
+                vec!["View", "Schema"],
+                views
+                    .iter()
+                    .map(|view| vec![Cell::new(&view.name), Cell::new(&view.schema)]),
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Show a table's columns, indexes, and foreign keys.
+#[derive(clap::Parser)]
+#[command(name = "db:table")]
+struct ShowTable {
+    /// The table to show, such as `users` or `reporting.users`.
+    table: String,
+    /// The database connection to use.
+    #[arg(long, value_name = "CONNECTION")]
+    database: Option<String>,
+    /// Print the information as JSON.
+    #[arg(long)]
+    json: bool,
+}
+
+#[crate::console::command]
+impl ShowTable {
+    async fn handle(self, manager: Inject<DatabaseManager>, console: &mut Console) -> Result<()> {
+        use crate::db::schema::ReferentialAction;
+
+        let connection = connection(&manager, self.database.as_deref())?;
+        let columns = connection.schema().columns(&self.table).await?;
+        if columns.is_empty() {
+            return Err(crate::error::fail(format!(
+                "table `{}` doesn't exist on connection `{}`; run `db:show` to list its tables",
+                self.table,
+                connection.name()
+            )));
+        }
+        let indexes = connection.schema().indexes(&self.table).await?;
+        let foreign_keys = connection.schema().foreign_keys(&self.table).await?;
+        let action = |action: ReferentialAction| match action {
+            ReferentialAction::Cascade => "cascade",
+            ReferentialAction::Restrict => "restrict",
+            ReferentialAction::SetNull => "set null",
+            ReferentialAction::SetDefault => "set default",
+            ReferentialAction::NoAction => "no action",
+        };
+
+        if self.json {
+            let json = serde_json::json!({
+                "table": self.table,
+                "columns": columns.iter().map(|column| serde_json::json!({
+                    "name": column.name,
+                    "type": column.type_name,
+                    "nullable": column.nullable,
+                    "default": column.default,
+                    "auto_increment": column.auto_increment,
+                    "comment": column.comment,
+                })).collect::<Vec<_>>(),
+                "indexes": indexes.iter().map(|index| serde_json::json!({
+                    "name": index.name,
+                    "columns": index.columns,
+                    "unique": index.unique,
+                    "primary": index.primary,
+                })).collect::<Vec<_>>(),
+                "foreign_keys": foreign_keys.iter().map(|key| serde_json::json!({
+                    "name": key.name,
+                    "columns": key.columns,
+                    "foreign_table": key.foreign_table,
+                    "foreign_columns": key.foreign_columns,
+                    "on_update": action(key.on_update),
+                    "on_delete": action(key.on_delete),
+                })).collect::<Vec<_>>(),
+            });
+            console.line(serde_json::to_string_pretty(&json)?);
+            return Ok(());
+        }
+
+        let colors = console.stdout_colors();
+        let muted = Tone::Muted.table(colors);
+        console.listing(
+            vec!["Column", "Type", "Attributes", "Default"],
+            columns.iter().map(|column| {
+                let mut attributes = Vec::new();
+                if column.auto_increment {
+                    attributes.push("autoincrement");
+                }
+                if column.nullable {
+                    attributes.push("nullable");
+                }
+                vec![
+                    Cell::new(&column.name),
+                    Cell::new(&column.type_name),
+                    Cell::new(attributes.join(", ")).fg(muted),
+                    Cell::new(column.default.as_deref().unwrap_or("")),
+                ]
+            }),
+        );
+        if !indexes.is_empty() {
+            console.new_line();
+            console.listing(
+                vec!["Index", "Columns", "Type"],
+                indexes.iter().map(|index| {
+                    let kind = match (index.primary, index.unique) {
+                        (true, _) => "primary",
+                        (false, true) => "unique",
+                        (false, false) => "index",
+                    };
+                    vec![
+                        Cell::new(&index.name),
+                        Cell::new(index.columns.join(", ")),
+                        Cell::new(kind),
+                    ]
+                }),
+            );
+        }
+        if !foreign_keys.is_empty() {
+            console.new_line();
+            console.listing(
+                vec!["Foreign key", "References", "On update", "On delete"],
+                foreign_keys.iter().map(|key| {
+                    vec![
+                        Cell::new(key.columns.join(", ")),
+                        Cell::new(format!("{}({})", key.foreign_table, key.foreign_columns.join(", "))),
+                        Cell::new(action(key.on_update)),
+                        Cell::new(action(key.on_delete)),
+                    ]
+                }),
+            );
+        }
+        Ok(())
+    }
+}
+
+/// A table name qualified by its schema, for a query that may run off the search path.
+fn qualified(schema: &str, name: &str) -> String {
+    format!("{schema}.{name}")
 }
 
 /// Create a migration.
