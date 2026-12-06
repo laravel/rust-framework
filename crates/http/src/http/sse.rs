@@ -15,7 +15,6 @@ use crate::context::{Context, Internals};
 use crate::error::{Error, Result};
 use crate::http::{ClientGone, IntoResponse, Response};
 use axum::response::sse::{self, KeepAlive, Sse};
-use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use futures_util::stream::{self, BoxStream, Stream, StreamExt};
 use http::HeaderValue;
@@ -24,7 +23,7 @@ use tokio::sync::mpsc;
 
 use super::html::Html;
 use super::response_headers::PendingHeaders;
-use super::streamed::{report, run_producer, spawn_producer};
+use super::streamed::{channel, report, spawn_producer};
 
 /// A stream of server-sent events, sent as a response.
 ///
@@ -123,18 +122,11 @@ impl EventStream {
         F: FnOnce(Sender) -> Fut,
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
-        let (sender, receiver) = mpsc::channel::<ChannelItem>(16);
-        let failures = sender.clone();
-        let produced = produce(Sender(sender));
-        let producer = run_producer(produced, failures, ChannelItem::Failed);
-
-        let events = stream::unfold(receiver, |mut receiver| async move {
-            receiver.recv().await.map(|item| (item, receiver))
-        });
+        let (producer, events) = channel(|sender| produce(Sender(sender)), ChannelItem::Failed);
 
         Self {
-            events: events.boxed(),
-            producer: Some(producer.boxed()),
+            events,
+            producer: Some(producer),
             ..Self::new(stream::empty::<Event>())
         }
     }
@@ -204,18 +196,15 @@ impl IntoResponse for EventStream {
             spawn_producer(producer);
         }
 
-        let end = self.end;
-        let events = stream::unfold((self.events, end, false), |(mut events, mut end, failed)| async move {
-            if failed {
-                return None;
-            }
+        let events = stream::unfold(Some((self.events, self.end)), |state| async move {
+            let (mut events, end) = state?;
             match events.next().await {
-                Some(ChannelItem::Event(event)) => Some((event, (events, end, false))),
+                Some(ChannelItem::Event(event)) => Some((event, Some((events, end)))),
                 Some(ChannelItem::Failed) => None,
-                None => end.take().map(|event| (event, (events, None, true))),
+                None => end.map(|event| (event, None)),
             }
         })
-        .filter_map(|event| std::future::ready(event.into_sse()))
+        .filter_map(|event| std::future::ready(event.sse().map_err(report).ok()))
         .map(Ok::<_, Infallible>);
         let events = match Context::current() {
             Some(context) => events.take_until(context.shutdown()).boxed(),
@@ -268,16 +257,6 @@ impl Event {
     pub fn id(mut self, id: impl Into<String>) -> Self {
         self.id = Some(id.into());
         self
-    }
-
-    fn into_sse(self) -> Option<sse::Event> {
-        match self.sse() {
-            Ok(event) => Some(event),
-            Err(error) => {
-                report(error);
-                None
-            }
-        }
     }
 
     fn sse(self) -> crate::Result<sse::Event> {
