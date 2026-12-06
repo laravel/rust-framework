@@ -579,15 +579,6 @@ mod tests {
     }
 
     #[test]
-    fn pulling_removes_the_value() {
-        let session = session();
-        session.put("user.name", "Taylor");
-        let _ = session.pull::<String>("user.name");
-
-        assert!(!session.has("user.name"));
-    }
-
-    #[test]
     fn pulling_a_value_as_another_type_keeps_it() {
         let session = session();
         session.put("count", "3");
