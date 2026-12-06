@@ -126,15 +126,8 @@ async fn rebuild(
     let definition = Definition::parse(&sql)
         .ok_or_else(|| crate::error::fail(format!("can't read the definition of SQLite table `{}`", rebuild.table)))?;
     let temporary = format!("__temp__{table}");
-    let create = definition.rebuilt(
-        &rebuild,
-        &format!(
-            "{}.{}",
-            quote(Driver::Sqlite, schema),
-            quote(Driver::Sqlite, &temporary)
-        ),
-    )?;
     let qualified = |name: &str| format!("{}.{}", quote(Driver::Sqlite, schema), quote(Driver::Sqlite, name));
+    let create = definition.rebuilt(&rebuild, &qualified(&temporary))?;
     // SQLite keeps sequences only for `autoincrement` tables, in a table it creates with the first one...
     let autoincrement = [&sql, &create]
         .iter()
@@ -374,7 +367,9 @@ impl<'s> Definition<'s> {
                 ")" if depth == 1 => {
                     let (start, end) = definition?;
                     definitions.push(&sql[start..end]);
-                    let (columns, constraints) = split_constraints(definitions);
+                    let (columns, constraints) = definitions
+                        .into_iter()
+                        .partition(|definition| !is_constraint(definition));
                     return Some(Self {
                         columns,
                         constraints,
@@ -467,13 +462,6 @@ impl<'s> Definition<'s> {
 
         Ok(sql)
     }
-}
-
-/// Split definitions into columns and the table constraints after them.
-fn split_constraints(definitions: Vec<&str>) -> (Vec<&str>, Vec<&str>) {
-    definitions
-        .into_iter()
-        .partition(|definition| !is_constraint(definition))
 }
 
 /// Whether a definition is a table constraint. A column named like a keyword is quoted, so an

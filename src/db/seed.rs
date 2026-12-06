@@ -6,7 +6,7 @@ use tokio::sync::mpsc::unbounded_channel;
 
 use super::DatabaseManager;
 use super::commands::{confirmed, on_database};
-use super::seeders::{__Seeder, Seeders, run};
+use super::seeders::{__Seeder, Seeders, SeedersInternals as _, run};
 use crate::Result;
 use crate::console::ConsoleInternals as _;
 use crate::console::markup::clean;

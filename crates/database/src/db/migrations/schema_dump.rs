@@ -11,8 +11,9 @@ use std::process::Stdio;
 use tokio::io::AsyncWriteExt as _;
 
 use crate::Result;
+use crate::db::backend::Sealed as _;
 use crate::db::sqlx::{self, ConnectOptions as _};
-use crate::db::{AnyConnection, Backend as _, Driver};
+use crate::db::{AnyConnection, Driver};
 
 /// The schema dumps compiled into the application, one per connection, built by
 /// [`schema!`](crate::db::schema!).
