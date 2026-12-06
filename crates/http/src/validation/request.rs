@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use http::StatusCode;
 use serde::de::DeserializeOwned;
 
@@ -81,7 +83,7 @@ impl Request {
     ) -> impl std::future::Future<Output = Result<T, ValidationError>> + Send + '_ {
         let input = self.input_tree();
         async move {
-            let declared = T::declared_rules();
+            let declared = T::__cached_rules();
             self.hide_passwords(declared.password_paths(input));
             if !T::authorize(self).await.map_err(ValidationError::Failed)? {
                 return Err(ValidationError::Failed(crate::abort_with(
@@ -101,10 +103,15 @@ impl Request {
                     // A field that failed to decode holds a placeholder, so the rules `rules` builds from...
                     // it only name passwords to hide, and the declared rules validate the input...
                     let rules = if outcome.errors.is_empty() {
-                        decoded.rules(self, declared).await.map_err(ValidationError::Failed)?
+                        Cow::Owned(
+                            decoded
+                                .rules(self, declared.into_owned())
+                                .await
+                                .map_err(ValidationError::Failed)?,
+                        )
                     } else {
-                        if let Ok(rules) = decoded.rules(self, T::declared_rules()).await {
-                            self.hide_passwords(rules.password_paths(input));
+                        if let Ok(dynamic) = decoded.rules(self, declared.as_ref().clone()).await {
+                            self.hide_passwords(dynamic.password_paths(input));
                         }
                         declared
                     };
@@ -211,7 +218,7 @@ impl Request {
     /// original error.
     pub async fn query<T: DeserializeOwned + QueryInput + Send>(&self) -> Result<T> {
         let input = self.query_input();
-        let rules = T::declared_rules();
+        let rules = T::__cached_rules();
         let lenient = T::__lenient();
         let has_confirmed = rules.has_confirmed();
         self.hide_passwords(rules.password_paths(&input));

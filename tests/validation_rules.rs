@@ -399,3 +399,254 @@ async fn custom_rule_execution_and_list_paths_match_classic_fixtures() {
         }
     }
 }
+
+#[tokio::test]
+async fn derived_rules_are_cached_across_validate_requests_lists_dotted_lookups_and_queries() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountBuilds;
+
+    impl CountBuilds {
+        fn inc(counter: &'static AtomicUsize) -> Self {
+            counter.fetch_add(1, Ordering::Relaxed);
+            Self
+        }
+    }
+
+    impl ValidationRule for CountBuilds {
+        async fn validate(&self, _field: &Field<'_>) -> Result<(), RuleError> {
+            Ok(())
+        }
+    }
+
+    static FLAT_BUILDS: AtomicUsize = AtomicUsize::new(0);
+    #[derive(Deserialize, Validate)]
+    struct FlatRow {
+        #[validate(required, max_length(100), CountBuilds::inc(&FLAT_BUILDS))]
+        name: String,
+        #[validate(required, email)]
+        email: String,
+    }
+
+    let row = FlatRow {
+        name: "Taylor".into(),
+        email: "taylor@laravel.com".into(),
+    };
+    for _ in 0..10 {
+        row.validate().await.expect("valid flat row");
+    }
+    assert_eq!(FLAT_BUILDS.load(Ordering::SeqCst), 1);
+
+    static ORDER_BUILDS: AtomicUsize = AtomicUsize::new(0);
+    static ITEM_BUILDS: AtomicUsize = AtomicUsize::new(0);
+    #[derive(Deserialize, Validate)]
+    struct CachedItem {
+        #[validate(required, max_length(32), CountBuilds::inc(&ITEM_BUILDS))]
+        sku: String,
+        #[validate(min_value(1))]
+        qty: u32,
+    }
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    struct CachedOrder {
+        #[validate(required, CountBuilds::inc(&ORDER_BUILDS))]
+        customer: String,
+        #[validate(min_value(1))]
+        priority: u32,
+        #[validate(required, each)]
+        items: Vec<CachedItem>,
+    }
+
+    let order = CachedOrder {
+        customer: "Acme".into(),
+        priority: 1,
+        items: (0..25)
+            .map(|i| CachedItem {
+                sku: format!("SKU-{i:04}"),
+                qty: 2,
+            })
+            .collect(),
+    };
+    order.validate().await.expect("valid order");
+    assert_eq!(ORDER_BUILDS.load(Ordering::SeqCst), 1);
+    assert_eq!(ITEM_BUILDS.load(Ordering::SeqCst), 1);
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/orders", |request: Request| async move {
+                    let _: CachedOrder = request.validate().await?;
+                    Ok::<_, laravel::Error>("ok")
+                });
+                route.get("/search", |request: Request| async move {
+                    let _: CachedSearch = request.query().await?;
+                    Ok::<_, laravel::Error>("ok")
+                });
+            });
+        })
+        .create();
+
+    let items: Vec<_> = (0..25)
+        .map(|i| json!({ "sku": format!("SKU-{i:04}"), "qty": 2 }))
+        .collect();
+    app.post("/api/orders")
+        .json(json!({ "customer": "Acme", "priority": 1, "items": items }))
+        .await
+        .assert_ok();
+    app.post("/api/orders")
+        .json(json!({ "customer": "Acme", "priority": "bad", "items": [{ "sku": "SKU-0", "qty": 1 }] }))
+        .await
+        .assert_unprocessable();
+    assert_eq!(ORDER_BUILDS.load(Ordering::SeqCst), 1);
+    assert_eq!(ITEM_BUILDS.load(Ordering::SeqCst), 1);
+
+    static SHIPPING_BUILDS: AtomicUsize = AtomicUsize::new(0);
+    static CHECKOUT_BUILDS: AtomicUsize = AtomicUsize::new(0);
+    #[derive(Deserialize, Validate)]
+    struct CachedShipping {
+        #[validate(required, max_length(2), CountBuilds::inc(&SHIPPING_BUILDS))]
+        country: String,
+    }
+    #[derive(Deserialize, Validate)]
+    struct CachedCheckout {
+        #[validate(CountBuilds::inc(&CHECKOUT_BUILDS))]
+        shipping: CachedShipping,
+        #[validate(same(shipping.country))]
+        billing_country: String,
+        #[validate(required_if(shipping.country, "US"))]
+        state: Option<String>,
+        #[validate(required_if(shipping.country, "US"))]
+        tax_id: Option<String>,
+        #[validate(required_if(shipping.country, "US"))]
+        phone: Option<String>,
+    }
+
+    let checkout = CachedCheckout {
+        shipping: CachedShipping { country: "CA".into() },
+        billing_country: "CA".into(),
+        state: None,
+        tax_id: None,
+        phone: None,
+    };
+    checkout.validate().await.expect("valid checkout");
+    assert_eq!(CHECKOUT_BUILDS.load(Ordering::SeqCst), 1);
+    assert_eq!(SHIPPING_BUILDS.load(Ordering::SeqCst), 1);
+
+    static QUERY_BUILDS: AtomicUsize = AtomicUsize::new(0);
+    #[laravel::query]
+    struct CachedSearch {
+        #[default]
+        #[validate(max_length(100), CountBuilds::inc(&QUERY_BUILDS))]
+        q: String,
+        #[default = 1]
+        #[validate(min_value(1))]
+        page: u32,
+    }
+
+    for _ in 0..5 {
+        app.get("/api/search?q=rust&page=2").await.assert_ok();
+    }
+    assert_eq!(QUERY_BUILDS.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn cached_rules_isolate_dynamic_rules_hook_and_support_generics_lifetimes_and_box() {
+    use std::marker::PhantomData;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountDynamic;
+
+    impl CountDynamic {
+        fn inc(counter: &'static AtomicUsize) -> Self {
+            counter.fetch_add(1, Ordering::Relaxed);
+            Self
+        }
+    }
+
+    impl ValidationRule for CountDynamic {
+        async fn validate(&self, _field: &Field<'_>) -> Result<(), RuleError> {
+            Ok(())
+        }
+    }
+
+    #[derive(Deserialize, Validate)]
+    struct Leaf {
+        #[validate(required)]
+        name: String,
+    }
+
+    #[derive(Deserialize, Validate)]
+    struct GenericWrapper<T> {
+        #[validate(required)]
+        label: String,
+        value: T,
+    }
+
+    #[derive(Validate)]
+    struct BorrowedRow<'a> {
+        #[validate(required, max_length(32))]
+        name: String,
+        #[serde(skip)]
+        _marker: PhantomData<&'a ()>,
+    }
+
+    static DYNAMIC_BUILDS: AtomicUsize = AtomicUsize::new(0);
+    #[derive(Deserialize, Validate)]
+    struct DynamicForm {
+        #[validate(required, CountDynamic::inc(&DYNAMIC_BUILDS))]
+        code: String,
+        strict: bool,
+    }
+
+    impl laravel::validation::ValidatesRequest for DynamicForm {
+        async fn authorize(_request: &Request) -> laravel::Result<bool> {
+            Ok(true)
+        }
+
+        async fn rules(&self, _request: &Request, rules: Rules) -> laravel::Result<Rules> {
+            if self.strict {
+                Ok(rules.field("code", [Rule::min_length(10)]))
+            } else {
+                Ok(rules)
+            }
+        }
+    }
+
+    let wrapped = GenericWrapper {
+        label: "ok".into(),
+        value: Leaf { name: "Taylor".into() },
+    };
+    wrapped.validate().await.expect("valid generic wrapper");
+
+    let borrowed = BorrowedRow {
+        name: "Alice".into(),
+        _marker: PhantomData,
+    };
+    borrowed.validate().await.expect("valid lifetime-generic struct");
+
+    let boxed = Box::new(Leaf { name: "Taylor".into() });
+    boxed.validate().await.expect("valid boxed struct");
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post("/dynamic", |request: Request| async move {
+                    let _: DynamicForm = request.validate().await?;
+                    Ok::<_, laravel::Error>("ok")
+                });
+            });
+        })
+        .create();
+
+    app.post("/api/dynamic")
+        .json(json!({ "code": "short", "strict": true }))
+        .await
+        .assert_unprocessable();
+    app.post("/api/dynamic")
+        .json(json!({ "code": "short", "strict": false }))
+        .await
+        .assert_ok();
+    assert_eq!(DYNAMIC_BUILDS.load(Ordering::SeqCst), 1);
+}

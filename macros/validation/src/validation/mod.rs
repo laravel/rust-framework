@@ -355,13 +355,22 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
     let field_count = projections.len();
     let project_body = quote! {
         let mut __laravel_builder = ::laravel::validation::__private::DecodedStructBuilder::new(
-            <Self as ::laravel::validation::Validate>::declared_rules,
+            <Self as ::laravel::validation::Validate>::__cached_rules,
             #field_count,
         );
         #(#projections)*
         __laravel_builder.finish()
     };
     let has_transform = !transforms.is_empty();
+    let cached_rules = input.generics.params.is_empty().then(|| {
+        quote! {
+            fn __cached_rules() -> ::std::borrow::Cow<'static, ::laravel::validation::Rules> {
+                static RULES: ::std::sync::LazyLock<::laravel::validation::Rules> =
+                    ::std::sync::LazyLock::new(<#name as ::laravel::validation::Validate>::declared_rules);
+                ::std::borrow::Cow::Borrowed(&RULES)
+            }
+        }
+    });
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
     let authorize = authorize.map(|authorize| authorize.implementation(&input));
     Ok(quote! {
@@ -372,6 +381,8 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
                 #(#declarations)*
                 rules
             }
+
+            #cached_rules
 
             #form
 

@@ -74,7 +74,7 @@ static DEFAULT_PRESENTATION: Presentation = Presentation {
 #[derive(Debug)]
 pub enum Schema {
     /// A struct with named fields and their validation rules.
-    Object(Rules),
+    Object(Cow<'static, Rules>),
     /// A list or set whose items match the inner schema.
     List(Box<Self>),
     /// A map whose entry values match the inner schema.
@@ -301,11 +301,17 @@ pub trait Validate: decoded::Project {
         validate_root(self)
     }
 
+    /// Returns the cached declared rules for non-generic derived types, or builds them on demand.
+    #[doc(hidden)]
+    fn __cached_rules() -> Cow<'static, Rules> {
+        Cow::Owned(Self::declared_rules())
+    }
+
     /// The recursive validation schema of this type, used for standalone `Rules::validate`, labels,
     /// and early password path discovery.
     #[doc(hidden)]
     fn __schema() -> Schema {
-        Schema::Object(Self::declared_rules())
+        Schema::Object(Self::__cached_rules())
     }
 
     /// Projects the root request or query struct against the root [`InputObject`].
@@ -371,6 +377,10 @@ async fn validate_root<T: Validate + Sync + ?Sized>(value: &T) -> Result<(), Val
 impl<T: Validate + ?Sized> Validate for Box<T> {
     fn declared_rules() -> Rules {
         T::declared_rules()
+    }
+
+    fn __cached_rules() -> Cow<'static, Rules> {
+        T::__cached_rules()
     }
 
     fn form() -> &'static str {
@@ -1044,7 +1054,7 @@ fn attach_to_item(schema: Schema, rules: Vec<Rule>) -> Schema {
 /// # Ok(())
 /// # }
 /// ```
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Rules(IndexMap<String, Definition>);
 
 /// The rules for one field, in a form that [`Rules::field`] and [`Rules::each_value`] accept.

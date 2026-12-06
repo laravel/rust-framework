@@ -284,7 +284,7 @@ impl fmt::Debug for Decoded<'_> {
 }
 
 pub struct DecodedStruct<'a> {
-    pub rules: fn() -> Rules,
+    pub rules: fn() -> Cow<'static, Rules>,
     pub fields: IndexMap<&'static str, DecodedField<'a>>,
 }
 
@@ -771,7 +771,7 @@ impl<'a> Decoded<'a> {
                 _ => None,
             };
             let empty = Rules::new();
-            return child.get_path(tail, child_rules.as_ref().unwrap_or(&empty));
+            return child.get_path(tail, child_rules.as_deref().unwrap_or(&empty));
         }
         self.step_segment(path, rules)
     }
@@ -1651,7 +1651,7 @@ pub fn project_confirm_transformed<T: Project + TransformText + DeserializeOwned
 
 /// Builder used by `#[derive(Validate)]` to construct a [`Decoded::Struct`] without exposing `indexmap`.
 pub struct DecodedStructBuilder<'a> {
-    rules: fn() -> Rules,
+    rules: fn() -> Cow<'static, Rules>,
     fields: IndexMap<&'static str, DecodedField<'a>>,
 }
 
@@ -1664,7 +1664,7 @@ impl fmt::Debug for DecodedStructBuilder<'_> {
 }
 
 impl<'a> DecodedStructBuilder<'a> {
-    pub fn new(rules: fn() -> Rules, capacity: usize) -> Self {
+    pub fn new(rules: fn() -> Cow<'static, Rules>, capacity: usize) -> Self {
         Self {
             rules,
             fields: IndexMap::with_capacity(capacity),

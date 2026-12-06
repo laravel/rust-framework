@@ -985,3 +985,57 @@ fn references_name_rust_fields_and_reject_unknown_ones() {
         Some("`shippingCountry` isn't a field of this struct; name the Rust field; did you mean `shipping_country`?")
     );
 }
+
+#[test]
+fn caches_derived_rules_only_for_non_generic_structs() {
+    let non_generic = expand(syn::parse_quote!(
+        struct Flat {
+            #[validate(required)]
+            name: String,
+        }
+    ))
+    .unwrap()
+    .to_string();
+    assert!(non_generic.contains("fn __cached_rules"), "{non_generic}");
+    assert!(
+        non_generic.contains("< Flat as :: laravel :: validation :: Validate > :: declared_rules"),
+        "{non_generic}"
+    );
+    assert!(
+        non_generic.contains("< Self as :: laravel :: validation :: Validate > :: __cached_rules"),
+        "{non_generic}"
+    );
+
+    let type_generic = expand(syn::parse_quote!(
+        struct Wrapper<T> {
+            #[validate(required)]
+            label: String,
+            value: T,
+        }
+    ))
+    .unwrap()
+    .to_string();
+    assert!(!type_generic.contains("fn __cached_rules"), "{type_generic}");
+
+    let lifetime_generic = expand(syn::parse_quote!(
+        struct Borrowed<'a> {
+            #[validate(required)]
+            name: String,
+            #[serde(skip)]
+            _marker: ::core::marker::PhantomData<&'a ()>,
+        }
+    ))
+    .unwrap()
+    .to_string();
+    assert!(!lifetime_generic.contains("fn __cached_rules"), "{lifetime_generic}");
+
+    let const_generic = expand(syn::parse_quote!(
+        struct Fixed<const N: usize> {
+            #[validate(required)]
+            name: String,
+        }
+    ))
+    .unwrap()
+    .to_string();
+    assert!(!const_generic.contains("fn __cached_rules"), "{const_generic}");
+}
