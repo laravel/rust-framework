@@ -136,6 +136,12 @@ impl Next {
     }
 }
 
+impl fmt::Debug for Next {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Next")
+    }
+}
+
 /// A [`Middleware`] with its type erased, which renders its error as the response.
 trait Chained: Send + Sync {
     fn call(&self, request: Request, next: Next) -> BoxFuture<'static, axum::response::Response>;
@@ -304,25 +310,24 @@ impl Chained for BuiltinSync {
 fn try_downcast_builtin<M: Middleware>(middleware: M) -> std::result::Result<BuiltinSync, M> {
     let mut slot = Some(middleware);
     let any: &mut dyn Any = &mut slot;
-    if let Some(m) = any.downcast_mut::<Option<SecurityHeaders>>() {
-        return Ok(BuiltinSync::SecurityHeaders(Arc::new(m.take().unwrap())));
+
+    macro_rules! downcast {
+        ($($builtin:ident),+) => {$(
+            if let Some(builtin) = any.downcast_mut::<Option<$builtin>>().and_then(Option::take) {
+                return Ok(BuiltinSync::$builtin(Arc::new(builtin)));
+            }
+        )+};
     }
-    if let Some(m) = any.downcast_mut::<Option<TrustHosts>>() {
-        return Ok(BuiltinSync::TrustHosts(Arc::new(m.take().unwrap())));
-    }
-    if let Some(m) = any.downcast_mut::<Option<HandleCors>>() {
-        return Ok(BuiltinSync::HandleCors(Arc::new(m.take().unwrap())));
-    }
-    if let Some(m) = any.downcast_mut::<Option<SpoofMethods>>() {
-        return Ok(BuiltinSync::SpoofMethods(Arc::new(m.take().unwrap())));
-    }
-    if let Some(m) = any.downcast_mut::<Option<TrimStrings>>() {
-        return Ok(BuiltinSync::TrimStrings(Arc::new(m.take().unwrap())));
-    }
-    if let Some(m) = any.downcast_mut::<Option<ConvertEmptyStringsToNull>>() {
-        return Ok(BuiltinSync::ConvertEmptyStringsToNull(Arc::new(m.take().unwrap())));
-    }
-    Err(slot.unwrap())
+    downcast!(
+        SecurityHeaders,
+        TrustHosts,
+        HandleCors,
+        SpoofMethods,
+        TrimStrings,
+        ConvertEmptyStringsToNull
+    );
+
+    Err(slot.expect("only a matching downcast takes the middleware"))
 }
 
 /// How an entry wraps a whole router.
@@ -580,12 +585,6 @@ where
     }
 }
 
-impl fmt::Debug for Next {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Next")
-    }
-}
-
 type ApplyToRoute = dyn Fn(MethodRouter) -> MethodRouter + Send + Sync;
 
 #[derive(Clone)]
@@ -723,7 +722,7 @@ impl MiddlewareGroup {
     pub fn apply_to_router(&self, router: axum::Router) -> axum::Router {
         let mut router = axum::Router::new().fallback_service(router);
 
-        // No boundary sits between these middleware, so a run of them shares one layer instead of
+        // No boundary sits between these middleware, so a run of them shares one layer instead of...
         // paying for a layer each...
         let mut run = Vec::new();
         for entry in self.entries.iter().rev() {
