@@ -25,6 +25,8 @@ mod database_writes;
 #[cfg(feature = "database-sqlite")]
 mod migrations;
 #[cfg(feature = "database-sqlite")]
+mod model_broadcasting;
+#[cfg(feature = "database-sqlite")]
 mod model_columns;
 #[cfg(feature = "database-sqlite")]
 mod model_databases;

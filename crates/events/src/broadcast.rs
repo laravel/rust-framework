@@ -2,6 +2,8 @@
 
 mod anonymous;
 mod fake;
+#[cfg(feature = "database")]
+mod model;
 #[doc(hidden)]
 pub mod reverb;
 
@@ -28,6 +30,11 @@ pub use fake::Fakes;
 pub use fake::{BroadcastFake, Broadcasted, fake};
 #[doc(inline)]
 pub use laravel_http::broadcast::*;
+#[cfg(feature = "database")]
+#[doc(hidden)]
+pub use model::__ModelEvent;
+#[cfg(feature = "database")]
+pub use model::{BroadcastsEvents, ModelEvent};
 /// Dispatch a broadcast event with options, such as leaving out the browser that sent the
 /// request.
 ///

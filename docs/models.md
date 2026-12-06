@@ -1619,6 +1619,8 @@ async fn verify_new_email(event: Event<Updated<User>>) -> laravel::Result<()> {
 
 Use `changes.new(column)` to inspect the updated value, or iterate over `changes` to receive each changed column's name alongside its previous and new values (useful for writing audit logs).
 
+To send a model's events to the browser, so the pages that show it update when it changes, mark the model `#[model(broadcasts)]` as described in [model broadcasting](broadcasting.md#model-broadcasting).
+
 To handle an event asynchronously on a queue worker, mark the listener [`#[listener(queued)]`](events.md#queued-listeners). Laravel serializes only the model's key and reloads the record when the job runs. In a queued listener, `changes` tracks changed column names without their values, so inspect it with `changes.has(column)` or `changes.columns()`. Queued listeners cannot subscribe to `Deleted` because the record no longer exists in the database. [Queued jobs](queues.md#models-in-jobs) serialize and reload models using the same key-based lookup.
 
 <a name="muting-events"></a>
