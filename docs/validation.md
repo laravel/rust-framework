@@ -1584,6 +1584,25 @@ If the shipping address is missing its city, Laravel reports the error under `sh
 
 Only `StoreOrder` needs to say who may submit the form (for example, with `#[validate(anyone)]`). The `Address` struct doesn't, because Laravel only checks it as part of an order.
 
+A field may also hold a type that can't be a `#[laravel::input]` struct, such as a type from another crate that your package wraps. Derive [`db::Json`](models.md#json-columns) on a tuple struct around it, with `#[serde(transparent)]`, or on an enum. Laravel then decodes the field with the type's own `Deserialize` implementation, as it does for a JSON column. Rules on the field, such as `required`, apply to the whole value, and when the value doesn't fit the type, Laravel reports the problem under its nested key, such as `payload.signature`:
+
+```rust
+use laravel::db;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Serialize, Deserialize, db::Json)]
+#[serde(transparent)]
+pub struct SignedPayload(other_crate::Payload);
+
+#[laravel::input]
+pub struct ConfirmDevice {
+    #[validate(required)]
+    payload: SignedPayload,
+}
+```
+
+This applies to tuple structs and enums. A struct with named fields is checked field by field instead, so mark it `#[laravel::input]`, as `Address` is.
+
 When you accept a nested object as a map instead of a struct, you may restrict its keys with `allowed_keys` and `required_keys`. For example, you might allow a contact's `name` and `email` while rejecting any other keys, and require that the `email` key is always present (even if its value is `null`):
 
 ```rust
