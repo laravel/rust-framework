@@ -63,8 +63,6 @@ use decoded::{ConfirmOps, Decoded, DecodedRef, ProjectContext, ValidationMode};
 use typed::{DecodeError, DecodeFailure};
 
 static EMPTY_OBJECT: LazyLock<InputObject> = LazyLock::new(InputObject::new);
-static MISSING_DECODED: Decoded<'static> = Decoded::Missing;
-static NULL_DECODED: Decoded<'static> = Decoded::Null;
 static DEFAULT_PRESENTATION: Presentation = Presentation {
     label: None,
     invalid: None,
@@ -353,11 +351,7 @@ async fn validate_root<T: Validate + Sync + ?Sized>(value: &T) -> Result<(), Val
                 Some(&raw),
                 &mut WalkPath::default(),
                 owner,
-                &DEFAULT_PRESENTATION,
-                &DEFAULT_PRESENTATION,
-                None,
-                false,
-                None,
+                ChildConfig::nested(&DEFAULT_PRESENTATION),
                 &vctx,
                 &mut validation,
             )
@@ -1483,49 +1477,22 @@ impl Rules {
                             .copied()
                     };
 
-                    match decode_failure {
-                        Some(DecodeFailure::MissingOrNull) => {
-                            let missing_or_null = if raw_value.is_some() {
-                                &NULL_DECODED
-                            } else {
-                                &MISSING_DECODED
-                            };
-                            let field = Field {
-                                key: Some(name),
-                                is_option,
-                                ..ctx.field(walk, owner, &definition.presentation, raw_value, missing_or_null)
-                            };
-                            if definition.sometimes && !field.is_present() {
-                                return Ok(());
-                            }
-                            validate_matching_rules(
-                                &definition.rules,
-                                definition.nullable,
-                                &field,
-                                validation,
-                                Rule::implicit,
-                            )
-                            .await?;
+                    if let Some(failure) = decode_failure {
+                        let (decoded_for_err, filter) = decode_failure_check(failure, raw_value);
+                        let field = Field {
+                            key: Some(name),
+                            is_option,
+                            ..ctx.field(walk, owner, &definition.presentation, raw_value, &decoded_for_err)
+                        };
+                        if matches!(failure, DecodeFailure::MissingOrNull)
+                            && definition.sometimes
+                            && !field.is_present()
+                        {
                             return Ok(());
                         }
-                        Some(DecodeFailure::TypeMismatch) => {
-                            let raw_decoded = raw_value.map_or(Decoded::Missing, Decoded::Raw);
-                            let field = Field {
-                                key: Some(name),
-                                is_option,
-                                ..ctx.field(walk, owner, &definition.presentation, raw_value, &raw_decoded)
-                            };
-                            validate_matching_rules(
-                                &definition.rules,
-                                definition.nullable,
-                                &field,
-                                validation,
-                                Rule::is_format_or_type_rule,
-                            )
+                        validate_matching_rules(&definition.rules, definition.nullable, &field, validation, filter)
                             .await?;
-                            return Ok(());
-                        }
-                        None => {}
+                        return Ok(());
                     }
 
                     let transformed_value = transformed_text(&decoded_ref, raw_value);
@@ -1565,20 +1532,15 @@ impl Rules {
                         definition.resolved_schema()
                     };
 
-                    validate_decoded_children(
-                        &decoded_ref,
-                        raw_value,
-                        walk,
-                        owner,
-                        &definition.presentation,
-                        &definition.item_presentation,
-                        definition.each_rules.as_deref(),
-                        definition.nullable_items,
-                        schema.as_ref(),
-                        ctx,
-                        validation,
-                    )
-                    .await
+                    let config = ChildConfig {
+                        presentation: &definition.presentation,
+                        item_presentation: &definition.item_presentation,
+                        each_rules: definition.each_rules.as_deref(),
+                        nullable_items: definition.nullable_items,
+                        fallback_schema: schema.as_ref(),
+                    };
+
+                    validate_decoded_children(&decoded_ref, raw_value, walk, owner, config, ctx, validation).await
                 }
                 .await;
                 walk.pop(prev_len);
@@ -1732,9 +1694,7 @@ impl Rules {
                     let (tail_path, value) = match definition.resolved_schema() {
                         Some(schema) => schema.resolve_submitted(value, tail)?,
                         None if definition.list => {
-                            let (index, rest) = tail
-                                .split_once('.')
-                                .map_or((tail, None), |(index, rest)| (index, Some(rest)));
+                            let (index, rest) = split_segment(tail);
                             let (submitted_key, item) = list_item(value, index)?;
                             match rest {
                                 None => (submitted_key, item),
@@ -1792,9 +1752,7 @@ impl Rules {
                                     .map(|found| prefixed([candidate.to_owned()], found)),
                             ),
                             None if definition.list => {
-                                let (index, rest) = tail
-                                    .split_once('.')
-                                    .map_or((tail, None), |(index, rest)| (index, Some(rest)));
+                                let (index, rest) = split_segment(tail);
                                 let Some((submitted_key, item)) = list_item(value, index) else {
                                     continue;
                                 };
@@ -2009,20 +1967,43 @@ impl WalkPath {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "recursive Decode-First walker carries field context"
-)]
-fn validate_decoded_children<'a>(
-    decoded: &'a Decoded<'a>,
-    raw: Option<&'a InputValue>,
-    walk: &'a mut WalkPath,
-    owner: Owner<'a>,
+#[derive(Clone, Copy)]
+struct ChildConfig<'a> {
     presentation: &'a Presentation,
     item_presentation: &'a Presentation,
     each_rules: Option<&'a [Rule]>,
     nullable_items: bool,
     fallback_schema: Option<&'a Schema>,
+}
+
+impl<'a> ChildConfig<'a> {
+    fn nested(presentation: &'a Presentation) -> Self {
+        Self {
+            presentation,
+            item_presentation: &DEFAULT_PRESENTATION,
+            each_rules: None,
+            nullable_items: false,
+            fallback_schema: None,
+        }
+    }
+}
+
+fn decode_failure_check<'a>(failure: DecodeFailure, raw: Option<&'a InputValue>) -> (Decoded<'a>, fn(&Rule) -> bool) {
+    match failure {
+        DecodeFailure::MissingOrNull => (
+            if raw.is_some() { Decoded::Null } else { Decoded::Missing },
+            Rule::implicit,
+        ),
+        DecodeFailure::TypeMismatch => (raw.map_or(Decoded::Missing, Decoded::Raw), Rule::is_format_or_type_rule),
+    }
+}
+
+fn validate_decoded_children<'a>(
+    decoded: &'a Decoded<'a>,
+    raw: Option<&'a InputValue>,
+    walk: &'a mut WalkPath,
+    owner: Owner<'a>,
+    config: ChildConfig<'a>,
     ctx: &'a ValidateContext<'a>,
     validation: &'a mut Validation,
 ) -> std::pin::Pin<Box<dyn Future<Output = crate::Result<()>> + Send + 'a>> {
@@ -2039,25 +2020,20 @@ fn validate_decoded_children<'a>(
                     .await;
             }
             Decoded::Raw(raw_val) => {
-                let Some(schema) = fallback_schema else {
+                let Some(schema) = config.fallback_schema else {
                     return Ok(());
                 };
                 let owner = Owner { decoded: None, ..owner };
-                return schema
-                    .validate_raw(
-                        raw_val,
-                        walk,
-                        owner,
-                        presentation,
-                        Some(item_presentation),
-                        ctx,
-                        validation,
-                    )
-                    .await;
+                return schema.validate_raw(raw_val, walk, owner, config, ctx, validation).await;
             }
             Decoded::Map(map) => {
                 if map.has_colliding_keys {
-                    reject_once(validation, walk.dotted(), &Message::rule("invalid"), presentation);
+                    reject_once(
+                        validation,
+                        walk.dotted(),
+                        &Message::rule("invalid"),
+                        config.presentation,
+                    );
                     return Ok(());
                 }
                 let raw_object = match raw {
@@ -2105,19 +2081,8 @@ fn validate_decoded_children<'a>(
                 return Ok(());
             }
             let prev_len = walk.push_owned(key);
-            validation.remember_presentation(walk.dotted(), item_presentation);
-            let result = validate_decoded_entry(
-                value,
-                raw,
-                walk,
-                owner,
-                each_rules,
-                nullable_items,
-                item_presentation,
-                ctx,
-                validation,
-            )
-            .await;
+            validation.remember_presentation(walk.dotted(), config.item_presentation);
+            let result = validate_decoded_entry(value, raw, walk, owner, config, ctx, validation).await;
             walk.pop(prev_len);
             result?;
         }
@@ -2133,18 +2098,12 @@ fn indexed_entries<'a, 'd>(items: &'a [Decoded<'d>]) -> Vec<(String, &'a Decoded
         .collect()
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "entry validation forwards parent and presentation context"
-)]
 fn validate_decoded_entry<'a>(
     entry_val: &'a Decoded<'a>,
     entry_raw: Option<&'a InputValue>,
     walk: &'a mut WalkPath,
     owner: Owner<'a>,
-    each_rules: Option<&'a [Rule]>,
-    nullable_items: bool,
-    item_presentation: &'a Presentation,
+    config: ChildConfig<'a>,
     ctx: &'a ValidateContext<'a>,
     validation: &'a mut Validation,
 ) -> std::pin::Pin<Box<dyn Future<Output = crate::Result<()>> + Send + 'a>> {
@@ -2152,39 +2111,26 @@ fn validate_decoded_entry<'a>(
         if !ctx.failed_paths.is_empty()
             && let Some(&failure) = ctx.failed_paths.get(walk.dotted())
         {
-            if let Some(rules) = each_rules {
-                let (decoded_for_err, filter): (Decoded<'_>, fn(&Rule) -> bool) = match failure {
-                    DecodeFailure::MissingOrNull => (
-                        if entry_raw.is_some() {
-                            Decoded::Null
-                        } else {
-                            Decoded::Missing
-                        },
-                        Rule::implicit,
-                    ),
-                    DecodeFailure::TypeMismatch => (
-                        entry_raw.map_or(Decoded::Missing, Decoded::Raw),
-                        Rule::is_format_or_type_rule,
-                    ),
-                };
+            if let Some(rules) = config.each_rules {
+                let (decoded_for_err, filter) = decode_failure_check(failure, entry_raw);
                 let item = Field {
-                    is_option: nullable_items,
-                    ..ctx.field(walk, owner, item_presentation, entry_raw, &decoded_for_err)
+                    is_option: config.nullable_items,
+                    ..ctx.field(walk, owner, config.item_presentation, entry_raw, &decoded_for_err)
                 };
-                validate_matching_rules(rules, nullable_items, &item, validation, filter).await?;
+                validate_matching_rules(rules, config.nullable_items, &item, validation, filter).await?;
             }
             return Ok(());
         }
 
-        let entry_nullable = nullable_items || entry_val.is_null();
-        if let Some(rules) = each_rules {
+        let entry_nullable = config.nullable_items || entry_val.is_null();
+        if let Some(rules) = config.each_rules {
             let transformed_entry = transformed_text(entry_val, entry_raw);
             let item = Field {
                 is_option: entry_nullable,
                 ..ctx.field(
                     walk,
                     owner,
-                    item_presentation,
+                    config.item_presentation,
                     transformed_entry.as_ref().or(entry_raw),
                     entry_val,
                 )
@@ -2202,11 +2148,7 @@ fn validate_decoded_entry<'a>(
             entry_raw,
             walk,
             owner,
-            item_presentation,
-            &DEFAULT_PRESENTATION,
-            None,
-            false,
-            None,
+            ChildConfig::nested(config.item_presentation),
             ctx,
             validation,
         )
@@ -2243,17 +2185,12 @@ impl Schema {
 
     /// Walks an untyped [`InputValue`] against this schema (for standalone `Rules::validate` and
     /// manual `impl Validate` types that don't project a typed struct).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "standalone raw schema walker mirrors decoded walker"
-    )]
     fn validate_raw<'a>(
         &'a self,
         value: &'a InputValue,
         walk: &'a mut WalkPath,
         owner: Owner<'a>,
-        presentation: &'a Presentation,
-        item_presentation: Option<&'a Presentation>,
+        config: ChildConfig<'a>,
         ctx: &'a ValidateContext<'a>,
         validation: &'a mut Validation,
     ) -> std::pin::Pin<Box<dyn Future<Output = crate::Result<()>> + Send + 'a>> {
@@ -2264,14 +2201,12 @@ impl Schema {
                 Self::Nullable(inner) => {
                     let inner = peel_nullable(inner);
                     if !value.is_null() {
-                        return inner
-                            .validate_raw(value, walk, owner, presentation, item_presentation, ctx, validation)
-                            .await;
+                        return inner.validate_raw(value, walk, owner, config, ctx, validation).await;
                     }
                     if let Self::Values(rules) | Self::And(rules, _) = inner {
                         let item = Field {
                             is_option: true,
-                            ..ctx.field(walk, owner, presentation, Some(value), &decoded)
+                            ..ctx.field(walk, owner, config.presentation, Some(value), &decoded)
                         };
                         validate_rules(rules, true, &item, validation).await?;
                     }
@@ -2284,7 +2219,7 @@ impl Schema {
                                 .validate_decoded_object(None, object, walk, ctx, validation)
                                 .await?;
                         }
-                        _ => reject_once(validation, walk.dotted(), &shape_message(value), presentation),
+                        _ => reject_once(validation, walk.dotted(), &shape_message(value), config.presentation),
                     }
                     return Ok(());
                 }
@@ -2295,18 +2230,18 @@ impl Schema {
                         _ => None,
                     };
                     let Some(entries) = entries else {
-                        reject_once(validation, walk.dotted(), &shape_message(value), presentation);
+                        reject_once(validation, walk.dotted(), &shape_message(value), config.presentation);
                         return Ok(());
                     };
-                    let entry_presentation = item_presentation.unwrap_or(&DEFAULT_PRESENTATION);
+                    let entry_config = ChildConfig::nested(config.item_presentation);
                     for (entry_key, entry_value) in entries {
                         if validation.errors.is_full() {
                             return Ok(());
                         }
                         let prev_len = walk.push_owned(entry_key);
-                        validation.remember_presentation(walk.dotted(), entry_presentation);
+                        validation.remember_presentation(walk.dotted(), config.item_presentation);
                         let result = inner
-                            .validate_raw(entry_value, walk, owner, entry_presentation, None, ctx, validation)
+                            .validate_raw(entry_value, walk, owner, entry_config, ctx, validation)
                             .await;
                         walk.pop(prev_len);
                         result?;
@@ -2314,13 +2249,11 @@ impl Schema {
                     return Ok(());
                 }
                 Self::And(rules, inner) => {
-                    let item = ctx.field(walk, owner, presentation, Some(value), &decoded);
+                    let item = ctx.field(walk, owner, config.presentation, Some(value), &decoded);
                     if !validate_rules(rules, false, &item, validation).await? {
                         return Ok(());
                     }
-                    return inner
-                        .validate_raw(value, walk, owner, presentation, item_presentation, ctx, validation)
-                        .await;
+                    return inner.validate_raw(value, walk, owner, config, ctx, validation).await;
                 }
                 Self::Values(rules) => rules.as_slice(),
                 Self::Password => {
@@ -2328,7 +2261,7 @@ impl Schema {
                     &password_rules
                 }
             };
-            let item = ctx.field(walk, owner, presentation, Some(value), &decoded);
+            let item = ctx.field(walk, owner, config.presentation, Some(value), &decoded);
             validate_rules(rules, false, &item, validation).await?;
             Ok(())
         })
@@ -2412,9 +2345,7 @@ impl Schema {
                 rules.resolve_submitted(object, path)
             }
             Self::List(inner) => {
-                let (index, tail) = path
-                    .split_once('.')
-                    .map_or((path, None), |(index, tail)| (index, Some(tail)));
+                let (index, tail) = split_segment(path);
                 let (submitted_key, item) = list_item(value, index)?;
                 match tail {
                     None => Some((submitted_key, item)),
@@ -2425,9 +2356,7 @@ impl Schema {
                 }
             }
             Self::Map(inner) => {
-                let (key, tail) = path
-                    .split_once('.')
-                    .map_or((path, None), |(key, tail)| (key, Some(tail)));
+                let (key, tail) = split_segment(path);
                 let InputValue::Object(object) = value else { return None };
                 let item = object.get(key)?;
                 match tail {
@@ -2464,9 +2393,7 @@ impl Schema {
                 rules.resolve_all_submitted(object, path, include_confirmations)
             }
             Self::List(inner) => {
-                let (index, tail) = path
-                    .split_once('.')
-                    .map_or((path, None), |(index, tail)| (index, Some(tail)));
+                let (index, tail) = split_segment(path);
                 let Some((submitted_key, item)) = list_item(value, index) else {
                     return Vec::new();
                 };
@@ -2480,9 +2407,7 @@ impl Schema {
                 }
             }
             Self::Map(inner) => {
-                let (key, tail) = path
-                    .split_once('.')
-                    .map_or((path, None), |(key, tail)| (key, Some(tail)));
+                let (key, tail) = split_segment(path);
                 let InputValue::Object(object) = value else {
                     return Vec::new();
                 };
@@ -2520,22 +2445,11 @@ impl Schema {
         match self {
             Self::Nullable(inner) | Self::And(_, inner) => inner.label_for(path, item_label),
             Self::Object(rules) => rules.label_for(path),
-            Self::List(inner) => {
-                let (index, child) = path
-                    .split_once('.')
-                    .map_or((path, None), |(index, child)| (index, Some(child)));
-                if !is_list_index(index) {
+            Self::List(inner) | Self::Map(inner) => {
+                let (key, child) = split_segment(path);
+                if matches!(self, Self::List(_)) && !is_list_index(key) {
                     return None;
                 }
-                match child {
-                    None => item_label.map(str::to_owned),
-                    Some(child) => inner.label_for(child, None),
-                }
-            }
-            Self::Map(inner) => {
-                let (_key, child) = path
-                    .split_once('.')
-                    .map_or((path, None), |(key, child)| (key, Some(child)));
                 match child {
                     None => item_label.map(str::to_owned),
                     Some(child) => inner.label_for(child, None),
@@ -2544,6 +2458,11 @@ impl Schema {
             Self::Values(_) | Self::Password => None,
         }
     }
+}
+
+fn split_segment(path: &str) -> (&str, Option<&str>) {
+    path.split_once('.')
+        .map_or((path, None), |(head, tail)| (head, Some(tail)))
 }
 
 fn prefixed<const N: usize>(
@@ -2638,15 +2557,15 @@ impl Validation {
     }
 }
 
-pub(crate) fn strip_failed_lenient<'a>(
+pub(crate) fn strip_failed_lenient(
     input: &mut InputObject,
     rules: &Rules,
     lenient: Lenient,
-    paths: impl Iterator<Item = &'a str>,
+    paths: impl IntoIterator<Item = impl AsRef<str>>,
 ) -> bool {
     let mut removed = false;
     for path in paths {
-        let root = path.split('.').next().unwrap_or_default();
+        let root = path.as_ref().split('.').next().unwrap_or_default();
         if lenient.contains(rules, root) {
             for name in rules.names(root) {
                 if input.shift_remove(name).is_some() {

@@ -96,38 +96,40 @@ impl Request {
                 decoded.transform();
             }
 
-            let mut decoded_value = outcome.value.take();
-            let mut validation = if let Some(decoded) = decoded_value.take() {
-                // A field that failed to decode holds a placeholder, so the rules `rules` builds from...
-                // it only name passwords to hide, and the declared rules validate the input...
-                let rules = if outcome.errors.is_empty() {
-                    decoded.rules(self, declared).await.map_err(ValidationError::Failed)?
-                } else {
-                    if let Ok(rules) = decoded.rules(self, T::declared_rules()).await {
-                        self.hide_passwords(rules.password_paths(input));
-                    }
+            let (decoded_value, validation) = match outcome.value {
+                Some(decoded) => {
+                    // A field that failed to decode holds a placeholder, so the rules `rules` builds from...
+                    // it only name passwords to hide, and the declared rules validate the input...
+                    let rules = if outcome.errors.is_empty() {
+                        decoded.rules(self, declared).await.map_err(ValidationError::Failed)?
+                    } else {
+                        if let Ok(rules) = decoded.rules(self, T::declared_rules()).await {
+                            self.hide_passwords(rules.password_paths(input));
+                        }
+                        declared
+                    };
+                    self.hide_passwords(rules.password_paths(input));
+                    let tree = decoded.__project_root(input, &ProjectContext::new(rules.has_confirmed()));
+                    let result = rules
+                        .validate_decoded(&tree, input, &outcome.failed_paths, Some(self), ValidationMode::Request)
+                        .await;
+                    drop(tree);
+                    (Some(decoded), result)
+                }
+                None => (
+                    None,
                     declared
-                };
-                self.hide_passwords(rules.password_paths(input));
-                let tree = decoded.__project_root(input, &ProjectContext::new(rules.has_confirmed()));
-                let result = rules
-                    .validate_decoded(&tree, input, &outcome.failed_paths, Some(self), ValidationMode::Request)
-                    .await;
-                drop(tree);
-                decoded_value = Some(decoded);
-                result
-            } else {
-                declared
-                    .validate_decoded(
-                        &Decoded::Missing,
-                        input,
-                        &outcome.failed_paths,
-                        Some(self),
-                        ValidationMode::Request,
-                    )
-                    .await
-            }
-            .map_err(ValidationError::Failed)?;
+                        .validate_decoded(
+                            &Decoded::Missing,
+                            input,
+                            &outcome.failed_paths,
+                            Some(self),
+                            ValidationMode::Request,
+                        )
+                        .await,
+                ),
+            };
+            let mut validation = validation.map_err(ValidationError::Failed)?;
 
             let decode_failed = !outcome.errors.is_empty();
             validation.merge_decode_errors(outcome.errors);
@@ -227,54 +229,46 @@ impl Request {
                     &mut current,
                     &rules,
                     lenient,
-                    outcome
-                        .errors
-                        .iter()
-                        .map(typed::DecodeError::key)
-                        .collect::<Vec<_>>()
-                        .iter()
-                        .map(String::as_str),
+                    outcome.errors.iter().map(typed::DecodeError::key),
                 )
             {
                 continue;
             }
 
-            let mut decoded_value = outcome.value.take();
-            let mut validation = if let Some(decoded) = decoded_value.take() {
-                let tree = decoded.__project_root(&current, &ProjectContext::new(has_confirmed));
-                let result = rules
-                    .validate_decoded(
-                        &tree,
-                        &current,
-                        &outcome.failed_paths,
-                        Some(self),
-                        ValidationMode::Query,
-                    )
-                    .await;
-                drop(tree);
-                decoded_value = Some(decoded);
-                result
-            } else {
-                rules
-                    .validate_decoded(
-                        &Decoded::Missing,
-                        &current,
-                        &outcome.failed_paths,
-                        Some(self),
-                        ValidationMode::Query,
-                    )
-                    .await
-            }?;
+            let (decoded_value, validation) = match outcome.value {
+                Some(decoded) => {
+                    let tree = decoded.__project_root(&current, &ProjectContext::new(has_confirmed));
+                    let result = rules
+                        .validate_decoded(
+                            &tree,
+                            &current,
+                            &outcome.failed_paths,
+                            Some(self),
+                            ValidationMode::Query,
+                        )
+                        .await;
+                    drop(tree);
+                    (Some(decoded), result)
+                }
+                None => (
+                    None,
+                    rules
+                        .validate_decoded(
+                            &Decoded::Missing,
+                            &current,
+                            &outcome.failed_paths,
+                            Some(self),
+                            ValidationMode::Query,
+                        )
+                        .await,
+                ),
+            };
+            let mut validation = validation?;
 
             if validation.errors.is_full() {
                 return Err(Error::new(StatusCode::BAD_REQUEST, validation.errors));
             }
-            if strip_failed_lenient(
-                &mut current,
-                &rules,
-                lenient,
-                validation.errors.errors().keys().map(String::as_str),
-            ) {
+            if strip_failed_lenient(&mut current, &rules, lenient, validation.errors.errors().keys()) {
                 continue;
             }
 
