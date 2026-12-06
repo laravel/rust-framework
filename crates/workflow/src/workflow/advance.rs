@@ -252,6 +252,20 @@ pub(super) async fn cancel(context: &Context, id: RunId, reason: Option<String>)
     Ok(true)
 }
 
+/// Continue a failed run from the step that failed and queue its next advance, returning whether
+/// the run was retried.
+pub(super) async fn retry(store: &dyn ErasedStore, id: RunId) -> Result<bool> {
+    let Some(run) = store.find(id).await? else {
+        return Ok(false);
+    };
+    if !store.retry(id, now()).await? {
+        return Ok(false);
+    }
+    schedule(id, &run.workflow, &run.connection, &run.queue, None).await?;
+
+    Ok(true)
+}
+
 async fn emit<E: Send + Sync + 'static>(event: E) {
     if let Err(error) = panic::catch(crate::event::dispatch(event)).await {
         Context::expect("a workflow event").report(error);

@@ -288,12 +288,11 @@ impl Retry {
                 continue;
             };
             let id = run.id;
-            if !store.retry(id, now()).await? {
+            if !advance::retry(&*store, id).await? {
                 console.error(format!("workflow run `{id}` hasn't failed, or its data was deleted"));
                 failing = true;
                 continue;
             }
-            advance::schedule(id, &run.workflow, &run.connection, &run.queue, None).await?;
             console.success(format!("Workflow run `{id}` retried."));
         }
 
