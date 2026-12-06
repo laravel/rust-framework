@@ -378,8 +378,8 @@ async fn replicas_and_writer_follow_the_environment(
             .await
     };
 
-    // A host-only replica takes the rest of `DATABASE_URL`, which nothing else connects to, and
-    // `DB_WRITE_URL` takes writes, transactions, and sticky reads.
+    // A host-only replica takes the rest of `DATABASE_URL`, which nothing else connects to, and...
+    // `DB_WRITE_URL` takes writes, transactions, and sticky reads...
     let app = application(vec![
         ("DATABASE_URL", unreachable.to_string()),
         ("DB_READ_HOSTS", address),
@@ -407,7 +407,7 @@ async fn replicas_and_writer_follow_the_environment(
     })
     .await?;
 
-    // A full URL is used as written, and without `DB_WRITE_URL`, `DATABASE_URL` is the writer.
+    // A full URL is used as written, and without `DB_WRITE_URL`, `DATABASE_URL` is the writer...
     let app = application(vec![
         ("DATABASE_URL", server.to_string()),
         ("DB_READ_HOSTS", replica.to_string()),

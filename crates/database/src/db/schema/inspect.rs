@@ -337,7 +337,7 @@ impl<'a> Schema<'a> {
                     )
                     .bind(table.schema.clone())
                     .bind(table.name.clone()),
-                // SQLite numbers a table's foreign keys from the last one declared.
+                // SQLite numbers a table's foreign keys from the last one declared...
                 Driver::Sqlite => on
                     .query(
                         "select null as name, group_concat(\"from\", ',') as columns, ?2 as foreign_schema, \
@@ -630,7 +630,7 @@ async fn rowid_key(on: &mut On<'_>, table: &TableName, location: &'static Locati
 
 fn column(driver: Driver, row: &AnyRow) -> Result<Column> {
     let mut default: Option<String> = row.try_get("default_value")?;
-    // MariaDB reports a column without a default as defaulting to NULL.
+    // MariaDB reports a column without a default as defaulting to NULL...
     if driver == Driver::MariaDb && default.as_deref() == Some("NULL") {
         default = None;
     }

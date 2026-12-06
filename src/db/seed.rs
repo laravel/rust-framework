@@ -1,6 +1,5 @@
 //! The `db:seed` command.
 
-use crate::console::ConsoleInternals as _;
 use std::collections::BTreeSet;
 
 use tokio::sync::mpsc::unbounded_channel;
@@ -9,6 +8,7 @@ use super::DatabaseManager;
 use super::commands::{confirmed, on_database};
 use super::seeders::{__Seeder, Seeders, run};
 use crate::Result;
+use crate::console::ConsoleInternals as _;
 use crate::console::markup::clean;
 use crate::console::theme::elapsed;
 use crate::console::{Commands, Console, clap};
