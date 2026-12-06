@@ -753,3 +753,36 @@ async fn migrate_fails_fast_when_the_database_server_is_not_running() -> laravel
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn programmatic_migrate_runs_pending_migrations_and_respects_using_connection() -> laravel::Result<()> {
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_ENV", "local")]))
+        .with_config(|config, _| {
+            config.database.default = "primary".into();
+            config.database.connections.insert("primary".into(), memory());
+            config.database.connections.insert("reporting".into(), memory());
+        })
+        .with_migrations(users())
+        .create();
+
+    let ran_on_first_call = app.scope(db::migrate).await?;
+    let ran_on_second_call = app.scope(db::migrate).await?;
+    let ran_on_reporting = app
+        .scope(async || db::using_connection("reporting", db::migrate()).await)
+        .await?;
+
+    assert_eq!(ran_on_first_call, 2);
+    assert_eq!(ran_on_second_call, 0);
+    assert_eq!(ran_on_reporting, 2);
+    assert_eq!(
+        recorded(&app, "primary").await?,
+        vec![(USERS.to_owned(), 1), (INDEX.to_owned(), 1)]
+    );
+    assert_eq!(
+        recorded(&app, "reporting").await?,
+        vec![(USERS.to_owned(), 1), (INDEX.to_owned(), 1)]
+    );
+
+    Ok(())
+}
