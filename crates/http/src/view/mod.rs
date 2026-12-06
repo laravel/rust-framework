@@ -89,6 +89,36 @@ pub fn exists(name: &str) -> bool {
         .is_ok()
 }
 
+/// Finds the file Laravel would select when rendering a view by name.
+///
+/// The returned [`ViewFile`] carries the file's [`path`](ViewFile::path),
+/// [`extension`](ViewFile::extension), and [`contents`](ViewFile::contents).
+///
+/// ```no_run
+/// # fn inspect() -> laravel::Result<()> {
+/// let file = laravel::view::find("billing::invoice")?;
+/// let source = file.contents()?;
+/// # drop(source);
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// Fails when no view engine is registered, the name isn't valid, its namespace isn't
+/// registered, or no file matches it.
+///
+/// # Panics
+///
+/// Panics outside of the application.
+#[track_caller]
+pub fn find(name: &str) -> std::result::Result<Arc<ViewFile>, ViewError> {
+    Context::expect("laravel::view::find()")
+        .part::<Views>()
+        .find(name)
+        .map(|(file, _)| file)
+}
+
 /// A view to render with some data, created by [`view`]. It renders when it is sent as a
 /// response or when you call [`render`](View::render).
 ///

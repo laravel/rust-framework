@@ -220,6 +220,40 @@ async fn views_can_be_checked_for() {
 }
 
 #[tokio::test]
+async fn views_can_be_found() {
+    let root = root(
+        "find",
+        &[
+            ("resources/views/notes/today.txt", "Notes for {day}"),
+            ("vendor/billing/views/invoice.txt", "Total: 10 {currency}"),
+            ("vendor/billing/views/receipt.txt", "Package receipt"),
+            ("resources/views/vendor/billing/receipt.txt", "Custom receipt"),
+        ],
+    );
+
+    app(&root)
+        .scope(async || {
+            let notes = laravel::view::find("notes.today").unwrap();
+            assert_eq!(notes.path, root.join("resources/views/notes/today.txt"));
+            assert_eq!(notes.extension, "txt");
+            assert_eq!(notes.contents().unwrap(), "Notes for {day}");
+
+            let invoice = laravel::view::find("billing::invoice").unwrap();
+            assert_eq!(invoice.contents().unwrap(), "Total: 10 {currency}");
+
+            let receipt = laravel::view::find("billing::receipt").unwrap();
+            assert_eq!(receipt.path, root.join("resources/views/vendor/billing/receipt.txt"));
+            assert_eq!(receipt.contents().unwrap(), "Custom receipt");
+
+            assert!(matches!(
+                laravel::view::find("missing"),
+                Err(laravel::view::ViewError::NotFound { .. })
+            ));
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn data_that_cant_be_serialized_fails_the_render_not_the_request() {
     let root = root("unserializable", &[("resources/views/notes.txt", "{a}")]);
     let tuple_keys = std::collections::HashMap::from([((1, 2), 3)]);
@@ -256,20 +290,32 @@ fn context_takes_raw_identifiers_and_string_names() {
 #[cfg(not(feature = "minijinja"))]
 #[tokio::test]
 async fn without_an_engine_views_say_how_to_get_one() {
-    let error = Application::configure()
+    let (render_error, find_error) = Application::configure()
         .replace_env(Env::default())
         .create()
-        .scope(async || view("app", ()).render().unwrap_err())
+        .scope(async || {
+            (
+                view("app", ()).render().unwrap_err(),
+                laravel::view::find("app").unwrap_err(),
+            )
+        })
         .await;
 
     assert!(
         matches!(
-            error.downcast_ref::<laravel::view::ViewError>(),
+            render_error.downcast_ref::<laravel::view::ViewError>(),
             Some(laravel::view::ViewError::NoEngines { .. })
         ),
-        "{error:?}"
+        "{render_error:?}"
     );
-    assert!(error.to_string().contains("no view engine is registered"), "{error}");
+    assert!(
+        render_error.to_string().contains("no view engine is registered"),
+        "{render_error}"
+    );
+    assert!(
+        matches!(find_error, laravel::view::ViewError::NoEngines { .. }),
+        "{find_error:?}"
+    );
 }
 
 #[tokio::test]
