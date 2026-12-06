@@ -46,7 +46,8 @@ pub use self::registration::Workflow;
 #[doc(hidden)]
 pub use self::registration::{__Registration, __WorkflowResult};
 pub use self::run::{
-    CurrentStep, Inbox, Run, Sleep, Step, StepFailed, TimedWait, Wait, current_step, fatal, retry_after,
+    CurrentStep, Inbox, Run, Sleep, Step, StepExecutor, StepFailed, StepOptions, StepWork, TimedWait, Wait,
+    current_step, fatal, retry_after,
 };
 #[doc(hidden)]
 pub use self::start::starting_run;
@@ -57,6 +58,22 @@ pub use self::url::TakesResume;
 #[doc(hidden)]
 pub use self::url::routes;
 pub use self::url::{Resume, ResumeUrl, resume_url, webhook_url};
+
+/// Execute a Laravel workflow's handler under an external engine in the current application
+/// scope. The caller owns run creation, terminal failure handling, and persistence.
+pub async fn execute<W: Workflow>(
+    workflow: W,
+    id: RunId,
+    started_at: crate::time::Timestamp,
+    executor: Arc<dyn StepExecutor>,
+) -> Result<W::Output> {
+    let run = Run::external(id, W::NAME, started_at, executor);
+    let output = workflow.handle(&run).await;
+    if let Some(run::Ending::Broken(error)) = &run.state().ending {
+        return Err(error.clone());
+    }
+    output
+}
 
 /// Make a [`Queueable`](crate::queue::Queueable) struct a durable workflow.
 ///
