@@ -347,7 +347,7 @@ laravel schema:dump --database=testing --prune
 You should commit your schema files to source control so other developers on your team can quickly create your application's initial database structure.
 
 > [!WARNING]
-> Migration squashing supports PostgreSQL, MySQL, MariaDB, and SQLite, and uses the database's command-line client (`pg_dump` and `psql`, `mysqldump` and `mysql`, or `sqlite3`). Install the client on any machine that dumps or loads a schema, including CI and production servers. In-memory SQLite test databases load the schema file directly without the client.
+> Migration squashing supports PostgreSQL, MySQL, MariaDB, and SQLite, and uses the database's command-line client (`pg_dump` and `psql`, `mysqldump` and `mysql`, `mariadb-dump` and `mariadb`, or `sqlite3`). MariaDB connections run `mariadb-dump` and `mariadb`, or `mysqldump` and `mysql` when only those are installed. Install the client on any machine that dumps or loads a schema, including CI and production servers. In-memory SQLite test databases load the schema file directly without the client.
 
 <a name="testing"></a>
 ## Testing

@@ -277,7 +277,9 @@ pub async fn load(connection: &Connection, dump: &SchemaFile) -> Result<()> {
         Driver::MySql | Driver::MariaDb => {
             let client = Client::mysql(connection)?;
             let database = format!("--database={}", client.database);
-            client.run("mysql", &[&database], Some(dump.contents())).await?;
+            client
+                .run(client.program("mysql"), &[&database], Some(dump.contents()))
+                .await?;
         }
         #[cfg(feature = "database-sqlite")]
         Driver::Sqlite => {
@@ -436,10 +438,41 @@ impl Client {
         Ok(client)
     }
 
+    /// MariaDB 11 installs the MySQL client names only through an optional compatibility package.
+    #[cfg(feature = "database-mysql")]
+    fn program(&self, mysql: &'static str) -> &'static str {
+        let mariadb = match mysql {
+            "mysqldump" => "mariadb-dump",
+            _ => "mariadb",
+        };
+        if self.mariadb && (self.installed(mariadb) || !self.installed(mysql)) {
+            mariadb
+        } else {
+            mysql
+        }
+    }
+
+    #[cfg(feature = "database-mysql")]
+    fn installed(&self, program: &str) -> bool {
+        let path = self
+            .env
+            .iter()
+            .find(|(key, _)| *key == "PATH")
+            .map(|(_, path)| path.clone())
+            .or_else(|| std::env::var_os("PATH"));
+        path.is_some_and(|path| {
+            std::env::split_paths(&path).any(|directory| {
+                let file = directory.join(program);
+                file.is_file() || file.with_extension(std::env::consts::EXE_EXTENSION).is_file()
+            })
+        })
+    }
+
     /// `mysqldump` with the flags every dump uses, retried without `--column-statistics=0` or
     /// `--set-gtid-purged=OFF` when the client doesn't know them, as MariaDB's doesn't.
     #[cfg(feature = "database-mysql")]
     async fn mysqldump(&self, arguments: &[&str]) -> Result<Vec<u8>> {
+        let program = self.program("mysqldump");
         let mut flags = vec![
             "--no-tablespaces",
             "--skip-add-locks",
@@ -461,7 +494,7 @@ impl Client {
                 .chain(tables.iter().copied())
                 .chain(options.iter().copied())
                 .collect();
-            match self.run_with("mysqldump", &command, None).await {
+            match self.run_with(program, &command, None).await {
                 Ok(output) => return Ok(output),
                 Err(Failure::Rejected(stderr)) => {
                     let rejected = if stderr.contains("column-statistics") || stderr.contains("column_statistics") {
@@ -469,10 +502,10 @@ impl Client {
                     } else if stderr.contains("set-gtid-purged") {
                         "--set-gtid-purged=OFF"
                     } else {
-                        return Err(failed("mysqldump", &stderr));
+                        return Err(failed(program, &stderr));
                     };
                     if !flags.contains(&rejected) {
-                        return Err(failed("mysqldump", &stderr));
+                        return Err(failed(program, &stderr));
                     }
                     flags.retain(|flag| *flag != rejected);
                 }
@@ -556,6 +589,106 @@ fn package(program: &str) -> (&'static str, &'static str) {
     match program {
         "pg_dump" | "psql" | "pg_restore" => ("PostgreSQL's client", "postgresql-client"),
         "mysqldump" | "mysql" => ("MySQL's client", "mysql-client"),
+        "mariadb-dump" | "mariadb" => ("MariaDB's client", "mariadb-client"),
         _ => ("SQLite's command-line shell", "sqlite3"),
+    }
+}
+
+#[cfg(all(test, unix, feature = "database-mysql"))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::*;
+
+    const DUMP: &str = "CREATE TABLE `posts` (`id` bigint);\n";
+
+    fn fake(mariadb: bool, installed: &[&str]) -> (Client, tempfile::TempDir) {
+        let bin = tempfile::tempdir().expect("a temporary directory");
+        let script = [
+            "#!/bin/sh",
+            r#"echo "${0##*/}" >> "${0%/*}/calls""#,
+            r#"case "${0##*/}" in"#,
+            &format!("*dump) printf '%s' '{DUMP}' ;;"),
+            r#"*) /bin/cat > "${0%/*}/loaded" ;;"#,
+            "esac",
+            "",
+        ]
+        .join("\n");
+        for program in installed {
+            let path = bin.path().join(program);
+            std::fs::write(&path, &script).expect("the script is written");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("the script is executable");
+        }
+
+        let mut client = Client::new(Vec::new(), vec![("PATH", bin.path().into())]);
+        client.database = "shop".to_owned();
+        client.mariadb = mariadb;
+        (client, bin)
+    }
+
+    fn read(bin: &tempfile::TempDir, file: &str) -> String {
+        std::fs::read_to_string(bin.path().join(file)).unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn mysql_clients_run_by_the_names_the_server_installs() -> Result<()> {
+        let every = ["mariadb-dump", "mariadb", "mysqldump", "mysql"];
+        for (mariadb, installed, expected) in [
+            (true, &every[..], ["mariadb-dump", "mariadb"]),
+            (true, &["mariadb-dump", "mariadb"][..], ["mariadb-dump", "mariadb"]),
+            (true, &["mysqldump", "mysql"][..], ["mysqldump", "mysql"]),
+            (false, &every[..], ["mysqldump", "mysql"]),
+        ] {
+            let (client, bin) = fake(mariadb, installed);
+            let case = format!("MariaDB: {mariadb}, installed: {installed:?}");
+
+            let dumped = client.mysqldump(&["--no-data"]).await?;
+            assert_eq!(String::from_utf8_lossy(&dumped), DUMP, "{case}");
+            client
+                .run(client.program("mysql"), &["--database=shop"], Some(DUMP.as_bytes()))
+                .await?;
+            assert_eq!(read(&bin, "loaded"), DUMP, "{case}");
+            assert_eq!(read(&bin, "calls").lines().collect::<Vec<_>>(), expected, "{case}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_mariadb_client_that_is_not_installed_asks_for_mariadbs_package() {
+        let (client, _bin) = fake(true, &[]);
+
+        let error = client
+            .mysqldump(&["--no-data"])
+            .await
+            .expect_err("nothing is installed")
+            .to_string();
+        assert!(error.contains("`mariadb-dump`"), "{error}");
+        assert!(
+            error.contains("MariaDB's client, such as the `mariadb-client` package"),
+            "{error}"
+        );
+
+        let error = client
+            .run(client.program("mysql"), &["--database=shop"], Some(DUMP.as_bytes()))
+            .await
+            .expect_err("nothing is installed")
+            .to_string();
+        assert!(error.contains("`mariadb`"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_mysql_client_that_is_not_installed_asks_for_mysqls_package() {
+        let (client, _bin) = fake(false, &[]);
+
+        let error = client
+            .mysqldump(&["--no-data"])
+            .await
+            .expect_err("nothing is installed")
+            .to_string();
+        assert!(error.contains("`mysqldump`"), "{error}");
+        assert!(
+            error.contains("MySQL's client, such as the `mysql-client` package"),
+            "{error}"
+        );
     }
 }

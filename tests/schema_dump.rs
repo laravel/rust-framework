@@ -413,14 +413,18 @@ async fn round_trip(url: &str, connection: &'static str, setup: &str, expected: 
     assert_eq!(recorded(&loaded).await?, ran(&[(USERS, 1), (INDEX, 1), (AUDITS, 2)]));
 
     std::fs::write(&path, "CREATE TABLE broken (;\nCREATE TABLE after_error (id INT);\n")?;
-    let line = match connection {
-        "postgres" => "`psql` failed: psql:<stdin>:2: ERROR:  syntax error",
-        _ => "loading the schema dump `database/schema/mysql-schema.sql` failed: `mysql` failed: ",
-    };
     let failed = loaded.command("migrate:fresh").await;
     failed.assert_failed();
-    failed.assert_error_output_contains(line);
-    if connection != "postgres" {
+    if connection == "postgres" {
+        failed.assert_error_output_contains("`psql` failed: psql:<stdin>:2: ERROR:  syntax error");
+    } else {
+        let output = failed.error_output();
+        assert!(
+            ["mysql", "mariadb"].iter().any(|client| output.contains(&format!(
+                "loading the schema dump `database/schema/mysql-schema.sql` failed: `{client}` failed: "
+            ))),
+            "{output}"
+        );
         failed.assert_error_output_contains(" at line 1");
     }
     let after_error = has_table(&loaded, "after_error").await?;
@@ -536,7 +540,7 @@ async fn postgres_leftovers(url: &str) -> laravel::Result<()> {
 
 #[cfg(feature = "database-mysql")]
 #[tokio::test]
-#[ignore = "requires LARAVEL_TEST_MYSQL_URL and MySQL's client"]
+#[ignore = "requires LARAVEL_TEST_MYSQL_URL and MySQL's or MariaDB's client"]
 async fn mysql_dumps_and_loads_a_schema() -> laravel::Result<()> {
     let url = std::env::var("LARAVEL_TEST_MYSQL_URL")?;
     let user = format!("laravel_quote_{}", std::process::id());
