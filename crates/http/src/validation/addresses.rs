@@ -3,6 +3,11 @@ use std::cell::Cell;
 use email_address::EmailAddress;
 use url::{SyntaxViolation, Url};
 
+/// Returns whether `value` is a well-formed email address.
+///
+/// Accepts internationalized addresses such as `用户@例子.广告` and quoted local parts such as
+/// `"first last"@example.com`. The check rejects control characters and addresses longer than
+/// 254 bytes.
 pub fn valid_email(value: &str) -> bool {
     if value.chars().any(char::is_control) {
         return false;
