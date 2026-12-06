@@ -755,11 +755,9 @@ pub fn services(extensions: &http::Extensions) -> Result<Services> {
     if let Some(services) = extensions.get::<Services>() {
         return Ok(services.clone());
     }
-    if let Some(context) = Context::current() {
-        return Ok(context.services().clone());
-    }
 
-    Err(crate::error::fail("authentication needs the application's services"))
+    Context::with_current(|context| context.services().clone())
+        .ok_or_else(|| crate::error::fail("authentication needs the application's services"))
 }
 
 /// A user's ID as a string, as cache keys and links hold it.

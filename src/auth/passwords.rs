@@ -111,8 +111,8 @@ impl<U: Authenticatable, S: Send + Sync> FromRequestParts<S> for Passwords<U> {
         let services = super::services(&parts.extensions)?;
         let registry = services.resolve::<Registry>().await?;
         let definition = registry.definition::<U>()?;
-        let provider = (definition.provider)(services.clone()).await?;
         let cache = services.resolve::<CacheManager>().await?.default_store()?;
+        let provider = (definition.provider)(services).await?;
         let encrypter = crate::crypt::of_request(&parts.extensions)?;
 
         Ok(Self {

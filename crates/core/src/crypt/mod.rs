@@ -444,11 +444,8 @@ pub fn of_request(extensions: &http::Extensions) -> Result<Encrypter, KeyError> 
     if let Some(encrypter) = extensions.get::<Result<Encrypter, KeyError>>() {
         return encrypter.clone();
     }
-    if let Some(context) = Context::current() {
-        return context.encrypter_result();
-    }
 
-    Err(KeyError::Missing)
+    Context::with_current(Internals::encrypter_result).unwrap_or(Err(KeyError::Missing))
 }
 
 #[derive(Serialize, Deserialize)]
