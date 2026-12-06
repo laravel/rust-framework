@@ -1395,3 +1395,68 @@ mod scoped_custom_key_ancestors {
         Ok(())
     }
 }
+
+#[tokio::test]
+async fn a_tower_service_handles_a_route_inside_its_middleware() {
+    use laravel::routing::service;
+
+    struct Gate;
+    impl Middleware for Gate {
+        async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+            if request.header("x-allowed").is_none() {
+                return Ok(Response::new("refused").with_status(laravel::http::StatusCode::FORBIDDEN));
+            }
+            Ok(next.run(request).await)
+        }
+    }
+    let echo = tower::service_fn(|request: axum::extract::Request| async move {
+        let method = request.method().to_string();
+        let body = axum::body::to_bytes(request.into_body(), 1024).await.unwrap();
+        let text = format!("{method} {}", String::from_utf8_lossy(&body));
+        Ok::<_, std::convert::Infallible>(axum::response::Response::new(axum::body::Body::from(text)))
+    });
+    let app = configure(move |route| {
+        route.middleware(Gate).group(move |route| {
+            route.any("/echo", service(echo));
+        });
+    })
+    .create();
+
+    app.post("/echo").body("hello").await.assert_status(403);
+    app.post("/echo")
+        .header("x-allowed", "1")
+        .body("hello")
+        .await
+        .assert_ok()
+        .assert_see("POST hello");
+    app.delete("/echo")
+        .header("x-allowed", "1")
+        .await
+        .assert_ok()
+        .assert_see("DELETE ");
+}
+
+#[tokio::test]
+async fn a_tower_service_can_take_the_request_context_into_tasks_it_spawns() {
+    use laravel::context::Context;
+    use laravel::routing::service;
+
+    // Like an MCP or gRPC server, this service answers from a task of its own, which starts without the context.
+    let spawning = tower::service_fn(|request: axum::extract::Request| async move {
+        let context = request
+            .extensions()
+            .get::<Context>()
+            .cloned()
+            .expect("the request's context");
+        let url = tokio::spawn(context.scope(async { laravel::config().app.url.clone() }))
+            .await
+            .unwrap();
+        Ok::<_, std::convert::Infallible>(axum::response::Response::new(axum::body::Body::from(url)))
+    });
+    let app = configure(move |route| {
+        route.get("/url", service(spawning));
+    })
+    .create();
+
+    app.get("/url").await.assert_ok().assert_see("http://example.com:8000");
+}
