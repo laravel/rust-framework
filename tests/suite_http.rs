@@ -17,6 +17,8 @@ mod http_client_retries;
 mod http_client_uploads;
 mod inertia;
 mod middleware_functions;
+#[cfg(feature = "passkeys")]
+mod passkeys;
 mod rate_limiting;
 mod requests;
 mod resources;

@@ -586,13 +586,7 @@ impl Request {
     /// such as `::ffff:203.0.113.5`. When the server doesn't know the peer, such as for a request
     /// built by hand, the address is `0.0.0.0`.
     pub fn ip(&self) -> IpAddr {
-        self.extension::<TrustedClient>()
-            .map(|client| client.0)
-            .or_else(|| {
-                self.extension::<ConnectInfo<SocketAddr>>()
-                    .map(|info| info.0.ip().to_canonical())
-            })
-            .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+        client_ip(&self.parts)
     }
 
     /// A cookie's value as the browser sent it. On routes in the `web` group, the value is already
@@ -829,6 +823,20 @@ impl Request {
         }
         input::from_json_map(query)
     }
+}
+
+pub(crate) fn client_ip(parts: &http::request::Parts) -> IpAddr {
+    parts
+        .extensions
+        .get::<TrustedClient>()
+        .map(|client| client.0)
+        .or_else(|| {
+            parts
+                .extensions
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|info| info.0.ip().to_canonical())
+        })
+        .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
 }
 
 impl<S: Send + Sync> FromRequest<S> for Request {

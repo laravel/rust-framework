@@ -109,6 +109,8 @@ ses = ["laravel_queue/ses", "laravel_notifications/ses"]
 search = ["dep:laravel_search", "database", "laravel-rust-model-macros/search"]
 ## Export traces to OpenTelemetry over OTLP, configured by the standard `OTEL_*` variables.
 opentelemetry = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry", "laravel_core/opentelemetry", "laravel_client/opentelemetry", "laravel_http/opentelemetry", "laravel_queue/opentelemetry"]
+## WebAuthn passkey registration, authentication, and identity confirmation.
+passkeys = ["laravel_http/passkeys"]
 
 [dependencies]
 laravel_feature.workspace = true
@@ -207,6 +209,7 @@ sha2.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 uuid.workspace = true
+webauthn-authenticator-rs.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
 libc.workspace = true
@@ -344,6 +347,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 ulid = { version = "1", default-features = false, features = ["std", "serde"] }
 url = "2"
 uuid = { version = "1", default-features = false, features = ["std", "serde"] }
+webauthn-authenticator-rs = { version = "0.6.2", default-features = false, features = ["softpasskey"] }
+webauthn-rs = { version = "0.6.2", default-features = false, features = ["conditional-ui", "danger-allow-state-serialisation"] }
 zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 
 [profile.dev]

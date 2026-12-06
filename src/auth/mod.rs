@@ -51,6 +51,8 @@
 //! [`RequestGuard`] and protect routes with [`Authenticate::via`].
 
 mod passwords;
+#[cfg(feature = "passkeys")]
+pub use laravel_http::auth::passkeys;
 pub mod social;
 mod verification;
 
