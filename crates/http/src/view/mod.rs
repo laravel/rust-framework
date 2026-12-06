@@ -22,9 +22,7 @@ use serde_json::{Map, Value};
 pub use self::attributes::{AttributeValue, Attributes};
 pub(crate) use self::config::Views;
 pub use self::config::{ViewConfig, ViewConfigInternals};
-#[doc(hidden)]
-pub use self::engine::Format;
-pub use self::engine::{DataLayers, Engine, Template, TemplateError};
+pub use self::engine::{DataLayers, Engine, Format, Template, TemplateError};
 pub use self::finder::{ViewError, ViewFile, ViewFinder, ViewSource};
 #[cfg(feature = "minijinja")]
 pub use self::jinja::MiniJinja;
