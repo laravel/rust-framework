@@ -396,7 +396,8 @@ fn open_sqlite(options: &SqliteOptions) -> Result<Connection, DatabaseError> {
         flags |= OpenFlags::SQLITE_OPEN_PRIVATE_CACHE;
     }
 
-    let conn = if options.in_memory || options.filename == std::path::Path::new(":memory:") {
+    let in_memory = options.in_memory || options.filename == std::path::Path::new(":memory:");
+    let conn = if in_memory {
         if options.shared_cache {
             flags |= OpenFlags::SQLITE_OPEN_URI;
             Connection::open_with_flags("file::memory:?cache=shared", flags)
@@ -419,44 +420,22 @@ fn open_sqlite(options: &SqliteOptions) -> Result<Connection, DatabaseError> {
         "PRAGMA foreign_keys = OFF;"
     });
 
-    if !options.read_only && !options.in_memory && options.filename != std::path::Path::new(":memory:") {
-        let mode = options.journal_mode.unwrap_or(SqliteJournalMode::Wal);
+    if let Some(mode) = options
+        .journal_mode
+        .or_else(|| (!options.read_only && !in_memory).then_some(SqliteJournalMode::Wal))
+    {
         pragmas.push_str("PRAGMA journal_mode = ");
-        pragmas.push_str(journal_mode_pragma(mode));
-        pragmas.push(';');
-    } else if let Some(mode) = options.journal_mode {
-        pragmas.push_str("PRAGMA journal_mode = ");
-        pragmas.push_str(journal_mode_pragma(mode));
+        pragmas.push_str(mode.as_str());
         pragmas.push(';');
     }
 
     let sync_mode = options.synchronous.unwrap_or(SqliteSynchronous::Normal);
     pragmas.push_str("PRAGMA synchronous = ");
-    pragmas.push_str(synchronous_pragma(sync_mode));
+    pragmas.push_str(sync_mode.as_str());
     pragmas.push(';');
 
     conn.execute_batch(&pragmas).map_err(map_rusqlite_error)?;
     Ok(conn)
-}
-
-const fn journal_mode_pragma(mode: SqliteJournalMode) -> &'static str {
-    match mode {
-        SqliteJournalMode::Delete => "DELETE",
-        SqliteJournalMode::Truncate => "TRUNCATE",
-        SqliteJournalMode::Persist => "PERSIST",
-        SqliteJournalMode::Memory => "MEMORY",
-        SqliteJournalMode::Wal => "WAL",
-        SqliteJournalMode::Off => "OFF",
-    }
-}
-
-const fn synchronous_pragma(mode: SqliteSynchronous) -> &'static str {
-    match mode {
-        SqliteSynchronous::Off => "OFF",
-        SqliteSynchronous::Normal => "NORMAL",
-        SqliteSynchronous::Full => "FULL",
-        SqliteSynchronous::Extra => "EXTRA",
-    }
 }
 
 fn worker_loop(conn: Connection, rx: &mpsc::Receiver<Command>) {
@@ -531,7 +510,7 @@ fn worker_loop(conn: Connection, rx: &mpsc::Receiver<Command>) {
         }
     }
     // `conn` drops here synchronously on the worker thread, running `sqlite3_close_v2` and
-    // checkpointing / removing `-wal` and `-shm` files before the thread exits...
+    // checkpointing / removing `-wal` and `-shm` files before the thread exits.
     drop(conn);
 }
 
@@ -777,26 +756,11 @@ fn map_rusqlite_error(error: rusqlite::Error) -> DatabaseError {
 fn encode_params(params: &[Value<'static>], time_precision: u8) -> Result<Vec<SqliteParam>, DatabaseError> {
     let mut out = Vec::with_capacity(params.len());
     for value in params {
+        if value.is_null() {
+            out.push(SqliteParam::Null);
+            continue;
+        }
         let param = match value {
-            Value::Boolean(None)
-            | Value::SmallInteger(None)
-            | Value::Integer(None)
-            | Value::BigInteger(None)
-            | Value::UnsignedInteger(None)
-            | Value::Real(None)
-            | Value::Double(None)
-            | Value::Text(None)
-            | Value::Binary(None)
-            | Value::Date(None)
-            | Value::Time(None)
-            | Value::DateTime(None)
-            | Value::Timestamp(None)
-            | Value::Decimal(None)
-            | Value::Json(None)
-            | Value::Uuid(None)
-            | Value::Ulid(None)
-            | Value::Vector(None) => SqliteParam::Null,
-
             Value::Boolean(Some(b)) => SqliteParam::Integer(i64::from(*b)),
             Value::SmallInteger(Some(n)) => SqliteParam::Integer(i64::from(*n)),
             Value::Integer(Some(n)) => SqliteParam::Integer(i64::from(*n)),
@@ -829,6 +793,7 @@ fn encode_params(params: &[Value<'static>], time_precision: u8) -> Result<Vec<Sq
             Value::Vector(Some(_)) => {
                 return Err(DatabaseError::Encode("SQLite doesn't support vector bindings".into()));
             }
+            _ => unreachable!("null values handled above"),
         };
         out.push(param);
     }
@@ -959,7 +924,7 @@ impl SqliteRow {
         match self.cell(index)? {
             SqliteCell::Integer(n) => Ok((*n).into()),
             // A `decimal` column has numeric affinity, so SQLite stores a fraction as a float.
-            // Rounding to 15 significant digits strips SQL float noise regardless of SQLite version...
+            // Rounding to 15 significant digits strips SQL float noise regardless of SQLite version.
             SqliteCell::Real(v) => Ok(format!("{v:.14e}").parse::<Decimal>()?.normalized()),
             SqliteCell::Text(text) => Ok(text.parse()?),
             other => Err(sqlite_type_mismatch("Decimal", other)),

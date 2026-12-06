@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use futures_util::future::join_all;
@@ -106,17 +106,21 @@ impl Pool {
         pool
     }
 
+    fn state(&self) -> MutexGuard<'_, PoolState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn size(&self) -> usize {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = self.state();
         state.idle.len() + state.checked_out
     }
 
     pub(crate) fn is_closed(&self) -> bool {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).closed
+        self.state().closed
     }
 
     fn is_drained(&self) -> bool {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = self.state();
         state.closed && state.idle.is_empty() && state.checked_out == 0 && state.in_flight_closes == 0
     }
 
@@ -132,7 +136,7 @@ impl Pool {
 
     fn finish_closes(&self, count: usize) {
         let notify = {
-            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut state = self.state();
             state.in_flight_closes = state.in_flight_closes.saturating_sub(count);
             state.closed && state.checked_out == 0 && state.in_flight_closes == 0
         };
@@ -160,7 +164,7 @@ impl Pool {
 
     fn retire(self: &Arc<Self>) {
         let to_close = {
-            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut state = self.state();
             state.closed = true;
             self.permits.close();
             let conns: Vec<DriverConn> = state.idle.drain(..).map(|entry| entry.conn).collect();
@@ -175,7 +179,7 @@ impl Pool {
         self.permits.close();
         loop {
             let (to_close, waiting) = {
-                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut state = self.state();
                 state.closed = true;
                 let conns: Vec<DriverConn> = state.idle.drain(..).map(|entry| entry.conn).collect();
                 (conns, state.checked_out > 0 || state.in_flight_closes > 0)
@@ -188,7 +192,7 @@ impl Pool {
             }
             let notified = self.drained.notified();
             {
-                let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                let state = self.state();
                 if state.checked_out == 0 && state.in_flight_closes == 0 {
                     continue;
                 }
@@ -199,7 +203,7 @@ impl Pool {
 
     fn sweep_expired(&self) -> Vec<DriverConn> {
         let now = Instant::now();
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state();
         if state.closed {
             return state.idle.drain(..).map(|e| e.conn).collect();
         }
@@ -228,7 +232,7 @@ impl Pool {
 
         loop {
             let popped = {
-                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut state = self.state();
                 if state.closed {
                     return Err(DatabaseError::PoolClosed);
                 }
@@ -255,9 +259,7 @@ impl Pool {
                     // Roll back in place so closing doesn't destroy a private in-memory SQLite database.
                     let _ = entry.conn.execute_simple("ROLLBACK").await;
                 } else {
-                    let sql = format!(
-                        "ROLLBACK TO SAVEPOINT laravel_savepoint_{depth}; RELEASE SAVEPOINT laravel_savepoint_{depth}"
-                    );
+                    let sql = super::transaction::rollback_savepoint_sql(depth);
                     if entry.conn.execute_simple(&sql).await.is_err() {
                         entry.conn.close().await;
                         if self.test_pinned {
@@ -310,7 +312,7 @@ impl Pool {
     }
 
     fn checkout(self: &Arc<Self>, conn: DriverConn, created_at: Instant, permit: OwnedSemaphorePermit) -> Lease {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).checked_out += 1;
+        self.state().checked_out += 1;
         Lease {
             conn: Some(Box::new(conn)),
             pool: Arc::clone(self),
@@ -450,15 +452,13 @@ impl Drop for Lease {
         let mut discard = None;
         let notify;
         {
-            let mut state = self.pool.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut state = self.pool.state();
             state.checked_out = state.checked_out.saturating_sub(1);
-            let keep_pinned = self.pool.test_pinned && !self.close_on_drop && !conn.is_closed();
-            let keep_in_memory = self.pool.sqlite_in_memory && !self.close_on_drop && !conn.is_closed();
             let is_clean = self.clean.load(Ordering::Acquire);
             let reusable = !state.closed
                 && !self.close_on_drop
                 && !conn.is_closed()
-                && (is_clean || keep_pinned || keep_in_memory);
+                && (is_clean || self.pool.test_pinned || self.pool.sqlite_in_memory);
 
             if reusable {
                 state.idle.push(IdleConn {

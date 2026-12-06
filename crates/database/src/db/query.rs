@@ -45,29 +45,116 @@ enum CursorExecution {
     Declared(Declared),
 }
 
+enum QueryOp {
+    Select,
+    ColumnNames,
+    SelectOne,
+    ResultSets,
+    Statement,
+    Unprepared,
+    Returning { insert: bool, limit: usize },
+    Update,
+}
+
+enum QueryOutput {
+    Rows(Vec<Row>),
+    ColumnNames(Vec<String>),
+    Row(Option<Row>),
+    ResultSets(Vec<ResultSet>),
+    Result(QueryResult),
+    Returning { rows: Vec<Row>, modified: bool },
+    Affected(u64),
+}
+
+impl QueryOp {
+    const fn is_read(&self) -> bool {
+        matches!(
+            self,
+            Self::Select | Self::ColumnNames | Self::SelectOne | Self::ResultSets
+        )
+    }
+
+    const fn marks_write_before(&self) -> bool {
+        matches!(self, Self::Statement | Self::Returning { insert: true, .. })
+    }
+
+    fn marks_write_after(&self, output: &QueryOutput) -> Option<bool> {
+        match (self, output) {
+            (Self::Unprepared, _) => Some(true),
+            (Self::Returning { insert: false, .. }, QueryOutput::Returning { modified, .. }) => Some(*modified),
+            (Self::Update, QueryOutput::Affected(count)) => Some(*count > 0),
+            _ => None,
+        }
+    }
+
+    async fn execute(
+        &self,
+        conn: &mut DriverConn,
+        sql: &str,
+        params: &[Value<'static>],
+        precision: u8,
+        in_tx: bool,
+    ) -> std::result::Result<QueryOutput, DatabaseError> {
+        match *self {
+            Self::Select => conn
+                .query_all(sql, params, precision, true, in_tx)
+                .await
+                .map(|rows| QueryOutput::Rows(rows.into_iter().map(Row).collect())),
+            Self::ColumnNames => conn.column_names(sql).await.map(QueryOutput::ColumnNames),
+            Self::SelectOne => conn
+                .query_one(sql, params, precision, true, in_tx)
+                .await
+                .map(|row| QueryOutput::Row(row.map(Row))),
+            Self::ResultSets => conn.query_result_sets(sql, params, precision, in_tx).await.map(|sets| {
+                QueryOutput::ResultSets(
+                    sets.into_iter()
+                        .map(|(rows, result)| ResultSet {
+                            rows: rows.into_iter().map(Row).collect(),
+                            result: QueryResult(result),
+                        })
+                        .collect(),
+                )
+            }),
+            Self::Statement => conn
+                .execute(sql, params, precision, true, in_tx)
+                .await
+                .map(|result| QueryOutput::Result(QueryResult(result))),
+            Self::Unprepared => conn
+                .execute_simple(sql)
+                .await
+                .map(|result| QueryOutput::Result(QueryResult(result))),
+            Self::Returning { limit, .. } => {
+                conn.returning(sql, params, precision, limit, in_tx)
+                    .await
+                    .map(|(rows, modified)| QueryOutput::Returning {
+                        rows: rows.into_iter().map(Row).collect(),
+                        modified,
+                    })
+            }
+            Self::Update => conn
+                .execute(sql, params, precision, true, in_tx)
+                .await
+                .map(|result| QueryOutput::Affected(result.rows_affected)),
+        }
+    }
+}
+
 impl Session {
     const fn in_transaction(&self) -> bool {
         matches!(self, Self::Transaction(_))
     }
 
-    async fn run<T>(
+    async fn run(
         &mut self,
         info: &QueryInfo,
         sql: &str,
         params: &[Value<'static>],
         precision: u8,
-        execute: impl for<'s> FnOnce(
-            &'s mut DriverConn,
-            &'s str,
-            &'s [Value<'static>],
-            u8,
-            bool,
-        ) -> BoxFuture<'s, std::result::Result<T, DatabaseError>>,
-    ) -> Result<T> {
-        let in_tx = self.in_transaction();
+        op: &QueryOp,
+    ) -> Result<QueryOutput> {
         match self {
             Self::Pooled(connection) => {
-                let result = execute(connection, sql, params, precision, in_tx).await;
+                let result = op.execute(connection, sql, params, precision, false).await;
                 if result.as_ref().err().is_none_or(DatabaseError::finished) {
                     connection.mark_clean();
                 }
@@ -75,7 +162,7 @@ impl Session {
             }
             Self::Transaction(locked) => {
                 let (connection, state) = locked.statement(info.location);
-                let result = execute(connection, sql, params, precision, true).await;
+                let result = op.execute(connection, sql, params, precision, true).await;
                 state.answered();
                 locked.finish(result, info)
             }
@@ -352,21 +439,17 @@ impl<'c> Query<'c> {
     ///
     /// Returns an error when a connection can't be acquired, a value can't be bound, or the query fails.
     pub async fn select(self) -> Result<Vec<Row>> {
-        self.run_ready(Access::Read, |conn, sql, params, precision, in_tx| {
-            Box::pin(async move {
-                conn.query_all(sql, params, precision, true, in_tx)
-                    .await
-                    .map(|rows| rows.into_iter().map(Row).collect())
-            })
-        })
-        .await
+        let QueryOutput::Rows(rows) = self.run_op(QueryOp::Select).await? else {
+            unreachable!()
+        };
+        Ok(rows)
     }
 
     pub(crate) async fn column_names(self) -> Result<Vec<String>> {
-        self.run_ready(Access::Read, |conn, sql, _params, _precision, _in_tx| {
-            conn.column_names(sql)
-        })
-        .await
+        let QueryOutput::ColumnNames(names) = self.run_op(QueryOp::ColumnNames).await? else {
+            unreachable!()
+        };
+        Ok(names)
     }
 
     /// Run the query as a read and return its first row, or `None` when it returns no rows.
@@ -375,14 +458,10 @@ impl<'c> Query<'c> {
     ///
     /// Returns an error when a connection can't be acquired, a value can't be bound, or the query fails.
     pub async fn select_one(self) -> Result<Option<Row>> {
-        self.run_ready(Access::Read, |conn, sql, params, precision, in_tx| {
-            Box::pin(async move {
-                conn.query_one(sql, params, precision, true, in_tx)
-                    .await
-                    .map(|row| row.map(Row))
-            })
-        })
-        .await
+        let QueryOutput::Row(row) = self.run_op(QueryOp::SelectOne).await? else {
+            unreachable!()
+        };
+        Ok(row)
     }
 
     /// Run the query as a read and map every row into `T`.
@@ -423,19 +502,10 @@ impl<'c> Query<'c> {
     ///
     /// Returns an error when a connection can't be acquired, a value can't be bound, or the query fails.
     pub async fn select_result_sets(self) -> Result<Vec<ResultSet>> {
-        self.run_ready(Access::Read, |conn, sql, params, precision, in_tx| {
-            Box::pin(async move {
-                conn.query_result_sets(sql, params, precision, in_tx).await.map(|sets| {
-                    sets.into_iter()
-                        .map(|(rows, result)| ResultSet {
-                            rows: rows.into_iter().map(Row).collect(),
-                            result: QueryResult(result),
-                        })
-                        .collect()
-                })
-            })
-        })
-        .await
+        let QueryOutput::ResultSets(sets) = self.run_op(QueryOp::ResultSets).await? else {
+            unreachable!()
+        };
+        Ok(sets)
     }
 
     /// Run a statement on the writer, such as DDL, and return its result.
@@ -447,10 +517,10 @@ impl<'c> Query<'c> {
     ///
     /// Returns an error when a connection can't be acquired, a value can't be bound, or the statement fails.
     pub async fn statement(self) -> Result<QueryResult> {
-        self.run_ready(Access::Write, |conn, sql, params, precision, in_tx| {
-            Box::pin(async move { conn.execute(sql, params, precision, true, in_tx).await.map(QueryResult) })
-        })
-        .await
+        let QueryOutput::Result(result) = self.run_op(QueryOp::Statement).await? else {
+            unreachable!()
+        };
+        Ok(result)
     }
 
     /// Run SQL on the writer without preparing it, such as several statements separated by
@@ -465,10 +535,10 @@ impl<'c> Query<'c> {
         {
             return Err(crate::error::fail("unprepared SQL can't have bindings").returned_at(ready.location));
         }
-        self.run_ready(Access::WriteIf(|_| true), |conn, sql, _params, _precision, _in_tx| {
-            Box::pin(async move { conn.execute_simple(sql).await.map(QueryResult) })
-        })
-        .await
+        let QueryOutput::Result(result) = self.run_op(QueryOp::Unprepared).await? else {
+            unreachable!()
+        };
+        Ok(result)
     }
 
     /// Run an insert on the writer and return its result.
@@ -596,20 +666,10 @@ impl<'c> Query<'c> {
     }
 
     async fn returning(self, insert: bool, limit: usize) -> Result<Vec<Row>> {
-        let access = if insert {
-            Access::Write
-        } else {
-            Access::WriteIf(|(_, modified)| *modified)
+        let QueryOutput::Returning { rows, .. } = self.run_op(QueryOp::Returning { insert, limit }).await? else {
+            unreachable!()
         };
-        self.run_ready(access, move |conn, sql, params, precision, in_tx| {
-            Box::pin(async move {
-                conn.returning(sql, params, precision, limit, in_tx)
-                    .await
-                    .map(|(rows, modified)| (rows.into_iter().map(Row).collect(), modified))
-            })
-        })
-        .await
-        .map(|(rows, _)| rows)
+        Ok(rows)
     }
 
     /// Run an insert on the writer and return the integer ID of the row it created.
@@ -651,17 +711,10 @@ impl<'c> Query<'c> {
     ///
     /// Returns an error when a connection can't be acquired, a value can't be bound, or the update fails.
     pub async fn update(self) -> Result<u64> {
-        self.run_ready(
-            Access::WriteIf(|count| *count > 0),
-            |conn, sql, params, precision, in_tx| {
-                Box::pin(async move {
-                    conn.execute(sql, params, precision, true, in_tx)
-                        .await
-                        .map(|result| result.rows_affected)
-                })
-            },
-        )
-        .await
+        let QueryOutput::Affected(count) = self.run_op(QueryOp::Update).await? else {
+            unreachable!()
+        };
+        Ok(count)
     }
 
     /// Run a delete on the writer and return the number of rows it removed. It counts as a write for
@@ -674,27 +727,14 @@ impl<'c> Query<'c> {
         self.update().await
     }
 
-    fn run_ready<T: Send + 'c>(
-        self,
-        access: Access<T>,
-        execute: impl for<'s> Fn(
-            &'s mut DriverConn,
-            &'s str,
-            &'s [Value<'static>],
-            u8,
-            bool,
-        ) -> BoxFuture<'s, std::result::Result<T, DatabaseError>>
-        + Send
-        + Sync
-        + 'c,
-    ) -> BoxFuture<'c, Result<T>> {
+    fn run_op(self, op: QueryOp) -> BoxFuture<'c, Result<QueryOutput>> {
         Box::pin(async move {
             let ready = match self.0 {
                 QueryState::Ready(ready) => *ready,
                 QueryState::Failed(error) => return Err(error),
             };
             let span = span(ready.source.entry().driver, ready.sql.as_str());
-            let outcome = run_query(ready, access, execute).instrument(span.clone()).await;
+            let outcome = run_query(ready, op).instrument(span.clone()).await;
             if let Err(error) = &outcome {
                 crate::foundation::telemetry::fail(&span, error);
             }
@@ -784,15 +824,15 @@ impl<'c> Query<'c> {
                     let fetch = format!("FETCH {CURSOR_BATCH} FROM {}", cursor.name);
                     let mut observed = false;
                     loop {
-                        let fetch_sql = fetch.clone();
-                        let rows = cursor.run(&info, move |connection| {
-                            Box::pin(async move {
+                        let fetch_sql = fetch.as_str();
+                        let rows = cursor
+                            .run(&info, async |connection| {
                                 connection
-                                    .query_all(&fetch_sql, &[], precision, false, true)
+                                    .query_all(fetch_sql, &[], precision, false, true)
                                     .await
                                     .map(|rows| rows.into_iter().map(Row).collect::<Vec<_>>())
                             })
-                        }).await?;
+                            .await?;
                         if !observed {
                             info.elapsed = started.elapsed().into();
                             entry.record_query(&info);
@@ -807,9 +847,9 @@ impl<'c> Query<'c> {
                         }
                     }
                     let close = format!("CLOSE {}", cursor.name);
-                    cursor.run(&info, move |connection| {
-                        Box::pin(async move { connection.execute_simple(&close).await.map(|_| ()) })
-                    }).await?;
+                    cursor
+                        .run(&info, async |connection| connection.execute_simple(&close).await.map(|_| ()))
+                        .await?;
                     cursor.open = false;
                     return;
                 }
@@ -950,20 +990,8 @@ fn validate_params(driver: Driver, params: &[Value<'static>]) -> std::result::Re
     Ok(())
 }
 
-async fn run_query<T: Send>(
-    mut ready: ReadyQuery<'_>,
-    access: Access<T>,
-    execute: impl for<'s> Fn(
-        &'s mut DriverConn,
-        &'s str,
-        &'s [Value<'static>],
-        u8,
-        bool,
-    ) -> BoxFuture<'s, std::result::Result<T, DatabaseError>>
-    + Send
-    + Sync,
-) -> Result<T> {
-    let read = matches!(access, Access::Read);
+async fn run_query(mut ready: ReadyQuery<'_>, op: QueryOp) -> Result<QueryOutput> {
+    let read = op.is_read();
     let (mut info, entry, params) = start(&mut ready, read)?;
     let precision = entry.config.time_precision;
     let sql = ready.sql;
@@ -977,14 +1005,14 @@ async fn run_query<T: Send>(
         .acquire(read, ready.force_write)
         .await
         .map_err(|error| info.locate(error))?;
-    if matches!(access, Access::Write)
+    if op.marks_write_before()
         && let Some(state) = &state
     {
         state.mark_modified(true);
     }
 
     let started = Instant::now();
-    let result = session.run(&info, sql.as_str(), &params, precision, &execute).await;
+    let result = session.run(&info, sql.as_str(), &params, precision, &op).await;
     info.elapsed = started.elapsed().into();
     drop(session);
 
@@ -999,7 +1027,7 @@ async fn run_query<T: Send>(
                 .await
                 .map_err(|error| info.locate(error))?;
             let started = Instant::now();
-            let result = session.run(&info, sql.as_str(), &params, precision, &execute).await;
+            let result = session.run(&info, sql.as_str(), &params, precision, &op).await;
             info.elapsed += started.elapsed();
             result
         }
@@ -1007,20 +1035,14 @@ async fn run_query<T: Send>(
     };
 
     let value = result?;
-    if let Access::WriteIf(modified) = access
+    if let Some(modified) = op.marks_write_after(&value)
         && let Some(state) = state
     {
-        state.mark_modified(modified(&value));
+        state.mark_modified(modified);
     }
     entry.record_query(&info);
 
     Ok(value)
-}
-
-enum Access<T> {
-    Read,
-    Write,
-    WriteIf(fn(&T) -> bool),
 }
 
 fn pooled_error(info: &QueryInfo, error: DatabaseError) -> crate::Error {
@@ -1041,7 +1063,7 @@ pub(super) fn explain_busy(driver: Driver, error: crate::Error, waiting: Waiting
     if !matches!(driver, Driver::Sqlite) || !retryable {
         return error;
     }
-    // SQLITE_BUSY_SNAPSHOT: SQLite fails it at once, without waiting for the busy timeout...
+    // SQLITE_BUSY_SNAPSHOT: SQLite fails it at once, without waiting for the busy timeout.
     let snapshot = error
         .downcast_ref::<DatabaseError>()
         .and_then(DatabaseError::as_server_error)
@@ -1086,36 +1108,33 @@ async fn declare(
     let unclosed = locked.pinned().take_unclosed_cursors();
     let name = format!("laravel_cursor_{}", CURSORS.fetch_add(1, Ordering::Relaxed));
     let declare = format!("DECLARE {name} NO SCROLL CURSOR FOR {sql}");
-    let params = params.to_vec();
     locked
-        .run(info, move |connection| {
-            Box::pin(async move {
-                for old in unclosed {
-                    let exists = format!("SELECT 1 FROM pg_cursors WHERE name = '{old}'");
-                    if connection
-                        .query_one(&exists, &[], precision, false, true)
-                        .await?
-                        .is_some()
-                    {
-                        connection.execute_simple(&format!("CLOSE {old}")).await?;
-                    }
+        .run(info, async |connection| {
+            for old in unclosed {
+                let exists = format!("SELECT 1 FROM pg_cursors WHERE name = '{old}'");
+                if connection
+                    .query_one(&exists, &[], precision, false, true)
+                    .await?
+                    .is_some()
+                {
+                    connection.execute_simple(&format!("CLOSE {old}")).await?;
                 }
-                connection.execute_simple("SAVEPOINT laravel_cursor").await?;
-                let declared = connection.execute(&declare, &params, precision, false, true).await;
-                match declared {
-                    Ok(_) => {
-                        connection.execute_simple("RELEASE SAVEPOINT laravel_cursor").await?;
-                        Ok(Some(name))
-                    }
-                    Err(error) if error.as_server_error().is_some() => {
-                        connection
-                            .execute_simple("ROLLBACK TO SAVEPOINT laravel_cursor; RELEASE SAVEPOINT laravel_cursor")
-                            .await?;
-                        Ok(None)
-                    }
-                    Err(error) => Err(error),
+            }
+            connection.execute_simple("SAVEPOINT laravel_cursor").await?;
+            let declared = connection.execute(&declare, params, precision, false, true).await;
+            match declared {
+                Ok(_) => {
+                    connection.execute_simple("RELEASE SAVEPOINT laravel_cursor").await?;
+                    Ok(Some(name))
                 }
-            })
+                Err(error) if error.as_server_error().is_some() => {
+                    connection
+                        .execute_simple("ROLLBACK TO SAVEPOINT laravel_cursor; RELEASE SAVEPOINT laravel_cursor")
+                        .await?;
+                    Ok(None)
+                }
+                Err(error) => Err(error),
+            }
         })
         .await
 }
@@ -1130,7 +1149,7 @@ impl Declared {
     async fn run<T>(
         &self,
         info: &QueryInfo,
-        statement: impl for<'s> FnOnce(&'s mut DriverConn) -> BoxFuture<'s, std::result::Result<T, DatabaseError>>,
+        statement: impl AsyncFnOnce(&mut DriverConn) -> std::result::Result<T, DatabaseError>,
     ) -> Result<T> {
         let mut locked = self
             .pinned

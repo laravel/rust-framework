@@ -20,7 +20,7 @@ use crate::db::Value;
 use crate::numeric::Decimal;
 
 use super::error::{DatabaseError, ServerError, classify_mysql};
-use super::{DriverResult, DriverRow, LastInsertId, ParamKind, StatementCache};
+use super::{DriverResult, DriverRow, LastInsertId, StatementCache, decimal_to_i64};
 
 pub(crate) struct MySqlConn {
     conn: Conn,
@@ -92,26 +92,23 @@ impl MySqlConn {
     }
 
     pub(crate) async fn execute_simple(&mut self, sql: &str) -> Result<DriverResult, DatabaseError> {
-        let mut query_result = match self.conn.query_iter(sql).await {
-            Ok(res) => res,
-            Err(error) => return Err(self.record_error(error)),
-        };
-
-        let mut last;
-        loop {
-            while let Some(_row) = match query_result.next().await {
-                Ok(row) => row,
-                Err(error) => return Err(self.record_error(error)),
-            } {}
-            last = DriverResult {
-                rows_affected: query_result.affected_rows(),
-                last_insert_id: non_zero_insert_id(query_result.last_insert_id()),
-            };
-            if query_result.is_empty() {
-                break;
+        let outcome: Result<DriverResult, MyError> = async {
+            let mut query_result = self.conn.query_iter(sql).await?;
+            let mut last;
+            loop {
+                while query_result.next().await?.is_some() {}
+                last = DriverResult {
+                    rows_affected: query_result.affected_rows(),
+                    last_insert_id: non_zero_insert_id(query_result.last_insert_id()),
+                };
+                if query_result.is_empty() {
+                    break;
+                }
             }
+            Ok(last)
         }
-        Ok(last)
+        .await;
+        outcome.map_err(|error| self.record_error(error))
     }
 
     pub(crate) async fn column_names(&mut self, sql: &str) -> Result<Vec<String>, DatabaseError> {
@@ -131,13 +128,19 @@ impl MySqlConn {
         time_precision: u8,
         persistent: bool,
     ) -> Result<Vec<MySqlRow>, DatabaseError> {
-        let encoded = encode_params(params, time_precision)?;
-        let (stmt, cached) = self.prepare_for(sql, params, persistent).await?;
-        let outcome = self.exec_collect(&stmt, encoded).await;
-        if !cached {
-            let _ = self.conn.close(stmt).await;
-        }
-        outcome
+        self.exec_with(sql, params, time_precision, persistent, async |result| {
+            let mut rows = Vec::new();
+            loop {
+                while let Some(row) = result.next().await? {
+                    rows.push(MySqlRow(row));
+                }
+                if result.is_empty() {
+                    break;
+                }
+            }
+            Ok(rows)
+        })
+        .await
     }
 
     pub(crate) async fn query_one(
@@ -147,13 +150,21 @@ impl MySqlConn {
         time_precision: u8,
         persistent: bool,
     ) -> Result<Option<MySqlRow>, DatabaseError> {
-        let encoded = encode_params(params, time_precision)?;
-        let (stmt, cached) = self.prepare_for(sql, params, persistent).await?;
-        let outcome = self.exec_first(&stmt, encoded).await;
-        if !cached {
-            let _ = self.conn.close(stmt).await;
-        }
-        outcome
+        self.exec_with(sql, params, time_precision, persistent, async |result| {
+            let mut first = None;
+            loop {
+                while let Some(row) = result.next().await? {
+                    if first.is_none() {
+                        first = Some(MySqlRow(row));
+                    }
+                }
+                if result.is_empty() {
+                    break;
+                }
+            }
+            Ok(first)
+        })
+        .await
     }
 
     pub(crate) async fn execute(
@@ -163,13 +174,21 @@ impl MySqlConn {
         time_precision: u8,
         persistent: bool,
     ) -> Result<DriverResult, DatabaseError> {
-        let encoded = encode_params(params, time_precision)?;
-        let (stmt, cached) = self.prepare_for(sql, params, persistent).await?;
-        let outcome = self.exec_status(&stmt, encoded).await;
-        if !cached {
-            let _ = self.conn.close(stmt).await;
-        }
-        outcome
+        self.exec_with(sql, params, time_precision, persistent, async |result| {
+            let mut status;
+            loop {
+                while result.next().await?.is_some() {}
+                status = DriverResult {
+                    rows_affected: result.affected_rows(),
+                    last_insert_id: non_zero_insert_id(result.last_insert_id()),
+                };
+                if result.is_empty() {
+                    break;
+                }
+            }
+            Ok(status)
+        })
+        .await
     }
 
     pub(crate) async fn returning(
@@ -179,20 +198,11 @@ impl MySqlConn {
         time_precision: u8,
         limit: usize,
     ) -> Result<(Vec<MySqlRow>, bool), DatabaseError> {
-        let encoded = encode_params(params, time_precision)?;
-        let (stmt, cached) = self.prepare_for(sql, params, true).await?;
-        let outcome = async {
-            let mut result = match self.conn.exec_iter(&stmt, Params::Positional(encoded)).await {
-                Ok(result) => result,
-                Err(error) => return Err(self.record_error(error)),
-            };
+        self.exec_with(sql, params, time_precision, true, async |result| {
             let mut rows = Vec::new();
             let mut modified = false;
             loop {
-                while let Some(row) = match result.next().await {
-                    Ok(row) => row,
-                    Err(error) => return Err(self.record_error(error)),
-                } {
+                while let Some(row) = result.next().await? {
                     modified = true;
                     if rows.len() < limit {
                         rows.push(MySqlRow(row));
@@ -206,12 +216,8 @@ impl MySqlConn {
                 }
             }
             Ok((rows, modified))
-        }
-        .await;
-        if !cached {
-            let _ = self.conn.close(stmt).await;
-        }
-        outcome
+        })
+        .await
     }
 
     pub(crate) async fn query_result_sets(
@@ -220,20 +226,11 @@ impl MySqlConn {
         params: &[Value<'static>],
         time_precision: u8,
     ) -> Result<Vec<(Vec<MySqlRow>, DriverResult)>, DatabaseError> {
-        let encoded = encode_params(params, time_precision)?;
-        let (stmt, cached) = self.prepare_for(sql, params, true).await?;
-        let outcome = async {
-            let mut result = match self.conn.exec_iter(&stmt, Params::Positional(encoded)).await {
-                Ok(result) => result,
-                Err(error) => return Err(self.record_error(error)),
-            };
+        self.exec_with(sql, params, time_precision, true, async |result| {
             let mut sets = Vec::new();
             while result.columns().is_some() {
                 let mut rows = Vec::new();
-                while let Some(row) = match result.next().await {
-                    Ok(row) => row,
-                    Err(error) => return Err(self.record_error(error)),
-                } {
+                while let Some(row) = result.next().await? {
                     rows.push(MySqlRow(row));
                 }
                 let status = DriverResult {
@@ -243,12 +240,8 @@ impl MySqlConn {
                 sets.push((rows, status));
             }
             Ok(sets)
-        }
-        .await;
-        if !cached {
-            let _ = self.conn.close(stmt).await;
-        }
-        outcome
+        })
+        .await
     }
 
     pub(crate) async fn query_stream<'a>(
@@ -258,7 +251,7 @@ impl MySqlConn {
         time_precision: u8,
     ) -> Result<BoxStream<'a, Result<DriverRow, DatabaseError>>, DatabaseError> {
         let encoded = encode_params(params, time_precision)?;
-        let (stmt, cached) = self.prepare_for(sql, params, true).await?;
+        let (stmt, _cached) = self.prepare_for(sql, params, true).await?;
         let broken = &mut self.broken;
         let result = match self.conn.exec_iter(&stmt, Params::Positional(encoded)).await {
             Ok(result) => result,
@@ -270,90 +263,42 @@ impl MySqlConn {
             }
         };
 
-        let stream = futures_util::stream::try_unfold(
-            (result, if cached { None } else { Some(stmt) }),
-            |(mut result, uncached)| async move {
-                loop {
-                    match result.next().await {
-                        Ok(Some(row)) => {
-                            return Ok(Some((DriverRow::MySql(MySqlRow(row)), (result, uncached))));
-                        }
-                        Ok(None) if !result.is_empty() => continue,
-                        Ok(None) => {
-                            drop(result);
-                            let _ = uncached;
-                            return Ok(None);
-                        }
-                        Err(error) => return Err(map_mysql_error(error)),
-                    }
+        let stream = futures_util::stream::try_unfold(result, |mut result| async move {
+            loop {
+                match result.next().await {
+                    Ok(Some(row)) => return Ok(Some((DriverRow::MySql(MySqlRow(row)), result))),
+                    Ok(None) if !result.is_empty() => continue,
+                    Ok(None) => return Ok(None),
+                    Err(error) => return Err(map_mysql_error(error)),
                 }
-            },
-        );
+            }
+        });
         Ok(Box::pin(stream))
     }
 
-    async fn exec_collect(&mut self, stmt: &Statement, params: Vec<MyValue>) -> Result<Vec<MySqlRow>, DatabaseError> {
-        let mut result = match self.conn.exec_iter(stmt, Params::Positional(params)).await {
-            Ok(result) => result,
-            Err(error) => return Err(self.record_error(error)),
-        };
-        let mut rows = Vec::new();
-        loop {
-            while let Some(row) = match result.next().await {
-                Ok(row) => row,
-                Err(error) => return Err(self.record_error(error)),
-            } {
-                rows.push(MySqlRow(row));
-            }
-            if result.is_empty() {
-                break;
-            }
+    async fn exec_with<T, F>(
+        &mut self,
+        sql: &str,
+        params: &[Value<'static>],
+        time_precision: u8,
+        persistent: bool,
+        consume: F,
+    ) -> Result<T, DatabaseError>
+    where
+        F: AsyncFnOnce(&mut mysql_async::QueryResult<'_, '_, mysql_async::BinaryProtocol>) -> Result<T, MyError>,
+    {
+        let encoded = encode_params(params, time_precision)?;
+        let (stmt, cached) = self.prepare_for(sql, params, persistent).await?;
+        let outcome: Result<T, MyError> = async {
+            let mut result = self.conn.exec_iter(&stmt, Params::Positional(encoded)).await?;
+            consume(&mut result).await
         }
-        Ok(rows)
-    }
-
-    async fn exec_first(&mut self, stmt: &Statement, params: Vec<MyValue>) -> Result<Option<MySqlRow>, DatabaseError> {
-        let mut result = match self.conn.exec_iter(stmt, Params::Positional(params)).await {
-            Ok(result) => result,
-            Err(error) => return Err(self.record_error(error)),
-        };
-        let mut first = None;
-        loop {
-            while let Some(row) = match result.next().await {
-                Ok(row) => row,
-                Err(error) => return Err(self.record_error(error)),
-            } {
-                if first.is_none() {
-                    first = Some(MySqlRow(row));
-                }
-            }
-            if result.is_empty() {
-                break;
-            }
+        .await;
+        let outcome = outcome.map_err(|error| self.record_error(error));
+        if !cached {
+            let _ = self.conn.close(stmt).await;
         }
-        Ok(first)
-    }
-
-    async fn exec_status(&mut self, stmt: &Statement, params: Vec<MyValue>) -> Result<DriverResult, DatabaseError> {
-        let mut result = match self.conn.exec_iter(stmt, Params::Positional(params)).await {
-            Ok(result) => result,
-            Err(error) => return Err(self.record_error(error)),
-        };
-        let mut status;
-        loop {
-            while let Some(_row) = match result.next().await {
-                Ok(row) => row,
-                Err(error) => return Err(self.record_error(error)),
-            } {}
-            status = DriverResult {
-                rows_affected: result.affected_rows(),
-                last_insert_id: non_zero_insert_id(result.last_insert_id()),
-            };
-            if result.is_empty() {
-                break;
-            }
-        }
-        Ok(status)
+        outcome
     }
 
     async fn prepare_for(
@@ -364,15 +309,14 @@ impl MySqlConn {
     ) -> Result<(Statement, bool), DatabaseError> {
         let prepared_sql = rewrite_vector_placeholders(sql, params);
         if persistent && self.statements.is_enabled() {
-            let key = (sql.to_owned(), params.iter().map(ParamKind::of).collect());
-            if let Some(stmt) = self.statements.get(&key) {
+            if let Some(stmt) = self.statements.get(sql, params) {
                 return Ok((stmt.clone(), true));
             }
             let stmt = match self.conn.prep(prepared_sql.as_ref()).await {
                 Ok(stmt) => stmt,
                 Err(error) => return Err(self.record_error(error)),
             };
-            if let Some(evicted) = self.statements.insert(key, stmt.clone()) {
+            if let Some(evicted) = self.statements.insert(sql, params, stmt.clone()) {
                 let _ = self.conn.close(evicted).await;
             }
             return Ok((stmt, true));
@@ -483,26 +427,11 @@ fn map_mysql_error(error: MyError) -> DatabaseError {
 fn encode_params(params: &[Value<'static>], time_precision: u8) -> Result<Vec<MyValue>, DatabaseError> {
     let mut out = Vec::with_capacity(params.len());
     for value in params {
+        if value.is_null() {
+            out.push(MyValue::NULL);
+            continue;
+        }
         let encoded = match value {
-            Value::Boolean(None)
-            | Value::SmallInteger(None)
-            | Value::Integer(None)
-            | Value::BigInteger(None)
-            | Value::UnsignedInteger(None)
-            | Value::Real(None)
-            | Value::Double(None)
-            | Value::Text(None)
-            | Value::Binary(None)
-            | Value::Date(None)
-            | Value::Time(None)
-            | Value::DateTime(None)
-            | Value::Timestamp(None)
-            | Value::Decimal(None)
-            | Value::Json(None)
-            | Value::Uuid(None)
-            | Value::Ulid(None)
-            | Value::Vector(None) => MyValue::NULL,
-
             Value::Boolean(Some(b)) => MyValue::Int(i64::from(*b)),
             Value::SmallInteger(Some(n)) => MyValue::Int(i64::from(*n)),
             Value::Integer(Some(n)) => MyValue::Int(i64::from(*n)),
@@ -556,6 +485,7 @@ fn encode_params(params: &[Value<'static>], time_precision: u8) -> Result<Vec<My
                 }
                 MyValue::Bytes(hex)
             }
+            _ => unreachable!("null values handled above"),
         };
         out.push(encoded);
     }
@@ -657,12 +587,7 @@ impl MySqlRow {
                 if matches!(col, ColumnType::MYSQL_TYPE_DECIMAL | ColumnType::MYSQL_TYPE_NEWDECIMAL) =>
             {
                 let decimal: Decimal = std::str::from_utf8(bytes)?.parse()?;
-                if !decimal.is_integer() {
-                    return Err(crate::Error::msg(format!("the decimal {decimal} isn't a whole number")));
-                }
-                decimal
-                    .to_i64()
-                    .ok_or_else(|| crate::Error::msg(format!("the decimal {decimal} doesn't fit in an i64")))
+                decimal_to_i64(&decimal)
             }
             MyValue::Bytes(bytes) if col.is_numeric_type() || col == ColumnType::MYSQL_TYPE_YEAR => {
                 Ok(std::str::from_utf8(bytes)?.parse()?)

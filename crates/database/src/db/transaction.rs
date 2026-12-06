@@ -6,7 +6,6 @@ use std::panic::Location;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, Weak};
 
-use futures_util::future::BoxFuture;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::context::Internals;
@@ -281,7 +280,7 @@ impl<'c> Transaction<'c> {
 
         // A root commit and the hand-off of its after-commit work run in a task of their own, so a caller
         // that stops waiting, such as a handler whose client disconnected, can't commit the data and drop
-        // the work that depends on it...
+        // the work that depends on it.
         let Self {
             connection,
             level,
@@ -336,7 +335,7 @@ impl<'c> Transaction<'c> {
             }
         }
 
-        // Return the connection to its pool before after-commit work, which may need it...
+        // Return the connection to its pool before after-commit work, which may need it.
         self.level.open = false;
         let frame = Arc::clone(&self.level.frame);
         drop(self.level);
@@ -438,16 +437,13 @@ impl SharedState {
     }
 }
 
+/// Formats the SQL that rolls back and releases an internal savepoint at `depth`.
+pub(super) fn rollback_savepoint_sql(depth: usize) -> String {
+    format!("ROLLBACK TO SAVEPOINT laravel_savepoint_{depth}; RELEASE SAVEPOINT laravel_savepoint_{depth}")
+}
+
 /// Share a pooled connection for a new root transaction.
-pub(super) fn share(connection: Lease) -> Pinned {
-    let driver = match &*connection {
-        #[cfg(feature = "database-postgres")]
-        DriverConn::Postgres(_) => Driver::Postgres,
-        #[cfg(feature = "database-mysql")]
-        DriverConn::MySql(_) => Driver::MySql,
-        #[cfg(feature = "database-sqlite")]
-        DriverConn::Sqlite(_) => Driver::Sqlite,
-    };
+pub(super) fn share(connection: Lease, driver: Driver) -> Pinned {
     let abandoned = Arc::<AtomicBool>::default();
     let shared = Arc::new(SharedState {
         physical: Arc::new(Mutex::new(Physical {
@@ -604,8 +600,7 @@ impl Locked {
         let Some(depth) = self.physical.pending_rollback_to.take() else {
             return Ok(());
         };
-        let sql =
-            format!("ROLLBACK TO SAVEPOINT laravel_savepoint_{depth}; RELEASE SAVEPOINT laravel_savepoint_{depth}");
+        let sql = rollback_savepoint_sql(depth);
         self.physical.state = State::Uncertain(Uncertainty::Lifecycle);
         let result = self.physical.connection.execute_simple(&sql).await;
         match result {
@@ -626,7 +621,7 @@ impl Locked {
     pub(super) async fn run<T>(
         &mut self,
         info: &QueryInfo,
-        statement: impl for<'s> FnOnce(&'s mut DriverConn) -> BoxFuture<'s, std::result::Result<T, DatabaseError>>,
+        statement: impl AsyncFnOnce(&mut DriverConn) -> std::result::Result<T, DatabaseError>,
     ) -> Result<T> {
         let (connection, state) = self.statement(info.location);
         let result = statement(connection).await;
@@ -666,13 +661,11 @@ impl Locked {
     }
 
     async fn lifecycle(&mut self, command: Lifecycle, entry: &Entry) -> Result<QueryInfo> {
-        // Flush any dropped inner savepoint before committing/rolling back/beginning a new savepoint...
+        // Flush any dropped inner savepoint before committing, rolling back, or beginning a new savepoint.
         if command != Lifecycle::Rollback {
             self.flush_pending_rollback().await?;
         } else if let Some(pending) = self.physical.pending_rollback_to.take() {
-            let sql = format!(
-                "ROLLBACK TO SAVEPOINT laravel_savepoint_{pending}; RELEASE SAVEPOINT laravel_savepoint_{pending}"
-            );
+            let sql = rollback_savepoint_sql(pending);
             let _ = self.physical.connection.execute_simple(&sql).await;
         }
 
@@ -706,10 +699,7 @@ impl Locked {
                     ("ROLLBACK".into(), "ROLLBACK".into())
                 } else {
                     let display = format!("ROLLBACK TO SAVEPOINT laravel_savepoint_{total}");
-                    let exec = format!(
-                        "ROLLBACK TO SAVEPOINT laravel_savepoint_{total}; RELEASE SAVEPOINT laravel_savepoint_{total}"
-                    );
-                    (exec, display)
+                    (rollback_savepoint_sql(total), display)
                 }
             }
         };
@@ -826,14 +816,14 @@ impl Drop for Level {
             physical.depth -= 1;
             if target_total == 0 {
                 // Dropping an uncommitted root transaction discards the connection (or queues a
-                // `ROLLBACK` on private in-memory SQLite so the database survives)...
+                // `ROLLBACK` on private in-memory SQLite so the database survives).
                 physical.connection.rollback_root_on_drop();
             } else if physical.depth == 0 {
                 // Dropping a root transaction on a pinned test connection queues its savepoint rollback
-                // for the next checkout without closing the pinned connection...
+                // for the next checkout without closing the pinned connection.
                 physical.connection.set_pending_rollback(target_total);
             } else {
-                // Dropping a nested savepoint queues a lazy rollback before the parent's next statement...
+                // Dropping a nested savepoint queues a lazy rollback before the parent's next statement.
                 physical.pending_rollback_to = Some(match physical.pending_rollback_to {
                     Some(existing) => existing.min(target_total),
                     None => target_total,

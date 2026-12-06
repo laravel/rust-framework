@@ -197,7 +197,12 @@ impl Connection {
         }
         self.entry.before_transaction(0)?;
         for attempt in 0..2 {
-            let result = Transaction::new(self.clone(), super::transaction::share(self.lease().await?), None).await;
+            let result = Transaction::new(
+                self.clone(),
+                super::transaction::share(self.lease().await?, self.driver()),
+                None,
+            )
+            .await;
             match result {
                 Err(error) if attempt == 0 && super::is_lost_connection(&error) => self.disconnect(),
                 result => return result,
@@ -335,7 +340,7 @@ impl Connection {
             return Ok((self.begin().await?, None));
         }
         self.entry.before_transaction(0)?;
-        let pinned = super::transaction::share(self.lease().await?);
+        let pinned = super::transaction::share(self.lease().await?, self.driver());
         let off = super::transaction::ForeignKeysOff::turn_off(&pinned, self.driver()).await?;
         let tx = Transaction::new(self.clone(), pinned, None).await?;
         Ok((tx, off))

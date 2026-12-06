@@ -98,6 +98,7 @@ pub enum ErrorKind {
 /// Server messages that mean the connection should be replaced. A failed-over primary keeps answering, but
 /// as a read-only replica, and PlanetScale's proxies report a shard or branch they can't reach as an
 /// ordinary error with only its message to go on.
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
 const LOST_CONNECTION_MESSAGES: [&str; 14] = [
     "read-only option so it cannot execute this statement",
     "server is shutting down",
@@ -216,18 +217,16 @@ impl DatabaseError {
     }
 }
 
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+fn is_lost_connection_message(message: &str) -> bool {
+    LOST_CONNECTION_MESSAGES.iter().any(|needle| message.contains(needle))
+}
+
 impl ServerError {
     /// Returns whether the server's error means the connection broke or reached a server that can't serve it.
     #[must_use]
-    pub fn is_lost_connection(&self) -> bool {
-        self.kind == ErrorKind::LostConnection
-            || self.mysql_errno == Some(4031)
-            || self.code.as_deref().is_some_and(|code| {
-                code.starts_with("08") || matches!(code, "25006" | "25P03" | "57P01" | "57P02" | "57P03" | "57P05")
-            })
-            || LOST_CONNECTION_MESSAGES
-                .iter()
-                .any(|message| self.message.contains(message))
+    pub const fn is_lost_connection(&self) -> bool {
+        matches!(self.kind, ErrorKind::LostConnection)
     }
 }
 
@@ -242,7 +241,7 @@ pub(crate) fn classify_postgres(code: &str, message: &str) -> ErrorKind {
         "40001" => ErrorKind::SerializationFailure,
         "25006" | "25P03" | "57P01" | "57P02" | "57P03" | "57P05" => ErrorKind::LostConnection,
         code if code.starts_with("08") => ErrorKind::LostConnection,
-        _ if LOST_CONNECTION_MESSAGES.iter().any(|needle| message.contains(needle)) => ErrorKind::LostConnection,
+        _ if is_lost_connection_message(message) => ErrorKind::LostConnection,
         _ => ErrorKind::Other,
     }
 }
@@ -257,7 +256,7 @@ pub(crate) fn classify_mysql(errno: u16, state: &str, message: &str) -> ErrorKin
         1213 => ErrorKind::Deadlock,
         4031 => ErrorKind::LostConnection,
         _ if state.starts_with("08") => ErrorKind::LostConnection,
-        _ if LOST_CONNECTION_MESSAGES.iter().any(|needle| message.contains(needle)) => ErrorKind::LostConnection,
+        _ if is_lost_connection_message(message) => ErrorKind::LostConnection,
         _ => ErrorKind::Other,
     }
 }

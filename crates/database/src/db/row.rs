@@ -54,8 +54,7 @@ impl<T: Decode> FromRow for T {
                 "a single-value database query must return exactly one column",
             ));
         }
-        let name = row.column_names()[0].to_owned();
-        row.try_get(name)
+        row.decode_at(0, || row.column_names()[0].to_owned())
     }
 }
 
@@ -151,7 +150,13 @@ impl Row {
     pub fn try_get<'a, T: Decode>(&self, index: impl Into<ColumnIndex<'a>>) -> Result<T> {
         let column = index.into();
         let ordinal = self.resolve_index(&column)?;
+        self.decode_at(ordinal, || match column {
+            ColumnIndex::Position(index) => index.to_string(),
+            ColumnIndex::Name(name) => name.into_owned(),
+        })
+    }
 
+    fn decode_at<T: Decode>(&self, ordinal: usize, label: impl FnOnce() -> String) -> Result<T> {
         let result = if !T::NULLABLE && self.is_null(ordinal)? {
             Err(crate::error::fail("unexpected null; try decoding as an `Option`"))
         } else {
@@ -160,10 +165,7 @@ impl Row {
 
         result.map_err(|cause| {
             DatabaseError::ColumnDecode {
-                index: match column {
-                    ColumnIndex::Position(index) => index.to_string(),
-                    ColumnIndex::Name(name) => name.into_owned(),
-                },
+                index: label(),
                 source: cause.into(),
             }
             .into()
@@ -292,7 +294,7 @@ macro_rules! unsigned {
 
 unsigned!(u8, u16, u32, usize);
 
-macro_rules! address {
+macro_rules! parse_string {
     ($($type:ty),+) => { $(
         impl Decode for $type {
             fn decode(row: &Row, index: usize) -> Result<Self> {
@@ -302,7 +304,7 @@ macro_rules! address {
     )+ };
 }
 
-address!(IpAddr, Ipv4Addr, Ipv6Addr);
+parse_string!(IpAddr, Ipv4Addr, Ipv6Addr, Ulid);
 
 impl<T: serde::de::DeserializeOwned> Decode for Json<T> {
     fn decode(row: &Row, index: usize) -> Result<Self> {
@@ -313,12 +315,6 @@ impl<T: serde::de::DeserializeOwned> Decode for Json<T> {
 impl Decode for serde_json::Value {
     fn decode(row: &Row, index: usize) -> Result<Self> {
         Json::<Self>::decode(row, index).map(|value| value.0)
-    }
-}
-
-impl Decode for Ulid {
-    fn decode(row: &Row, index: usize) -> Result<Self> {
-        Ok(String::decode(row, index)?.parse()?)
     }
 }
 

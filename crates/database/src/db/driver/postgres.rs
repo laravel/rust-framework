@@ -25,7 +25,7 @@ use crate::db::Value;
 use crate::numeric::{Decimal, DecimalInternals as _};
 
 use super::error::{DatabaseError, ServerError, classify_postgres};
-use super::{DriverResult, DriverRow, ParamKind, StatementCache, tls};
+use super::{DriverResult, DriverRow, StatementCache, decimal_to_i64, tls};
 
 const PG_EPOCH_UNIX_MICROS: i64 = 946_684_800_000_000;
 const PG_EPOCH_DATE: Date = Date::constant(2000, 1, 1);
@@ -35,16 +35,29 @@ fn oid_unspecified() -> Type {
     Type::new(String::new(), 0, Kind::Simple, String::new())
 }
 
-fn spawn_connection<F>(connection: F, conn_error: &Arc<Mutex<Option<DatabaseError>>>) -> JoinHandle<()>
+async fn connect_with<T>(
+    config: &tokio_postgres::Config,
+    tls: T,
+    deadline: tokio::time::Instant,
+    conn_error: &Arc<Mutex<Option<DatabaseError>>>,
+) -> Result<(Client, JoinHandle<()>), DatabaseError>
 where
-    F: Future<Output = Result<(), tokio_postgres::Error>> + Send + 'static,
+    T: tokio_postgres::tls::MakeTlsConnect<tokio_postgres::Socket> + 'static + Send,
+    T::TlsConnect: Send,
+    T::Stream: Send,
+    <T::TlsConnect as tokio_postgres::tls::TlsConnect<tokio_postgres::Socket>>::Future: Send,
 {
+    let (client, connection) = tokio::time::timeout_at(deadline, config.connect(tls))
+        .await
+        .map_err(|_| DatabaseError::PoolTimedOut)?
+        .map_err(|error| map_pg_error(&error, None))?;
     let slot = Arc::clone(conn_error);
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         if let Err(error) = connection.await {
             *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(map_pg_error(&error, None));
         }
-    })
+    });
+    Ok((client, task))
 }
 
 pub(crate) struct PgConn {
@@ -90,11 +103,7 @@ impl PgConn {
         let (client, task) = match options.ssl_mode {
             SslMode::Disable => {
                 config.ssl_mode(tokio_postgres::config::SslMode::Disable);
-                let (client, connection) = tokio::time::timeout_at(deadline, config.connect(NoTls))
-                    .await
-                    .map_err(|_| DatabaseError::PoolTimedOut)?
-                    .map_err(|error| map_pg_error(&error, None))?;
-                (client, spawn_connection(connection, &conn_error))
+                connect_with(&config, NoTls, deadline, &conn_error).await?
             }
             mode => {
                 config.ssl_mode(match mode {
@@ -107,12 +116,7 @@ impl PgConn {
                     options.ssl_client_cert.as_deref(),
                     options.ssl_client_key.as_deref(),
                 )?;
-                let tls = MakeRustlsConnect::new(tls_config);
-                let (client, connection) = tokio::time::timeout_at(deadline, config.connect(tls))
-                    .await
-                    .map_err(|_| DatabaseError::PoolTimedOut)?
-                    .map_err(|error| map_pg_error(&error, None))?;
-                (client, spawn_connection(connection, &conn_error))
+                connect_with(&config, MakeRustlsConnect::new(tls_config), deadline, &conn_error).await?
             }
         };
 
@@ -185,36 +189,22 @@ impl PgConn {
         persistent: bool,
         in_transaction: bool,
     ) -> Result<Vec<PgRow>, DatabaseError> {
-        let mut retried = false;
-        loop {
-            let encoded = encode_params(params, time_precision)?;
-            let (outcome, cache_key) = if persistent && self.statements.is_enabled() {
-                let (statement, cache_key) = self.prepare_cached(sql, params).await?;
-                let refs = param_refs(&encoded);
-                (self.client.query(&statement, &refs).await, Some(cache_key))
-            } else {
-                let typed: Vec<(PgParam, Type)> = encoded.into_iter().zip(params.iter().map(param_oid_hint)).collect();
-                let outcome = async {
-                    let mut stream = pin!(self.client.query_typed_raw(sql, typed).await?);
-                    let mut rows = Vec::new();
-                    while let Some(row) = stream.try_next().await? {
-                        rows.push(row);
-                    }
-                    Ok(rows)
+        self.run_stream(
+            sql,
+            params,
+            time_precision,
+            persistent,
+            in_transaction,
+            |stream| async move {
+                let mut stream = pin!(stream);
+                let mut rows = Vec::new();
+                while let Some(row) = stream.try_next().await? {
+                    rows.push(PgRow(row));
                 }
-                .await;
-                (outcome, None)
-            };
-            match outcome {
-                Ok(rows) => return Ok(rows.into_iter().map(PgRow).collect()),
-                Err(error) => {
-                    if self.should_retry_stale(&error, cache_key.as_ref(), in_transaction, &mut retried) {
-                        continue;
-                    }
-                    return Err(self.map_error(&error));
-                }
-            }
-        }
+                Ok(rows)
+            },
+        )
+        .await
     }
 
     pub(crate) async fn query_one(
@@ -225,11 +215,14 @@ impl PgConn {
         persistent: bool,
         in_transaction: bool,
     ) -> Result<Option<PgRow>, DatabaseError> {
-        let mut retried = false;
-        loop {
-            let (stream_res, cache_key) = self.start_row_stream(sql, params, time_precision, persistent).await?;
-            let outcome: Result<Option<PgRow>, tokio_postgres::Error> = async {
-                let mut stream = pin!(stream_res?);
+        self.run_stream(
+            sql,
+            params,
+            time_precision,
+            persistent,
+            in_transaction,
+            |stream| async move {
+                let mut stream = pin!(stream);
                 let mut first = None;
                 while let Some(row) = stream.try_next().await? {
                     if first.is_none() {
@@ -237,18 +230,9 @@ impl PgConn {
                     }
                 }
                 Ok(first)
-            }
-            .await;
-            match outcome {
-                Ok(row) => return Ok(row),
-                Err(error) => {
-                    if self.should_retry_stale(&error, cache_key.as_ref(), in_transaction, &mut retried) {
-                        continue;
-                    }
-                    return Err(self.map_error(&error));
-                }
-            }
-        }
+            },
+        )
+        .await
     }
 
     pub(crate) async fn execute(
@@ -259,20 +243,23 @@ impl PgConn {
         persistent: bool,
         in_transaction: bool,
     ) -> Result<DriverResult, DatabaseError> {
+        validate_pg_params(params)?;
+        let cached = persistent && self.statements.is_enabled();
         let mut retried = false;
         loop {
-            let encoded = encode_params(params, time_precision)?;
-            let (outcome, cache_key) = if persistent && self.statements.is_enabled() {
-                let (statement, cache_key) = self.prepare_cached(sql, params).await?;
-                let refs = param_refs(&encoded);
-                (self.client.execute(&statement, &refs).await, Some(cache_key))
+            let outcome = if cached {
+                let statement = self.prepare_cached(sql, params).await?;
+                self.client
+                    .execute_raw(&statement, pg_params(params, time_precision))
+                    .await
             } else {
+                let encoded: Vec<PgParam<'_>> = pg_params(params, time_precision).collect();
                 let typed: Vec<(&(dyn ToSql + Sync), Type)> = encoded
                     .iter()
                     .zip(params.iter().map(param_oid_hint))
                     .map(|(p, ty)| (p as &(dyn ToSql + Sync), ty))
                     .collect();
-                (self.client.execute_typed(sql, &typed).await, None)
+                self.client.execute_typed(sql, &typed).await
             };
             match outcome {
                 Ok(rows_affected) => {
@@ -281,12 +268,8 @@ impl PgConn {
                         last_insert_id: None,
                     });
                 }
-                Err(error) => {
-                    if self.should_retry_stale(&error, cache_key.as_ref(), in_transaction, &mut retried) {
-                        continue;
-                    }
-                    return Err(self.map_error(&error));
-                }
+                Err(error) if self.should_retry_stale(&error, cached, sql, params, in_transaction, &mut retried) => {}
+                Err(error) => return Err(self.map_error(&error)),
             }
         }
     }
@@ -299,11 +282,14 @@ impl PgConn {
         limit: usize,
         in_transaction: bool,
     ) -> Result<(Vec<PgRow>, bool), DatabaseError> {
-        let mut retried = false;
-        loop {
-            let (stream_res, cache_key) = self.start_row_stream(sql, params, time_precision, true).await?;
-            let outcome: Result<(Vec<PgRow>, bool), tokio_postgres::Error> = async {
-                let mut stream = pin!(stream_res?);
+        self.run_stream(
+            sql,
+            params,
+            time_precision,
+            true,
+            in_transaction,
+            move |stream| async move {
+                let mut stream = pin!(stream);
                 let mut rows = Vec::new();
                 let mut any = false;
                 while let Some(row) = stream.try_next().await? {
@@ -314,18 +300,9 @@ impl PgConn {
                 }
                 let modified = any || stream.rows_affected().is_some_and(|count| count > 0);
                 Ok((rows, modified))
-            }
-            .await;
-            match outcome {
-                Ok(result) => return Ok(result),
-                Err(error) => {
-                    if self.should_retry_stale(&error, cache_key.as_ref(), in_transaction, &mut retried) {
-                        continue;
-                    }
-                    return Err(self.map_error(&error));
-                }
-            }
-        }
+            },
+        )
+        .await
     }
 
     pub(crate) async fn query_result_sets(
@@ -335,35 +312,22 @@ impl PgConn {
         time_precision: u8,
         in_transaction: bool,
     ) -> Result<Vec<(Vec<PgRow>, DriverResult)>, DatabaseError> {
-        let mut retried = false;
-        loop {
-            let (stream_res, cache_key) = self.start_row_stream(sql, params, time_precision, true).await?;
-            let outcome: Result<Vec<(Vec<PgRow>, DriverResult)>, tokio_postgres::Error> = async {
-                let mut stream = pin!(stream_res?);
-                let mut rows = Vec::new();
-                while let Some(row) = stream.try_next().await? {
-                    rows.push(PgRow(row));
-                }
-                let rows_affected = stream.rows_affected().unwrap_or(rows.len() as u64);
-                Ok(vec![(
-                    rows,
-                    DriverResult {
-                        rows_affected,
-                        last_insert_id: None,
-                    },
-                )])
+        self.run_stream(sql, params, time_precision, true, in_transaction, |stream| async move {
+            let mut stream = pin!(stream);
+            let mut rows = Vec::new();
+            while let Some(row) = stream.try_next().await? {
+                rows.push(PgRow(row));
             }
-            .await;
-            match outcome {
-                Ok(sets) => return Ok(sets),
-                Err(error) => {
-                    if self.should_retry_stale(&error, cache_key.as_ref(), in_transaction, &mut retried) {
-                        continue;
-                    }
-                    return Err(self.map_error(&error));
-                }
-            }
-        }
+            let rows_affected = stream.rows_affected().unwrap_or(rows.len() as u64);
+            Ok(vec![(
+                rows,
+                DriverResult {
+                    rows_affected,
+                    last_insert_id: None,
+                },
+            )])
+        })
+        .await
     }
 
     pub(crate) async fn query_stream<'a>(
@@ -373,10 +337,11 @@ impl PgConn {
         time_precision: u8,
         in_transaction: bool,
     ) -> Result<BoxStream<'a, Result<DriverRow, DatabaseError>>, DatabaseError> {
+        validate_pg_params(params)?;
+        let cached = self.statements.is_enabled();
         let mut retried = false;
         loop {
-            let (stream_res, cache_key) = self.start_row_stream(sql, params, time_precision, true).await?;
-            match stream_res {
+            match self.start_row_stream(sql, params, time_precision, cached).await? {
                 Ok(stream) => {
                     let conn_error = Arc::clone(&self.conn_error);
                     return Ok(Box::pin(stream.map_ok(|row| DriverRow::Postgres(PgRow(row))).map_err(
@@ -389,12 +354,37 @@ impl PgConn {
                         },
                     )));
                 }
-                Err(error) => {
-                    if self.should_retry_stale(&error, cache_key.as_ref(), in_transaction, &mut retried) {
-                        continue;
-                    }
-                    return Err(self.map_error(&error));
-                }
+                Err(error) if self.should_retry_stale(&error, cached, sql, params, in_transaction, &mut retried) => {}
+                Err(error) => return Err(self.map_error(&error)),
+            }
+        }
+    }
+
+    async fn run_stream<T, F, Fut>(
+        &mut self,
+        sql: &str,
+        params: &[Value<'static>],
+        time_precision: u8,
+        persistent: bool,
+        in_transaction: bool,
+        mut consume: F,
+    ) -> Result<T, DatabaseError>
+    where
+        F: FnMut(tokio_postgres::RowStream) -> Fut,
+        Fut: Future<Output = Result<T, tokio_postgres::Error>>,
+    {
+        validate_pg_params(params)?;
+        let cached = persistent && self.statements.is_enabled();
+        let mut retried = false;
+        loop {
+            let outcome = match self.start_row_stream(sql, params, time_precision, cached).await? {
+                Ok(stream) => consume(stream).await,
+                Err(error) => Err(error),
+            };
+            match outcome {
+                Ok(result) => return Ok(result),
+                Err(error) if self.should_retry_stale(&error, cached, sql, params, in_transaction, &mut retried) => {}
+                Err(error) => return Err(self.map_error(&error)),
             }
         }
     }
@@ -404,36 +394,27 @@ impl PgConn {
         sql: &str,
         params: &[Value<'static>],
         time_precision: u8,
-        persistent: bool,
-    ) -> Result<
-        (
-            Result<tokio_postgres::RowStream, tokio_postgres::Error>,
-            Option<(String, Vec<ParamKind>)>,
-        ),
-        DatabaseError,
-    > {
-        let encoded = encode_params(params, time_precision)?;
-        if persistent && self.statements.is_enabled() {
-            let (statement, cache_key) = self.prepare_cached(sql, params).await?;
-            let res = self.client.query_raw(&statement, encoded).await;
-            return Ok((res, Some(cache_key)));
+        cached: bool,
+    ) -> Result<Result<tokio_postgres::RowStream, tokio_postgres::Error>, DatabaseError> {
+        if cached {
+            let statement = self.prepare_cached(sql, params).await?;
+            return Ok(self
+                .client
+                .query_raw(&statement, pg_params(params, time_precision))
+                .await);
         }
 
         // Unnamed statement (`""`) in one pipelined round-trip so `statement_cache_capacity(0)`
         // works with PgBouncer transaction pooling without creating named prepared statements.
-        let typed: Vec<(PgParam, Type)> = encoded.into_iter().zip(params.iter().map(param_oid_hint)).collect();
-        let res = self.client.query_typed_raw(sql, typed).await;
-        Ok((res, None))
+        let typed = params
+            .iter()
+            .map(|value| (PgParam { value, time_precision }, param_oid_hint(value)));
+        Ok(self.client.query_typed_raw(sql, typed).await)
     }
 
-    async fn prepare_cached(
-        &mut self,
-        sql: &str,
-        params: &[Value<'static>],
-    ) -> Result<(Statement, (String, Vec<ParamKind>)), DatabaseError> {
-        let key = (sql.to_owned(), params.iter().map(ParamKind::of).collect());
-        if let Some(statement) = self.statements.get(&key) {
-            return Ok((statement.clone(), key));
+    async fn prepare_cached(&mut self, sql: &str, params: &[Value<'static>]) -> Result<Statement, DatabaseError> {
+        if let Some(statement) = self.statements.get(sql, params) {
+            return Ok(statement.clone());
         }
         let param_types: Vec<Type> = params.iter().map(param_oid_hint).collect();
         let statement = self
@@ -442,8 +423,8 @@ impl PgConn {
             .await
             .map_err(|error| self.map_error(&error))?;
         // Dropping an evicted Statement sends PG `Close(S, name)` automatically.
-        let _evicted = self.statements.insert(key.clone(), statement.clone());
-        Ok((statement, key))
+        let _evicted = self.statements.insert(sql, params, statement.clone());
+        Ok(statement)
     }
 
     /// Handles stale cached plans (`0A000` in `RevalidateCachedQuery` after `ALTER TABLE`) and
@@ -452,13 +433,15 @@ impl PgConn {
     fn should_retry_stale(
         &mut self,
         error: &tokio_postgres::Error,
-        cache_key: Option<&(String, Vec<ParamKind>)>,
+        cached: bool,
+        sql: &str,
+        params: &[Value<'static>],
         in_transaction: bool,
         retried: &mut bool,
     ) -> bool {
-        let Some(key) = cache_key else {
+        if !cached {
             return false;
-        };
+        }
         let Some(db) = error.as_db_error() else {
             return false;
         };
@@ -467,8 +450,8 @@ impl PgConn {
         if !stale {
             return false;
         }
-        // Evict (and drop -> Close) regardless of transaction state so future queries don't reuse it...
-        self.statements.remove(key);
+        // Evict (and drop -> Close) regardless of transaction state so future queries don't reuse it.
+        self.statements.remove(sql, params);
         if !in_transaction && !*retried {
             *retried = true;
             return true;
@@ -527,7 +510,7 @@ fn map_pg_error(error: &tokio_postgres::Error, background: Option<DatabaseError>
     }
 
     // When the background connection task died (e.g. server `57P01` shutdown or TCP reset), prefer
-    // its real error over the generic "connection closed" error reported by the client channel...
+    // its real error over the generic "connection closed" error reported by the client channel.
     if let Some(bg) = background {
         return bg;
     }
@@ -553,21 +536,23 @@ fn find_io_error<'a>(error: &'a (dyn StdError + 'static)) -> Option<&'a std::io:
     None
 }
 
-struct PgParam {
-    value: Value<'static>,
+struct PgParam<'a> {
+    value: &'a Value<'static>,
     time_precision: u8,
 }
 
-impl std::fmt::Debug for PgParam {
+impl std::fmt::Debug for PgParam<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("[REDACTED]")
     }
 }
 
-fn encode_params(params: &[Value<'static>], time_precision: u8) -> Result<Vec<PgParam>, DatabaseError> {
-    let mut out = Vec::with_capacity(params.len());
+fn pg_params<'a>(params: &'a [Value<'static>], time_precision: u8) -> impl ExactSizeIterator<Item = PgParam<'a>> {
+    params.iter().map(move |value| PgParam { value, time_precision })
+}
+
+fn validate_pg_params(params: &[Value<'static>]) -> Result<(), DatabaseError> {
     for value in params {
-        // Validate fallible conversions up front so error messages match Laravel's contract...
         match value {
             Value::UnsignedInteger(Some(n)) => {
                 i64::try_from(*n)
@@ -584,25 +569,17 @@ fn encode_params(params: &[Value<'static>], time_precision: u8) -> Result<Vec<Pg
             }
             _ => {}
         }
-        out.push(PgParam {
-            value: value.clone(),
-            time_precision,
-        });
     }
-    Ok(out)
+    Ok(())
 }
 
-fn param_refs(params: &[PgParam]) -> Vec<&(dyn ToSql + Sync)> {
-    params.iter().map(|p| p as &(dyn ToSql + Sync)).collect()
-}
-
-impl ToSql for PgParam {
+impl ToSql for PgParam<'_> {
     fn accepts(_ty: &Type) -> bool {
         true
     }
 
     fn encode_format(&self, ty: &Type) -> Format {
-        match &self.value {
+        match self.value {
             Value::Boolean(Some(_)) => {
                 if *ty == Type::BOOL {
                     Format::Binary
@@ -631,7 +608,7 @@ impl ToSql for PgParam {
                 }
             }
             // Text format allows binding Rust strings cleanly to PostgreSQL native enums, domains,
-            // inet, uuid, citext, xml, numeric, and text/varchar without knowing custom OIDs...
+            // inet, uuid, citext, xml, numeric, and text/varchar without knowing custom OIDs.
             Value::Text(Some(_)) | Value::Ulid(Some(_)) => Format::Text,
             Value::Binary(Some(_)) => Format::Binary,
             Value::Date(Some(_)) => {
@@ -662,7 +639,7 @@ impl ToSql for PgParam {
                     Format::Text
                 }
             }
-            // Text format for NUMERIC preserves exact scale and works for domains too...
+            // Text format for NUMERIC preserves exact scale and works for domains too.
             Value::Decimal(Some(_)) => Format::Text,
             Value::Json(Some(_)) => {
                 if matches!(*ty, Type::JSONB | Type::JSON) {
@@ -690,26 +667,11 @@ impl ToSql for PgParam {
     }
 
     fn to_sql(&self, ty: &Type, out: &mut BytesMut) -> Result<IsNull, Box<dyn StdError + Sync + Send>> {
-        match &self.value {
-            Value::Boolean(None)
-            | Value::SmallInteger(None)
-            | Value::Integer(None)
-            | Value::BigInteger(None)
-            | Value::UnsignedInteger(None)
-            | Value::Real(None)
-            | Value::Double(None)
-            | Value::Text(None)
-            | Value::Binary(None)
-            | Value::Date(None)
-            | Value::Time(None)
-            | Value::DateTime(None)
-            | Value::Timestamp(None)
-            | Value::Decimal(None)
-            | Value::Json(None)
-            | Value::Uuid(None)
-            | Value::Ulid(None)
-            | Value::Vector(None) => Ok(IsNull::Yes),
+        if self.value.is_null() {
+            return Ok(IsNull::Yes);
+        }
 
+        match self.value {
             Value::Boolean(Some(b)) => {
                 if *ty == Type::BOOL {
                     out.put_u8(u8::from(*b));
@@ -812,6 +774,7 @@ impl ToSql for PgParam {
                 }
                 Ok(IsNull::No)
             }
+            _ => unreachable!("null values handled above"),
         }
     }
 
@@ -932,15 +895,7 @@ impl PgRow {
             Type::INT4 => Ok(i64::from(read_i32(bytes)?)),
             Type::INT8 => read_i64(bytes),
             Type::OID => Ok(i64::from(read_u32(bytes)?)),
-            Type::NUMERIC => {
-                let decimal = decode_pg_numeric(bytes)?;
-                if !decimal.is_integer() {
-                    return Err(crate::Error::msg(format!("the decimal {decimal} isn't a whole number")));
-                }
-                decimal
-                    .to_i64()
-                    .ok_or_else(|| crate::Error::msg(format!("the decimal {decimal} doesn't fit in an i64")))
-            }
+            Type::NUMERIC => decimal_to_i64(&decode_pg_numeric(bytes)?),
             _ => Err(type_mismatch("i64", ty)),
         }
     }
@@ -984,11 +939,8 @@ impl PgRow {
                 .ok_or_else(|| crate::error::fail("unsupported PostgreSQL jsonb version byte"))?;
             return Ok(std::str::from_utf8(payload)?.to_owned());
         }
-        if *ty == Type::CHAR {
-            return Ok(std::str::from_utf8(bytes)?.to_owned());
-        }
         // Reject clearly non-text binary built-ins so reading an INT4 as String fails cleanly,
-        // while allowing TEXT, VARCHAR, BPCHAR, NAME, JSON, CITEXT, XML, UNKNOWN, enums, and domains...
+        // while allowing TEXT, VARCHAR, BPCHAR, CHAR, NAME, JSON, CITEXT, XML, UNKNOWN, enums, and domains.
         if matches!(
             *ty,
             Type::BOOL
@@ -1221,7 +1173,7 @@ fn decode_pg_numeric(bytes: &[u8]) -> crate::Result<Decimal> {
 
     let signed = if sign == Sign::Minus { -magnitude } else { magnitude };
     // `ndigits` base-10000 groups starting at 10000^weight gives a natural decimal scale of
-    // `(ndigits - 1 - weight) * 4`...
+    // `(ndigits - 1 - weight) * 4`.
     let raw_scale = (ndigits as i64 - 1 - i64::from(weight)) * 4;
     let value = BigDecimal::new(signed, raw_scale);
     let scale = i64::from(dscale);

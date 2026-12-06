@@ -12,17 +12,31 @@ pub(crate) mod sqlite;
 pub(crate) mod tls;
 
 #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+use std::borrow::Borrow;
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
 use std::collections::HashMap;
 #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
-use std::hash::Hash;
+use std::hash::{Hash, Hasher};
 
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 
 use crate::db::Value;
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+use crate::numeric::Decimal;
 
 pub use self::error::{DatabaseError, ErrorKind, ServerError};
 pub(crate) use self::options::DriverOptions;
+
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+pub(crate) fn decimal_to_i64(decimal: &Decimal) -> crate::Result<i64> {
+    if !decimal.is_integer() {
+        return Err(crate::Error::msg(format!("the decimal {decimal} isn't a whole number")));
+    }
+    decimal
+        .to_i64()
+        .ok_or_else(|| crate::Error::msg(format!("the decimal {decimal} doesn't fit in an i64")))
+}
 
 /// The result of a non-returning statement (`INSERT`, `UPDATE`, `DELETE`, DDL).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -92,12 +106,114 @@ impl ParamKind {
     }
 }
 
-/// Small bounded LRU cache keyed by `(sql, param_kinds)`.
+/// Stack-backed parameter kind list; avoids heap allocation for queries with up to 16 bindings.
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+#[derive(Clone)]
+enum ParamKinds {
+    Inline([ParamKind; 16], u8),
+    Heap(Vec<ParamKind>),
+}
+
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+impl ParamKinds {
+    fn from_values(params: &[Value<'_>]) -> Self {
+        if params.len() <= 16 {
+            let mut buf = [ParamKind::Null; 16];
+            for (slot, value) in buf.iter_mut().zip(params) {
+                *slot = ParamKind::of(value);
+            }
+            Self::Inline(buf, params.len() as u8)
+        } else {
+            Self::Heap(params.iter().map(ParamKind::of).collect())
+        }
+    }
+
+    fn as_slice(&self) -> &[ParamKind] {
+        match self {
+            Self::Inline(buf, len) => &buf[..usize::from(*len)],
+            Self::Heap(vec) => vec,
+        }
+    }
+}
+
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+trait StatementKeyRef {
+    fn key_parts(&self) -> (&str, &[ParamKind]);
+}
+
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+impl Hash for dyn StatementKeyRef + '_ {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let (sql, kinds) = self.key_parts();
+        sql.hash(state);
+        kinds.hash(state);
+    }
+}
+
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+impl PartialEq for dyn StatementKeyRef + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.key_parts() == other.key_parts()
+    }
+}
+
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+impl Eq for dyn StatementKeyRef + '_ {}
+
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+#[derive(Clone)]
+struct StatementKey {
+    sql: String,
+    kinds: ParamKinds,
+}
+
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+impl StatementKeyRef for StatementKey {
+    fn key_parts(&self) -> (&str, &[ParamKind]) {
+        (&self.sql, self.kinds.as_slice())
+    }
+}
+
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+impl Hash for StatementKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        (self as &dyn StatementKeyRef).hash(state);
+    }
+}
+
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+impl PartialEq for StatementKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.key_parts() == other.key_parts()
+    }
+}
+
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+impl Eq for StatementKey {}
+
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+impl<'a> Borrow<dyn StatementKeyRef + 'a> for StatementKey {
+    fn borrow(&self) -> &(dyn StatementKeyRef + 'a) {
+        self
+    }
+}
+
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+struct LookupKey<'a>(&'a str, &'a [ParamKind]);
+
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+impl StatementKeyRef for LookupKey<'_> {
+    fn key_parts(&self) -> (&str, &[ParamKind]) {
+        (self.0, self.1)
+    }
+}
+
+/// Small bounded LRU cache keyed by `(sql, param_kinds)` with allocation-free hits.
 #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
 pub(crate) struct StatementCache<T> {
     capacity: usize,
     clock: u64,
-    entries: HashMap<(String, Vec<ParamKind>), (T, u64)>,
+    entries: HashMap<StatementKey, (T, u64)>,
 }
 
 #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
@@ -114,17 +230,23 @@ impl<T> StatementCache<T> {
         self.capacity > 0
     }
 
-    pub(crate) fn get(&mut self, key: &(String, Vec<ParamKind>)) -> Option<&T> {
-        let entry = self.entries.get_mut(key)?;
+    pub(crate) fn get(&mut self, sql: &str, params: &[Value<'_>]) -> Option<&T> {
+        let kinds = ParamKinds::from_values(params);
+        let lookup = LookupKey(sql, kinds.as_slice());
+        let entry = self.entries.get_mut(&lookup as &dyn StatementKeyRef)?;
         self.clock = self.clock.wrapping_add(1);
         entry.1 = self.clock;
         Some(&entry.0)
     }
 
-    pub(crate) fn insert(&mut self, key: (String, Vec<ParamKind>), value: T) -> Option<T> {
+    pub(crate) fn insert(&mut self, sql: &str, params: &[Value<'_>], value: T) -> Option<T> {
         if self.capacity == 0 {
             return Some(value);
         }
+        let key = StatementKey {
+            sql: sql.to_owned(),
+            kinds: ParamKinds::from_values(params),
+        };
         let evicted = if self.entries.len() >= self.capacity && !self.entries.contains_key(&key) {
             self.entries
                 .iter()
@@ -140,8 +262,10 @@ impl<T> StatementCache<T> {
     }
 
     #[cfg(feature = "database-postgres")]
-    pub(crate) fn remove(&mut self, key: &(String, Vec<ParamKind>)) -> Option<T> {
-        self.entries.remove(key).map(|(v, _)| v)
+    pub(crate) fn remove(&mut self, sql: &str, params: &[Value<'_>]) -> Option<T> {
+        let kinds = ParamKinds::from_values(params);
+        let lookup = LookupKey(sql, kinds.as_slice());
+        self.entries.remove(&lookup as &dyn StatementKeyRef).map(|(v, _)| v)
     }
 }
 
@@ -167,24 +291,27 @@ pub(crate) enum DriverConn {
 }
 
 impl DriverConn {
-    pub(crate) fn connect(
-        options: &DriverOptions,
+    // Lifecycle methods (`connect`, `ping`, `close`, `execute_simple`) erase deep driver futures
+    // (especially `mysql_async`) so `Connection::begin` and `Transaction` stay under rustc's default
+    // recursion limit (`tests/future_depth.rs`). Query methods stay unboxed because `Query::run_op`
+    // and `Query::cursor` already provide a single outer box.
+    pub(crate) fn connect<'a>(
+        options: &'a DriverOptions,
         deadline: tokio::time::Instant,
-    ) -> BoxFuture<'static, Result<Self, DatabaseError>> {
-        let options = options.clone();
+    ) -> BoxFuture<'a, Result<Self, DatabaseError>> {
         Box::pin(async move {
             match options {
                 #[cfg(feature = "database-postgres")]
                 DriverOptions::Postgres(options) => {
-                    postgres::PgConn::connect(&options, deadline).await.map(Self::Postgres)
+                    postgres::PgConn::connect(options, deadline).await.map(Self::Postgres)
                 }
                 #[cfg(feature = "database-mysql")]
                 DriverOptions::MySql { options, .. } => {
-                    mysql::MySqlConn::connect(&options, deadline).await.map(Self::MySql)
+                    mysql::MySqlConn::connect(options, deadline).await.map(Self::MySql)
                 }
                 #[cfg(feature = "database-sqlite")]
                 DriverOptions::Sqlite(options) => {
-                    sqlite::SqliteConn::connect(&options, deadline).await.map(Self::Sqlite)
+                    sqlite::SqliteConn::connect(options, deadline).await.map(Self::Sqlite)
                 }
             }
         })
@@ -240,185 +367,171 @@ impl DriverConn {
         })
     }
 
-    pub(crate) fn query_all<'a>(
-        &'a mut self,
-        sql: &'a str,
-        params: &'a [Value<'static>],
+    pub(crate) async fn query_all(
+        &mut self,
+        sql: &str,
+        params: &[Value<'static>],
         time_precision: u8,
         persistent: bool,
         in_transaction: bool,
-    ) -> BoxFuture<'a, Result<Vec<DriverRow>, DatabaseError>> {
-        Box::pin(async move {
-            let _ = in_transaction;
-            match self {
-                #[cfg(feature = "database-postgres")]
-                Self::Postgres(conn) => conn
-                    .query_all(sql, params, time_precision, persistent, in_transaction)
-                    .await
-                    .map(|rows| rows.into_iter().map(DriverRow::Postgres).collect()),
-                #[cfg(feature = "database-mysql")]
-                Self::MySql(conn) => conn
-                    .query_all(sql, params, time_precision, persistent)
-                    .await
-                    .map(|rows| rows.into_iter().map(DriverRow::MySql).collect()),
-                #[cfg(feature = "database-sqlite")]
-                Self::Sqlite(conn) => conn
-                    .query_all(sql, params, time_precision, persistent)
-                    .await
-                    .map(|rows| rows.into_iter().map(DriverRow::Sqlite).collect()),
-            }
-        })
+    ) -> Result<Vec<DriverRow>, DatabaseError> {
+        let _ = in_transaction;
+        match self {
+            #[cfg(feature = "database-postgres")]
+            Self::Postgres(conn) => conn
+                .query_all(sql, params, time_precision, persistent, in_transaction)
+                .await
+                .map(|rows| rows.into_iter().map(DriverRow::Postgres).collect()),
+            #[cfg(feature = "database-mysql")]
+            Self::MySql(conn) => conn
+                .query_all(sql, params, time_precision, persistent)
+                .await
+                .map(|rows| rows.into_iter().map(DriverRow::MySql).collect()),
+            #[cfg(feature = "database-sqlite")]
+            Self::Sqlite(conn) => conn
+                .query_all(sql, params, time_precision, persistent)
+                .await
+                .map(|rows| rows.into_iter().map(DriverRow::Sqlite).collect()),
+        }
     }
 
-    pub(crate) fn query_one<'a>(
-        &'a mut self,
-        sql: &'a str,
-        params: &'a [Value<'static>],
+    pub(crate) async fn query_one(
+        &mut self,
+        sql: &str,
+        params: &[Value<'static>],
         time_precision: u8,
         persistent: bool,
         in_transaction: bool,
-    ) -> BoxFuture<'a, Result<Option<DriverRow>, DatabaseError>> {
-        Box::pin(async move {
-            let _ = in_transaction;
-            match self {
-                #[cfg(feature = "database-postgres")]
-                Self::Postgres(conn) => conn
-                    .query_one(sql, params, time_precision, persistent, in_transaction)
-                    .await
-                    .map(|row| row.map(DriverRow::Postgres)),
-                #[cfg(feature = "database-mysql")]
-                Self::MySql(conn) => conn
-                    .query_one(sql, params, time_precision, persistent)
-                    .await
-                    .map(|row| row.map(DriverRow::MySql)),
-                #[cfg(feature = "database-sqlite")]
-                Self::Sqlite(conn) => conn
-                    .query_one(sql, params, time_precision, persistent)
-                    .await
-                    .map(|row| row.map(DriverRow::Sqlite)),
-            }
-        })
+    ) -> Result<Option<DriverRow>, DatabaseError> {
+        let _ = in_transaction;
+        match self {
+            #[cfg(feature = "database-postgres")]
+            Self::Postgres(conn) => conn
+                .query_one(sql, params, time_precision, persistent, in_transaction)
+                .await
+                .map(|row| row.map(DriverRow::Postgres)),
+            #[cfg(feature = "database-mysql")]
+            Self::MySql(conn) => conn
+                .query_one(sql, params, time_precision, persistent)
+                .await
+                .map(|row| row.map(DriverRow::MySql)),
+            #[cfg(feature = "database-sqlite")]
+            Self::Sqlite(conn) => conn
+                .query_one(sql, params, time_precision, persistent)
+                .await
+                .map(|row| row.map(DriverRow::Sqlite)),
+        }
     }
 
-    pub(crate) fn execute<'a>(
-        &'a mut self,
-        sql: &'a str,
-        params: &'a [Value<'static>],
+    pub(crate) async fn execute(
+        &mut self,
+        sql: &str,
+        params: &[Value<'static>],
         time_precision: u8,
         persistent: bool,
         in_transaction: bool,
-    ) -> BoxFuture<'a, Result<DriverResult, DatabaseError>> {
-        Box::pin(async move {
-            let _ = in_transaction;
-            match self {
-                #[cfg(feature = "database-postgres")]
-                Self::Postgres(conn) => {
-                    conn.execute(sql, params, time_precision, persistent, in_transaction)
-                        .await
-                }
-                #[cfg(feature = "database-mysql")]
-                Self::MySql(conn) => conn.execute(sql, params, time_precision, persistent).await,
-                #[cfg(feature = "database-sqlite")]
-                Self::Sqlite(conn) => conn.execute(sql, params, time_precision, persistent).await,
+    ) -> Result<DriverResult, DatabaseError> {
+        let _ = in_transaction;
+        match self {
+            #[cfg(feature = "database-postgres")]
+            Self::Postgres(conn) => {
+                conn.execute(sql, params, time_precision, persistent, in_transaction)
+                    .await
             }
-        })
+            #[cfg(feature = "database-mysql")]
+            Self::MySql(conn) => conn.execute(sql, params, time_precision, persistent).await,
+            #[cfg(feature = "database-sqlite")]
+            Self::Sqlite(conn) => conn.execute(sql, params, time_precision, persistent).await,
+        }
     }
 
-    pub(crate) fn returning<'a>(
-        &'a mut self,
-        sql: &'a str,
-        params: &'a [Value<'static>],
+    pub(crate) async fn returning(
+        &mut self,
+        sql: &str,
+        params: &[Value<'static>],
         time_precision: u8,
         limit: usize,
         in_transaction: bool,
-    ) -> BoxFuture<'a, Result<(Vec<DriverRow>, bool), DatabaseError>> {
-        Box::pin(async move {
-            let _ = in_transaction;
-            match self {
-                #[cfg(feature = "database-postgres")]
-                Self::Postgres(conn) => conn
-                    .returning(sql, params, time_precision, limit, in_transaction)
-                    .await
-                    .map(|(rows, modified)| (rows.into_iter().map(DriverRow::Postgres).collect(), modified)),
-                #[cfg(feature = "database-mysql")]
-                Self::MySql(conn) => conn
-                    .returning(sql, params, time_precision, limit)
-                    .await
-                    .map(|(rows, modified)| (rows.into_iter().map(DriverRow::MySql).collect(), modified)),
-                #[cfg(feature = "database-sqlite")]
-                Self::Sqlite(conn) => conn
-                    .returning(sql, params, time_precision, limit)
-                    .await
-                    .map(|(rows, modified)| (rows.into_iter().map(DriverRow::Sqlite).collect(), modified)),
-            }
-        })
+    ) -> Result<(Vec<DriverRow>, bool), DatabaseError> {
+        let _ = in_transaction;
+        match self {
+            #[cfg(feature = "database-postgres")]
+            Self::Postgres(conn) => conn
+                .returning(sql, params, time_precision, limit, in_transaction)
+                .await
+                .map(|(rows, modified)| (rows.into_iter().map(DriverRow::Postgres).collect(), modified)),
+            #[cfg(feature = "database-mysql")]
+            Self::MySql(conn) => conn
+                .returning(sql, params, time_precision, limit)
+                .await
+                .map(|(rows, modified)| (rows.into_iter().map(DriverRow::MySql).collect(), modified)),
+            #[cfg(feature = "database-sqlite")]
+            Self::Sqlite(conn) => conn
+                .returning(sql, params, time_precision, limit)
+                .await
+                .map(|(rows, modified)| (rows.into_iter().map(DriverRow::Sqlite).collect(), modified)),
+        }
     }
 
-    pub(crate) fn query_result_sets<'a>(
+    pub(crate) async fn query_result_sets(
+        &mut self,
+        sql: &str,
+        params: &[Value<'static>],
+        time_precision: u8,
+        in_transaction: bool,
+    ) -> Result<Vec<DriverResultSet>, DatabaseError> {
+        let _ = in_transaction;
+        match self {
+            #[cfg(feature = "database-postgres")]
+            Self::Postgres(conn) => conn
+                .query_result_sets(sql, params, time_precision, in_transaction)
+                .await
+                .map(|sets| {
+                    sets.into_iter()
+                        .map(|(rows, res)| (rows.into_iter().map(DriverRow::Postgres).collect(), res))
+                        .collect()
+                }),
+            #[cfg(feature = "database-mysql")]
+            Self::MySql(conn) => conn.query_result_sets(sql, params, time_precision).await.map(|sets| {
+                sets.into_iter()
+                    .map(|(rows, res)| (rows.into_iter().map(DriverRow::MySql).collect(), res))
+                    .collect()
+            }),
+            #[cfg(feature = "database-sqlite")]
+            Self::Sqlite(conn) => conn.query_result_sets(sql, params, time_precision).await.map(|sets| {
+                sets.into_iter()
+                    .map(|(rows, res)| (rows.into_iter().map(DriverRow::Sqlite).collect(), res))
+                    .collect()
+            }),
+        }
+    }
+
+    pub(crate) async fn column_names(&mut self, sql: &str) -> Result<Vec<String>, DatabaseError> {
+        match self {
+            #[cfg(feature = "database-postgres")]
+            Self::Postgres(conn) => conn.column_names(sql).await,
+            #[cfg(feature = "database-mysql")]
+            Self::MySql(conn) => conn.column_names(sql).await,
+            #[cfg(feature = "database-sqlite")]
+            Self::Sqlite(conn) => conn.column_names(sql).await,
+        }
+    }
+
+    pub(crate) async fn query_stream<'a>(
         &'a mut self,
         sql: &'a str,
         params: &'a [Value<'static>],
         time_precision: u8,
         in_transaction: bool,
-    ) -> BoxFuture<'a, Result<Vec<DriverResultSet>, DatabaseError>> {
-        Box::pin(async move {
-            let _ = in_transaction;
-            match self {
-                #[cfg(feature = "database-postgres")]
-                Self::Postgres(conn) => conn
-                    .query_result_sets(sql, params, time_precision, in_transaction)
-                    .await
-                    .map(|sets| {
-                        sets.into_iter()
-                            .map(|(rows, res)| (rows.into_iter().map(DriverRow::Postgres).collect(), res))
-                            .collect()
-                    }),
-                #[cfg(feature = "database-mysql")]
-                Self::MySql(conn) => conn.query_result_sets(sql, params, time_precision).await.map(|sets| {
-                    sets.into_iter()
-                        .map(|(rows, res)| (rows.into_iter().map(DriverRow::MySql).collect(), res))
-                        .collect()
-                }),
-                #[cfg(feature = "database-sqlite")]
-                Self::Sqlite(conn) => conn.query_result_sets(sql, params, time_precision).await.map(|sets| {
-                    sets.into_iter()
-                        .map(|(rows, res)| (rows.into_iter().map(DriverRow::Sqlite).collect(), res))
-                        .collect()
-                }),
-            }
-        })
-    }
-
-    pub(crate) fn column_names<'a>(&'a mut self, sql: &'a str) -> BoxFuture<'a, Result<Vec<String>, DatabaseError>> {
-        Box::pin(async move {
-            match self {
-                #[cfg(feature = "database-postgres")]
-                Self::Postgres(conn) => conn.column_names(sql).await,
-                #[cfg(feature = "database-mysql")]
-                Self::MySql(conn) => conn.column_names(sql).await,
-                #[cfg(feature = "database-sqlite")]
-                Self::Sqlite(conn) => conn.column_names(sql).await,
-            }
-        })
-    }
-
-    pub(crate) fn query_stream<'a>(
-        &'a mut self,
-        sql: &'a str,
-        params: &'a [Value<'static>],
-        time_precision: u8,
-        in_transaction: bool,
-    ) -> BoxFuture<'a, Result<BoxStream<'a, Result<DriverRow, DatabaseError>>, DatabaseError>> {
-        Box::pin(async move {
-            let _ = in_transaction;
-            match self {
-                #[cfg(feature = "database-postgres")]
-                Self::Postgres(conn) => conn.query_stream(sql, params, time_precision, in_transaction).await,
-                #[cfg(feature = "database-mysql")]
-                Self::MySql(conn) => conn.query_stream(sql, params, time_precision).await,
-                #[cfg(feature = "database-sqlite")]
-                Self::Sqlite(conn) => conn.query_stream(sql, params, time_precision).await,
-            }
-        })
+    ) -> Result<BoxStream<'a, Result<DriverRow, DatabaseError>>, DatabaseError> {
+        let _ = in_transaction;
+        match self {
+            #[cfg(feature = "database-postgres")]
+            Self::Postgres(conn) => conn.query_stream(sql, params, time_precision, in_transaction).await,
+            #[cfg(feature = "database-mysql")]
+            Self::MySql(conn) => conn.query_stream(sql, params, time_precision).await,
+            #[cfg(feature = "database-sqlite")]
+            Self::Sqlite(conn) => conn.query_stream(sql, params, time_precision).await,
+        }
     }
 }
