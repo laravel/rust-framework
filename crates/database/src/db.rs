@@ -392,6 +392,7 @@ struct Entry {
     name: String,
     config: ConnectionConfig,
     base_path: PathBuf,
+    migrations_table: String,
     pools: Mutex<Arc<Pools>>,
     diagnostics: Arc<Diagnostics>,
     global_diagnostics: Arc<Diagnostics>,
@@ -416,6 +417,7 @@ impl Entry {
             name,
             config,
             base_path: manager.base_path.clone(),
+            migrations_table: manager.migrations_table.clone(),
             pools: Mutex::new(Arc::new(pools)),
             diagnostics: Arc::default(),
             global_diagnostics: Arc::clone(&manager.diagnostics),
@@ -519,6 +521,7 @@ struct Registry {
 pub struct DatabaseManager {
     id: u64,
     base_path: PathBuf,
+    migrations_table: String,
     registry: Mutex<Registry>,
     diagnostics: Arc<Diagnostics>,
     lifecycle: Arc<Lifecycle>,
@@ -536,6 +539,7 @@ impl DatabaseManager {
         let manager = Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             base_path: base_path.into(),
+            migrations_table: config.migrations_table.clone(),
             diagnostics: Arc::default(),
             lifecycle: Arc::default(),
             refresh: OnceLock::new(),
