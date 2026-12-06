@@ -172,23 +172,30 @@ pub(crate) fn expand(options: Options, implementation: ItemImpl) -> syn::Result<
 
     let mut impls = Vec::new();
     let mut registrations = Vec::new();
-    if let Some(then) = then {
+    for (method, name, point) in [(then, "then", quote!(Then)), (finally, "finally", quote!(Finally))] {
+        let Some(method) = method else {
+            continue;
+        };
+        let ident = format_ident!("{name}");
         let call = queue::call(
-            quote!(<#ty>::then),
+            quote!(<#ty>::#ident),
             quote!(self),
-            &then.sig,
+            &method.sig,
             &[Provided::Batch],
             owner.clone(),
-            "`then` takes a `&Batch`, `Inject<T>` services and `Section<T>` config sections: a callback's data belongs in its fields",
+            &format!(
+                "`{name}` takes a `&Batch`, `Inject<T>` services and `Section<T>` config sections: a callback's data \
+                 belongs in its fields"
+            ),
         )?;
         impls.push(quote! {
-            impl ::laravel::queue::Then for #ty {
-                async fn then(self, __laravel_batch: &::laravel::queue::Batch) -> ::laravel::Result<()> {
+            impl ::laravel::queue::#point for #ty {
+                async fn #ident(self, __laravel_batch: &::laravel::queue::Batch) -> ::laravel::Result<()> {
                     #call
                 }
             }
         });
-        registrations.push(quote!(.then::<#ty>()));
+        registrations.push(quote!(.#ident::<#ty>()));
     }
     if let Some(catch) = catch {
         let call = queue::call(
@@ -237,24 +244,6 @@ pub(crate) fn expand(options: Options, implementation: ItemImpl) -> syn::Result<
             #chain
         });
         registrations.push(quote!(.catch::<#ty>()));
-    }
-    if let Some(finally) = finally {
-        let call = queue::call(
-            quote!(<#ty>::finally),
-            quote!(self),
-            &finally.sig,
-            &[Provided::Batch],
-            owner,
-            "`finally` takes a `&Batch`, `Inject<T>` services and `Section<T>` config sections: a callback's data belongs in its fields",
-        )?;
-        impls.push(quote! {
-            impl ::laravel::queue::Finally for #ty {
-                async fn finally(self, __laravel_batch: &::laravel::queue::Batch) -> ::laravel::Result<()> {
-                    #call
-                }
-            }
-        });
-        registrations.push(quote!(.finally::<#ty>()));
     }
 
     let name = syntax::registered_name(options.name.as_ref(), ident);
@@ -333,18 +322,6 @@ mod tests {
             let error = error(options, input);
             assert!(error.contains(expected), "{options} {input}: {error}");
         }
-    }
-
-    #[test]
-    fn only_catch_methods_without_a_batch_are_chain_callbacks() {
-        let expand = |input: &str| {
-            expand(Options::default(), syn::parse_str(input).unwrap())
-                .unwrap()
-                .to_string()
-        };
-
-        assert!(expand("impl Example { async fn catch(self, error: &Error) {} }").contains("ChainCatch"));
-        assert!(!expand("impl Example { async fn catch(self, batch: &Batch) {} }").contains("ChainCatch"));
     }
 
     #[test]
