@@ -281,7 +281,7 @@ impl tracing::field::Visit for EventFields<'_> {
 
 pub(super) fn shut_down(provider: &SdkTracerProvider) {
     if let Err(error) = provider.shutdown() {
-        crate::foundation::telemetry::logging(
+        telemetry::logging(
             &error,
             || tracing::warn!(target: "laravel::opentelemetry", %error, "Spans couldn't be exported before exiting"),
         );

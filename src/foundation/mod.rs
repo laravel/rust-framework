@@ -41,7 +41,7 @@ pub use self::provider::{Providers, ServiceProvider};
 pub(crate) use self::shutdown::Shutdown;
 use crate::cache::{CacheManager, CacheManagerInternals as _};
 use crate::clock::Clock;
-use crate::config::{Config, Env, EnvInternals as _, InvalidEnv};
+use crate::config::{Config, ConfigInternals as _, Env, EnvInternals as _, InvalidEnv};
 use crate::console::{Commands, CommandsInternals as _, ConsoleInternals as _};
 use crate::container::{CallbackResult, Container, Inject, Registrar, Services};
 use crate::context::{App, Context, Internals};
@@ -1225,19 +1225,19 @@ fn assemble(
         parts.insert(crate::task::ticks::Ticking::default());
         parts.insert(AuthProblems(auth_problems));
 
+        let reporter = Arc::clone(handler.reporter());
+        parts.insert_shared(handler);
+
         App {
             services: Services::new(Weak::clone(shared), Arc::clone(&config), bindings),
-            reporter: Arc::clone(handler.reporter()),
+            reporter,
             encrypter,
             config,
             shutdown: Shutdown::default(),
             clock: Clock::default(),
             lottery_draws: crate::lottery::Draws::default(),
             host: std::sync::OnceLock::new(),
-            parts: {
-                parts.insert_shared(handler);
-                parts
-            },
+            parts,
         }
     });
     if let Some(factories) = cache {
