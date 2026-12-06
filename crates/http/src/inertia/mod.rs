@@ -16,6 +16,7 @@ use http::request::Parts;
 
 use ::inertia::PropError;
 use ::inertia::axum::{InertiaLayer, MissingInertiaLayer};
+#[cfg(not(target_arch = "wasm32"))]
 use ::inertia::ssr::HttpGateway;
 pub use ::inertia::testing::AssertablePage;
 pub use ::inertia::{
@@ -1000,16 +1001,17 @@ fn config<T: Middleware>(middleware: &Arc<T>, failure: &Arc<Mutex<Option<Error>>
         None => config.version_with(move || vite.manifest_hash().unwrap_or_default()),
     };
 
+    #[cfg(not(target_arch = "wasm32"))]
     if settings.inertia.ssr {
-        config.ssr(
+        return config.ssr(
             HttpGateway::new()
                 .hot_file(settings.app.public_path("hot"))
                 .bundle(settings.app.base_path.join("bootstrap/ssr/app.js"))
                 .watch(settings.app.debug),
-        )
-    } else {
-        config
+        );
     }
+
+    config
 }
 
 /// Inertia keeps its flash data and validation errors in the request's [`Session`](crate::session::Session).
