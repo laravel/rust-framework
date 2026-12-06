@@ -1,4 +1,3 @@
-use crate::console::ConsoleInternals as _;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -17,8 +16,7 @@ use super::expression::Expression;
 use super::{Action, Call, Filter, FilterResult, Hook, TaskInfo, TaskOutput, TaskResult, callback};
 use crate::Result;
 use crate::config::Config;
-use crate::console::Invoke;
-use crate::console::{Commands, CommandsInternals as _, Console};
+use crate::console::{Commands, CommandsInternals as _, Console, ConsoleInternals as _, Invoke};
 use crate::container::{Callback, CallbackResult, Requirement};
 use crate::context::{Context, Internals};
 use crate::errors::panic;
@@ -782,8 +780,8 @@ async fn output_file(path: &Path, mode: OutputMode) -> Result<tokio::fs::File> {
 #[derive(Debug)]
 struct ProcessExited(Option<i32>);
 
-impl std::fmt::Display for ProcessExited {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for ProcessExited {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
             Some(code) => write!(f, "the process exited with status {code}"),
             None => f.write_str("the process exited with a signal"),
