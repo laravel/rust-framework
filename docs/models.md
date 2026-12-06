@@ -195,6 +195,7 @@ Laravel supports the following field types out of the box (any of them may be wr
 | `Json<T>`, `serde_json::Value`, `#[derive(db::Json)]` | `laravel::db` | [JSON columns](#json-columns) |
 | `#[derive(Enum)]` | Prelude | [Enum columns](#enum-columns) |
 | `Vector` | `laravel::db::Vector` | Vector embeddings (`pgvector` / MariaDB) |
+| `Array<T>` | `laravel::db::Array` | [Arrays](database.md#array-columns) (PostgreSQL arrays, JSON elsewhere) |
 | `Encrypted<T>` | `laravel::crypt::Encrypted` | [Encrypted columns](encryption.md#encrypting-model-columns) |
 | `PasswordHash` | `laravel::hash::PasswordHash` | Hashed passwords |
 | `RememberToken` | `laravel::auth::RememberToken` | Authentication remember tokens |

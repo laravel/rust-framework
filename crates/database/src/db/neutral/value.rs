@@ -86,6 +86,9 @@ pub enum Value<'a> {
     /// read without a cast, as in `INSERT INTO posts (embedding) VALUES ($1)` or
     /// `ORDER BY embedding <=> $1`.
     Vector(Option<Cow<'a, [f32]>>),
+    /// An array: native on PostgreSQL, and a JSON array on MySQL and SQLite. Build it from an
+    /// [`Array`](crate::db::Array).
+    Array(super::array::ArrayValue<'a>),
 }
 
 impl Value<'_> {
@@ -131,6 +134,7 @@ impl Value<'_> {
             Self::Uuid(value) => Value::Uuid(value),
             Self::Ulid(value) => Value::Ulid(value),
             Self::Vector(value) => Value::Vector(value.map(|value| Cow::Owned(value.into_owned()))),
+            Self::Array(value) => Value::Array(value.into_owned()),
         }
     }
 
@@ -154,6 +158,7 @@ impl Value<'_> {
             Self::Uuid(value) => value.is_none(),
             Self::Ulid(value) => value.is_none(),
             Self::Vector(value) => value.is_none(),
+            Self::Array(value) => value.is_null(),
         }
     }
 
@@ -200,6 +205,7 @@ impl Value<'_> {
             Self::Uuid(value) => serde_json::to_value(value),
             Self::Ulid(value) => serde_json::to_value(value),
             Self::Vector(value) => serde_json::to_value(value),
+            Self::Array(value) => value.to_json(),
         };
 
         Ok(JsonPayload::Value(value?))

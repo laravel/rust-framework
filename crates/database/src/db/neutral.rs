@@ -42,6 +42,7 @@ macro_rules! native_from {
     };
 }
 
+mod array;
 mod json;
 mod query;
 mod row;
@@ -57,6 +58,7 @@ use crate::config::database::ConnectionConfig;
 
 use super::{Backend, Connection, Entry, Literal, QueryInfo, sqlx};
 
+pub use array::{Array, ArrayElement, ArrayValue};
 pub use json::JsonElement;
 pub(crate) use query::RowReader;
 pub use query::{AnyQuery, AnyQueryResult, AnyResultSet};
