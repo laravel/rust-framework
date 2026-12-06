@@ -36,7 +36,8 @@ enum Color {
 struct Style {
     foreground: Option<Color>,
     background: Option<Color>,
-    options: u8,
+    /// The `options` attribute's SGR codes, each as the bit `1 << code`.
+    options: u16,
 }
 
 pub(crate) fn render(text: &str, colors: Colors) -> String {
@@ -119,14 +120,15 @@ impl Style {
                 }
                 "options" => {
                     for option in value.split(',') {
-                        self.options |= match option {
+                        let code = match option {
                             "bold" => 1,
-                            "underscore" => 2,
-                            "blink" => 4,
-                            "reverse" => 8,
-                            "conceal" => 16,
+                            "underscore" => 4,
+                            "blink" => 5,
+                            "reverse" => 7,
+                            "conceal" => 8,
                             _ => return None,
                         };
+                        self.options |= 1 << code;
                     }
                     4
                 }
@@ -153,11 +155,11 @@ impl Style {
 
         for (color, background) in [(self.foreground, false), (self.background, true)] {
             if let Some(color) = color {
-                color.write(output, background, colors);
+                output.push_str(&color.code(colors).sgr(background));
             }
         }
-        for (bit, code) in [(1, 1), (2, 4), (4, 5), (8, 7), (16, 8)] {
-            if self.options & bit != 0 {
+        for code in 1..=8 {
+            if self.options & (1 << code) != 0 {
                 let _ = write!(output, "\x1b[{code}m");
             }
         }
@@ -205,10 +207,6 @@ impl Color {
             return Some(Self::Rgb(rgb));
         }
         palette::rgb(value).map(Self::Rgb)
-    }
-
-    fn write(self, output: &mut String, background: bool, colors: Colors) {
-        output.push_str(&self.code(colors).sgr(background));
     }
 
     fn code(self, colors: Colors) -> Code {

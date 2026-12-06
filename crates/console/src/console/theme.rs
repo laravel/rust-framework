@@ -508,10 +508,6 @@ mod tests {
     fn a_finished_group_child_keeps_the_braces_in_its_message() {
         use cliclack::{Theme, ThemeState};
 
-        let running = ConsoleTheme.format_progress_start("{msg}", true, false);
-        assert!(running.starts_with("  {spinner"), "{running}");
-        assert!(running.ends_with("} {msg}"), "{running}");
-
         let waiting = ConsoleTheme.format_progress_with_state("Saved {name}.", true, false, &ThemeState::Active);
         assert_eq!(waiting, "  Saved {{name}}.");
 

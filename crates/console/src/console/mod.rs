@@ -410,10 +410,7 @@ impl Commands {
             .map(|command| &command.definition)
             .filter(|command| !command.is_hide_set())
             .collect();
-        commands.sort_by_key(|command| {
-            let name = command.get_name();
-            (name.split_once(':').map_or("", |(namespace, _)| namespace), name)
-        });
+        commands.sort_by_key(|command| (namespace(command.get_name()), command.get_name()));
 
         let width = commands
             .iter()
@@ -429,7 +426,7 @@ impl Commands {
 
         for command in commands {
             let name = command.get_name();
-            let namespace = name.split_once(':').map_or("", |(namespace, _)| namespace);
+            let namespace = namespace(name);
             if namespace != previous_namespace {
                 let _ = writeln!(listing, "\n{heading} {namespace}{heading:#}");
                 previous_namespace = namespace;
@@ -448,6 +445,11 @@ impl Commands {
 
         listing.into()
     }
+}
+
+/// A command's first namespace, such as `cache` for `cache:clear`, or nothing for a bare command.
+fn namespace(name: &str) -> &str {
+    name.split_once(':').map_or("", |(namespace, _)| namespace)
 }
 
 /// What Laravel's own crates validate and execute on [`Commands`].
@@ -545,10 +547,10 @@ impl CommandsInternals for Commands {
                 Ok(matches)
             }
         });
+        let bin_name = root.get_bin_name().unwrap_or("app");
         let mut matches = match parsed {
             Ok(matches) => matches,
             Err(error) => {
-                let bin_name = root.get_bin_name().unwrap_or("app");
                 return Ok(arguments::render_parse_error(
                     error,
                     &definition,
@@ -567,7 +569,7 @@ impl CommandsInternals for Commands {
 
         let (name, matches) = matches.remove_subcommand().expect("a subcommand is required");
         let registered = &self.registered[&name];
-        let mut definition = definition.bin_name(root.get_bin_name().unwrap_or("app"));
+        let mut definition = definition.bin_name(bin_name);
         definition.build();
 
         let context = Context::expect("console command execution");

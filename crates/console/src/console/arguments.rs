@@ -1,12 +1,11 @@
 //! The console's global options, and the clap code that parses them across subcommands, stops
 //! commands from redefining them, and renders parse errors and help.
 
-use super::ConsoleInternals as _;
 use std::ffi::OsString;
 
 use clap::error::{ContextKind, ContextValue};
 
-use super::{Console, Verbosity};
+use super::{Console, ConsoleInternals as _, Verbosity};
 
 /// The global options every command accepts, as long and short names.
 const GLOBAL_OPTIONS: [(&str, char); 3] = [("no-interaction", 'n'), ("quiet", 'q'), ("verbose", 'v')];
@@ -150,15 +149,7 @@ pub(super) fn with_local_verbosity(mut command: clap::Command) -> clap::Command 
         command.arg(verbose_option().global(false))
     };
 
-    let children: Vec<_> = command
-        .get_subcommands()
-        .map(|child| child.get_name().to_owned())
-        .collect();
-    for name in children {
-        command = command.mut_subcommand(name, with_local_verbosity);
-    }
-
-    command
+    each_subcommand(command, with_local_verbosity)
 }
 
 fn without_display_actions(mut command: clap::Command) -> clap::Command {
@@ -202,12 +193,16 @@ fn without_display_actions(mut command: clap::Command) -> clap::Command {
         command = command.mut_arg(id, |arg| arg.action(clap::ArgAction::SetTrue));
     }
 
-    let children: Vec<_> = command
+    each_subcommand(command, without_display_actions)
+}
+
+fn each_subcommand(mut command: clap::Command, transform: fn(clap::Command) -> clap::Command) -> clap::Command {
+    let names: Vec<_> = command
         .get_subcommands()
         .map(|child| child.get_name().to_owned())
         .collect();
-    for name in children {
-        command = command.mut_subcommand(name, without_display_actions);
+    for name in names {
+        command = command.mut_subcommand(name, transform);
     }
 
     command
@@ -327,15 +322,10 @@ fn parser_message(error: &clap::Error) -> Option<String> {
             argument(Context::InvalidArg)?,
         ),
         Kind::TooFewValues | Kind::WrongNumberOfValues => {
-            let expected = number(if error.kind() == Kind::TooFewValues {
-                Context::MinValues
+            let (expected, minimum) = if error.kind() == Kind::TooFewValues {
+                (number(Context::MinValues)?, "at least ")
             } else {
-                Context::ExpectedNumValues
-            })?;
-            let minimum = if error.kind() == Kind::TooFewValues {
-                "at least "
-            } else {
-                ""
+                (number(Context::ExpectedNumValues)?, "")
             };
             let unit = if *expected == 1 { "value" } else { "values" };
             format!(
