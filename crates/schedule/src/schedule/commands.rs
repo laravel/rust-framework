@@ -1,4 +1,3 @@
-use crate::console::ConsoleInternals as _;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,7 +18,7 @@ use crate::cache::Lock;
 use crate::config::cache::StoreConfig;
 use crate::console::markup::clean;
 use crate::console::theme::elapsed;
-use crate::console::{Commands, Console, Invoke, clap, trap_stop};
+use crate::console::{Commands, Console, ConsoleInternals as _, Invoke, clap, trap_stop};
 use crate::container::Inject;
 use crate::context::{Context, Internals};
 use crate::errors::panic;

@@ -1,16 +1,14 @@
-use crate::console::ConsoleInternals as _;
 use std::collections::BTreeMap;
 
 use comfy_table::Cell;
 use jiff::{SignedDuration, Timestamp};
 
 use super::advance::{self, now};
-use super::store::{Entry, Filter, RunRecord};
-use super::store::{EntryStatus, Kind};
+use super::store::{Entry, EntryStatus, Filter, Kind, RunRecord};
 use super::{Manager, RunId, Status};
 use crate::Result;
 use crate::console::theme::{Tone, elapsed, type_label};
-use crate::console::{Commands, Console, clap};
+use crate::console::{Commands, Console, ConsoleInternals as _, clap};
 use crate::context::{Context, Internals};
 
 pub fn register(commands: &mut Commands) {
