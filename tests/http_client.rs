@@ -136,7 +136,7 @@ async fn requests_send_their_json_bodies_query_and_headers() {
         let echoed: Value = response.json().unwrap();
         assert_eq!(echoed["method"], "POST");
         assert_eq!(echoed["path"], "/api/users");
-        assert_eq!(echoed["query"], "source=test&page=2&name=Taylor+Otwell");
+        assert_eq!(echoed["query"], "source=test&page=2&name=Taylor%20Otwell");
         assert_eq!(echoed["content_type"], "application/json");
         assert_eq!(echoed["accept"], "application/json");
         assert_eq!(echoed["authorization"], "Bearer secret");
@@ -236,7 +236,7 @@ async fn queries_and_forms_encode_pairs_structs_and_maps() {
             [
                 "https://example.com/search?existing=1&page=2&per_page=50",
                 "https://example.com/search?existing=1&tag=a&tag=b",
-                "https://example.com/search?existing=1&q=rust+lang&page=2&active=true&score=1.5",
+                "https://example.com/search?existing=1&q=rust%20lang&page=2&active=true&score=1.5",
                 "https://example.com/search?existing=1&a=1&b=2",
                 "https://example.com/search?existing=1&q=rust&page=2",
             ]
@@ -262,6 +262,28 @@ async fn queries_and_forms_encode_pairs_structs_and_maps() {
             http.sent().last().map(|request| request.url().to_owned()).as_deref(),
             Some("https://example.com/search?existing=1&name=Taylor&page=2"),
             "each call adds to the parameters"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn queries_percent_encode_spaces_and_reserved_characters_like_laravel() {
+    let app = application();
+    app.scope(async || {
+        let http = client::fake();
+
+        client::get("https://example.com/search")
+            .query([("name filter", "startswith(Name,'De Vries')"), ("q", "a+b*c~d&e=é")])
+            .await
+            .unwrap();
+
+        assert_eq!(
+            http.sent().last().map(|request| request.url().to_owned()).as_deref(),
+            Some(
+                "https://example.com/search?name%20filter=startswith%28Name%2C%27De%20Vries%27%29&q=a%2Bb%2Ac~d%26e%3D%C3%A9"
+            ),
+            "a space is `%20` and a plus stays a plus, as Guzzle's RFC 3986 encoding sends them"
         );
     })
     .await;
