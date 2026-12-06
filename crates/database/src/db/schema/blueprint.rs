@@ -1620,67 +1620,81 @@ impl<T: AsRef<str>> IntoColumns for &Vec<T> {
     label = "expected an index name or a list of its columns",
     note = "pass a name such as `\"users_email_unique\"`, or the columns such as `[\"email\"]`"
 )]
-pub trait IntoIndexName {
-    #[doc(hidden)]
-    fn into_index(self) -> IndexRef;
-}
+pub trait IntoIndexName: private::IntoIndex {}
 
-/// An index, named either directly or by its columns.
-#[doc(hidden)]
-#[derive(Debug)]
-pub enum IndexRef {
-    Name(String),
-    Columns(Vec<String>),
-}
+pub(super) use self::private::IndexRef;
 
-impl IndexRef {
-    /// The index's name, by convention `{table}_{columns}_{suffix}` when it's named by its columns.
-    pub(crate) fn name(self, table: &str, suffix: &str) -> String {
-        match self {
-            Self::Name(name) => name,
-            Self::Columns(columns) => index_name(table, &columns, suffix),
+mod private {
+    use super::{IntoColumns, index_name};
+
+    /// An index, named either directly or by its columns.
+    #[derive(Debug)]
+    pub enum IndexRef {
+        Name(String),
+        Columns(Vec<String>),
+    }
+
+    impl IndexRef {
+        /// The index's name, by convention `{table}_{columns}_{suffix}` when it's named by its columns.
+        pub(crate) fn name(self, table: &str, suffix: &str) -> String {
+            match self {
+                Self::Name(name) => name,
+                Self::Columns(columns) => index_name(table, &columns, suffix),
+            }
+        }
+    }
+
+    pub trait IntoIndex {
+        fn into_index(self) -> IndexRef;
+    }
+
+    impl IntoIndex for &str {
+        fn into_index(self) -> IndexRef {
+            IndexRef::Name(self.to_owned())
+        }
+    }
+
+    impl IntoIndex for String {
+        fn into_index(self) -> IndexRef {
+            IndexRef::Name(self)
+        }
+    }
+
+    impl<T: Into<String>, const N: usize> IntoIndex for [T; N] {
+        fn into_index(self) -> IndexRef {
+            IndexRef::Columns(self.into_columns())
+        }
+    }
+
+    impl<T: Into<String>> IntoIndex for Vec<T> {
+        fn into_index(self) -> IndexRef {
+            IndexRef::Columns(self.into_columns())
+        }
+    }
+
+    impl<T: AsRef<str>> IntoIndex for &[T] {
+        fn into_index(self) -> IndexRef {
+            IndexRef::Columns(self.into_columns())
+        }
+    }
+
+    impl<T: AsRef<str>, const N: usize> IntoIndex for &[T; N] {
+        fn into_index(self) -> IndexRef {
+            IndexRef::Columns(self.into_columns())
+        }
+    }
+
+    impl<T: AsRef<str>> IntoIndex for &Vec<T> {
+        fn into_index(self) -> IndexRef {
+            IndexRef::Columns(self.into_columns())
         }
     }
 }
 
-impl IntoIndexName for &str {
-    fn into_index(self) -> IndexRef {
-        IndexRef::Name(self.to_owned())
-    }
-}
-
-impl IntoIndexName for String {
-    fn into_index(self) -> IndexRef {
-        IndexRef::Name(self)
-    }
-}
-
-impl<T: Into<String>, const N: usize> IntoIndexName for [T; N] {
-    fn into_index(self) -> IndexRef {
-        IndexRef::Columns(self.into_columns())
-    }
-}
-
-impl<T: Into<String>> IntoIndexName for Vec<T> {
-    fn into_index(self) -> IndexRef {
-        IndexRef::Columns(self.into_columns())
-    }
-}
-
-impl<T: AsRef<str>> IntoIndexName for &[T] {
-    fn into_index(self) -> IndexRef {
-        IndexRef::Columns(self.into_columns())
-    }
-}
-
-impl<T: AsRef<str>, const N: usize> IntoIndexName for &[T; N] {
-    fn into_index(self) -> IndexRef {
-        IndexRef::Columns(self.into_columns())
-    }
-}
-
-impl<T: AsRef<str>> IntoIndexName for &Vec<T> {
-    fn into_index(self) -> IndexRef {
-        IndexRef::Columns(self.into_columns())
-    }
-}
+impl IntoIndexName for &str {}
+impl IntoIndexName for String {}
+impl<T: Into<String>, const N: usize> IntoIndexName for [T; N] {}
+impl<T: Into<String>> IntoIndexName for Vec<T> {}
+impl<T: AsRef<str>> IntoIndexName for &[T] {}
+impl<T: AsRef<str>, const N: usize> IntoIndexName for &[T; N] {}
+impl<T: AsRef<str>> IntoIndexName for &Vec<T> {}

@@ -6,16 +6,16 @@ use comfy_table::Cell;
 use regex::Regex;
 
 use super::Migrations;
-use super::migrations::Migrator;
 use super::migrations::database::drop_all;
 use super::migrations::schema_dump::{self, SchemaDumps, SchemaFile};
+use super::migrations::{MigrationsInternals as _, Migrator};
 use super::seed;
 use crate::console::ConsoleInternals as _;
 use crate::console::theme::Tone;
 use crate::console::{Commands, Console, clap};
 use crate::container::Inject;
 use crate::db::DatabaseManager;
-use crate::db::seeders::Seeders;
+use crate::db::seeders::{Seeders, SeedersInternals as _};
 use crate::str::Str;
 use crate::{ErrorContext as _, Result};
 

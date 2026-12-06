@@ -27,6 +27,7 @@ use super::schema_dump::{SchemaDumps, SchemaFile};
 use super::{Migrations, Migrator};
 use crate::Result;
 use crate::config::database::Source;
+use crate::db::backend::Sealed as _;
 use crate::db::pools::Mode;
 use crate::db::seeders::{self, __Seeder};
 use crate::db::{AnyConnection, Backend, DatabaseManager, Entry};
