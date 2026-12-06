@@ -1927,86 +1927,63 @@ where
     /// them, as in `has`, it reads every parent's related rows. Either way the subquery doesn't
     /// correlate with the outer query, so a database runs it once.
     ///
-    /// As in Eloquent, a grouped subquery finds each parent's largest or smallest value of the
-    /// column, which an index answers without reading every row, and `max` and `min` skip NULLs.
-    /// For keys that support `max` and `min`, the query joins that grouped extreme directly (with
-    /// a second grouped join breaking ties by key), avoiding `row_number()`. Keys such as
-    /// PostgreSQL's `uuid` that have no `max` fall back to `row_number()`. Conditions that a
-    /// caller adds apply after the pick.
+    /// A grouped subquery finds each parent's largest or smallest value of the column, which an
+    /// index answers without reading every row, and `max` and `min` skip NULLs. A second grouped
+    /// subquery breaks ties by key. Keys without `max` and `min`, such as PostgreSQL's `uuid`, rank
+    /// the tied rows with `row_number()` instead. Conditions that a caller adds apply after the pick.
     fn apply_pick<T>(&self, query: Builder<T>, keys: Option<&[K]>) -> Builder<T> {
         let Some(of_many) = self.of_many else {
             return query;
         };
-        let by_key = of_many.column == N::META.key.name();
         let only_keys = |query: Builder<N>, partition: &Expr| match keys {
             Some(keys) => query.filter(partition.clone().is_in(keys.iter().cloned())),
             None => query,
         };
-        let extreme = |mut sub_query: Builder<N>, partition: &Expr, value: Expr| {
-            let agg = match of_many.direction {
+        let extreme = |mut grouped: Builder<N>, partition: &Expr, value: Expr| {
+            let value = match of_many.direction {
                 Direction::Desc => value.max(),
                 Direction::Asc => value.min(),
             };
-            sub_query.select.columns = vec![partition.clone().alias(PARTITION), agg.alias(EXTREME)];
-            sub_query.select.group_by = vec![partition.clone()];
-            only_keys(sub_query, partition)
+            grouped.select.columns = vec![partition.clone().alias(PARTITION), value.alias(EXTREME)];
+            grouped.select.group_by = vec![partition.clone()];
+            only_keys(grouped, partition)
         };
+
+        let by_key = of_many.column == N::META.key.name();
+        let mut candidates = self.candidates(of_many);
+        if !by_key {
+            let values = self.candidates(of_many);
+            let values = extreme(
+                values.query.filter(!values.column.clone().is_null()),
+                &values.partition,
+                values.column,
+            );
+            let alias = reserved_alias();
+            let on = col(format!("{alias}.{PARTITION}")).eq(candidates.partition.clone())
+                & col(format!("{alias}.{EXTREME}")).eq(candidates.column.clone());
+            candidates.query = candidates.query.join(sub(values, &alias), on);
+        }
+        let Candidates {
+            query: tied,
+            key,
+            partition,
+            column,
+        } = candidates;
         let target_key = col(format!("{}.{}", N::META.table, N::META.key.name()));
 
         if <N::Key as ModelKey>::AGGREGATES {
-            let Candidates {
-                query: candidates,
-                key,
-                partition,
-                column,
-            } = self.candidates(of_many);
-            let picked = if by_key {
-                extreme(candidates, &partition, key)
-            } else {
-                let values = extreme(candidates.filter(!column.clone().is_null()), &partition, column);
-                let Candidates {
-                    query: tied,
-                    key: tied_key,
-                    partition: tied_partition,
-                    column: tied_column,
-                } = self.candidates(of_many);
-                let alias = reserved_alias();
-                let on = col(format!("{alias}.{PARTITION}")).eq(tied_partition.clone())
-                    & col(format!("{alias}.{EXTREME}")).eq(tied_column);
-                extreme(tied.join(sub(values, &alias), on), &tied_partition, tied_key)
-            };
+            let picked = extreme(tied, &partition, key);
             let alias = reserved_alias();
             let on = col(format!("{alias}.{PARTITION}")).eq(self.through_column())
                 & col(format!("{alias}.{EXTREME}")).eq(target_key);
             return query.join(sub(picked, &alias), on);
         }
 
-        let Candidates {
-            query: mut ranked,
-            key,
-            partition,
-            column,
-        } = self.candidates(of_many);
-        if by_key {
-            ranked = only_keys(ranked, &partition);
-        } else {
-            let Candidates {
-                query: extremes,
-                partition: group,
-                column: value,
-                ..
-            } = self.candidates(of_many);
-            let values = extreme(extremes.filter(!value.clone().is_null()), &group, value);
-            let alias = reserved_alias();
-            let on = col(format!("{alias}.{PARTITION}")).eq(partition.clone())
-                & col(format!("{alias}.{EXTREME}")).eq(column.clone());
-            ranked = ranked.join(sub(values, &alias), on);
-        }
-
         let mut order = vec![key.clone().order(of_many.direction)];
         if !by_key {
             order.insert(0, column.order(of_many.direction));
         }
+        let mut ranked = only_keys(tied, &partition);
         ranked.select.columns = vec![key.into(), row_number(vec![partition], order).alias(ROW)];
         let mut first = ranked.wrapped(RANKED).filter(col(format!("{RANKED}.{ROW}")).eq(1));
         first.select.columns = vec![col(format!("{RANKED}.{}", N::META.key.name())).into()];
@@ -2101,17 +2078,12 @@ where
         self.distribute(parents, rows).map_err(|error| error.at(location))
     }
 
-    /// Computes `aggregate` from the related rows of `parents`, with one query for each chunk of
-    /// their keys.
+    /// Computes `aggregate` from the related rows of `parents`.
     ///
-    /// `exists` runs a correlated `exists(...)` subquery per parent (except for `#[belongs_to]`
-    /// and `of_many`, which already read at most one related row per key), stopping at the first
-    /// matching row. `max` and `min` run a correlated subquery per parent on unjoined `#[has_one]`,
-    /// `#[has_many]`, `#[morph_one]`, and `#[morph_many]` relations without `of_many`, where a
-    /// composite index on `(foreign_key, column)` answers each parent in one probe (using `order by
-    /// ... limit 1` on MySQL and MariaDB, which don't apply min/max index optimization inside
-    /// correlated subqueries). All other aggregates and cross-connection queries group the related
-    /// rows by key.
+    /// One parent's value comes from a query of its related rows alone, when
+    /// [`per_parent`](Self::per_parent) has one. More parents' values come from a query of the
+    /// parent table with that query correlated to each row, or else from one query that groups
+    /// the related rows by key, for each chunk of keys.
     async fn aggregate_into(
         &self,
         parents: &mut [&mut P],
@@ -2128,16 +2100,18 @@ where
             related.select.limit = None;
             related.select.offset = None;
 
-            if keys.len() == 1 && self.of_many.is_none() && !matches!(self.kind, Kind::BelongsTo(_)) {
-                let key = &keys[0];
+            let single = match &keys[..] {
+                [key] => self
+                    .per_parent(&related, &through, aggregate, location)?
+                    .map(|query| (key, query)),
+                _ => None,
+            };
+            if let Some((key, single)) = single {
+                let single = single
+                    .filter(through.eq(key.clone()))
+                    .retyped::<()>()
+                    .called_at(location);
                 if matches!(aggregate, Aggregate::Exists) {
-                    let mut single = related
-                        .filter(through.eq(key.clone()))
-                        .retyped::<()>()
-                        .called_at(location);
-                    if !single.select.group_by.is_empty() && single.select.columns.is_empty() {
-                        single.select.columns = single.select.group_by.iter().cloned().map(Selection::from).collect();
-                    }
                     let found = single.exists().await?;
                     for parent in parents {
                         let exists = (self.parent_key)(parent).is_some() && found;
@@ -2145,66 +2119,34 @@ where
                     }
                     return Ok(());
                 }
-                if let Some((column, direction)) = aggregate.extreme_column()
-                    && matches!(self.kind, Kind::Has { .. })
-                    && related.select.joins.is_empty()
-                    && related.select.group_by.is_empty()
-                    && related.select.having.is_empty()
-                {
-                    let driver = related.on.connection().map_err(|error| error.at(location))?.driver();
-                    let mut single = related
-                        .filter(through.clone().eq(key.clone()))
-                        .retyped::<()>()
-                        .called_at(location);
-                    single.select.distinct = false;
-                    if matches!(driver, Driver::MySql | Driver::MariaDb) {
-                        single.select.columns = vec![column.clone().alias(AGGREGATE)];
-                        single = single
-                            .filter(column.clone().is_not_null())
-                            .order_by(through.order(direction))
-                            .order_by(column.clone().order(direction))
-                            .limit(1);
-                    } else {
-                        single.select.columns = vec![aggregate.select()];
-                    }
-                    if let Some(row) = single.into_query().select().await?.into_iter().next() {
-                        rows.insert(key.clone(), row);
-                    }
-                    for parent in parents {
-                        let row = (self.parent_key)(parent).and_then(|key| rows.get(key));
-                        aggregate
-                            .put((self.field)(parent).aggregates_mut(), row)
-                            .map_err(|error| error.at(location))?;
-                    }
-                    return Ok(());
-                }
-            }
-
-            let mut owners = on_parents(__query::<P>(), parents).retyped::<()>().called_at(location);
-            let value = self.correlated_aggregate(&related, &owners.on, &through, aggregate, location)?;
-
-            if let Some(value) = value {
-                if self.parent_column != P::META.key.name() {
-                    owners.select.group_by = vec![self.parent_column()];
-                }
-                owners.select.columns = vec![self.parent_column().alias(THROUGH), value.alias(AGGREGATE)];
-                for keys in keys.chunks(CHUNK) {
-                    let chunk = owners.clone().filter(self.parent_column().is_in(keys.iter().cloned()));
-                    for row in chunk.into_query().select().await? {
-                        rows.insert(row.try_get::<K>(THROUGH)?, row);
-                    }
+                if let Some(row) = single.into_query().select().await?.into_iter().next() {
+                    rows.insert(key.clone(), row);
                 }
             } else {
-                let mut grouped = related.retyped::<()>().called_at(location);
-                grouped.select.columns = vec![through.clone().alias(THROUGH), aggregate.select()];
-                grouped.select.group_by = vec![through.clone()];
-                for keys in keys.chunks(CHUNK) {
-                    let chunk = self.apply_pick(
-                        grouped.clone().filter(through.clone().is_in(keys.iter().cloned())),
-                        Some(keys),
-                    );
-                    for row in chunk.into_query().select().await? {
-                        rows.insert(row.try_get::<K>(THROUGH)?, row);
+                let mut owners = on_parents(__query::<P>(), parents).retyped::<()>().called_at(location);
+                if let Some(value) = self.correlated_aggregate(&related, &owners.on, &through, aggregate, location)? {
+                    if self.parent_column != P::META.key.name() {
+                        owners.select.group_by = vec![self.parent_column()];
+                    }
+                    owners.select.columns = vec![self.parent_column().alias(THROUGH), value.alias(AGGREGATE)];
+                    for keys in keys.chunks(CHUNK) {
+                        let chunk = owners.clone().filter(self.parent_column().is_in(keys.iter().cloned()));
+                        for row in chunk.into_query().select().await? {
+                            rows.insert(row.try_get::<K>(THROUGH)?, row);
+                        }
+                    }
+                } else {
+                    let mut grouped = related.retyped::<()>().called_at(location);
+                    grouped.select.columns = vec![through.clone().alias(THROUGH), aggregate.select()];
+                    grouped.select.group_by = vec![through.clone()];
+                    for keys in keys.chunks(CHUNK) {
+                        let chunk = self.apply_pick(
+                            grouped.clone().filter(through.clone().is_in(keys.iter().cloned())),
+                            Some(keys),
+                        );
+                        for row in chunk.into_query().select().await? {
+                            rows.insert(row.try_get::<K>(THROUGH)?, row);
+                        }
                     }
                 }
             }
@@ -2219,59 +2161,81 @@ where
         Ok(())
     }
 
-    /// Builds the correlated subquery expression for `aggregate` when correlating beats grouping,
-    /// or returns `None` to keep the grouped query.
+    /// Returns `related` reduced to `aggregate` over the rows of the one parent that a caller
+    /// narrows it to, or `None` when grouping every parent's rows beats a query per parent.
+    ///
+    /// `exists` stops at the first matching row. `max` and `min` on an unjoined `#[has_one]`,
+    /// `#[has_many]`, `#[morph_one]`, or `#[morph_many]` relation let a composite index on
+    /// `(foreign_key, column)` answer each parent in one probe. A `#[belongs_to]` relation and an
+    /// `of_many` relation already read at most one related row per key, so they always group.
+    fn per_parent(
+        &self,
+        related: &Builder<N>,
+        through: &Expr,
+        aggregate: &Aggregate,
+        location: &'static Location<'static>,
+    ) -> Result<Option<Builder<N>>> {
+        if self.of_many.is_some() || matches!(self.kind, Kind::BelongsTo(_)) {
+            return Ok(None);
+        }
+        let mut query = related.clone();
+        if matches!(aggregate, Aggregate::Exists) {
+            if !query.select.group_by.is_empty() && query.select.columns.is_empty() {
+                query.select.columns = query.select.group_by.iter().cloned().map(Selection::from).collect();
+            }
+            return Ok(Some(query));
+        }
+
+        let Some((column, direction)) = aggregate.extreme_column() else {
+            return Ok(None);
+        };
+        if !matches!(self.kind, Kind::Has { .. })
+            || !query.select.joins.is_empty()
+            || !query.select.group_by.is_empty()
+            || !query.select.having.is_empty()
+        {
+            return Ok(None);
+        }
+        let driver = query.on.connection().map_err(|error| error.at(location))?.driver();
+        query.select.distinct = false;
+        // MySQL and MariaDB don't apply their min/max index optimization inside correlated...
+        // subqueries, so the query reads the first row in the column's order instead...
+        if matches!(driver, Driver::MySql | Driver::MariaDb) {
+            query.select.columns = vec![column.clone().alias(AGGREGATE)];
+            query = query
+                .filter(column.clone().is_not_null())
+                .order_by(through.clone().order(direction))
+                .order_by(column.clone().order(direction))
+                .limit(1);
+        } else {
+            query.select.columns = vec![aggregate.select()];
+        }
+
+        Ok(Some(query))
+    }
+
+    /// Returns [`per_parent`](Self::per_parent)'s query correlated to the parent row of an outer
+    /// query on `parent_on`, or `None` when the parent's aggregate needs a grouped query.
     fn correlated_aggregate(
         &self,
         related: &Builder<N>,
-        owners_on: &On,
+        parent_on: &On,
         through: &Expr,
         aggregate: &Aggregate,
         location: &'static Location<'static>,
     ) -> Result<Option<Expr>> {
-        if self.of_many.is_some() || matches!(self.kind, Kind::BelongsTo(_)) || !same_connection(&related.on, owners_on)
-        {
+        if !same_connection(&related.on, parent_on) {
             return Ok(None);
         }
+        let Some(query) = self.per_parent(related, through, aggregate, location)? else {
+            return Ok(None);
+        };
+        let query = correlate(query, through.clone(), P::META.table, self.parent_column());
 
-        match aggregate {
-            Aggregate::Exists => {
-                let mut subquery = related.clone();
-                if !subquery.select.group_by.is_empty() && subquery.select.columns.is_empty() {
-                    subquery.select.columns = subquery.select.group_by.iter().cloned().map(Selection::from).collect();
-                }
-                let subquery = correlate(subquery, through.clone(), P::META.table, self.parent_column());
-                Ok(Some(exists(subquery).into_expr()))
-            }
-            _ => {
-                let Some((column, direction)) = aggregate.extreme_column() else {
-                    return Ok(None);
-                };
-                if !matches!(self.kind, Kind::Has { .. })
-                    || !related.select.joins.is_empty()
-                    || !related.select.group_by.is_empty()
-                    || !related.select.having.is_empty()
-                {
-                    return Ok(None);
-                }
-
-                let driver = owners_on.connection().map_err(|error| error.at(location))?.driver();
-                let mut subquery = related.clone();
-                subquery.select.distinct = false;
-                if matches!(driver, Driver::MySql | Driver::MariaDb) {
-                    subquery.select.columns = vec![column.clone().into()];
-                    subquery = subquery
-                        .filter(column.clone().is_not_null())
-                        .order_by(through.clone().order(direction))
-                        .order_by(column.clone().order(direction))
-                        .limit(1);
-                } else {
-                    subquery.select.columns = vec![aggregate.expr().into()];
-                }
-                let subquery = correlate(subquery, through.clone(), P::META.table, self.parent_column());
-                Ok(Some(subquery.into_expr()))
-            }
-        }
+        Ok(Some(match aggregate {
+            Aggregate::Exists => exists(query).into_expr(),
+            _ => query.into_expr(),
+        }))
     }
 }
 
@@ -2400,8 +2364,8 @@ where
         location: &'static Location<'static>,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            // The nested relations load into the related models that were already loaded too, so
-            // they load after this relation, into every related model.
+            // The nested relations load into the related models that were already loaded too, so...
+            // they load after this relation, into every related model...
             let nested = std::mem::take(&mut query.eager);
             let mut missing = self.lacking(parents, |field| field.loaded_mut().is_some());
             self.load_into(&mut missing, query, location).await?;
@@ -2505,8 +2469,8 @@ pub(super) fn correlated<N>(query: Builder<N>, through: Expr, parent_table: &str
 /// Returns the rows of `query` whose `through` column holds `parent_column`, a column of the
 /// outer query's `parent_table`, as a subquery.
 fn correlate<N>(mut query: Builder<N>, mut through: Expr, parent_table: &str, parent_column: Expr) -> Builder<N> {
-    // A self-relation's subquery reads the outer query's table, so it names it differently, and
-    // the outer table's columns stay correlated.
+    // A self-relation's subquery reads the outer query's table, so it names it differently, and...
+    // the outer table's columns stay correlated...
     let parent = TableName::parse(parent_table);
     if matches!(&query.select.from.0, SourceKind::Table { name, alias: None } if *name == parent) {
         let alias = reserved_alias();
