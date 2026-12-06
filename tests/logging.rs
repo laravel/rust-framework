@@ -248,7 +248,7 @@ async fn panics_are_reported_with_where_they_happened() {
 
     let report = lines.report();
     let message = report["fields"]["message"].as_str().unwrap();
-    assert!(message.starts_with("panic at tests/logging.rs:"), "{message}");
+    assert!(message.starts_with(&format!("panic at {}:", file!())), "{message}");
     assert!(message.ends_with(": the disk is full"), "{message}");
     assert_eq!(report["fields"]["type"], "laravel::errors::panic::Panic");
     let location = report["fields"]["location"].as_str().unwrap();
@@ -265,10 +265,11 @@ async fn failures_are_logged_with_where_they_happened() {
     app(Env::default()).get("/broken").await.assert_internal_server_error();
 
     let report = lines.report();
-    assert_eq!(report["fields"]["message"], "No such file or directory (os error 2)");
+    let missing = std::fs::read("/no/such/file").unwrap_err().to_string();
+    assert_eq!(report["fields"]["message"], missing);
     let location = report["fields"]["location"].as_str().unwrap();
     assert!(
-        location.starts_with("tests/logging.rs:"),
+        location.starts_with(&format!("{}:", file!())),
         "the `?` in the handler: {location}"
     );
 }

@@ -242,7 +242,7 @@ async fn failing_or_panicking_drivers_fail_their_operations_and_are_tried_again(
 
         let error = store.put("key", 1, MINUTE).await.unwrap_err().to_string();
         assert!(error.contains("failed to create cache store `stub`"), "{error}");
-        assert!(error.contains("panic at tests/cache_extensions.rs:"), "{error}");
+        assert!(error.contains(&format!("panic at {}:", file!())), "{error}");
         assert!(error.ends_with(": the cache server is unreachable"), "{error}");
 
         store.put("key", 1, MINUTE).await?;

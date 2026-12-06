@@ -917,7 +917,7 @@ async fn template_errors_name_the_file_and_line() {
 
     let error = render(&root, view("page", ())).await.unwrap_err();
 
-    let layout = root.join("resources/views/layouts/base.html");
+    let layout = root.join("resources").join("views").join("layouts").join("base.html");
     assert!(error.is::<laravel::view::TemplateError>(), "{error:?}");
     assert!(
         error.to_string().contains(&format!("{}:3", layout.display())),

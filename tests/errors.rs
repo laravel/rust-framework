@@ -274,7 +274,7 @@ async fn an_error_from_a_message_is_a_failure_that_points_to_its_caller() {
         .await;
     let json = debug.json();
     assert_eq!(json["message"], "the import file has no header row");
-    assert_eq!(json["file"], "tests/errors.rs");
+    assert_eq!(json["file"], file!());
 }
 
 #[tokio::test]
@@ -485,13 +485,13 @@ async fn failures_say_where_they_happened_in_debug_mode() {
 
     let response = app.get("/disk").header("accept", "application/json").await;
     let json = response.json();
-    assert_eq!(json["file"], "tests/errors.rs", "the `?` in `disk`: {json}");
+    assert_eq!(json["file"], file!(), "the `?` in `disk`: {json}");
     assert!(json["line"].as_u64().is_some(), "{json}");
 
     app.get("/disk")
         .await
         .assert_see(type_name::<std::io::Error>())
-        .assert_see("tests/errors.rs:");
+        .assert_see(&format!("{}:", file!()));
 }
 
 #[tokio::test]
@@ -578,7 +578,7 @@ async fn debug_pages_show_where_a_handler_panicked() {
         .await
         .assert_internal_server_error()
         .assert_see_html("Panic location</h2>")
-        .assert_see(&format!("tests/errors.rs:{PANIC_LINE}"))
+        .assert_see(&format!("{}:{PANIC_LINE}", file!()))
         .assert_see_html(&format!(
             r#"aria-current="true"><span class="line-number">{PANIC_LINE}</span>"#
         ))
@@ -587,7 +587,7 @@ async fn debug_pages_show_where_a_handler_panicked() {
     let json = app.get("/report").header("accept", "application/json").await.json();
     assert_eq!(
         (&json["file"], &json["line"]),
-        (&json!("tests/errors.rs"), &json!(PANIC_LINE)),
+        (&json!(file!()), &json!(PANIC_LINE)),
         "{json}"
     );
 }
@@ -672,16 +672,16 @@ async fn missing_services_point_to_the_application_call() {
 
         let log = logs.report();
         let location = log["fields"]["location"].as_str().unwrap();
-        assert!(location.starts_with(&format!("tests/errors.rs:{line}:")), "{log}");
+        assert!(location.starts_with(&format!("{}:{line}:", file!())), "{log}");
 
         let json = app.get(path).header("accept", "application/json").await.json();
-        assert_eq!(json["file"], "tests/errors.rs");
+        assert_eq!(json["file"], file!());
         assert_eq!(json["line"], line);
     }
 
     for path in ["/factory", "/factory-explicit"] {
         let json = app.get(path).header("accept", "application/json").await.json();
-        assert_eq!(json["file"], "tests/errors.rs");
+        assert_eq!(json["file"], file!());
         assert_eq!(json["line"], factory_line);
     }
 }
@@ -725,7 +725,7 @@ async fn missing_views_point_to_where_the_view_was_created() {
             ));
 
         let json = app.get(path).header("accept", "application/json").await.json();
-        assert_eq!(json["file"], "tests/errors.rs");
+        assert_eq!(json["file"], file!());
         assert_eq!(json["line"], line);
     }
 }
@@ -775,10 +775,10 @@ async fn undefined_database_connections_point_to_the_application_call() {
 
         let log = logs.report();
         let location = log["fields"]["location"].as_str().unwrap();
-        assert!(location.starts_with(&format!("tests/errors.rs:{line}:")), "{log}");
+        assert!(location.starts_with(&format!("{}:{line}:", file!())), "{log}");
 
         let json = app.get(path).header("accept", "application/json").await.json();
-        assert_eq!(json["file"], "tests/errors.rs");
+        assert_eq!(json["file"], file!());
         assert_eq!(json["line"], line);
     }
 }
@@ -809,7 +809,7 @@ async fn debug_pages_select_the_application_frame_for_async_database_errors() {
         .await
         .assert_internal_server_error()
         .assert_see_html("Application frame</h2>")
-        .assert_see(&format!("tests/errors.rs:{query_line}"))
+        .assert_see(&format!("{}:{query_line}", file!()))
         .assert_see_html(&format!(
             r#"aria-current="true"><span class="line-number">{query_line}</span>"#
         ))
@@ -1334,7 +1334,7 @@ async fn a_renderer_that_panics_in_debug_mode_answers_json_with_the_panic() {
         .assert_internal_server_error()
         .assert_header("content-type", "application/json");
     let message = response.json()["message"].as_str().unwrap().to_owned();
-    assert!(message.starts_with("panic at tests/errors.rs:"), "{message}");
+    assert!(message.starts_with(&format!("panic at {}:", file!())), "{message}");
     assert!(message.ends_with(": the renderer failed"), "{message}");
     assert_eq!(response.json().as_object().unwrap().len(), 1, "{}", response.text());
 }

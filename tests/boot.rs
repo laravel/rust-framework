@@ -101,7 +101,7 @@ async fn boot_hooks_that_panic_are_named_with_where_they_panicked() {
     let error = app.boot().await.unwrap_err().to_string();
 
     assert!(
-        error.starts_with("booting the application failed: panic at tests/boot.rs:"),
+        error.starts_with(&format!("booting the application failed: panic at {}:", file!())),
         "{error}"
     );
     assert!(error.contains("the mailer is missing"), "{error}");

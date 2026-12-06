@@ -1253,7 +1253,7 @@ async fn closures_are_listed_by_where_theyre_scheduled_and_functions_by_their_pa
     let listing: serde_json::Value = serde_json::from_str(listing.output()).unwrap();
 
     assert_eq!(listing[0]["command"], "queue::schedule::prune");
-    assert_eq!(listing[1]["command"], format!("Closure at: tests/schedule.rs:{line}"));
+    assert_eq!(listing[1]["command"], format!("Closure at: {}:{line}", file!()));
 }
 
 #[tokio::test]
