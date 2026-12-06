@@ -417,21 +417,48 @@ impl<M, T: __Text> Column<M, T> {
     /// The `%` and `_` characters in `text` match only themselves. Each database ignores case the
     /// same way it does for [`Self::like`].
     pub fn starts_with(self, text: impl AsRef<str>) -> Condition {
-        self.expr().like_text("", text.as_ref(), "%")
+        self.expr().starts_with(text)
+    }
+
+    /// Matches rows where the column starts with `text`, telling upper and lower case apart on
+    /// every database.
+    ///
+    /// As with [`Self::starts_with`], the `%`, `_`, and `\` characters in `text` match only
+    /// themselves.
+    pub fn starts_with_case_sensitive(self, text: impl AsRef<str>) -> Condition {
+        self.expr().starts_with_case_sensitive(text)
     }
 
     /// Matches rows where the column ends with `text`.
     ///
     /// As with [`Self::starts_with`], the `%` and `_` characters in `text` match only themselves.
     pub fn ends_with(self, text: impl AsRef<str>) -> Condition {
-        self.expr().like_text("%", text.as_ref(), "")
+        self.expr().ends_with(text)
+    }
+
+    /// Matches rows where the column ends with `text`, telling upper and lower case apart on every
+    /// database.
+    ///
+    /// As with [`Self::starts_with`], the `%`, `_`, and `\` characters in `text` match only
+    /// themselves.
+    pub fn ends_with_case_sensitive(self, text: impl AsRef<str>) -> Condition {
+        self.expr().ends_with_case_sensitive(text)
     }
 
     /// Matches rows where the column contains `text`.
     ///
     /// As with [`Self::starts_with`], the `%` and `_` characters in `text` match only themselves.
     pub fn contains(self, text: impl AsRef<str>) -> Condition {
-        self.expr().like_text("%", text.as_ref(), "%")
+        self.expr().contains(text)
+    }
+
+    /// Matches rows where the column contains `text`, telling upper and lower case apart on every
+    /// database.
+    ///
+    /// As with [`Self::starts_with`], the `%`, `_`, and `\` characters in `text` match only
+    /// themselves.
+    pub fn contains_case_sensitive(self, text: impl AsRef<str>) -> Condition {
+        self.expr().contains_case_sensitive(text)
     }
 }
 

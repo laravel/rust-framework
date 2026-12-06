@@ -1289,6 +1289,31 @@ async fn case_sensitive_matches() -> laravel::Result<()> {
     assert_eq!(matching(col("code").like_case_sensitive("[V%")).await?, ["[VIP]"]);
     assert!(matching(col("code").like_case_sensitive("_VIP?")).await?.is_empty());
 
+    codes()
+        .insert(
+            ["VIP_50%_OFF", "vip_50%_off", "VIPX50Y_OFF", "50%_OFF", "api_v2", "API_v2"]
+                .map(|code| values! { code: code }),
+        )
+        .await?;
+    assert_eq!(
+        matching(col("code").starts_with_case_sensitive("VIP_")).await?,
+        ["VIP_50%_OFF"]
+    );
+    assert_eq!(
+        matching(col("code").ends_with_case_sensitive("_v2")).await?,
+        ["api_v2", "API_v2"]
+    );
+    assert!(matching(col("code").ends_with_case_sensitive("_V2")).await?.is_empty());
+    assert_eq!(
+        matching(col("code").contains_case_sensitive("50%_OFF")).await?,
+        ["VIP_50%_OFF", "50%_OFF"]
+    );
+    assert_eq!(
+        matching(col("code").contains_case_sensitive("50%_off")).await?,
+        ["vip_50%_off"]
+    );
+    assert!(matching(col("code").contains_case_sensitive("50%_OfF")).await?.is_empty());
+
     Ok(())
 }
 
@@ -2524,4 +2549,47 @@ fn reversed_filter_order_and_negations_preserve_parentheses_across_dialects() {
         ),
         &[value(1_i64), text("[0.1,0.2]"), value(0.3_f64), text("%urgent%")],
     );
+}
+#[test]
+fn case_sensitive_literal_matchers_compile_across_dialects() {
+    let build = |conn: AnyConnection| {
+        conn.table("users")
+            .filter(col("name").starts_with_case_sensitive("100%"))
+            .filter(col("preferences->theme").ends_with_case_sensitive("_dark"))
+            .filter(!col("name").contains_case_sensitive("a*b[c]?_"))
+    };
+
+    assert_sql(
+        &build(sqlite()),
+        concat!(
+            "select * from `users` where `name` glob ? ",
+            "and json_extract(`preferences`, '$.\"theme\"') glob ? ",
+            "and `name` not glob ?",
+        ),
+        &[text("100%*"), text("*_dark"), text("*a[*]b[[]c][?]_*")],
+    );
+
+    #[cfg(feature = "database-postgres")]
+    assert_sql(
+        &build(postgres()),
+        concat!(
+            r#"select * from "users" where "name"::text like $1 "#,
+            r#"and ("preferences"->>'theme')::text like $2 "#,
+            r#"and "name"::text not like $3"#,
+        ),
+        &[text("100\\%%"), text("%\\_dark"), text("%a*b[c]?\\_%")],
+    );
+
+    #[cfg(feature = "database-mysql")]
+    for conn in [mysql(), mariadb()] {
+        assert_sql(
+            &build(conn),
+            concat!(
+                "select * from `users` where `name` like ? collate utf8mb4_bin ",
+                "and json_unquote(json_extract(`preferences`, '$.\"theme\"')) like ? collate utf8mb4_bin ",
+                "and `name` not like ? collate utf8mb4_bin",
+            ),
+            &[text("100\\%%"), text("%\\_dark"), text("%a*b[c]?\\_%")],
+        );
+    }
 }

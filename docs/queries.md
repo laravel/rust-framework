@@ -226,6 +226,7 @@ db::table("users").filter(col("votes").ge(100));
 | `like` | `like`, or `ilike` on PostgreSQL |
 | `starts_with`, `ends_with`, `contains` | `like` with `%` and `_` escaped automatically |
 | `like_case_sensitive` | `like`, or `glob` on SQLite |
+| `starts_with_case_sensitive`, `ends_with_case_sensitive`, `contains_case_sensitive` | Case-sensitive `like` (`glob` on SQLite) with `%` and `_` escaped automatically |
 | `is_in`, `is_not_in` | `in (...)`, `not in (...)` |
 | `is_null`, `is_not_null` | `is null`, `is not null` |
 | `between` | `between ... and ...` |
@@ -238,10 +239,11 @@ db::table("posts").filter(col("updated_at").gt(col("created_at")));
 
 `like` matches a pattern, ignoring case with each database's default settings. For literal prefix, suffix, or substring matching against user input, use `starts_with`, `ends_with`, or `contains`, which escape `%`, `_`, and `\` automatically.
 
-When case matters (for coupon codes, for example), use `like_case_sensitive`. It distinguishes `SUMMER25` from `summer25` on every database regardless of the column's collation:
+When case matters (for coupon codes, for example), use `like_case_sensitive` for patterns or `starts_with_case_sensitive`, `ends_with_case_sensitive`, and `contains_case_sensitive` for literal text. They distinguish `SUMMER25` from `summer25` on every database regardless of the column's collation:
 
 ```rust
 db::table("coupons").filter(col("code").like_case_sensitive("SUMMER%"));
+db::table("coupons").filter(col("code").contains_case_sensitive("50%_"));
 ```
 
 On SQLite, its pattern must be a value (like a string) rather than another column.

@@ -859,13 +859,28 @@ impl Expr {
     /// let admins = db::table("users").filter(col("name").starts_with("Admin"));
     /// ```
     pub fn starts_with(self, text: impl AsRef<str>) -> Condition {
-        self.like_text("", text.as_ref(), "%")
+        self.like_text_with_case("", text.as_ref(), "%", Case::Insensitive)
+    }
+
+    /// Match rows where this expression starts with `text`, telling upper and lower case apart
+    /// on every database.
+    ///
+    /// As with [`Self::starts_with`], the `%`, `_`, and `\` characters in `text` match only
+    /// themselves.
+    ///
+    /// ```
+    /// use laravel::db::{self, col};
+    ///
+    /// let vip = db::table("coupons").filter(col("code").starts_with_case_sensitive("VIP_"));
+    /// ```
+    pub fn starts_with_case_sensitive(self, text: impl AsRef<str>) -> Condition {
+        self.like_text_with_case("", text.as_ref(), "%", Case::Sensitive)
     }
 
     /// Match rows where this expression ends with `text`.
     ///
     /// As with [`Self::starts_with`], the `%`, `_`, and `\` characters in `text` match only
-    /// themselves.
+    /// themselves. Each database ignores case the same way it does for [`Self::like`].
     ///
     /// ```
     /// use laravel::db::{self, col};
@@ -873,10 +888,11 @@ impl Expr {
     /// let team = db::table("users").filter(col("email").ends_with("@laravel.com"));
     /// ```
     pub fn ends_with(self, text: impl AsRef<str>) -> Condition {
-        self.like_text("%", text.as_ref(), "")
+        self.like_text_with_case("%", text.as_ref(), "", Case::Insensitive)
     }
 
-    /// Match rows where this expression contains `text`.
+    /// Match rows where this expression ends with `text`, telling upper and lower case apart on
+    /// every database.
     ///
     /// As with [`Self::starts_with`], the `%`, `_`, and `\` characters in `text` match only
     /// themselves.
@@ -884,14 +900,53 @@ impl Expr {
     /// ```
     /// use laravel::db::{self, col};
     ///
+    /// let v2 = db::table("routes").filter(col("path").ends_with_case_sensitive("_v2"));
+    /// ```
+    pub fn ends_with_case_sensitive(self, text: impl AsRef<str>) -> Condition {
+        self.like_text_with_case("%", text.as_ref(), "", Case::Sensitive)
+    }
+
+    /// Match rows where this expression contains `text`.
+    ///
+    /// As with [`Self::starts_with`], the `%`, `_`, and `\` characters in `text` match only
+    /// themselves. Each database ignores case the same way it does for [`Self::like`].
+    ///
+    /// ```
+    /// use laravel::db::{self, col};
+    ///
     /// let matches = db::table("posts").filter(col("title").contains("100%"));
     /// ```
     pub fn contains(self, text: impl AsRef<str>) -> Condition {
-        self.like_text("%", text.as_ref(), "%")
+        self.like_text_with_case("%", text.as_ref(), "%", Case::Insensitive)
+    }
+
+    /// Match rows where this expression contains `text`, telling upper and lower case apart on
+    /// every database.
+    ///
+    /// As with [`Self::starts_with`], the `%`, `_`, and `\` characters in `text` match only
+    /// themselves.
+    ///
+    /// ```
+    /// use laravel::db::{self, col};
+    ///
+    /// let half_off = db::table("coupons").filter(col("code").contains_case_sensitive("50%"));
+    /// ```
+    pub fn contains_case_sensitive(self, text: impl AsRef<str>) -> Condition {
+        self.like_text_with_case("%", text.as_ref(), "%", Case::Sensitive)
     }
 
     /// A `like` match of `prefix`, `text`, and `suffix`, where `%` and `_` in `text` match only themselves.
     pub(crate) fn like_text(self, prefix: &str, text: &str, suffix: &str) -> Condition {
+        self.like_text_with_case(prefix, text, suffix, Case::Insensitive)
+    }
+
+    fn like_text_with_case(
+        self,
+        prefix: &str,
+        text: &str,
+        suffix: &str,
+        case: Case,
+    ) -> Condition {
         let mut pattern = String::with_capacity(prefix.len() + text.len() + suffix.len());
         pattern.push_str(prefix);
         for character in text.chars() {
@@ -901,12 +956,7 @@ impl Expr {
             pattern.push(character);
         }
         pattern.push_str(suffix);
-        Condition(ConditionKind::Like(
-            self,
-            pattern.into_expr(),
-            Escape::Backslash,
-            Case::Insensitive,
-        ))
+        Condition(ConditionKind::Like(self, pattern.into_expr(), Escape::Backslash, case))
     }
 
     /// Return a condition that holds when the JSON value at this column's path contains `value`.

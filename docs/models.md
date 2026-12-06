@@ -534,6 +534,7 @@ Here are all of the comparison and ordering methods available on typed columns:
 | `like(pattern)` | `String` and `Option<String>` columns | `like`, where `%` and `_` are wildcards |
 | `like_case_sensitive(pattern)` | `String` and `Option<String>` columns | Case-sensitive `like` across all databases |
 | `starts_with`, `ends_with`, `contains` | `String` and `Option<String>` columns | `like`, where `%` and `_` in the text match only themselves |
+| `starts_with_case_sensitive`, `ends_with_case_sensitive`, `contains_case_sensitive` | `String` and `Option<String>` columns | Case-sensitive `like` (`glob` on SQLite) where `%`, `_`, and `\` match only themselves |
 | `is_past()`, `is_future()` | `Timestamp` and `Option<Timestamp>` columns | `<` or `>` the [current time](queries.md#dates) |
 | `is_today()`, `is_before_today()`, `is_after_today()` | `Timestamp` and `Option<Timestamp>` columns | The column's date `=`, `<`, or `>` today's date in UTC |
 | `asc()`, `desc()` | Every column | An ordering |
