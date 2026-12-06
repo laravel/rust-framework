@@ -15,4 +15,4 @@
 //! See [Localization](https://github.com/laravel/rust-framework/blob/0.x/docs/localization.md).
 
 pub(crate) use laravel_core::lang::*;
-pub use laravel_core::lang::{get, locale, set_locale};
+pub use laravel_core::lang::{Lines, get, locale, set_locale, translations};

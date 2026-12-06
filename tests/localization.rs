@@ -216,6 +216,129 @@ async fn templates_translate_text_and_escape_the_replacements() {
     );
 }
 
+#[tokio::test]
+async fn translations_merge_a_locale_over_the_locales_it_falls_back_to() {
+    let root = root("translations", &[SPANISH, FRENCH]);
+
+    configure(&root)
+        .create()
+        .scope(async || {
+            let mexican = lang::translations("es-MX");
+            assert_eq!(mexican.get("Previous").map(String::as_str), Some("Anterior"));
+            assert_eq!(
+                mexican.get("Settings").map(String::as_str),
+                Some("Paramètres"),
+                "Spanish has no translation, so French's is shared"
+            );
+            assert_eq!(mexican.len(), 13);
+
+            let spanish = lang::translations("es");
+            assert_eq!(*spanish, *mexican);
+            assert!(
+                std::ptr::eq(&*spanish, &*mexican),
+                "every locale that reaches `es` first shares its lines"
+            );
+
+            assert_eq!(*lang::translations("de"), *lang::translations("fr"));
+            assert_eq!(
+                serde_json::to_string(&lang::translations("fr")).unwrap(),
+                r#"{"Dashboard":"Tableau de bord","Settings":"Paramètres"}"#,
+                "sorted by English text, so every server sends the same JSON"
+            );
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn translations_say_which_language_translated_each_text() {
+    let root = root("translations-sources", &[SPANISH, FRENCH]);
+
+    configure(&root)
+        .create()
+        .scope(async || {
+            let mexican = lang::translations("es-MX");
+            let sources = mexican.sources();
+            assert_eq!(sources.get("Previous").map(String::as_str), Some("es"));
+            assert_eq!(
+                sources.get("Settings").map(String::as_str),
+                Some("fr"),
+                "a fallback's text keeps the language whose plural rule picks its form"
+            );
+            assert_eq!(sources.len(), mexican.len());
+
+            assert_eq!(
+                serde_json::to_string(&lang::translations("fr")).unwrap(),
+                r#"{"Dashboard":"Tableau de bord","Settings":"Paramètres"}"#,
+                "the translations alone are unchanged"
+            );
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn translations_are_empty_without_translation_files() {
+    let root = root("translations-none", &[]);
+
+    configure(&root)
+        .create()
+        .scope(async || assert!(lang::translations("fr").is_empty()))
+        .await;
+}
+
+#[cfg(feature = "inertia")]
+struct ShareTranslations;
+
+#[cfg(feature = "inertia")]
+impl laravel::inertia::Middleware for ShareTranslations {
+    async fn share(&self, _request: &Request) -> laravel::Result<laravel::inertia::Props> {
+        Ok(laravel::inertia::props! {
+            "locale" => lang::locale(),
+            "translations" => lang::translations(&lang::locale()),
+        })
+    }
+}
+
+#[cfg(feature = "inertia")]
+#[tokio::test]
+async fn inertia_middleware_can_share_the_translations_of_the_request_locale() {
+    use laravel::crypt::{Cipher, Encrypter};
+    use laravel::inertia::{self, Inertia, props};
+
+    let root = root("translations-inertia", &[FRENCH]);
+    let app = Application::configure()
+        .replace_env(Env::from_iter([
+            ("APP_BASE_PATH", root.to_str().unwrap()),
+            ("APP_LOCALE", "fr-CA"),
+        ]))
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = laravel::config::session::Driver::Memory;
+        })
+        .with_middleware(|middleware, _| {
+            middleware.web(|web| {
+                web.append(inertia::middleware(ShareTranslations));
+            });
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route: &mut Router| {
+                route.get("/", |inertia: Inertia| async move { inertia.render("Home", props! {}) });
+            });
+        })
+        .create();
+
+    app.get("/")
+        .header("x-inertia", "true")
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Home")
+        .equals("locale", "fr-CA")
+        .equals(
+            "translations",
+            json!({ "Settings": "Paramètres", "Dashboard": "Tableau de bord" }),
+        );
+}
+
 #[derive(Default)]
 struct Locales(Mutex<Vec<String>>);
 

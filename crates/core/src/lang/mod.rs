@@ -1,9 +1,11 @@
 //! `laravel::lang`, which the `laravel-rust` package documents.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use serde::{Serialize, Serializer};
 
 use crate::context::{Context, Internals};
 use crate::embed::{Embedded, EmbeddedInternals};
@@ -56,6 +58,79 @@ pub fn __translate(
     let context = Context::expect_for("lang::get!", caller);
 
     replace(&find(&context, text.as_ref()), replacements)
+}
+
+/// Every translation `locale` shows, keyed by English text, to share with pages that translate in
+/// the browser. A text the locale's own file doesn't translate comes from the files Laravel would
+/// fall back to, in the same order as [`get!`].
+///
+/// ```no_run
+/// use laravel::http::Request;
+/// use laravel::inertia::{self, Props, props};
+/// use laravel::lang;
+///
+/// pub struct HandleInertiaRequests;
+///
+/// impl inertia::Middleware for HandleInertiaRequests {
+///     async fn share(&self, _request: &Request) -> laravel::Result<Props> {
+///         Ok(props! {
+///             "locale" => lang::locale(),
+///             "translations" => lang::translations(&lang::locale()),
+///         })
+///     }
+/// }
+/// ```
+///
+/// Each locale's translations are merged the first time they're asked for and shared after
+/// that, so a call clones an `Arc` rather than merging again. They're sorted by English text,
+/// so every server sends them in the same order. Text with plural forms is shared as written,
+/// such as `"pomme|pommes"`, for the page to pick its form.
+///
+/// # Panics
+///
+/// Panics outside the application.
+#[track_caller]
+#[must_use]
+pub fn translations(locale: &str) -> Lines {
+    let context = Context::expect("lang::translations");
+    let translations = context.part::<Translations>();
+
+    translations.shared(locale, &context.config().app.fallback_locale)
+}
+
+/// A locale's translations by English text, as [`translations`] returns them. It serializes as a
+/// JSON object and derefs to a `BTreeMap`.
+#[derive(Clone, Debug, Default)]
+pub struct Lines {
+    texts: Arc<BTreeMap<String, String>>,
+    sources: Arc<BTreeMap<String, String>>,
+}
+
+impl Lines {
+    /// The language each translation comes from, by English text, as its file spells it, such as
+    /// `fr`. It differs from the locale asked for when a text is translated by a fallback file.
+    ///
+    /// A page that picks plural forms must use the rule of the language that translated the text,
+    /// as the server does, so share this beside the translations when a fallback can differ from
+    /// the locale: `"translation_locales" => lang::translations(&locale).sources()`.
+    #[must_use]
+    pub fn sources(&self) -> &BTreeMap<String, String> {
+        &self.sources
+    }
+}
+
+impl std::ops::Deref for Lines {
+    type Target = BTreeMap<String, String>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.texts
+    }
+}
+
+impl Serialize for Lines {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.texts.serialize(serializer)
+    }
 }
 
 /// Returns the current language, such as `en`: the one [`set_locale`] chose, or `APP_LOCALE`.
@@ -257,7 +332,14 @@ struct Chosen(Mutex<Option<Arc<str>>>);
 #[derive(Debug, Default)]
 pub struct Translations {
     /// Translations by normalized locale, then by English text.
-    locales: HashMap<String, (String, HashMap<String, String>)>,
+    locales: HashMap<String, Locale>,
+}
+
+#[derive(Debug)]
+struct Locale {
+    name: String,
+    lines: HashMap<String, String>,
+    shared: OnceLock<Lines>,
 }
 
 impl Translations {
@@ -306,8 +388,12 @@ impl Translations {
             .map_err(|error| format!("`{}` isn't a JSON object of strings: {error}", path.display()))?;
         self.locales
             .entry(normalize(locale))
-            .or_insert_with(|| (locale.to_owned(), HashMap::new()))
-            .1
+            .or_insert_with(|| Locale {
+                name: locale.to_owned(),
+                lines: HashMap::new(),
+                shared: OnceLock::new(),
+            })
+            .lines
             .extend(lines);
 
         Ok(())
@@ -318,14 +404,48 @@ impl Translations {
     }
 
     fn locales(&self) -> impl Iterator<Item = &str> {
-        self.locales.values().map(|(locale, _)| locale.as_str())
+        self.locales.values().map(|locale| locale.name.as_str())
     }
 
     fn find(&self, locale: &str, text: &str) -> Option<&str> {
-        self.locales
-            .get(&normalize(locale))
-            .and_then(|(_, lines)| lines.get(text))
+        self.locale(locale)
+            .and_then(|locale| locale.lines.get(text))
             .map(String::as_str)
+    }
+
+    fn locale(&self, name: &str) -> Option<&Locale> {
+        self.locales.get(&normalize(name))
+    }
+
+    /// The lines `locale` shows: those of its first candidate with a file, merged over the
+    /// candidates after it. A later candidate of `locale` is a later candidate of that file's
+    /// locale too, so each file's merged lines serve every locale that reaches it first.
+    fn shared(&self, locale: &str, fallback: &str) -> Lines {
+        let Some(first) = candidates(locale, fallback).find_map(|candidate| self.locale(candidate)) else {
+            return Lines::default();
+        };
+
+        first
+            .shared
+            .get_or_init(|| {
+                let chain: Vec<&Locale> = candidates(&first.name, fallback)
+                    .filter_map(|candidate| self.locale(candidate))
+                    .collect();
+                let mut texts = BTreeMap::new();
+                let mut sources = BTreeMap::new();
+                for locale in chain.iter().rev() {
+                    for (text, line) in &locale.lines {
+                        texts.insert(text.clone(), line.clone());
+                        sources.insert(text.clone(), locale.name.clone());
+                    }
+                }
+
+                Lines {
+                    texts: Arc::new(texts),
+                    sources: Arc::new(sources),
+                }
+            })
+            .clone()
     }
 }
 
@@ -359,6 +479,29 @@ mod tests {
             "At 10:30, :name_full"
         );
         assert_eq!(replaced("Ratio 2:", &[("name", "x")]), "Ratio 2:");
+    }
+
+    #[test]
+    fn shared_lines_remember_the_language_that_translated_each_text() {
+        let mut translations = Translations::default();
+        let path = Path::new("lang");
+        translations
+            .add("en", br#"{"note|notes": "note|notes"}"#, path)
+            .unwrap();
+        translations
+            .add("fr", br#"{"note|notes": "note|notes", "Hi": "Salut"}"#, path)
+            .unwrap();
+
+        let english = translations.shared("en", "fr");
+        assert_eq!(english.sources().get("note|notes").map(String::as_str), Some("en"));
+        assert_eq!(english.sources().get("Hi").map(String::as_str), Some("fr"));
+        assert_eq!(
+            serde_json::to_string(&english).unwrap(),
+            r#"{"Hi":"Salut","note|notes":"note|notes"}"#
+        );
+
+        let french = translations.shared("fr", "en");
+        assert_eq!(french.sources().get("note|notes").map(String::as_str), Some("fr"));
     }
 
     #[test]
