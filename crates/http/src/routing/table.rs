@@ -370,7 +370,6 @@ pub struct Destination {
 }
 
 impl Destination {
-    #[doc(hidden)]
     pub fn url(self) -> String {
         let path = self
             .path

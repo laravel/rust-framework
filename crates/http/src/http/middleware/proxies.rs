@@ -84,7 +84,6 @@ impl TrustProxies {
     /// On Laravel Cloud, an application that doesn't say which proxies to trust trusts the proxy
     /// that calls it, as `*` does, because it can't know the addresses of Laravel Cloud's load
     /// balancers.
-    #[doc(hidden)]
     #[must_use]
     pub fn on_laravel_cloud(self, laravel_cloud: bool) -> Self {
         match self {
@@ -93,7 +92,6 @@ impl TrustProxies {
         }
     }
 
-    #[doc(hidden)]
     pub fn apply<B>(&self, request: &mut http::Request<B>) {
         let peer = request
             .extensions()
