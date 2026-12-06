@@ -151,6 +151,21 @@ let config = ConnectionConfig::postgres(
 
 URL-based configuration (`DATABASE_URL` and `ConnectionConfig::url(...)`) did not change. If your `Cargo.toml` imported `sqlx` only to name types re-exported by Laravel, remove that dependency.
 
+#### `laravel::str::Ulid` is now `ulid` 3
+
+Laravel now depends on `ulid` 3, and `laravel::str::Ulid` re-exports its `Ulid`. A few of its methods changed:
+
+| Before | After |
+| --- | --- |
+| `Ulid::new()` | `Ulid::generate()` |
+| `ulid.to_str(&mut buf)` | `ulid.array_to_str(&mut buf)`, which takes a `[u8; 26]` and can't fail |
+| `ulid.increment()` returns `Option<Ulid>` | returns `Result<Ulid, Ulid>` |
+| `Ulid::with_source(&mut rng)` takes a `rand` 0.9 RNG | takes a `rand` 0.10 RNG |
+
+**What to search for:** `Ulid::new(`, `.to_str(`, `.increment()`, and `with_source` across `src/`, `database/`, and `tests/`, and `ulid =` in `Cargo.toml`.
+
+If your `Cargo.toml` depends on `ulid` directly, for example to use `ulid::Ulid` as a model key, bump it to `"3"`. A `Ulid` from `ulid` 1 is a different type, so it no longer implements `ModelKey` or converts to and from database values.
+
 ---
 
 ### Behavioral changes and optional cleanups

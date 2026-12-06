@@ -2115,7 +2115,7 @@ mod live {
 
     /// A prefix no other run shares, so a run only touches the indexes it creates.
     fn prefix() -> String {
-        format!("omega_rust_test_{}_", ulid::Ulid::new().to_string().to_lowercase())
+        format!("omega_rust_test_{}_", ulid::Ulid::generate().to_string().to_lowercase())
     }
 
     fn var(name: &str) -> String {
