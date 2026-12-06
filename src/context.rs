@@ -22,5 +22,6 @@
 pub(crate) use laravel_core::context::*;
 #[doc(inline)]
 pub use laravel_core::context::{
-    Context, add, add_hidden, all, forget, forget_hidden, get, get_hidden, has, once, once_for,
+    Context, add, add_hidden, all, decrement, forget, forget_hidden, get, get_hidden, has, hidden_stack_contains,
+    increment, once, once_for, pop, pop_hidden, pull, pull_hidden, push, push_hidden, stack_contains,
 };

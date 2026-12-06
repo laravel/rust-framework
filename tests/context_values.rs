@@ -125,3 +125,61 @@ async fn work_outside_requests_has_values_of_its_own() {
 
     app.scope(async || assert!(!laravel::context::has("job"))).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tasks_that_share_a_context_lose_no_pushed_value_or_count() {
+    app(&Reported::default())
+        .scope(async || {
+            let context = Context::current().unwrap();
+            let tasks: Vec<_> = (0..8_u32)
+                .map(|task| {
+                    tokio::spawn(context.clone().scope(async move {
+                        for step in 0..250 {
+                            laravel::context::push("steps", task * 250 + step);
+                            laravel::context::increment("count", 1);
+                        }
+                    }))
+                })
+                .collect();
+            for task in tasks {
+                task.await.unwrap();
+            }
+
+            let mut steps = laravel::context::get::<Vec<u32>>("steps").unwrap();
+            steps.sort_unstable();
+            assert_eq!(steps, (0..2000).collect::<Vec<_>>());
+            assert_eq!(laravel::context::get::<i64>("count"), Some(2000));
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn stacks_counters_and_pulls_are_part_of_the_public_context() {
+    use laravel::context;
+
+    app(&Reported::default())
+        .scope(async || {
+            context::push("breadcrumbs", "login");
+            context::push("breadcrumbs", "checkout");
+            assert!(context::stack_contains("breadcrumbs", "login"));
+            assert_eq!(context::pop::<String>("breadcrumbs").as_deref(), Some("checkout"));
+            assert_eq!(
+                context::pull::<Vec<String>>("breadcrumbs"),
+                Some(vec!["login".to_owned()])
+            );
+
+            context::push_hidden("tokens", "first");
+            context::push_hidden("tokens", "second");
+            assert!(context::hidden_stack_contains("tokens", "first"));
+            assert_eq!(context::pop_hidden::<String>("tokens").as_deref(), Some("second"));
+            assert_eq!(
+                context::pull_hidden::<Vec<String>>("tokens"),
+                Some(vec!["first".to_owned()])
+            );
+
+            context::increment("queries", 3);
+            context::decrement("queries", 1);
+            assert_eq!(context::get::<i64>("queries"), Some(2));
+        })
+        .await;
+}

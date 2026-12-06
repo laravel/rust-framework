@@ -20,7 +20,10 @@ use self::once::Memos;
 pub use self::once::{once, once_for};
 #[doc(hidden)]
 pub use self::values::Values;
-pub use self::values::{add, add_hidden, all, forget, forget_hidden, get, get_hidden, has};
+pub use self::values::{
+    add, add_hidden, all, decrement, forget, forget_hidden, get, get_hidden, has, hidden_stack_contains, increment,
+    pop, pop_hidden, pull, pull_hidden, push, push_hidden, stack_contains,
+};
 use crate::clock::Clock;
 use crate::config::Config;
 use crate::container::{BuildScope, Services};
