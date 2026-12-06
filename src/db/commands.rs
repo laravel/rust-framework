@@ -478,13 +478,13 @@ async fn migrate(
     dumps: &SchemaDumps,
     console: &mut Console,
 ) -> Result<()> {
-    if let Some(dump) = schema.dump(dumps, migrator.connection.name())?
-        && !migrator.has_run().await?
-    {
-        let path = dump.display_path(&crate::config().app.base_path);
-        console.step(format!("Loading schema dump `{path}`..."));
-        migrator.load_schema(&dump).await?;
-    }
+    let dump = schema.dump(dumps, migrator.connection.name())?;
+    migrator
+        .load_initial_schema(dump.as_ref(), |dump| {
+            let path = dump.display_path(&crate::config().app.base_path);
+            console.step(format!("Loading schema dump `{path}`..."));
+        })
+        .await?;
     if schema.schema_only {
         return Ok(());
     }
@@ -492,10 +492,10 @@ async fn migrate(
     let ran = migrator
         .migrate(|name| console.step(format!("Migrating `{name}`...")))
         .await?;
-    if ran == 0 {
+    if ran.is_empty() {
         console.info("No pending migrations found.");
     } else {
-        console.success(format!("{} ran.", count(ran)));
+        console.success(format!("{} ran.", count(ran.len())));
     }
     Ok(())
 }

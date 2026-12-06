@@ -156,16 +156,12 @@ struct Build<'a> {
 
 /// Load the schema dump into a new database, then run the pending migrations.
 async fn build(connection: &AnyConnection, build: &Build<'_>) -> Result<()> {
-    let migrator = Migrator {
+    Migrator {
         connection: connection.clone(),
         migrations: build.migrations,
-    };
-    if let Some(dump) = &build.dump
-        && !migrator.has_run().await?
-    {
-        migrator.load_schema(dump).await?;
     }
-    migrator.migrate(|_| {}).await?;
+    .run(build.dump.as_ref())
+    .await?;
     Ok(())
 }
 
