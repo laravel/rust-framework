@@ -521,10 +521,7 @@ impl Task {
         let key = format!("{}:{}", self.mutex_name(), minute.as_second().div_euclid(60));
 
         // Keep the claim after completion so late invocations cannot win the same minute...
-        cache_store(store)?
-            .lock(&key, Duration::from_secs(3_600))
-            .acquire()
-            .await
+        cache_store(store)?.lock(&key, Duration::from_hours(1)).acquire().await
     }
 
     pub(super) fn overlap_lock(&self, store: Option<&str>) -> Result<Option<crate::cache::Lock>> {
@@ -704,10 +701,13 @@ impl Task {
             file.write_all(stdout.as_bytes()).await?;
             file.write_all(stderr.as_bytes()).await?;
             file.flush().await?;
-        } else if crate::config().app.laravel_cloud {
-            // Laravel Cloud's Logs page shows what a task writes...
-            let socket = crate::foundation::cloud::Socket::new(&crate::config().cloud.socket);
-            let _ = socket.send(format!("{stdout}{stderr}").as_bytes());
+        } else {
+            let config = crate::config();
+            if config.app.laravel_cloud {
+                // Laravel Cloud's Logs page shows what a task writes...
+                let socket = crate::foundation::cloud::Socket::new(&config.cloud.socket);
+                let _ = socket.send(format!("{stdout}{stderr}").as_bytes());
+            }
         }
 
         Ok(Some(i32::from(code)))
