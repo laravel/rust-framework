@@ -316,13 +316,9 @@ impl Blueprint {
     /// # Ok(()) }
     /// ```
     pub fn timestamps(&mut self) -> Timestamps<'_> {
+        let start = self.columns.len();
         self.timestamp("created_at").nullable();
         self.timestamp("updated_at").nullable();
-        self.last_two()
-    }
-
-    fn last_two(&mut self) -> Timestamps<'_> {
-        let start = self.columns.len() - 2;
         Timestamps {
             columns: &mut self.columns[start..],
         }
@@ -455,9 +451,11 @@ impl Blueprint {
     }
 
     fn push_index(&mut self, kind: IndexKind, columns: Vec<String>) -> &mut IndexDefinition {
-        self.commands.push(Command::Index(IndexDefinition::new(kind, columns)));
-        match self.commands.last_mut() {
-            Some(Command::Index(index)) => index,
+        match self
+            .commands
+            .push_mut(Command::Index(IndexDefinition::new(kind, columns)))
+        {
+            Command::Index(index) => index,
             _ => unreachable!("an index was just added"),
         }
     }
@@ -553,13 +551,12 @@ impl Blueprint {
 
     /// Drop one or more columns, and the indexes on them.
     pub fn drop_column(&mut self, columns: impl IntoColumns) -> &mut DropColumns {
-        self.commands.push(Command::DropColumns(DropColumns {
+        match self.commands.push_mut(Command::DropColumns(DropColumns {
             columns: columns.into_columns(),
             instant: false,
             lock: None,
-        }));
-        match self.commands.last_mut() {
-            Some(Command::DropColumns(drop)) => drop,
+        })) {
+            Command::DropColumns(drop) => drop,
             _ => unreachable!("a drop was just added"),
         }
     }
@@ -589,8 +586,9 @@ impl Blueprint {
 
     /// Drop the `{name}_type` and `{name}_id` columns of [`Self::morphs`] and their index.
     pub fn drop_morphs(&mut self, name: &str) {
-        self.drop_index([format!("{name}_type"), format!("{name}_id")]);
-        self.drop_column([format!("{name}_type"), format!("{name}_id")]);
+        let columns = [format!("{name}_type"), format!("{name}_id")];
+        self.drop_index(&columns);
+        self.drop_column(columns);
     }
 
     /// On MySQL and MariaDB, place the columns that the `columns` closure adds after `column`, in
@@ -1308,9 +1306,8 @@ impl<'b> ForeignColumns<'b> {
     /// Reference `columns` of `table`.
     pub fn references(self, table: impl Into<String>, columns: impl IntoColumns) -> &'b mut ForeignKeyDefinition {
         let foreign = ForeignKeyDefinition::new(self.columns, TableName::parse(&table.into()), columns.into_columns());
-        self.blueprint.commands.push(Command::Foreign(foreign));
-        match self.blueprint.commands.last_mut() {
-            Some(Command::Foreign(foreign)) => foreign,
+        match self.blueprint.commands.push_mut(Command::Foreign(foreign)) {
+            Command::Foreign(foreign) => foreign,
             _ => unreachable!("a foreign key was just added"),
         }
     }

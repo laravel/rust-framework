@@ -14,7 +14,7 @@ use super::blueprint::{IndexKind, IntegerSize, Lock, Position, TextSize, Type, i
 use super::sqlite::{Rebuild, Task};
 use crate::Result;
 use crate::db::builder::{Fragment, Parameters, render, search_language, sql_name};
-use crate::db::identifier::{TableName, push_quoted};
+use crate::db::identifier::{TableName, quote};
 use crate::db::literal::escape;
 use crate::db::{Condition, Driver, Expr, Literal, Value};
 
@@ -381,6 +381,12 @@ impl Ddl {
                 self.sql(sql);
             }
             Driver::Postgres => {
+                if matches!(column.value, Some(ColumnValue::Stored(_) | ColumnValue::Virtual(_))) {
+                    return Err(crate::error::fail(format!(
+                        "PostgreSQL can't change column `{}` into a generated column",
+                        column.name
+                    )));
+                }
                 let name = self.quote(&column.name);
                 let mut clauses = vec![format!("alter column {name} type {}", self.change_type(column)?)];
                 if let Some(collation) = &column.collation {
@@ -389,24 +395,17 @@ impl Ddl {
                 if let Some(using) = &column.using {
                     let _ = write!(clauses[0], " using {}", self.expr(using)?);
                 }
-                if !matches!(column.value, Some(ColumnValue::Stored(_) | ColumnValue::Virtual(_))) {
-                    let nullability = if column.nullable {
-                        "drop not null"
-                    } else {
-                        "set not null"
-                    };
-                    clauses.push(format!("alter column {name} {nullability}"));
-                }
+                let nullability = if column.nullable {
+                    "drop not null"
+                } else {
+                    "set not null"
+                };
+                clauses.push(format!("alter column {name} {nullability}"));
                 match &column.value {
                     Some(ColumnValue::Default(_) | ColumnValue::CurrentTimestamp) => {
                         clauses.push(format!("alter column {name} set default {}", self.default(column)?));
                     }
-                    Some(ColumnValue::Stored(_) | ColumnValue::Virtual(_)) => {
-                        return Err(crate::error::fail(format!(
-                            "PostgreSQL can't change column `{}` into a generated column",
-                            column.name
-                        )));
-                    }
+                    Some(ColumnValue::Stored(_) | ColumnValue::Virtual(_)) => unreachable!(),
                     // An auto-incrementing column's default draws from its sequence...
                     None if is_auto_increment(column) => {}
                     None => clauses.push(format!("alter column {name} drop default")),
@@ -949,9 +948,7 @@ impl Ddl {
     }
 
     fn quote(&self, name: &str) -> String {
-        let mut sql = String::new();
-        push_quoted(&mut sql, self.driver, name);
-        sql
+        quote(self.driver, name)
     }
 
     fn table(&self, table: &TableName) -> String {
