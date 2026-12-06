@@ -1050,7 +1050,7 @@ async fn aggregates_of_join_row_columns_read_the_join_table() -> laravel::Result
 }
 
 #[tokio::test]
-async fn aggregates_serialize_under_classic_keys_and_read_back() -> laravel::Result<()> {
+async fn aggregates_serialize_under_prefixed_keys_and_read_back() -> laravel::Result<()> {
     app()
         .scope(async || {
             seed().await?;

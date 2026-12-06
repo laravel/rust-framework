@@ -518,8 +518,7 @@ async fn a_through_relation_from_morph_many_reads_only_the_parents_type(app: App
             .order_by(Project::id)
             .get()
             .await?;
-        let replies: Vec<&str> = projects[0].replies.iter().map(|reply| reply.body.as_str()).collect();
-        let mut replies = replies;
+        let mut replies: Vec<&str> = projects[0].replies.iter().map(|reply| reply.body.as_str()).collect();
         replies.sort_unstable();
         assert_eq!(replies, ["r1", "r3"], "reply r2 is on environment 1's note");
         assert_eq!(projects[0].replies.count(), 2);
