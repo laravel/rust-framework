@@ -20,6 +20,7 @@ mod queue_listeners;
 mod queue_middleware;
 #[cfg(feature = "database-sqlite")]
 mod queue_models;
+mod queue_overlap;
 #[cfg(feature = "redis")]
 mod queue_redis;
 #[cfg(feature = "database")]
