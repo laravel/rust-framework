@@ -10,6 +10,7 @@
     - [Flash data](#flash-data)
     - [Deleting data](#deleting-data)
     - [Regenerating the session ID](#regenerating-the-session-id)
+- [Session blocking](#session-blocking)
 - [Session stores of your own](#session-stores-of-your-own)
 - [Testing](#testing)
 
@@ -260,6 +261,35 @@ session.invalidate()?;
 ```
 
 Both `regenerate` and `invalidate` also generate a new CSRF token. With a server-side driver like `database` or `redis`, the old session ID stops working immediately. Because the `cookie` driver stores no state on the server, a copy of an old session cookie remains valid until it expires, so use a server-side driver when logging out must revoke the session everywhere.
+
+<a name="session-blocking"></a>
+## Session blocking
+
+By default, Laravel lets requests that share a session run at the same time. Each request reads the session when it starts and saves the whole session when it ends, so when two requests overlap, the one that finishes last overwrites what the other saved. For example, if a page polls a slow route while the user submits a form, the poll may finish after the form's request and erase the status message that it flashed. Inertia applications often send overlapping requests, through polling, partial reloads, deferred props, and prefetching.
+
+To prevent this, chain the `block` method onto a route. A blocked route takes a lock on its session before reading the session, and releases the lock once it has saved the session, so the blocked requests of one session run one at a time:
+
+```rust
+use laravel::time::ToSpan;
+
+route.put("/profile", profile::update).block(10.seconds(), 10.seconds());
+route.post("/orders", orders::store).block(10.seconds(), 10.seconds());
+```
+
+The first argument is the longest a request may hold the lock. If the request runs longer, the lock expires and the next request goes ahead. The second argument is how long a request waits for the lock. A request that doesn't get the lock in time fails with a `LockTimeout` error, which Laravel renders as a `423 Locked` response.
+
+Only blocked requests wait for each other, so a route that doesn't block its session still runs alongside them and may still overwrite their changes. To block every route that starts a session, set `SESSION_BLOCK=true`. Routes that don't call `block` then hold the lock and wait for it as long as `SESSION_BLOCK_LOCK_SECONDS` and `SESSION_BLOCK_WAIT_SECONDS` say, 10 seconds each by default:
+
+```ini
+SESSION_BLOCK=true
+SESSION_BLOCK_LOCK_SECONDS=10
+SESSION_BLOCK_WAIT_SECONDS=10
+```
+
+Session locks are [atomic locks](cache.md#atomic-locks) in your default cache store, or in the store that `SESSION_BLOCK_STORE` names. When your application runs on more than one server, use a store whose locks every server shares, such as `database` or `redis`, since the `memory` store's locks only coordinate the requests of one server.
+
+> [!WARNING]
+> The `cookie` driver keeps the whole session in the cookie, so each request carries its own copy and its sessions are never blocked. To block sessions, use a server-side driver such as `database` or `redis`.
 
 <a name="session-stores-of-your-own"></a>
 ## Session stores of your own

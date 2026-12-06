@@ -6,6 +6,7 @@ use serde_json::{Map, Value};
 
 use super::store::{ErasedStore, Identity, Write};
 use super::{Flash, ID_LENGTH, Saved, Session, SessionSeed, session_cookie};
+use crate::cache::Lock;
 use crate::config::Config;
 use crate::config::app::Environment;
 use crate::config::session::Session as SessionConfig;
@@ -15,7 +16,9 @@ use crate::crypt::Encrypter;
 use crate::error::Result;
 use crate::http::{Middleware, Next};
 use crate::http::{Request, Response};
+use crate::routing::CurrentRoute;
 use crate::str::try_random;
+use crate::time::{ExactDuration, ToSpan};
 
 /// The longest cookie that browsers keep, counting the name and value together.
 const BROWSER_COOKIE_LIMIT: usize = 4096;
@@ -25,6 +28,10 @@ const BROWSER_COOKIE_LIMIT: usize = 4096;
 ///
 /// The session is saved after the handler returns and before the response body is sent, so
 /// changes made while a streamed body is sent are lost.
+///
+/// A route that [blocks its session](crate::routing::Route::block), or every route when
+/// `SESSION_BLOCK` is on, holds the session's cache lock from before the session is read until
+/// after it's saved. Only stored sessions are blocked, not the `cookie` driver's.
 ///
 /// Browsers ignore cookies larger than 4 KB. When the `cookie` driver's encrypted session is
 /// larger, the request fails in debug mode and in tests. Otherwise, the middleware reports the
@@ -57,65 +64,114 @@ struct CookiePayload {
 }
 
 impl Middleware for StartSession {
-    async fn handle(&self, mut request: Request, next: Next) -> Result<Response> {
+    async fn handle(&self, request: Request, next: Next) -> Result<Response> {
         let shared = request.shared_config();
-        let config = &shared.session;
         let backend = crate::resolve::<Backend>().await?;
-        let encrypter = backend.encrypter(&request, config)?;
+        let incoming = request.cookie(&shared.session.cookie);
 
-        let session = backend
-            .start(request.cookie(&config.cookie), config, encrypter.as_ref())
-            .await?;
-        if let Some(SessionSeed(values)) = request.extensions_mut().remove::<SessionSeed>() {
-            for (key, value) in values {
-                session.put(&key, value);
+        // Hold the lock from before the session is read until after it's saved, as Laravel's
+        // `handleRequestWhileBlocking` does. `get` releases it on every path...
+        match backend.blocking_lock(&request, incoming.as_deref(), &shared.session)? {
+            Some((lock, wait)) => {
+                lock.block(wait)
+                    .get(|| handle_stateful(request, next, &backend, &shared, incoming))
+                    .await
             }
+            None => handle_stateful(request, next, &backend, &shared, incoming).await,
         }
-
-        request.extensions_mut().insert(session.clone());
-        if let Some(context) = Context::current() {
-            session.bind(&context);
-        }
-
-        let remember = *request.method() == Method::GET
-            && request.current_route().is_some()
-            && !request.ajax()
-            && !request.prefetch();
-        let current_url = remember.then(|| request.full_url());
-        let identity = Identity::from_request(&request);
-
-        let mut response = next.run(request).await;
-
-        if let Some(url) = current_url {
-            session.set_previous_url(&url);
-        }
-
-        if let Some(Flash(data)) = response.extensions_mut().remove::<Flash>() {
-            for (key, value) in data {
-                session.flash(&key, value);
-            }
-        }
-
-        let (value, encrypted) = backend
-            .save(session.save(), identity, &shared, encrypter.as_ref())
-            .await?;
-        response.extensions_mut().insert(session);
-        if let Some(encrypted) = encrypted {
-            response.extensions_mut().insert(encrypted);
-        }
-
-        let cookie = session_cookie(&shared, &config.cookie, value).build();
-        if let Some(value) = crate::cookie::to_header(&cookie) {
-            response.headers_mut().append(header::SET_COOKIE, value);
-        } else {
-            tracing::error!(cookie = cookie.name(), "the session cookie isn't a valid header")
-        }
-
-        Ok(response)
     }
 }
 
+/// Start the session, run the request, and save the session.
+async fn handle_stateful(
+    mut request: Request,
+    next: Next,
+    backend: &Backend,
+    shared: &Config,
+    incoming: Option<String>,
+) -> Result<Response> {
+    let config = &shared.session;
+    let encrypter = backend.encrypter(&request, config)?;
+
+    let session = backend.start(incoming, config, encrypter.as_ref()).await?;
+    if let Some(SessionSeed(values)) = request.extensions_mut().remove::<SessionSeed>() {
+        for (key, value) in values {
+            session.put(&key, value);
+        }
+    }
+
+    request.extensions_mut().insert(session.clone());
+    if let Some(context) = Context::current() {
+        session.bind(&context);
+    }
+
+    let remember =
+        *request.method() == Method::GET && request.current_route().is_some() && !request.ajax() && !request.prefetch();
+    let current_url = remember.then(|| request.full_url());
+    let identity = Identity::from_request(&request);
+
+    let mut response = next.run(request).await;
+
+    if let Some(url) = current_url {
+        session.set_previous_url(&url);
+    }
+
+    if let Some(Flash(data)) = response.extensions_mut().remove::<Flash>() {
+        for (key, value) in data {
+            session.flash(&key, value);
+        }
+    }
+
+    let (value, encrypted) = backend
+        .save(session.save(), identity, shared, encrypter.as_ref())
+        .await?;
+    response.extensions_mut().insert(session);
+    if let Some(encrypted) = encrypted {
+        response.extensions_mut().insert(encrypted);
+    }
+
+    let cookie = session_cookie(shared, &config.cookie, value).build();
+    if let Some(value) = crate::cookie::to_header(&cookie) {
+        response.headers_mut().append(header::SET_COOKIE, value);
+    } else {
+        tracing::error!(cookie = cookie.name(), "the session cookie isn't a valid header")
+    }
+
+    Ok(response)
+}
+
 impl Backend {
+    /// The lock that blocks the session while the request runs, with how long to wait for it, when
+    /// the route blocks its session. A stored session is blocked only when the request names one,
+    /// since no other request can have a new session's ID. The cookie driver's session can't be
+    /// blocked, because each request carries its own copy.
+    fn blocking_lock(
+        &self,
+        request: &Request,
+        incoming: Option<&str>,
+        config: &SessionConfig,
+    ) -> Result<Option<(Lock, ExactDuration)>> {
+        let (Self::Store(_), Some(id)) = (self, incoming.filter(|id| is_valid_id(id))) else {
+            return Ok(None);
+        };
+        let (lock, wait) = match request.current_route().and_then(CurrentRoute::session_block) {
+            Some(block) => (block.lock, block.wait),
+            None if config.block => (config.block_lock, config.block_wait),
+            None => return Ok(None),
+        };
+
+        let cache = crate::cache::manager();
+        let store = match &config.block_store {
+            Some(name) => cache.store(name)?,
+            None => cache.default_store()?,
+        };
+        let lock = store
+            .lock(&format!("session:{id}"), lock)
+            .between_attempts(50.milliseconds());
+
+        Ok(Some((lock, wait)))
+    }
+
     /// The encrypter for the session's data: the cookie driver's, or a store's when
     /// `SESSION_ENCRYPT` is on.
     fn encrypter(&self, request: &Request, config: &SessionConfig) -> Result<Option<Encrypter>> {
