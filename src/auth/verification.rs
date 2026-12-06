@@ -96,13 +96,13 @@ impl<U: MustVerifyEmail> fmt::Debug for EmailVerification<U> {
 impl<U: MustVerifyEmail, S: Send + Sync> FromRequestParts<S> for EmailVerification<U> {
     type Rejection = Error;
 
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self> {
-        let services = super::services(&parts.extensions)?.clone();
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self> {
+        let services = super::services(&parts.extensions)?;
         let registry = services.resolve::<Registry>().await?;
         let definition = registry.definition::<U>()?;
 
         Ok(Self {
-            auth: Auth::of(parts).await?,
+            auth: Auth::from_request_parts(parts, state).await?,
             provider: (definition.provider)(services).await?,
             request: Request::from_http(http::Request::from_parts(parts.clone(), Body::empty())),
             pages: registry.pages,
