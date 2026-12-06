@@ -283,6 +283,8 @@ pub async fn inspire(quotes: Inject<Quotes>) -> String {
 
 Make your route handlers `pub`. Because [routes are identified by their handlers](routing.md#routes-are-identified-by-their-handlers), applications link to package routes via the handler path (for example, `route!(example_package::inspire)?`).
 
+A package that describes an application's routes, like a client generator, can read them from `Application::routes`. Each route lists its `parameters`, so you don't have to parse the URI yourself. Domain parameters come first, the same order a handler receives them in.
+
 <a name="middleware"></a>
 ## Middleware
 

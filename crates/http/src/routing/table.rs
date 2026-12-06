@@ -171,6 +171,67 @@ pub struct RouteInfo {
     pub handler: String,
     /// The type names of the route's middleware, outermost first.
     pub middleware: Vec<String>,
+    // The parameters of the domain, then the ones of the URI, written order.
+    // A fallback has none.
+    #[serde(skip)]
+    pub parameters: Vec<RouteParameter>,
+}
+
+/// A parameter of a route's URI or domain, from [`RouteInfo::parameters`]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RouteParameter {
+    /// The name without any of the extras.
+    /// `{post}`, `{post:slug}`, `{*post}` and `{post?}` are all `post`.
+    pub name: String,
+    /// The field the model is looked up by, `slug` in `{post:slug}`.
+    /// `None` when the URI doesn't name one.
+    pub field: Option<String>,
+    /// Whether the route still matches without it, like `{post?}`.
+    pub optional: bool,
+    /// Whether it takes the rest of the path, like `{*path}`.
+    pub wildcard: bool,
+    /// Whether it's in the domain and not the URI, like `account`  in `{account}.example.com`.
+    pub domain: bool,
+}
+
+impl RouteParameter {
+    fn domain(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            field: None,
+            optional: false,
+            wildcard: false,
+            domain: true,
+        }
+    }
+
+    fn uri(placeholder: Placeholder) -> Self {
+        Self {
+            name: placeholder.name.to_owned(),
+            field: placeholder.field.map(str::to_owned),
+            optional: placeholder.optional,
+            wildcard: placeholder.wildcard,
+            domain: false,
+        }
+    }
+}
+
+/// The paraters of a route's domain, then of it's URI
+fn parameters(route: &Route) -> Vec<RouteParameter> {
+    if matches!(route.target, Target::Fallback(_)) {
+        return vec![];
+    }
+
+    let domain = route.domain.as_deref().and_then(|pattern| Domain::parse(pattern).ok());
+    let in_domain = domain.iter().flat_map(Domain::parameters).map(RouteParameter::domain);
+    let in_uri = route
+        .uri
+        .split('/')
+        .filter_map(|segment| Segment::parse(segment).placeholder)
+        .map(RouteParameter::uri);
+
+    in_domain.chain(in_uri).collect()
 }
 
 /// The application's routes, including fallbacks, from
@@ -230,6 +291,7 @@ impl RouteTable {
                 .chain(route.middleware.names())
                 .map(str::to_owned)
                 .collect(),
+            parameters: parameters(route),
         };
 
         if let Some(handler) = route.target.handler() {
