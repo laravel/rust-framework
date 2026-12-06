@@ -706,7 +706,7 @@ async fn github_logs_in_through_an_enterprise_server() {
     app.scope(async || {
         let response = log_in_through(&app, "github").await;
 
-        // The server has no `/api/v3/user/emails`, so the profile's own address stays unverified.
+        // The server has no `/api/v3/user/emails`, so the profile's own address stays unverified...
         response.assert_ok();
         assert_eq!(response.json()["id"], "7");
         assert_eq!(response.json()["nickname"], "taylor");
