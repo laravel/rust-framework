@@ -285,7 +285,7 @@ fn packages_depend_only_on_the_packages_the_graph_lists() {
 const FRAMEWORK_ONLY_MEMBERS: &[(&str, usize)] = &[
     ("cache", 1),
     ("client", 5),
-    ("console", 7),
+    ("console", 4),
     ("core", 12),
     ("database", 31),
     ("events", 2),

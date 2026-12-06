@@ -525,7 +525,7 @@ impl Console {
     }
 
     /// Whether stderr is a terminal that shows markers. `NO_COLOR` keeps them, uncolored.
-    pub(super) fn marks_stderr(&self) -> bool {
+    fn marks_stderr(&self) -> bool {
         !self.is_captured() && io::stderr().is_terminal() && std::env::var_os("TERM").is_none_or(|term| term != "dumb")
     }
 
