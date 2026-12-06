@@ -1,10 +1,11 @@
+use std::marker::PhantomData;
 use std::time::Duration;
 
 use laravel::Application;
 use laravel::config::app::App;
 use laravel::config::cors::Cors;
 use laravel::config::server::Server;
-use laravel::config::{self, Config, Env, Section};
+use laravel::config::{self, Config, Env, FromEnv, Section};
 use laravel::container::{Inject, singleton};
 use laravel::foundation::{ApplicationBuilder, ServiceProvider, StartupError};
 use laravel::testing::MakesHttpRequests;
@@ -164,6 +165,71 @@ fn changing_one_setting_keeps_the_section_s_missing_variables() {
         error.to_string().contains("`STRIPE_KEY` is required, but isn't set"),
         "{error}"
     );
+}
+
+fn read_by_type<T: FromEnv>(env: &Env) -> T {
+    T::from_env(env)
+}
+
+#[test]
+fn derived_sections_can_be_read_through_a_type_parameter() {
+    let env = Env::from_iter([("STRIPE_KEY", "sk_generic"), ("SERVICES_TIMEOUT", "30")]);
+
+    assert_eq!(read_by_type::<Services>(&env), Services::from_env(&env));
+}
+
+/// A provider that a package might write for a section type the application chooses.
+struct SectionProvider<T>(PhantomData<fn() -> T>);
+
+impl<T: FromEnv> ServiceProvider for SectionProvider<T> {
+    fn config(&self, config: &mut Config, env: &Env) {
+        config.set_from_env::<T>(env);
+    }
+}
+
+fn configure_by_type(env: Env) -> ApplicationBuilder {
+    Application::configure().replace_env(env).with_providers(|providers| {
+        providers.add(SectionProvider::<Services>(PhantomData));
+    })
+}
+
+#[test]
+fn a_provider_generic_over_its_section_sets_it_from_the_environment() {
+    let app = configure_by_type(Env::from_iter([("STRIPE_KEY", "sk_env"), ("SERVICES_TIMEOUT", "30")]))
+        .try_create()
+        .unwrap();
+
+    let services = app.config().section::<Services>();
+    assert_eq!(services.stripe_key, "sk_env");
+    assert_eq!(services.timeout, Duration::from_secs(30));
+}
+
+#[test]
+fn a_section_set_by_type_keeps_its_missing_variables() {
+    let error = configure_by_type(Env::default()).try_create().unwrap_err();
+
+    let StartupError::Env(error) = error else {
+        panic!("expected invalid environment variables, got {error:?}");
+    };
+    assert!(
+        error.to_string().contains("`STRIPE_KEY` is required, but isn't set"),
+        "{error}"
+    );
+}
+
+#[test]
+fn replacing_a_section_set_by_type_drops_the_variables_it_required() {
+    let app = configure_by_type(Env::default())
+        .with_config(|config, _| {
+            config.set(Services {
+                stripe_key: "sk_config_file".to_owned(),
+                ..Services::default()
+            });
+        })
+        .try_create()
+        .unwrap();
+
+    assert_eq!(app.config().section::<Services>().stripe_key, "sk_config_file");
 }
 
 pub struct Stripe {
