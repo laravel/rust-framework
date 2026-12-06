@@ -8,8 +8,8 @@ pub(crate) fn expand_json(input: DeriveInput) -> TokenStream {
     let name = &input.ident;
     let (implementation, types, constraints) = input.generics.split_for_impl();
     let predicates = constraints.into_iter().flat_map(|clause| clause.predicates.iter());
-    // A type that only serializes, such as one that borrows its fields, still binds. The bound is
-    // higher-ranked so that it isn't a trivially false bound on a type without generics.
+    // A type that only serializes, such as one that borrows its fields, still binds. The bound is...
+    // higher-ranked so that it isn't a trivially false bound on a type without generics...
     let decode = quote! {
         impl #implementation ::laravel::db::Decode for #name #types
         where
@@ -21,8 +21,8 @@ pub(crate) fn expand_json(input: DeriveInput) -> TokenStream {
             }
         }
     };
-    // An `Encrypted` column of the type encrypts its JSON. The bounds are higher-ranked for the
-    // same reason as `decode`'s.
+    // An `Encrypted` column of the type encrypts its JSON. The bounds are higher-ranked for the...
+    // same reason as `decode`'s...
     let (implementation, types, constraints) = input.generics.split_for_impl();
     let predicates = constraints.into_iter().flat_map(|clause| clause.predicates.iter());
     let encryptable = quote! {
@@ -52,8 +52,8 @@ pub(crate) fn expand_json(input: DeriveInput) -> TokenStream {
             }
         }
     };
-    // A form field of the type validates as the JSON it serializes to. A struct with named fields
-    // validates field by field instead, through `#[laravel::input]` or `Validate`.
+    // A form field of the type validates as the JSON it serializes to. A struct with named fields...
+    // validates field by field instead, through `#[laravel::input]` or `Validate`...
     let named = matches!(&input.data, Data::Struct(data) if matches!(data.fields, Fields::Named(_)));
     let (implementation, types, constraints) = input.generics.split_for_impl();
     let predicates = constraints.into_iter().flat_map(|clause| clause.predicates.iter());
@@ -108,7 +108,7 @@ pub(crate) fn expand_enum(input: DeriveInput) -> syn::Result<TokenStream> {
             }
         }
     };
-    // A form field reads the variant's serde name, so rules see one spelling whichever alias the
+    // A form field reads the variant's serde name, so rules see one spelling whichever alias the...
     // request used...
     let project = quote! {
         impl #implementation ::laravel::validation::__private::Project for #name #types #constraints {
@@ -156,10 +156,10 @@ pub(crate) fn expand_newtype(input: DeriveInput) -> syn::Result<TokenStream> {
         None => (quote!(0), quote!(Self)),
     };
 
-    // The bounds that depend on the application's types are higher-ranked, so an impl whose bound
-    // doesn't hold is left out instead of failing to compile on a trivially false bound: a newtype
-    // over a number has no `like`, one over text has no `with_sum`, one without `Add` has no `+=`,
-    // and one without `Display` isn't a key.
+    // The bounds that depend on the application's types are higher-ranked, so an impl whose bound...
+    // doesn't hold is left out instead of failing to compile on a trivially false bound: a newtype...
+    // over a number has no `like`, one over text has no `with_sum`, one without `Add` has no `+=`,...
+    // and one without `Display` isn't a key...
     Ok(quote! {
         ::laravel::__database! {
         impl ::laravel::db::Nullable for #name {

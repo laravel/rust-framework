@@ -1153,8 +1153,8 @@ impl<M> Builder<M> {
                     query.columns.insert(0, col(format!("{table}.*")).into());
                 }
                 if query.columns.is_empty() && (!query.distinct || !query.group_by.is_empty()) {
-                    // Each group already contributes one row. Repeating a bound grouping expression
-                    // in the select list would give PostgreSQL two different parameters.
+                    // Each group already contributes one row. Repeating a bound grouping expression...
+                    // in the select list would give PostgreSQL two different parameters...
                     query.distinct = false;
                     let value = if matches!(aggregate, Aggregate::Count) {
                         Expr(ExprKind::Null)
@@ -1259,7 +1259,7 @@ fn resolve_output(query: &Select, column: &mut ColumnRef) {
         column.name = ColumnName::Named(name.to_owned());
         column.qualifiers.clear();
     } else if has_wildcard(query) {
-        // Multi-source wildcards have already been expanded; this row has only one source.
+        // Multi-source wildcards have already been expanded; this row has only one source...
         column.qualifiers.clear();
     }
 }

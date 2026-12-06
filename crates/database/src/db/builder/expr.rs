@@ -615,6 +615,19 @@ pub(crate) enum Function {
     Day,
 }
 
+impl Function {
+    /// The SQL name of the function, and of the date part PostgreSQL extracts or casts to.
+    pub(super) const fn name(self) -> &'static str {
+        match self {
+            Self::Date => "date",
+            Self::Time => "time",
+            Self::Year => "year",
+            Self::Month => "month",
+            Self::Day => "day",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Aggregate {
     Count,
