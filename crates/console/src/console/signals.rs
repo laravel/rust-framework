@@ -1,4 +1,3 @@
-use super::ConsoleInternals as _;
 use std::collections::{HashSet, VecDeque};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -7,7 +6,7 @@ use futures_util::future::BoxFuture;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use tokio::sync::mpsc;
 
-use super::Console;
+use super::{Console, ConsoleInternals as _};
 
 /// An operating-system signal a command can trap.
 ///

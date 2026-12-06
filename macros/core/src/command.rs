@@ -268,7 +268,7 @@ fn expand_function(options: Options, mut function: ItemFn) -> syn::Result<TokenS
 
                 async fn handle(
                     self,
-                        __laravel_console: &mut ::laravel::console::Console,
+                    __laravel_console: &mut ::laravel::console::Console,
                 ) -> ::laravel::Result<u8> {
                     let __laravel_arguments = self;
                     #(#resolve)*
