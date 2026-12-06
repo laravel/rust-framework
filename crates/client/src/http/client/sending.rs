@@ -11,7 +11,7 @@ use super::fake::{Answer, Fakes, Recording};
 use super::retry::{Retry, RetryWhen, retry_after};
 use super::service::ConfigureTransport;
 use super::stream::{Body, StreamedResponse, within};
-use super::{Client, Error, InvalidRequest, Request};
+use super::{Client, Error, InvalidRequest, Request, Response};
 
 const ERROR_BODY_LIMIT: usize = 8 * 1024;
 
@@ -140,21 +140,20 @@ impl Prepared {
             .send_once(client, &head, limit, fake)
             .instrument(span.clone())
             .await;
+        let status = match &outcome {
+            Ok(response) => Some(response.status),
+            Err(error) => error.response().map(Response::status),
+        };
+        if let Some(status) = status.map(|status| status.as_u16()) {
+            span.record("status", status);
+            span.record("http.response.status_code", i64::from(status));
+        }
         match &mut outcome {
-            Err(error) => {
-                if let Some(response) = error.response() {
-                    let status = response.status().as_u16();
-                    span.record("status", status);
-                    span.record("http.response.status_code", i64::from(status));
-                }
-                crate::foundation::telemetry::fail(&span, &*error);
-            }
+            Err(error) => crate::foundation::telemetry::fail(&span, &*error),
             Ok(response) => {
-                let status = response.status.as_u16();
-                span.record("status", status);
-                span.record("http.response.status_code", i64::from(status));
                 if response.failed() {
-                    crate::foundation::telemetry::fail(&span, &crate::foundation::telemetry::Summary::status(status));
+                    let summary = crate::foundation::telemetry::Summary::status(response.status.as_u16());
+                    crate::foundation::telemetry::fail(&span, &summary);
                 }
                 if self.streaming {
                     response.attach_span(span);

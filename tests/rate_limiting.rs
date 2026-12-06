@@ -442,7 +442,7 @@ async fn a_middleware_function_chooses_the_limit_for_each_request() {
         .assert_status(429);
     app.get("/teams").header("x-team", "blue").await.assert_ok();
 
-    // A separate bucket with the same `by` key gets its own counter.
+    // A separate bucket with the same `by` key gets its own count...
     app.get("/team-exports")
         .header("x-team", "red")
         .with_ip([10, 0, 0, 1])

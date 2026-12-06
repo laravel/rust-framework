@@ -76,16 +76,10 @@ impl Streamed {
         F: FnOnce(Sender) -> Fut,
         Fut: Future<Output = Result<()>> + Send + 'static,
     {
-        let (sender, receiver) = mpsc::channel::<std::result::Result<Bytes, StreamFailed>>(16);
-        let failures = sender.clone();
-        let produced = produce(Sender(sender));
-        let producer = run_producer(produced, failures, Err(StreamFailed));
+        let (producer, chunks) = channel(|sender| produce(Sender(sender)), Err(StreamFailed));
 
-        let chunks = stream::unfold(receiver, |mut receiver| async move {
-            receiver.recv().await.map(|chunk| (chunk, receiver))
-        });
         Self {
-            producer: Some(producer.boxed()),
+            producer: Some(producer),
             ..Self::with_body(Body::from_stream(chunks))
         }
     }
@@ -182,32 +176,43 @@ pub(super) fn report(error: Error) {
     }
 }
 
-/// Run a channel response's producer until it finishes or the client disconnects. A disconnected
-/// client isn't a failure; any other error or panic is reported, and `failed` is sent so the
-/// response ends early.
-pub(super) async fn run_producer<T>(produced: impl Future<Output = Result<()>>, failures: mpsc::Sender<T>, failed: T) {
-    let errored = tokio::select! {
-        biased;
-        () = failures.closed() => false,
-        errored = produce_failed(produced) => errored,
-    };
-    if errored {
-        let _ = failures.send(failed).await;
-    }
+/// A channel response's producer, which the response spawns, and the stream of what it sends. The
+/// channel holds 16 items, so a producer waits for a slow client rather than buffering without a
+/// bound.
+pub(super) fn channel<T, Fut>(
+    produce: impl FnOnce(mpsc::Sender<T>) -> Fut,
+    failed: T,
+) -> (BoxFuture<'static, ()>, stream::BoxStream<'static, T>)
+where
+    T: Send + 'static,
+    Fut: Future<Output = Result<()>> + Send + 'static,
+{
+    let (sender, receiver) = mpsc::channel(16);
+    let producer = run_producer(produce(sender.clone()), sender, failed).boxed();
+    let items = stream::unfold(receiver, |mut receiver| async move {
+        receiver.recv().await.map(|item| (item, receiver))
+    });
+
+    (producer, items.boxed())
 }
 
-/// Run a channel response's producer, and report whether it failed. A disconnected client isn't a
-/// failure, and any other error or panic is reported.
-async fn produce_failed(produced: impl Future<Output = Result<()>>) -> bool {
-    let error = match panic::catch_unwind(produced).await {
-        Ok(Ok(())) => return false,
-        Ok(Err(error)) if error.is::<ClientGone>() => return false,
+/// Run a producer until it finishes or the client disconnects. A disconnected client isn't a
+/// failure. Any other error or panic is reported, and `failed` is sent so the response ends early.
+async fn run_producer<T>(produced: impl Future<Output = Result<()>>, failures: mpsc::Sender<T>, failed: T) {
+    let outcome = tokio::select! {
+        biased;
+        () = failures.closed() => return,
+        outcome = panic::catch_unwind(produced) => outcome,
+    };
+    let error = match outcome {
+        Ok(Ok(())) => return,
+        Ok(Err(error)) if error.is::<ClientGone>() => return,
         Ok(Err(error)) => error,
         Err(panicked) => panic::into_error(&*panicked),
     };
 
     report(error);
-    true
+    let _ = failures.send(failed).await;
 }
 
 /// Start a channel response's producer as its own task, in the request's context and span.
