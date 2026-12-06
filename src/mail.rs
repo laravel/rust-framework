@@ -43,12 +43,17 @@
 //! `mail.send` span for each mailer it tries. Each successful send also writes a `debug` line under
 //! the `laravel::mail` target, with the mailer, the email's ID, and the provider's message ID.
 //!
+//! # Events
+//!
+//! Each successful send dispatches [`events::MessageSent`] with the mailer, the email, and what the
+//! provider reported.
+//!
 //! [mail guide]: https://github.com/laravel/rust-framework/blob/0.x/docs/mail.md
 
 pub(crate) use laravel_notifications::mail::*;
 #[doc(inline)]
 pub use laravel_notifications::mail::{
     Address, Attachment, Body, Drivers, Email, MailFake, Mailable, MailerDefinition, Message, PendingMail,
-    PendingQueue, PendingSend, QueuedEmail, Recipients, SentEmail, SentMessage, Transport, TransportOption, fake,
-    mailer, queue, render, resend, send, send_background, to,
+    PendingQueue, PendingSend, QueuedEmail, Recipients, SentEmail, SentMessage, Transport, TransportOption, events,
+    fake, mailer, queue, render, resend, send, send_background, to,
 };

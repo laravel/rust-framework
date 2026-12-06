@@ -5,9 +5,11 @@ use futures_util::future::BoxFuture;
 use tracing::Instrument;
 
 use super::drivers::MailerDefinition;
+use super::events::MessageSent;
 use super::{Email, SentMessage};
 use crate::Result;
 use crate::container::LazyDriver;
+use crate::context::{Context, Internals as _};
 use crate::foundation::telemetry::MAIL_TARGET;
 
 /// Sends rendered email through a provider.
@@ -97,6 +99,15 @@ impl Mailer {
                     "Mail sent",
                 );
             });
+
+            let event = MessageSent {
+                mailer: self.name.to_string(),
+                email,
+                sent: sent.clone(),
+            };
+            if let Err(error) = crate::event::dispatch(event).await {
+                Context::expect("a mail event").report(error);
+            }
         }
 
         sent
