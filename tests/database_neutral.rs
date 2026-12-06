@@ -1962,3 +1962,50 @@ async fn default_macros_share_typed_pools_capture_identity_and_isolate_scoped_de
 
     Ok(())
 }
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn neutral_postgres_native_enum_decoding() -> laravel::Result<()> {
+    #[derive(Debug, PartialEq, Eq, Serialize, Deserialize, laravel::Enum)]
+    #[serde(rename_all = "lowercase")]
+    enum Gender {
+        Male,
+        Female,
+    }
+
+    let manager = DatabaseManager::new(&Database::default(), "/tmp");
+    let config = definition(std::env::var("LARAVEL_TEST_POSTGRES_URL")?);
+    let connection = manager.connect(config)?;
+
+    let mut tx = connection.begin().await?;
+
+    tx.query("CREATE TYPE neutral_test_gender AS ENUM ('male', 'female', 'other')")
+        .statement()
+        .await?;
+
+    let row = tx
+        .query(
+            "SELECT
+                'male'::neutral_test_gender AS gender,
+                'female'::text AS text_gender,
+                NULL::neutral_test_gender AS nullable_gender,
+                'other'::neutral_test_gender AS unknown_gender,
+                42::integer AS invalid_gender",
+        )
+        .select_one()
+        .await?
+        .unwrap();
+
+    assert_eq!(row.try_get::<String>("gender")?, "male");
+    assert_eq!(row.try_get::<Gender>("gender")?, Gender::Male);
+    assert_eq!(row.try_get::<Option<Gender>>("gender")?, Some(Gender::Male));
+    assert_eq!(row.try_get::<Gender>("text_gender")?, Gender::Female);
+    assert_eq!(row.try_get::<Option<Gender>>("nullable_gender")?, None);
+    assert!(row.try_get::<Gender>("unknown_gender").is_err());
+    assert!(row.try_get::<Gender>("invalid_gender").is_err());
+
+    tx.rollback().await?;
+
+    Ok(())
+}
