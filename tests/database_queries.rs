@@ -1078,20 +1078,44 @@ async fn postgres_statement_cache_handles_plan_cache_mode_mixed_types_and_schema
             .scalar::<String>()
             .await?
             .as_deref(),
-        Some("force_custom_plan")
+        Some("auto")
     );
 
     let custom = DatabaseManager::new(&Database::default(), "/tmp")
-        .connect(ConnectionConfig::new(url).initialize("SET plan_cache_mode = 'auto'"))?;
+        .connect(ConnectionConfig::new(url.clone()).initialize("SET plan_cache_mode = 'force_custom_plan'"))?;
     assert_eq!(
         custom
             .query("SHOW plan_cache_mode")
             .scalar::<String>()
             .await?
             .as_deref(),
-        Some("auto")
+        Some("force_custom_plan")
     );
     custom.close().await;
+
+    // `statement_cache_capacity=0` uses unnamed statements for PgBouncer transaction pooling.
+    let separator = if url.contains('?') { '&' } else { '?' };
+    let mut uncached_cfg = ConnectionConfig::new(format!("{url}{separator}statement_cache_capacity=0"));
+    uncached_cfg.max_connections = 1;
+    let uncached = DatabaseManager::new(&Database::default(), "/tmp").connect(uncached_cfg)?;
+    assert_eq!(uncached.query("SELECT $1").bind(7_i64).scalar::<i64>().await?, Some(7));
+    assert_eq!(
+        uncached
+            .query("SELECT $1")
+            .bind("hi")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
+        Some("hi")
+    );
+    assert_eq!(
+        uncached
+            .query("SELECT count(*) FROM pg_prepared_statements")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+    uncached.close().await;
 
     // Same SQL executed with different bound Rust types must not collide in the statement cache.
     assert_eq!(

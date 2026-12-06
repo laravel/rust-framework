@@ -116,20 +116,13 @@ impl PgConn {
             }
         };
 
-        // Force custom plans on PG 12+ so skewed queries (such as queue claims) don't degrade
-        // to generic plans after five executions.
         let mut conn = Self {
             client,
             statements: StatementCache::new(options.statement_cache_capacity),
             conn_error,
             task: Some(task),
         };
-        conn.execute_simple(
-            "SET TIME ZONE 'UTC'; \
-             SELECT set_config('plan_cache_mode', 'force_custom_plan', false) \
-             WHERE current_setting('server_version_num')::int >= 120000",
-        )
-        .await?;
+        conn.execute_simple("SET TIME ZONE 'UTC'").await?;
 
         Ok(conn)
     }
@@ -194,10 +187,25 @@ impl PgConn {
     ) -> Result<Vec<PgRow>, DatabaseError> {
         let mut retried = false;
         loop {
-            let (statement, cache_key) = self.prepare_for(sql, params, persistent).await?;
             let encoded = encode_params(params, time_precision)?;
-            let refs = param_refs(&encoded);
-            match self.client.query(&statement, &refs).await {
+            let (outcome, cache_key) = if persistent && self.statements.is_enabled() {
+                let (statement, cache_key) = self.prepare_cached(sql, params).await?;
+                let refs = param_refs(&encoded);
+                (self.client.query(&statement, &refs).await, Some(cache_key))
+            } else {
+                let typed: Vec<(PgParam, Type)> = encoded.into_iter().zip(params.iter().map(param_oid_hint)).collect();
+                let outcome = async {
+                    let mut stream = pin!(self.client.query_typed_raw(sql, typed).await?);
+                    let mut rows = Vec::new();
+                    while let Some(row) = stream.try_next().await? {
+                        rows.push(row);
+                    }
+                    Ok(rows)
+                }
+                .await;
+                (outcome, None)
+            };
+            match outcome {
                 Ok(rows) => return Ok(rows.into_iter().map(PgRow).collect()),
                 Err(error) => {
                     if self.should_retry_stale(&error, cache_key.as_ref(), in_transaction, &mut retried) {
@@ -219,11 +227,9 @@ impl PgConn {
     ) -> Result<Option<PgRow>, DatabaseError> {
         let mut retried = false;
         loop {
-            let (statement, cache_key) = self.prepare_for(sql, params, persistent).await?;
-            let encoded = encode_params(params, time_precision)?;
-            let refs = param_refs(&encoded);
+            let (stream_res, cache_key) = self.start_row_stream(sql, params, time_precision, persistent).await?;
             let outcome: Result<Option<PgRow>, tokio_postgres::Error> = async {
-                let mut stream = pin!(self.client.query_raw(&statement, refs).await?);
+                let mut stream = pin!(stream_res?);
                 let mut first = None;
                 while let Some(row) = stream.try_next().await? {
                     if first.is_none() {
@@ -255,10 +261,20 @@ impl PgConn {
     ) -> Result<DriverResult, DatabaseError> {
         let mut retried = false;
         loop {
-            let (statement, cache_key) = self.prepare_for(sql, params, persistent).await?;
             let encoded = encode_params(params, time_precision)?;
-            let refs = param_refs(&encoded);
-            match self.client.execute(&statement, &refs).await {
+            let (outcome, cache_key) = if persistent && self.statements.is_enabled() {
+                let (statement, cache_key) = self.prepare_cached(sql, params).await?;
+                let refs = param_refs(&encoded);
+                (self.client.execute(&statement, &refs).await, Some(cache_key))
+            } else {
+                let typed: Vec<(&(dyn ToSql + Sync), Type)> = encoded
+                    .iter()
+                    .zip(params.iter().map(param_oid_hint))
+                    .map(|(p, ty)| (p as &(dyn ToSql + Sync), ty))
+                    .collect();
+                (self.client.execute_typed(sql, &typed).await, None)
+            };
+            match outcome {
                 Ok(rows_affected) => {
                     return Ok(DriverResult {
                         rows_affected,
@@ -285,11 +301,9 @@ impl PgConn {
     ) -> Result<(Vec<PgRow>, bool), DatabaseError> {
         let mut retried = false;
         loop {
-            let (statement, cache_key) = self.prepare_for(sql, params, true).await?;
-            let encoded = encode_params(params, time_precision)?;
-            let refs = param_refs(&encoded);
+            let (stream_res, cache_key) = self.start_row_stream(sql, params, time_precision, true).await?;
             let outcome: Result<(Vec<PgRow>, bool), tokio_postgres::Error> = async {
-                let mut stream = pin!(self.client.query_raw(&statement, refs).await?);
+                let mut stream = pin!(stream_res?);
                 let mut rows = Vec::new();
                 let mut any = false;
                 while let Some(row) = stream.try_next().await? {
@@ -323,11 +337,9 @@ impl PgConn {
     ) -> Result<Vec<(Vec<PgRow>, DriverResult)>, DatabaseError> {
         let mut retried = false;
         loop {
-            let (statement, cache_key) = self.prepare_for(sql, params, true).await?;
-            let encoded = encode_params(params, time_precision)?;
-            let refs = param_refs(&encoded);
+            let (stream_res, cache_key) = self.start_row_stream(sql, params, time_precision, true).await?;
             let outcome: Result<Vec<(Vec<PgRow>, DriverResult)>, tokio_postgres::Error> = async {
-                let mut stream = pin!(self.client.query_raw(&statement, refs).await?);
+                let mut stream = pin!(stream_res?);
                 let mut rows = Vec::new();
                 while let Some(row) = stream.try_next().await? {
                     rows.push(PgRow(row));
@@ -363,9 +375,8 @@ impl PgConn {
     ) -> Result<BoxStream<'a, Result<DriverRow, DatabaseError>>, DatabaseError> {
         let mut retried = false;
         loop {
-            let (statement, cache_key) = self.prepare_for(sql, params, true).await?;
-            let encoded = encode_params(params, time_precision)?;
-            match self.client.query_raw(&statement, encoded).await {
+            let (stream_res, cache_key) = self.start_row_stream(sql, params, time_precision, true).await?;
+            match stream_res {
                 Ok(stream) => {
                     let conn_error = Arc::clone(&self.conn_error);
                     return Ok(Box::pin(stream.map_ok(|row| DriverRow::Postgres(PgRow(row))).map_err(
@@ -388,35 +399,51 @@ impl PgConn {
         }
     }
 
-    async fn prepare_for(
+    async fn start_row_stream(
         &mut self,
         sql: &str,
         params: &[Value<'static>],
+        time_precision: u8,
         persistent: bool,
-    ) -> Result<(Statement, Option<(String, Vec<ParamKind>)>), DatabaseError> {
-        let param_types: Vec<Type> = params.iter().map(param_oid_hint).collect();
-
+    ) -> Result<
+        (
+            Result<tokio_postgres::RowStream, tokio_postgres::Error>,
+            Option<(String, Vec<ParamKind>)>,
+        ),
+        DatabaseError,
+    > {
+        let encoded = encode_params(params, time_precision)?;
         if persistent && self.statements.is_enabled() {
-            let key = (sql.to_owned(), params.iter().map(ParamKind::of).collect());
-            if let Some(statement) = self.statements.get(&key) {
-                return Ok((statement.clone(), Some(key)));
-            }
-            let statement = self
-                .client
-                .prepare_typed(sql, &param_types)
-                .await
-                .map_err(|error| self.map_error(&error))?;
-            // Dropping an evicted Statement sends PG `Close(S, name)` automatically...
-            let _evicted = self.statements.insert(key.clone(), statement.clone());
-            return Ok((statement, Some(key)));
+            let (statement, cache_key) = self.prepare_cached(sql, params).await?;
+            let res = self.client.query_raw(&statement, encoded).await;
+            return Ok((res, Some(cache_key)));
         }
 
+        // Unnamed statement (`""`) in one pipelined round-trip so `statement_cache_capacity(0)`
+        // works with PgBouncer transaction pooling without creating named prepared statements.
+        let typed: Vec<(PgParam, Type)> = encoded.into_iter().zip(params.iter().map(param_oid_hint)).collect();
+        let res = self.client.query_typed_raw(sql, typed).await;
+        Ok((res, None))
+    }
+
+    async fn prepare_cached(
+        &mut self,
+        sql: &str,
+        params: &[Value<'static>],
+    ) -> Result<(Statement, (String, Vec<ParamKind>)), DatabaseError> {
+        let key = (sql.to_owned(), params.iter().map(ParamKind::of).collect());
+        if let Some(statement) = self.statements.get(&key) {
+            return Ok((statement.clone(), key));
+        }
+        let param_types: Vec<Type> = params.iter().map(param_oid_hint).collect();
         let statement = self
             .client
             .prepare_typed(sql, &param_types)
             .await
             .map_err(|error| self.map_error(&error))?;
-        Ok((statement, None))
+        // Dropping an evicted Statement sends PG `Close(S, name)` automatically.
+        let _evicted = self.statements.insert(key.clone(), statement.clone());
+        Ok((statement, key))
     }
 
     /// Handles stale cached plans (`0A000` in `RevalidateCachedQuery` after `ALTER TABLE`) and
