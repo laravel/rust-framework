@@ -262,29 +262,23 @@ impl Timestamps {
         let now = crate::now().timestamp();
         for row in rows {
             for column in columns.into_iter().flatten() {
-                if row.get(column).is_none() {
-                    *row = std::mem::take(row).set(column, now);
-                }
+                row.set_if_missing(column, || now);
             }
         }
     }
 
     /// Set `updated_at` to now, unless `values` sets it.
     pub(crate) fn updating(self, values: &mut Values) {
-        if let Some(column) = self.updated_at
-            && values.get(column).is_none()
-        {
-            *values = std::mem::take(values).set(column, crate::now().timestamp());
+        if let Some(column) = self.updated_at {
+            values.set_if_missing(column, || crate::now().timestamp());
         }
     }
 
     /// Set `updated_at` to the inserted row's value when an upsert updates a row, unless `updates`
     /// sets it.
     pub(crate) fn upserting(self, updates: &mut Values) {
-        if let Some(column) = self.updated_at
-            && updates.get(column).is_none()
-        {
-            *updates = std::mem::take(updates).set(column, super::excluded(column));
+        if let Some(column) = self.updated_at {
+            updates.set_if_missing(column, || super::excluded(column));
         }
     }
 }

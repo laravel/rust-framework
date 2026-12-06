@@ -1239,10 +1239,7 @@ fn statement_target(query: &str) -> Option<(String, Option<String>)> {
 
     let op = word.to_ascii_uppercase();
     if op == "WITH" {
-        if let Some(target) = parse_cte(&mut scanner) {
-            return Some(target);
-        }
-        return Some((op, None));
+        return Some(parse_cte(&mut scanner).unwrap_or((op, None)));
     }
 
     let collection = parse_table_for_op(&op, &mut scanner);
@@ -1250,26 +1247,22 @@ fn statement_target(query: &str) -> Option<(String, Option<String>)> {
 }
 
 fn parse_cte(scanner: &mut SqlScanner<'_>) -> Option<(String, Option<String>)> {
-    let saved = scanner.pos;
     let mut token = scanner.next();
     if token.is_keyword("RECURSIVE") {
         token = scanner.next();
     }
     loop {
         if !matches!(token, SqlToken::Word(_) | SqlToken::Ident(_)) {
-            scanner.pos = saved;
             return None;
         }
         token = scanner.next();
         if matches!(token, SqlToken::LParen) {
             if !scanner.skip_balanced_parens() {
-                scanner.pos = saved;
                 return None;
             }
             token = scanner.next();
         }
         if !token.is_keyword("AS") {
-            scanner.pos = saved;
             return None;
         }
         token = scanner.next();
@@ -1280,7 +1273,6 @@ fn parse_cte(scanner: &mut SqlScanner<'_>) -> Option<(String, Option<String>)> {
             token = scanner.next();
         }
         if !matches!(token, SqlToken::LParen) || !scanner.skip_balanced_parens() {
-            scanner.pos = saved;
             return None;
         }
         token = scanner.next();
@@ -1291,11 +1283,9 @@ fn parse_cte(scanner: &mut SqlScanner<'_>) -> Option<(String, Option<String>)> {
         break;
     }
     let SqlToken::Word(word) = token else {
-        scanner.pos = saved;
         return None;
     };
     if !is_ascii_alpha(word) {
-        scanner.pos = saved;
         return None;
     }
 
