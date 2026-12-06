@@ -33,7 +33,7 @@ pub trait Callback: Queueable {
 /// succeeded.
 pub trait Then: Callback {
     #[doc(hidden)]
-    fn then(self, batch: &Batch) -> impl Future<Output = Result<()>> + Send;
+    fn __then(self, batch: &Batch) -> impl Future<Output = Result<()>> + Send;
 }
 
 /// A callback with a `catch` method.
@@ -42,7 +42,7 @@ pub trait Then: Callback {
 /// any of its jobs fails for good.
 pub trait Catch: Callback {
     #[doc(hidden)]
-    fn catch(self, batch: Option<&Batch>, error: &Error) -> impl Future<Output = Result<()>> + Send;
+    fn __catch(self, batch: Option<&Batch>, error: &Error) -> impl Future<Output = Result<()>> + Send;
 }
 
 /// A `catch` callback that doesn't take a `&Batch`, so a chain can call it too.
@@ -51,7 +51,7 @@ pub trait ChainCatch: Catch {}
 /// A callback with a `finally` method, which a batch calls once every one of its jobs has run.
 pub trait Finally: Callback {
     #[doc(hidden)]
-    fn finally(self, batch: &Batch) -> impl Future<Output = Result<()>> + Send;
+    fn __finally(self, batch: &Batch) -> impl Future<Output = Result<()>> + Send;
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -181,7 +181,7 @@ inventory::collect!(__CallbackRegistration);
 fn then<C: Then>(data: Value, batch: &Batch) -> BoxFuture<'_, Result<()>> {
     Box::pin(async move {
         match restore_unless_missing::<C>(data).await? {
-            Some(callback) => callback.then(batch).await,
+            Some(callback) => callback.__then(batch).await,
             None => Ok(()),
         }
     })
@@ -190,7 +190,7 @@ fn then<C: Then>(data: Value, batch: &Batch) -> BoxFuture<'_, Result<()>> {
 fn catch<'a, C: Catch>(data: Value, batch: Option<&'a Batch>, error: &'a Error) -> BoxFuture<'a, Result<()>> {
     Box::pin(async move {
         match restore_unless_missing::<C>(data).await? {
-            Some(callback) => callback.catch(batch, error).await,
+            Some(callback) => callback.__catch(batch, error).await,
             None => Ok(()),
         }
     })
@@ -199,7 +199,7 @@ fn catch<'a, C: Catch>(data: Value, batch: Option<&'a Batch>, error: &'a Error) 
 fn finally<C: Finally>(data: Value, batch: &Batch) -> BoxFuture<'_, Result<()>> {
     Box::pin(async move {
         match restore_unless_missing::<C>(data).await? {
-            Some(callback) => callback.finally(batch).await,
+            Some(callback) => callback.__finally(batch).await,
             None => Ok(()),
         }
     })

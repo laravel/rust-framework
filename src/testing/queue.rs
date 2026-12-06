@@ -7,8 +7,8 @@ use tracing::Instrument;
 
 use crate::context::{Context, Internals};
 use crate::queue::{
-    Batch, BatchId, Callback, Catch, EncodedCallback, EncodedJob, Finally, Job, JobList, JobTypes, Link, Outcome,
-    Payload, Place, Point, Ran, Then,
+    Batch, BatchId, BatchIdInternals as _, BatchInternals as _, Callback, Catch, EncodedCallback, EncodedJob, Finally,
+    Job, JobList, JobListInternals as _, JobTypes, Link, Outcome, Payload, Place, Point, Ran, Then,
 };
 use crate::{Application, Error};
 

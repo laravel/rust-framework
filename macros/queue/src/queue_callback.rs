@@ -177,6 +177,7 @@ pub(crate) fn expand(options: Options, implementation: ItemImpl) -> syn::Result<
             continue;
         };
         let ident = format_ident!("{name}");
+        let trait_method = format_ident!("__{name}");
         let call = queue::call(
             quote!(<#ty>::#ident),
             quote!(self),
@@ -190,7 +191,7 @@ pub(crate) fn expand(options: Options, implementation: ItemImpl) -> syn::Result<
         )?;
         impls.push(quote! {
             impl ::laravel::queue::#point for #ty {
-                async fn #ident(self, __laravel_batch: &::laravel::queue::Batch) -> ::laravel::Result<()> {
+                async fn #trait_method(self, __laravel_batch: &::laravel::queue::Batch) -> ::laravel::Result<()> {
                     #call
                 }
             }
@@ -231,7 +232,7 @@ pub(crate) fn expand(options: Options, implementation: ItemImpl) -> syn::Result<
         });
         impls.push(quote! {
             impl ::laravel::queue::Catch for #ty {
-                async fn catch(
+                async fn __catch(
                     self,
                     __laravel_batch: ::std::option::Option<&::laravel::queue::Batch>,
                     __laravel_error: &::laravel::Error,
