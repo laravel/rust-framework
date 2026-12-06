@@ -5,8 +5,7 @@ use crate::config::sms::Telnyx;
 use crate::crypt::{Cipher, Encrypter};
 use crate::http::client;
 use crate::queue::delivery;
-use crate::sms::Sms;
-use crate::sms::pending::Deliver;
+use crate::sms::pending::{self, Deliver};
 
 fn app() -> crate::Application {
     crate::Application::configure()
@@ -36,7 +35,7 @@ async fn queued_messages_are_encrypted_in_the_job_payload() {
             assert_eq!((pushed.len(), pushed[0].queue()), (1, "sms"));
             let job = pushed[0].job();
             assert!(!serde_json::to_string(job).unwrap().contains("913642"));
-            let sms = Sms::decrypt(&job.sms).unwrap();
+            let sms = pending::decrypt(&job.sms).unwrap();
             assert_eq!(
                 (job.sender.as_str(), sms.to().as_str(), sms.text()),
                 ("telnyx", "+15555550123", "Your sign-in code is 913642")
