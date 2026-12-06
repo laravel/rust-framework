@@ -47,13 +47,13 @@ mod rules;
 mod text;
 #[doc(hidden)]
 pub mod typed;
-pub use messages::Message;
 use messages::Presentation;
+pub use messages::{Message, MessageInternals};
 /// The [regex](https://docs.rs/regex) crate that [`Rule::regex`] uses. Use it to compile a pattern
 /// yourself and pass it to `Rule::from`, or to name the error type that `Rule::regex` returns.
 pub use regex;
 #[doc(hidden)]
-pub use rules::DatabaseRule;
+pub use rules::{DatabaseRule, RuleInternals};
 pub use rules::{Rule, RuleValue};
 
 mod rule_error;
@@ -120,7 +120,7 @@ pub mod __private {
         project_confirm_transformed, project_enum, project_json,
     };
 
-    /// A `contains(..)` argument, as a [`RuleValue`](super::RuleValue)...
+    /// A `contains(..)` argument, as a [`RuleValue`](super::RuleValue).
     pub fn value(value: impl Into<super::RuleValue>) -> super::RuleValue {
         value.into()
     }
@@ -129,33 +129,6 @@ pub mod __private {
     pub fn submitted_field_raw<'a>(object: Option<&'a InputObject>, names: &[&str]) -> Option<&'a InputValue> {
         let object = object?;
         names.iter().find_map(|name| object.get(*name))
-    }
-
-    /// Converts a decoded field value back to an [`InputValue`] for database rule binding when a
-    /// `#[laravel::query]` field was populated from a serde default.
-    pub fn decoded_input_value(field: &super::Field<'_>) -> Option<InputValue> {
-        match field.decoded {
-            Decoded::Missing | Decoded::Null => None,
-            Decoded::Bool(b) => Some(InputValue::Bool(*b)),
-            Decoded::Int(n) => Some(InputValue::String(n.to_string())),
-            Decoded::UInt(n) => Some(InputValue::String(n.to_string())),
-            Decoded::F32(n) => Some(InputValue::String(n.to_string())),
-            Decoded::F64(n) => Some(InputValue::String(n.to_string())),
-            Decoded::Decimal(d) => Some(InputValue::String(d.to_string())),
-            Decoded::String(s) => Some(InputValue::String(s.clone())),
-            Decoded::Uuid(u) => Some(InputValue::String(u.to_string())),
-            Decoded::Ulid(u) => Some(InputValue::String(u.to_string())),
-            Decoded::Ip(ip) => Some(InputValue::String(ip.to_string())),
-            Decoded::Timestamp(t) => Some(InputValue::String(t.to_string())),
-            Decoded::Date(d) => Some(InputValue::String(d.to_string())),
-            Decoded::DateTime(dt) => Some(InputValue::String(dt.to_string())),
-            Decoded::Time(t) => Some(InputValue::String(t.to_string())),
-            Decoded::ZonedDateTime(z) => Some(InputValue::String(z.to_string())),
-            Decoded::SignedDuration(d) => Some(InputValue::String(d.to_string())),
-            Decoded::Json(v) => Some(InputValue::from(v.clone())),
-            Decoded::Raw(raw) => Some((*raw).clone()),
-            _ => None,
-        }
     }
 
     #[derive(Debug)]
@@ -843,14 +816,57 @@ impl<'a> Field<'a> {
         child_path(self.scope, name)
     }
 
-    /// The request being validated, for rules that read the logged-in user or the route.
-    #[doc(hidden)]
-    pub fn request(&self, rule: &str) -> crate::Result<&'a Request> {
+    pub(super) fn request(&self, rule: &str) -> crate::Result<&'a Request> {
         self.request.ok_or_else(|| {
             crate::error::fail(format!(
                 "the `{rule}` rule needs the request: validate with `Valid` or `request.validate()`"
             ))
         })
+    }
+}
+
+/// Framework-only [`Field`] operations, unexported by `laravel`.
+pub trait FieldInternals<'a> {
+    /// Returns the request being validated, for rules that read the logged-in user or the route.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when validation is running without an HTTP request.
+    fn request(&self, rule: &str) -> crate::Result<&'a Request>;
+
+    /// Converts a decoded scalar value back to an [`InputValue`] for database rule binding when a
+    /// query field came from a serde default.
+    fn decoded_input_value(&self) -> Option<InputValue>;
+}
+
+impl<'a> FieldInternals<'a> for Field<'a> {
+    fn request(&self, rule: &str) -> crate::Result<&'a Request> {
+        Self::request(self, rule)
+    }
+
+    fn decoded_input_value(&self) -> Option<InputValue> {
+        match self.decoded {
+            Decoded::Missing | Decoded::Null => None,
+            Decoded::Bool(b) => Some(InputValue::Bool(*b)),
+            Decoded::Int(n) => Some(InputValue::String(n.to_string())),
+            Decoded::UInt(n) => Some(InputValue::String(n.to_string())),
+            Decoded::F32(n) => Some(InputValue::String(n.to_string())),
+            Decoded::F64(n) => Some(InputValue::String(n.to_string())),
+            Decoded::Decimal(d) => Some(InputValue::String(d.to_string())),
+            Decoded::String(s) => Some(InputValue::String(s.clone())),
+            Decoded::Uuid(u) => Some(InputValue::String(u.to_string())),
+            Decoded::Ulid(u) => Some(InputValue::String(u.to_string())),
+            Decoded::Ip(ip) => Some(InputValue::String(ip.to_string())),
+            Decoded::Timestamp(t) => Some(InputValue::String(t.to_string())),
+            Decoded::Date(d) => Some(InputValue::String(d.to_string())),
+            Decoded::DateTime(dt) => Some(InputValue::String(dt.to_string())),
+            Decoded::Time(t) => Some(InputValue::String(t.to_string())),
+            Decoded::ZonedDateTime(z) => Some(InputValue::String(z.to_string())),
+            Decoded::SignedDuration(d) => Some(InputValue::String(d.to_string())),
+            Decoded::Json(v) => Some(InputValue::from(v.clone())),
+            Decoded::Raw(raw) => Some((*raw).clone()),
+            _ => None,
+        }
     }
 }
 
