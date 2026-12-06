@@ -79,6 +79,10 @@ impl Signal {
         self
     }
 
+    #[cfg_attr(
+        not(unix),
+        expect(clippy::unnecessary_wraps, reason = "only Unix has signals that can't be trapped")
+    )]
     fn validate(self) -> io::Result<()> {
         #[cfg(unix)]
         {
@@ -571,9 +575,10 @@ impl Shutdown {
 }
 
 pub fn trap_stop(console: &Console) -> std::io::Result<tokio::sync::watch::Receiver<bool>> {
-    let mut signals = vec![Signal::Interrupt];
     #[cfg(unix)]
-    signals.push(Signal::Terminate);
+    let signals = vec![Signal::Interrupt, Signal::Terminate];
+    #[cfg(not(unix))]
+    let signals = vec![Signal::Interrupt];
 
     let (stop, stopping) = tokio::sync::watch::channel(false);
     console.trap(signals, move |_| {

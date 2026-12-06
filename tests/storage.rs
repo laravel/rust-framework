@@ -326,6 +326,10 @@ async fn read_through_can_disable_promotion_and_nest(_app: laravel::Application)
 
 #[laravel::test(app = crate::storage::application)]
 async fn promotion_failures_are_optional_but_primary_read_errors_never_fall_back(_app: laravel::Application) {
+    #[cfg_attr(
+        not(unix),
+        expect(unused_variables, reason = "only Unix checks a symlink under the root")
+    )]
     let (root, manager) = fixture();
     let fallback = manager.disk("fallback").unwrap();
     fallback.put("blocked/file.txt", "fallback").await.unwrap();

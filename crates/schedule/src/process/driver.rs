@@ -75,7 +75,10 @@ pub(super) async fn drive(
                 status = Some(exited.with_context(|| format!("failed to wait for `{command}`"))?);
             }
             control = receive(&mut controls), if controls.is_some() => match control {
+                #[cfg(unix)]
                 Some(Control::Signal(signal)) => send(&child, signal),
+                #[cfg(not(unix))]
+                Some(Control::Signal(signal)) => match signal {},
                 Some(Control::Kill) => child.kill(),
                 None => controls = None,
             },
@@ -198,11 +201,6 @@ impl Drop for ProcessGroup {
 #[cfg(unix)]
 fn send(child: &ProcessGroup, signal: Signal) {
     child.signal(signal.number());
-}
-
-#[cfg(not(unix))]
-fn send(_: &ProcessGroup, signal: Signal) {
-    match signal {}
 }
 
 pub(super) struct Sink {
