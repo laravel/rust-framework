@@ -613,6 +613,57 @@ async fn configured_proxies_report_the_client() {
 }
 
 #[tokio::test]
+async fn a_trusted_peer_is_from_a_trusted_proxy() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.get("/trusted", |request: Request| async move {
+                    request.is_from_trusted_proxy().to_string()
+                });
+            });
+        })
+        .with_middleware(|middleware, _| {
+            middleware.trust_proxies(["10.0.0.0/8"]);
+        })
+        .create();
+
+    app.get("/api/trusted")
+        .with_ip([10, 0, 0, 1])
+        .header("x-forwarded-for", "203.0.113.7")
+        .await
+        .assert_see("true");
+    app.get("/api/trusted").with_ip([10, 0, 0, 1]).await.assert_see("true");
+    app.get("/api/trusted")
+        .with_ip([198, 51, 100, 1])
+        .header("x-forwarded-for", "203.0.113.7")
+        .await
+        .assert_see("false");
+}
+
+#[tokio::test]
+async fn any_caller_is_from_a_trusted_proxy() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.get("/trusted", |request: Request| async move {
+                    request.is_from_trusted_proxy().to_string()
+                });
+            });
+        })
+        .with_middleware(|middleware, _| {
+            middleware.trust_proxies(["*"]);
+        })
+        .create();
+
+    app.get("/api/trusted")
+        .with_ip([198, 51, 100, 1])
+        .await
+        .assert_see("true");
+}
+
+#[tokio::test]
 async fn laravel_cloud_reports_the_client_its_proxy_saw() {
     let app = Application::configure()
         .replace_env([("LARAVEL_CLOUD", "1")].into_iter().collect())
@@ -629,6 +680,22 @@ async fn laravel_cloud_reports_the_client_its_proxy_saw() {
         .await
         .assert_see("198.51.100.7")
         .assert_dont_see("203.0.113.66");
+}
+
+#[tokio::test]
+async fn laravel_cloud_treats_the_caller_as_a_trusted_proxy() {
+    let app = Application::configure()
+        .replace_env([("LARAVEL_CLOUD", "1")].into_iter().collect())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.get("/trusted", |request: Request| async move {
+                    request.is_from_trusted_proxy().to_string()
+                });
+            });
+        })
+        .create();
+
+    app.get("/api/trusted").with_ip([10, 0, 0, 1]).await.assert_see("true");
 }
 
 #[tokio::test]

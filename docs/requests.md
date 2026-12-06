@@ -69,7 +69,8 @@ request.full_url();  // "https://example.com/users/1?tab=posts"
 request.origin();    // "https://example.com"
 request.host();      // "example.com"
 request.is_secure(); // Whether it was made over HTTPS
-request.ip();        // The client's IP address, as an `IpAddr`, such as 203.0.113.5
+request.ip();                    // The client's IP address, as an `IpAddr`, such as 203.0.113.5
+request.is_from_trusted_proxy(); // Whether the peer is a trusted proxy
 
 if request.method() == Method::POST {
     // ...
@@ -84,7 +85,7 @@ if request.resembles("admin/*") {
 }
 ```
 
-If your application runs behind a load balancer, `ip`, `host`, and `is_secure` describe the load balancer's request to your application, not the client's original request. Once you [trust the load balancer as a proxy](middleware.md#trusting-proxies), they describe the client's request instead.
+If your application runs behind a load balancer, `ip`, `host`, and `is_secure` describe the load balancer's request to your application, not the client's original request. Once you [trust the load balancer as a proxy](middleware.md#trusting-proxies), they describe the client's request instead. `is_from_trusted_proxy` is `true` only when that request came through a trusted proxy.
 
 Sometimes you'll want to link to the current page with a different query string (for sorting a list or moving between pages, for example). Use `full_url_with_query` to add or replace query parameters, and `full_url_without_query` to remove them. For example, on `https://example.com/users?page=2`:
 

@@ -20,7 +20,7 @@ pub use self::limits::{LimitBody, LimitUploads, TimedOut, Timeout};
 pub use self::proxies::InvalidProxy;
 #[doc(hidden)]
 pub use self::proxies::TrustProxies;
-pub(crate) use self::proxies::TrustedClient;
+pub(crate) use self::proxies::{FromTrustedProxy, TrustedClient};
 pub use self::security::SecurityHeaders;
 pub use self::spoofing::SpoofMethods;
 pub use self::throttle::Throttle;

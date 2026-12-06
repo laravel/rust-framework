@@ -313,6 +313,16 @@ If you don't know your load balancer's address, you may trust whichever proxy ca
 
 On [Laravel Cloud](https://laravel.com/cloud), you don't need to configure anything. Unless you list proxies yourself, Laravel trusts the proxy that calls your application there, as `"*"` does.
 
+Before you believe a header only a proxy would set, such as a CDN's country or bot category, check that the request came through a trusted proxy:
+
+```rust
+if request.is_from_trusted_proxy() {
+    let country = request.header("cf-ipcountry");
+}
+```
+
+A request that didn't come through a trusted proxy, or one you built by hand, returns `false`.
+
 > [!WARNING]
 > If requests pass through more than one proxy, such as a CDN in front of your load balancer, `"*"` reports the address of the proxy before the last one. List the networks of every proxy instead, so Laravel skips them all and finds the client.
 
