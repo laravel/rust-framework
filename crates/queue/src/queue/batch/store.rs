@@ -1,7 +1,7 @@
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use super::{Batch, BatchId, BatchSpec, Created, Ended, Options, Reached};
+use super::{Batch, BatchId, BatchInternals as _, BatchSpec, Created, Ended, Options, Reached};
 use crate::Result;
 use crate::clock::system_timestamp;
 use crate::db::{AnyConnection, Builder, Values, col, values};

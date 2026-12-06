@@ -114,7 +114,6 @@ impl ReserveUntil for Jobs {
     }
 }
 
-/// A new job's row, available to workers from `available_at`.
 fn job(queue: &str, payload: String, available_at: Timestamp, created_at: Timestamp) -> Values {
     values! {
         queue: queue,
@@ -135,7 +134,6 @@ fn lease_start(now: Timestamp) -> Timestamp {
     now.checked_sub(LEASE).unwrap_or(Timestamp::MIN)
 }
 
-/// When a job delayed by `delay` from `now` becomes available.
 fn later(now: Timestamp, delay: Duration) -> Timestamp {
     now.checked_add(delay).unwrap_or(Timestamp::MAX)
 }

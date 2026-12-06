@@ -32,13 +32,19 @@ use self::unsupported::Store;
 pub struct BatchId(uuid::Uuid);
 
 impl BatchId {
-    #[doc(hidden)]
-    pub fn generate() -> Self {
-        Self(crate::str::uuid7())
-    }
-
     pub(crate) const fn into_uuid(self) -> uuid::Uuid {
         self.0
+    }
+}
+
+/// Framework-only constructors on [`BatchId`].
+pub trait BatchIdInternals: Sized {
+    fn generate() -> Self;
+}
+
+impl BatchIdInternals for BatchId {
+    fn generate() -> Self {
+        Self(crate::str::uuid7())
     }
 }
 
@@ -556,9 +562,20 @@ pub struct Batch {
     finished_at: Option<Timestamp>,
 }
 
-impl Batch {
-    #[doc(hidden)]
-    pub fn new(
+/// Framework-only constructors on [`Batch`].
+pub trait BatchInternals: Sized {
+    fn new(
+        id: BatchId,
+        name: Option<String>,
+        counts: (u64, u64, u64),
+        created_at: Timestamp,
+        cancelled_at: Option<Timestamp>,
+        finished_at: Option<Timestamp>,
+    ) -> Self;
+}
+
+impl BatchInternals for Batch {
+    fn new(
         id: BatchId,
         name: Option<String>,
         (total_jobs, pending_jobs, failed_jobs): (u64, u64, u64),
@@ -585,12 +602,14 @@ impl Batch {
             finished_at,
         }
     }
+}
 
+impl Batch {
     fn pending(spec: &BatchSpec, cancelled: bool) -> Self {
         let total = u64::try_from(spec.member_ids().len()).unwrap_or(u64::MAX);
-        let now = Timestamp::try_from(crate::clock::system_now()).unwrap_or(Timestamp::UNIX_EPOCH);
+        let now = crate::clock::system_timestamp();
 
-        Self::new(
+        <Self as BatchInternals>::new(
             spec.id,
             spec.name.clone(),
             (total, total, 0),
@@ -691,28 +710,24 @@ impl Batch {
 /// [`queue::batch`](super::batch) and [`Attempt::add_to_batch`](super::Attempt::add_to_batch)
 /// accept this trait. A generic helper forwards the inferred `Kind` with a bound such as
 /// `impl IntoBatchJobs<Kind>`.
-pub trait IntoBatchJobs<Kind = ()>: Sealed<Kind> {
-    /// Encode the jobs, each as a chain.
-    #[doc(hidden)]
-    fn into_chains(self) -> Result<Vec<Chain>>;
-}
+pub trait IntoBatchJobs<Kind = ()>: private::SealedJobs<Kind> {}
 
 /// One job of a batch, which is either a job or a chain of jobs.
-pub trait IntoBatchJob: Sealed {
-    /// Encode the job as a chain.
-    #[doc(hidden)]
-    fn into_chain(self) -> Result<Chain>;
+pub trait IntoBatchJob: private::SealedJob {}
+
+pub(super) mod private {
+    use super::{Chain, Result};
+
+    pub trait SealedJobs<Kind = ()> {
+        fn into_chains(self) -> Result<Vec<Chain>>;
+    }
+
+    pub trait SealedJob {
+        fn into_chain(self) -> Result<Chain>;
+    }
 }
 
-mod private {
-    pub trait Sealed<Kind = ()> {}
-}
-
-use private::Sealed;
-
-impl<J: Job> Sealed for J {}
-
-impl<J: Job> IntoBatchJob for J {
+impl<J: Job> private::SealedJob for J {
     fn into_chain(self) -> Result<Chain> {
         Ok(Chain {
             jobs: vec![Link::new(self)?],
@@ -721,39 +736,43 @@ impl<J: Job> IntoBatchJob for J {
     }
 }
 
-impl Sealed for super::PendingChain {}
+impl<J: Job> IntoBatchJob for J {}
 
-impl IntoBatchJob for super::PendingChain {
+impl private::SealedJob for super::PendingChain {
     fn into_chain(self) -> Result<Chain> {
         Self::into_chain(self)
     }
 }
 
-impl<B: IntoBatchJob> IntoBatchJobs for B {
+impl IntoBatchJob for super::PendingChain {}
+
+impl<B: IntoBatchJob> private::SealedJobs for B {
     fn into_chains(self) -> Result<Vec<Chain>> {
         Ok(vec![self.into_chain()?])
     }
 }
 
-impl<I: IntoIterator<Item: IntoBatchJob>> Sealed<Iterable> for I {}
+impl<B: IntoBatchJob> IntoBatchJobs for B {}
 
-impl<I: IntoIterator<Item: IntoBatchJob>> IntoBatchJobs<Iterable> for I {
+impl<I: IntoIterator<Item: IntoBatchJob>> private::SealedJobs<Iterable> for I {
     fn into_chains(self) -> Result<Vec<Chain>> {
-        self.into_iter().map(IntoBatchJob::into_chain).collect()
+        self.into_iter().map(private::SealedJob::into_chain).collect()
     }
 }
 
+impl<I: IntoIterator<Item: IntoBatchJob>> IntoBatchJobs<Iterable> for I {}
+
 macro_rules! tuple_batch_jobs {
     ($($name:ident),+) => {
-        impl<$($name: IntoBatchJob),+> Sealed for ($($name,)+) {}
-
-        impl<$($name: IntoBatchJob),+> IntoBatchJobs for ($($name,)+) {
+        impl<$($name: IntoBatchJob),+> private::SealedJobs for ($($name,)+) {
             #[expect(non_snake_case, reason = "the bindings reuse the type parameters' names")]
             fn into_chains(self) -> Result<Vec<Chain>> {
                 let ($($name,)+) = self;
                 Ok(vec![$($name.into_chain()?),+])
             }
         }
+
+        impl<$($name: IntoBatchJob),+> IntoBatchJobs for ($($name,)+) {}
     };
 }
 
@@ -913,16 +932,16 @@ impl IntoFuture for PendingBatch {
     }
 }
 
-impl super::chain::sealed::Sealed for PendingBatch {}
-
-/// A batch can be a step of a chain, and the chain continues once every job of the batch has run.
-impl IntoJobs for PendingBatch {
+impl super::chain::sealed::Sealed for PendingBatch {
     fn into_links(self) -> Result<Vec<Link>> {
         Ok(vec![Link::Batch {
             batch: Box::new(self.spec?),
         }])
     }
 }
+
+/// A batch can be a step of a chain, and the chain continues once every job of the batch has run.
+impl IntoJobs for PendingBatch {}
 
 #[cfg(not(feature = "database"))]
 mod unsupported {

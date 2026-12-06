@@ -141,20 +141,20 @@ impl Worker {
             .or_else(|| field("job"))
             .unwrap_or_else(|| "an unreadable job".to_owned());
 
-        let failed = job.fail(&error).await?;
-        if failed == Failed::Removed {
-            let id = field("id")
-                .and_then(|id| id.parse().ok())
-                .unwrap_or_else(JobId::generate);
-            self.record(job, id, &error).await;
-        }
-        let reservation = match failed {
-            Failed::Lost => Reservation::Lost,
-            Failed::Removed | Failed::Kept => Reservation::Held,
-        };
         let message = error.to_string();
-        if self.finish(reservation) {
-            Context::expect("a queue worker").report_rendered(&error);
+        match job.fail(&error).await? {
+            Failed::Lost => {
+                self.finish(Reservation::Lost);
+            }
+            failed => {
+                if failed == Failed::Removed {
+                    let id = field("id")
+                        .and_then(|id| id.parse().ok())
+                        .unwrap_or_else(JobId::generate);
+                    self.record(job, id, &error).await;
+                }
+                Context::expect("a queue worker").report_rendered(&error);
+            }
         }
 
         Ok(Processed {

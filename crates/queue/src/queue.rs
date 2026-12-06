@@ -45,6 +45,8 @@ use crate::container::{self, Container, Inject, LazyDriver, Services};
 pub use self::attempt::Attempt;
 pub use self::batch::{Batch, BatchId, IntoBatchJob, IntoBatchJobs, PendingBatch, cancel_batch, find_batch};
 #[doc(hidden)]
+pub use self::batch::{BatchIdInternals, BatchInternals};
+#[doc(hidden)]
 pub use self::callback::__CallbackRegistration;
 pub use self::callback::{Callback, Catch, ChainCatch, Finally, Then};
 #[doc(hidden)]
@@ -62,6 +64,8 @@ pub use self::driver::{
 };
 #[doc(hidden)]
 pub use self::driver::{ErasedDriver, ErasedJob, Factories};
+#[doc(hidden)]
+pub use self::fake::JobListInternals;
 pub use self::fake::{CallbackList, JobList, JobTypes, Pushed, PushedBatch, QueueFake, fake};
 #[doc(hidden)]
 pub use self::job::__Registration;
@@ -80,11 +84,9 @@ pub use self::queueable::{restore_error, store as store_queueable};
 pub mod __queueable {
     #[cfg(feature = "database")]
     pub(crate) use super::queueable::Group;
-    #[doc(hidden)]
-    pub use super::queueable::serde_queueable;
     pub use super::queueable::{
         __assemble, __default, __default_with, __restore, __undecodable, Collect, DefaultKind, DefaultWith, Field,
-        Fields, Map, ModelField, ModelKind, ModelRows, Pending, SerdeField, SerdeKind, Value,
+        Fields, Map, ModelField, ModelKind, ModelRows, Pending, SerdeField, SerdeKind, Value, serde_queueable,
     };
 }
 

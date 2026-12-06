@@ -249,7 +249,12 @@ impl RedisDriver {
                         self.connection
                     ))
                 })??;
-        *self.blocking.lock().unwrap_or_else(PoisonError::into_inner) = Some(blocking);
+        let previous = self
+            .blocking
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(blocking);
+        drop(previous);
 
         Ok(notified.map(|[notify, _]| notify))
     }
@@ -285,11 +290,7 @@ impl RedisDriver {
             return Ok(None);
         };
 
-        let job = if is_stopped(stop.as_deref()) {
-            None
-        } else {
-            self.take(&connection, queues, Some(&notify), stop.as_deref()).await?
-        };
+        let job = self.take(&connection, queues, Some(&notify), stop.as_deref()).await?;
         // Put the waited queue's token back when a higher-priority queue won or the worker stopped first...
         let restore = match &job {
             Some(job) => key(&job.queue, ":notify") != notify,

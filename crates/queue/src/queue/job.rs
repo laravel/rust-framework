@@ -283,17 +283,17 @@ impl fmt::Display for JobTimedOut {
 pub trait JobResult: sealed::Result {
     /// Convert the method's return value into a `Result`.
     #[doc(hidden)]
-    fn into_result(self) -> Result<()>;
+    fn __into_result(self) -> Result<()>;
 }
 
 impl JobResult for () {
-    fn into_result(self) -> Result<()> {
+    fn __into_result(self) -> Result<()> {
         Ok(())
     }
 }
 
 impl JobResult for Result<()> {
-    fn into_result(self) -> Result<()> {
+    fn __into_result(self) -> Result<()> {
         self
     }
 }

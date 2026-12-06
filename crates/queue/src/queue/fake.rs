@@ -127,7 +127,7 @@ impl QueueFake {
             .cloned()
             .collect();
 
-        // Check outside the lock, since deserialization may reenter the application...
+        // Decode outside the lock, since deserialization may reenter the application...
         records
             .into_iter()
             .map(|record| {
@@ -491,12 +491,18 @@ impl<J> Deref for Pushed<J> {
 #[derive(Debug, Clone, Default)]
 pub struct JobList(Vec<Link>);
 
-impl JobList {
-    #[doc(hidden)]
-    pub const fn new(jobs: Vec<Link>) -> Self {
+/// Framework-only constructors on [`JobList`].
+pub trait JobListInternals: Sized {
+    fn new(jobs: Vec<Link>) -> Self;
+}
+
+impl JobListInternals for JobList {
+    fn new(jobs: Vec<Link>) -> Self {
         Self(jobs)
     }
+}
 
+impl JobList {
     /// The number of jobs in the list.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -684,25 +690,31 @@ impl PushedBatch {
 /// `(ShipOrder, RecordShipment)`.
 ///
 /// [`QueueFake::assert_chained`] and the test job chain assertions accept this trait.
-pub trait JobTypes {
-    /// The jobs' names, in order.
-    #[doc(hidden)]
-    fn names() -> Vec<&'static str>;
+pub trait JobTypes: sealed::JobTypes {}
+
+mod sealed {
+    pub trait JobTypes {
+        fn names() -> Vec<&'static str>;
+    }
 }
 
-impl<J: Job> JobTypes for J {
+impl<J: Job> sealed::JobTypes for J {
     fn names() -> Vec<&'static str> {
         vec![J::NAME]
     }
 }
 
+impl<J: Job> JobTypes for J {}
+
 macro_rules! job_types {
     ($($name:ident),+) => {
-        impl<$($name: Job),+> JobTypes for ($($name,)+) {
+        impl<$($name: Job),+> sealed::JobTypes for ($($name,)+) {
             fn names() -> Vec<&'static str> {
                 vec![$($name::NAME),+]
             }
         }
+
+        impl<$($name: Job),+> JobTypes for ($($name,)+) {}
     };
 }
 

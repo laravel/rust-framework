@@ -292,7 +292,7 @@ const FRAMEWORK_ONLY_MEMBERS: &[(&str, usize)] = &[
     ("feature", 3),
     ("http", 20),
     ("notifications", 4),
-    ("queue", 16),
+    ("queue", 4),
     ("redis", 0),
     ("schedule", 0),
     ("search", 0),
