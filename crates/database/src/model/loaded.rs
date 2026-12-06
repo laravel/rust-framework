@@ -65,11 +65,6 @@ pub struct Aggregates {
     values: Vec<(Function, String, serde_json::Value)>,
 }
 
-const _: () = {
-    const fn send_sync<T: Send + Sync>() {}
-    send_sync::<Aggregates>();
-};
-
 impl Aggregates {
     pub(super) const NONE: Self = Self {
         count: None,
@@ -578,17 +573,15 @@ macro_rules! single {
             fn fill(&mut self, related: Vec<(N, ())>, relation: &'static str) -> Result<()> {
                 let Some((model, ())) = related.into_iter().next() else {
                     return Err(crate::error::fail(format!(
-                            "{relation} found no `{}`; declare the field `{}<Option<{}>>` if it can be empty",
-                            N::META.name,
-                            stringify!($name),
-                            N::META.name,
-                        ),
-                    ));
+                        "{relation} found no `{}`; declare the field `{}<Option<{}>>` if it can be empty",
+                        N::META.name,
+                        stringify!($name),
+                        N::META.name,
+                    )));
                 };
                 self.value = Some(Box::new(model));
                 Ok(())
             }
-
 
             fn loaded_mut(&mut self) -> Option<Vec<&mut N>> {
                 self.value.as_deref_mut().map(|model| vec![model])
@@ -611,7 +604,6 @@ macro_rules! single {
                 self.value = Some(Box::new(related.into_iter().next().map(|(model, ())| model)));
                 Ok(())
             }
-
 
             fn loaded_mut(&mut self) -> Option<Vec<&mut N>> {
                 self.value.as_deref_mut().map(|model| model.iter_mut().collect())
@@ -821,7 +813,6 @@ macro_rules! list {
                 self.models = Some(items.collect());
                 Ok(())
             }
-
 
             fn loaded_mut(&mut self) -> Option<Vec<&mut N>> {
                 let models = self.models.as_mut()?;

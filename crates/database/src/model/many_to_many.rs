@@ -9,7 +9,6 @@ use std::panic::Location;
 use futures_util::future::BoxFuture;
 
 use super::join_row::{JoinItem, JoinRow, JoinValues, Joined, JoinedQuery};
-
 use super::relation::{AnyRelation, JoinMorph, JoinTable};
 use super::{__create_many, CreateBuilder, CreateMany, IntoCreate, Model, Timestamps};
 use crate::Result;
