@@ -108,7 +108,7 @@ impl LaravelCloud {
         let url = self.url(&self.path(key), &canonical_query(query))?;
         let date = amz_date(SystemTime::now())?;
         let payload = hex::encode(Sha256::digest(&body));
-        // R2 rejects a `PUT` or `POST` without a length, and `reqwest` sends none for an empty body.
+        // R2 rejects a `PUT` or `POST` without a length, and `reqwest` sends none for an empty body...
         if matches!(method, Method::PUT | Method::POST) {
             headers.insert(header::CONTENT_LENGTH, HeaderValue::from(body.len()));
         }
@@ -205,7 +205,7 @@ impl LaravelCloud {
         let seconds = expires
             .duration_since(now)
             .map_err(|_| error::unsupported("Laravel Cloud can't sign a URL whose expiration has passed"))?;
-        // `expires` was computed a moment ago, so `5.minutes()` leaves a hair under 300 seconds.
+        // `expires` was computed a moment ago, so `5.minutes()` leaves a hair under 300 seconds...
         let seconds = (seconds + std::time::Duration::from_millis(500)).as_secs().max(1);
         if seconds > MAX_PRESIGNED_SECONDS {
             return Err(error::unsupported(
@@ -556,8 +556,7 @@ mod tests {
             .collect()
     }
 
-    // The examples in AWS's "Signature Calculations for the Authorization Header" and "Query
-    // String Authentication" documentation for S3.
+    // The examples from AWS's S3 documentation on signing the Authorization header and query strings...
     #[test]
     fn signatures_match_aws_examples() {
         let url = url::Url::parse("https://examplebucket.s3.amazonaws.com/test.txt").unwrap();
