@@ -64,7 +64,7 @@ impl FailoverStore {
                     if member.started_failing() {
                         crate::foundation::telemetry::logging(&error, || {
                             tracing::warn!(
-                                target: "laravel::cache",
+                                target: crate::foundation::telemetry::CACHE_TARGET,
                                 store = %self.name,
                                 failed_store = %member.name,
                                 %error,

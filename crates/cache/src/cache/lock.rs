@@ -278,8 +278,7 @@ impl Lock {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<T>>,
     {
-        // A commit the callback began can outlive it, so a release after the caller stops waiting...
-        // waits for that commit...
+        // Wait for any commit the callback began before releasing on drop...
         #[cfg(feature = "database")]
         let (commits, callback) = crate::db::callbacks::Commits::track(async move { callback().await });
         #[cfg(not(feature = "database"))]
