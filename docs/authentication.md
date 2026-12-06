@@ -210,6 +210,12 @@ auth.attempt(&form.email, &form.password)
 
 A remembered user receives an encrypted cookie that lasts 400 days. After their session expires, the cookie signs them back in automatically on their next visit.
 
+The cookie is named `remember_web`. When several applications share a cookie domain, such as `app.example.com` and `admin.example.com` with `SESSION_DOMAIN=.example.com`, give each a different name with the `SESSION_REMEMBER_COOKIE` environment variable so that one application's remember cookie never reaches the other:
+
+```ini
+SESSION_REMEMBER_COOKIE=remember_admin
+```
+
 <a name="logging-in-a-user-you-already-have"></a>
 ### Logging in a user you already have
 

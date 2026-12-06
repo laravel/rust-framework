@@ -46,6 +46,7 @@ You may customize the session cookie itself using these environment variables, t
 | Variable | Sets | Default |
 | --- | --- | --- |
 | `SESSION_COOKIE` | The cookie's name | the app's name, as `my_app_session` |
+| `SESSION_REMEMBER_COOKIE` | The name of the ["remember me" cookie](authentication.md#remembering-users) | `remember_web` |
 | `SESSION_DOMAIN` | The cookie's `Domain` | none |
 | `SESSION_SECURE_COOKIE` | Whether the cookie is sent only over HTTPS | when `APP_URL` is `https` |
 | `SESSION_SAME_SITE` | The cookie's `SameSite` | `lax` |

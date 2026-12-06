@@ -48,6 +48,11 @@ pub struct Session {
     /// `APP_NAME`, so `My App` uses `my_app_session`.
     #[env(with = cookie_from_env, default = cookie_name(&App::default().name))]
     pub cookie: String,
+    /// The name of the session guard's remember cookie, read from `SESSION_REMEMBER_COOKIE`.
+    /// Applications that share a cookie domain need different names, or one application's
+    /// remember cookie reaches the other.
+    #[env("SESSION_REMEMBER_COOKIE", default = "remember_web")]
+    pub remember_cookie: String,
     /// The path that the browser sends the session cookie for.
     #[env("SESSION_PATH", default = "/")]
     pub path: String,
