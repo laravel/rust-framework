@@ -778,8 +778,9 @@ where
         + Sync,
     ) -> Result<T> {
         let span = self.span();
-        // `Backend::run_operation` boxes this future, which keeps SQLx's deep connection types out of every
-        // caller's future type. Otherwise rustc's layout and `Send` checks walk them and can overflow their depth limit.
+        // `Backend::run_operation` boxes this future, which keeps SQLx's deep connection types out of...
+        // every caller's future type. Otherwise rustc's layout and `Send` checks walk them and can...
+        // overflow their depth limit...
         let outcome = self.run_query(access, execute).instrument(span.clone()).await;
         if let Err(error) = &outcome {
             crate::foundation::telemetry::fail(&span, error);
@@ -972,8 +973,8 @@ where
                 }
             };
 
-            // Other queries in the transaction fail while this cursor holds its connection, instead of
-            // waiting for it forever, such as from an `each` callback.
+            // Other queries in the transaction fail while this cursor holds its connection, instead of...
+            // waiting for it forever, such as from an `each` callback...
             let _hold = match &session {
                 Session::Transaction(locked) => Some(locked.pinned().hold(Holder::Cursor)),
                 Session::Pooled(_) => None,

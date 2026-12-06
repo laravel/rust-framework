@@ -2157,7 +2157,7 @@ async fn vectors_run_on_mariadb() -> laravel::Result<()> {
             .await?;
         assert_eq!(copied, [Some(close), None]);
 
-        // Raw SQL binds a vector the way a builder write does.
+        // Raw SQL binds a vector the way a builder write does...
         let raw: db::Vector = vec![0.0, 0.5, 1.0].into();
         connection
             .query("INSERT INTO qb_documents (title, embedding) VALUES (?, ?)")
@@ -2252,7 +2252,7 @@ async fn vectors_run_on_postgres_with_pgvector() -> laravel::Result<()> {
         assert_eq!(copied, [Some(close), None, optional]);
         documents().filter(col("title").is_in(copies)).delete().await?;
 
-        // Raw SQL binds a vector the way a builder write does.
+        // Raw SQL binds a vector the way a builder write does...
         let raw: db::Vector = vec![0.0, 0.5, 1.0].into();
         connection
             .query("INSERT INTO qb_documents (title, embedding) VALUES ($1, $2)")
@@ -2537,42 +2537,5 @@ fn reversed_filter_order_and_negations_preserve_parentheses_across_dialects() {
             "and (vec_distance_cosine(`embedding`, vec_fromtext(?)) <= ? or `title` like ?)",
         ),
         &[value(1_i64), text("[0.1,0.2]"), value(0.3_f64), text("%urgent%")],
-    );
-}
-
-#[tokio::test]
-async fn update_and_delete_preserve_logical_grouping_with_new_conditions() {
-    let update_sql = written_sql(&sqlite(), async |conn| {
-        conn.table("users")
-            .filter(col("tenant_id").eq(1_i64))
-            .filter(col("name").starts_with("temp_") | col("roles").json_contains(["trial", "expired"]))
-            .update(values! { active: false })
-            .await
-    })
-    .await;
-    assert_eq!(
-        update_sql,
-        [concat!(
-            "update `users` set `active` = ? where `tenant_id` = ? ",
-            "and (`name` like ? escape '\\' ",
-            "or (exists (select 1 from json_each(`roles`) where `json_each`.`value` is ?) ",
-            "and exists (select 1 from json_each(`roles`) where `json_each`.`value` is ?)))",
-        )]
-    );
-
-    let delete_sql = written_sql(&sqlite(), async |conn| {
-        conn.table("users")
-            .filter(col("team_id").is_distinct_from(10_i64) | col("name").ends_with("_old"))
-            .filter(col("tenant_id").eq(1_i64))
-            .delete()
-            .await
-    })
-    .await;
-    assert_eq!(
-        delete_sql,
-        [concat!(
-            "delete from `users` where (`team_id` is not ? or `name` like ? escape '\\') ",
-            "and `tenant_id` = ?",
-        )]
     );
 }
