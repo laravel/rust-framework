@@ -1,5 +1,4 @@
-use crate::container::ContainerInternals as _;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -8,7 +7,7 @@ use jiff::Timestamp;
 
 use super::{Store, add_to_integer};
 use crate::config::cache::DatabaseStore as DatabaseStoreConfig;
-use crate::container::Container;
+use crate::container::{Container, ContainerInternals as _};
 use crate::db::{AnyConnection, Builder, DatabaseManager, Driver, Values, col, values};
 use crate::error::Result;
 
@@ -148,6 +147,9 @@ impl DatabaseStore {
             loop {
                 let expired = table.clone().filter(col("expiration").le(now()));
                 let keys: Vec<String> = expired.clone().limit(PRUNE_BATCH).pluck("key").await?;
+                if keys.is_empty() {
+                    break;
+                }
                 expired.filter(col("key").is_in(&keys)).delete().await?;
                 if keys.len() < PRUNE_BATCH as usize {
                     break;
@@ -305,16 +307,7 @@ impl Store for DatabaseStore {
     async fn put_many(&self, values: Vec<(String, String)>, ttl: Duration) -> Result<()> {
         self.prune_when_due();
         // One statement can't change a row twice, so a repeated key keeps its last value...
-        let mut unique: Vec<(String, String)> = Vec::with_capacity(values.len());
-        let mut positions = HashMap::new();
-        for (key, value) in values {
-            if let Some(&position) = positions.get(&key) {
-                unique[position] = (key, value);
-            } else {
-                positions.insert(key.clone(), unique.len());
-                unique.push((key, value));
-            }
-        }
+        let unique: BTreeMap<String, String> = values.into_iter().collect();
 
         let expiration = self.value_expiration(ttl)?;
         let rows: Vec<Values> = unique
