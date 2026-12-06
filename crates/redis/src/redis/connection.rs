@@ -360,7 +360,7 @@ impl Connection {
             if let Some((summary, _)) = &error {
                 crate::foundation::telemetry::fail(&recorded, summary);
             }
-            self.log(cmd, commands, || error, started);
+            self.log(cmd, commands, error, started);
 
             reply
         };
@@ -391,20 +391,14 @@ impl Connection {
 
     /// Log a command, or a pipeline when there's no command, at `debug`. Arguments are left out, since they may
     /// hold secrets.
-    fn log(
-        &self,
-        cmd: Option<&Cmd>,
-        commands: usize,
-        error: impl FnOnce() -> Option<(Summary, String)>,
-        started: Instant,
-    ) {
+    fn log(&self, cmd: Option<&Cmd>, commands: usize, error: Option<(Summary, String)>, started: Instant) {
         if !tracing::enabled!(target: crate::foundation::telemetry::REDIS_TARGET, tracing::Level::DEBUG) {
             return;
         }
 
         let command = cmd.map_or_else(|| "PIPELINE".to_owned(), command_name);
         let duration_ms = crate::foundation::telemetry::duration_ms(started.elapsed());
-        match error() {
+        match error {
             None => tracing::debug!(
                 target: crate::foundation::telemetry::REDIS_TARGET,
                 connection = %self.0.name,
