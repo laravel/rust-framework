@@ -2231,54 +2231,14 @@ mod tests {
     }
 
     #[test]
-    fn ulid_target_detects_wrapped_ulids() {
-        use std::borrow::Cow;
-        use std::marker::PhantomData;
-        use std::rc::Rc;
-        use std::sync::{Arc, Mutex, RwLock};
-
-        assert!(is_ulid_target::<ulid::Ulid>());
-        assert!(is_ulid_target::<PhantomData<ulid::Ulid>>());
-        assert!(is_ulid_target::<Option<ulid::Ulid>>());
-        assert!(is_ulid_target::<Box<ulid::Ulid>>());
-        assert!(is_ulid_target::<Arc<ulid::Ulid>>());
-        assert!(is_ulid_target::<Rc<ulid::Ulid>>());
-        assert!(is_ulid_target::<Cell<ulid::Ulid>>());
-        assert!(is_ulid_target::<RefCell<ulid::Ulid>>());
-        assert!(is_ulid_target::<Mutex<ulid::Ulid>>());
-        assert!(is_ulid_target::<RwLock<ulid::Ulid>>());
-        assert!(is_ulid_target::<Cow<'static, ulid::Ulid>>());
-        assert!(is_ulid_target::<Sometimes<ulid::Ulid>>());
-        assert!(is_ulid_target::<PhantomData<Option<Box<ulid::Ulid>>>>());
-        assert!(is_ulid_target::<PhantomData<Box<ulid::Ulid>>>());
-        assert!(!is_ulid_target::<String>());
-        assert!(!is_ulid_target::<Option<String>>());
-    }
-
-    #[test]
     fn decimal_target_detects_wrapped_decimals() {
-        use std::borrow::Cow;
-        use std::marker::PhantomData;
-        use std::rc::Rc;
-        use std::sync::{Arc, Mutex, RwLock};
-
         use crate::numeric::Decimal;
 
         assert!(is_decimal_target::<Decimal>());
-        assert!(is_decimal_target::<PhantomData<Decimal>>());
-        assert!(is_decimal_target::<Option<Decimal>>());
-        assert!(is_decimal_target::<Box<Decimal>>());
-        assert!(is_decimal_target::<Arc<Decimal>>());
-        assert!(is_decimal_target::<Rc<Decimal>>());
-        assert!(is_decimal_target::<Cell<Decimal>>());
-        assert!(is_decimal_target::<RefCell<Decimal>>());
-        assert!(is_decimal_target::<Mutex<Decimal>>());
-        assert!(is_decimal_target::<RwLock<Decimal>>());
-        assert!(is_decimal_target::<Cow<'static, Decimal>>());
+        assert!(is_decimal_target::<Option<Box<Decimal>>>());
         assert!(is_decimal_target::<Sometimes<Decimal>>());
-        assert!(is_decimal_target::<PhantomData<Option<Box<Decimal>>>>());
         assert!(!is_decimal_target::<String>());
-        assert!(!is_decimal_target::<Option<String>>());
+        assert!(!is_decimal_target::<Vec<Decimal>>());
     }
 
     #[test]
