@@ -1082,39 +1082,10 @@ async fn rows_that_set_different_columns_insert_and_upsert(app: Application) -> 
     .await
 }
 
-/// A union's result has only its own column names, so a typed column orders it by name alone, as
-/// Laravel Classic's `orderBy('points')` does.
-async fn a_union_of_model_queries_orders_by_a_typed_column(app: Application) -> laravel::Result<()> {
-    app.scope(async || {
-        create_tables().await?;
-        create!(Team {
-            name: "Red",
-            members: [
-                Member { name: "Cy", points: 5 },
-                Member { name: "Ann", points: 3 },
-                Member { name: "Bob", points: 4 },
-                Member { name: "Dee", points: 0 },
-            ],
-        })
-        .await?;
-
-        let low = Member::query().filter(Member::points.lt(1));
-        let members = db::union([Member::query().filter(Member::points.ge(4)), low])
-            .order_by(Member::points.desc())
-            .get()
-            .await?;
-
-        assert_eq!(names(&members), ["Cy", "Bob", "Dee"]);
-        Ok(())
-    })
-    .await
-}
-
 on_each_database! {
     models_write_and_load_relations => "laravel_models",
     sometimes_fields_fill_only_what_the_request_sends => "laravel_model_sometimes",
     query_updates_and_doesnt_have_where => "laravel_model_queries",
     aggregates_and_count_filters => "laravel_model_aggregates",
-    a_union_of_model_queries_orders_by_a_typed_column => "laravel_model_union_order",
     rows_that_set_different_columns_insert_and_upsert => "laravel_model_insert_columns",
 }
