@@ -293,7 +293,7 @@ mod tests {
     }
 
     #[test]
-    fn the_ascii_name_is_php_laravels() {
+    fn the_ascii_fallback_transliterates_and_replaces_reserved_characters() {
         assert_eq!(
             content_disposition("attachment", "Größe 100%/2.csv"),
             r#"attachment; filename="Grosse 100_2.csv"; filename*=UTF-8''Gr%C3%B6%C3%9Fe%20100%25%2F2.csv"#

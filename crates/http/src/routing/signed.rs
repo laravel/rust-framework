@@ -27,7 +27,7 @@ const EXPIRES: &str = "expires";
 /// ```no_run
 /// # mod newsletter { pub async fn unsubscribe() {} }
 /// # fn handler() -> laravel::Result<()> {
-/// // An absolute URL ending in /unsubscribe/1?signature=…...
+/// // An absolute URL ending in /unsubscribe/1?signature=...
 /// let url = laravel::url::signed_route(newsletter::unsubscribe, 1)?;
 /// # Ok(())
 /// # }

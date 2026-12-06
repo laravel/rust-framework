@@ -66,7 +66,7 @@ impl OriginPolicy {
             wildcards
                 .iter()
                 .filter_map(|origin| origin.to_str().ok())
-                .map(OriginPattern::wildcard),
+                .map(wildcard_origin_pattern),
         );
         Self::List { exact, patterns }
     }
@@ -270,4 +270,23 @@ fn exposed_headers(config: &Cors) -> impl Iterator<Item = &http::HeaderName> {
         .exposed_headers
         .iter()
         .filter(|header| !(config.credentials && header.as_str() == "*"))
+}
+
+fn wildcard_origin_pattern(origin: &str) -> OriginPattern {
+    let pattern = regex::escape(origin).replace(r"\*", ".*");
+    OriginPattern::new(&pattern)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wildcards_match_anything_else_exactly() {
+        let wildcard = wildcard_origin_pattern("https://*.example.com");
+
+        assert!(wildcard.matches("https://app.example.com"));
+        assert!(!wildcard.matches("https://appxexample.com"));
+        assert!(!wildcard.matches("https://app.example.com.attacker.dev"));
+    }
 }
