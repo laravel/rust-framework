@@ -1,5 +1,6 @@
 //! MySQL / MariaDB driver built on standalone `mysql_async::Conn` connections.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use futures_util::stream::BoxStream;
@@ -361,12 +362,13 @@ impl MySqlConn {
         params: &[Value<'static>],
         persistent: bool,
     ) -> Result<(Statement, bool), DatabaseError> {
+        let prepared_sql = rewrite_vector_placeholders(sql, params);
         if persistent && self.statements.is_enabled() {
             let key = (sql.to_owned(), params.iter().map(ParamKind::of).collect());
             if let Some(stmt) = self.statements.get(&key) {
                 return Ok((stmt.clone(), true));
             }
-            let stmt = match self.conn.prep(sql).await {
+            let stmt = match self.conn.prep(prepared_sql.as_ref()).await {
                 Ok(stmt) => stmt,
                 Err(error) => return Err(self.record_error(error)),
             };
@@ -376,7 +378,7 @@ impl MySqlConn {
             return Ok((stmt, true));
         }
 
-        let stmt = match self.conn.prep(sql).await {
+        let stmt = match self.conn.prep(prepared_sql.as_ref()).await {
             Ok(stmt) => stmt,
             Err(error) => return Err(self.record_error(error)),
         };
@@ -544,11 +546,15 @@ fn encode_params(params: &[Value<'static>], time_precision: u8) -> Result<Vec<My
             Value::Uuid(Some(uuid)) => MyValue::Bytes(uuid.to_string().into_bytes()),
             Value::Ulid(Some(ulid)) => MyValue::Bytes(ulid.to_string().into_bytes()),
             Value::Vector(Some(components)) => {
-                let mut bytes = Vec::with_capacity(components.len() * 4);
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                let mut hex = Vec::with_capacity(components.len() * 8);
                 for component in components.iter() {
-                    bytes.extend_from_slice(&component.to_le_bytes());
+                    for byte in component.to_le_bytes() {
+                        hex.push(HEX[(byte >> 4) as usize]);
+                        hex.push(HEX[(byte & 0x0f) as usize]);
+                    }
                 }
-                MyValue::Bytes(bytes)
+                MyValue::Bytes(hex)
             }
         };
         out.push(encoded);
@@ -854,4 +860,121 @@ fn mysql_type_mismatch(expected: &str, actual: ColumnType) -> crate::Error {
     crate::error::fail(format!(
         "mismatched types; Rust type `{expected}` is not compatible with MySQL type `{actual:?}`"
     ))
+}
+
+/// `mysql_async` sends every `Value::Bytes` parameter as `MYSQL_TYPE_VAR_STRING` (client charset),
+/// which MariaDB rejects for `VECTOR` columns because it requires binary charset. Wrap any `?`
+/// placeholder bound to `Value::Vector` in `UNHEX(?)` so the ASCII hex payload converts to binary
+/// bytes on the server (and `UNHEX(NULL)` remains `NULL`).
+fn rewrite_vector_placeholders<'a>(sql: &'a str, params: &[Value<'static>]) -> Cow<'a, str> {
+    if !params.iter().any(|p| matches!(p, Value::Vector(_))) {
+        return Cow::Borrowed(sql);
+    }
+
+    let bytes = sql.as_bytes();
+    let mut out = String::with_capacity(sql.len() + 16);
+    let mut i = 0;
+    let mut param_index = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' | b'"' => {
+                let quote = bytes[i];
+                let start = i;
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(bytes.len());
+                    } else if bytes[i] == quote {
+                        i += 1;
+                        if bytes.get(i) == Some(&quote) {
+                            i += 1;
+                        } else {
+                            break;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                out.push_str(&sql[start..i]);
+            }
+            b'`' => {
+                let start = i;
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'`' {
+                        i += 1;
+                        if bytes.get(i) == Some(&b'`') {
+                            i += 1;
+                        } else {
+                            break;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                out.push_str(&sql[start..i]);
+            }
+            b'-' if bytes.get(i + 1) == Some(&b'-') => {
+                let start = i;
+                i += sql[i..].find('\n').unwrap_or(sql.len() - i);
+                out.push_str(&sql[start..i]);
+            }
+            b'#' => {
+                let start = i;
+                i += sql[i..].find('\n').unwrap_or(sql.len() - i);
+                out.push_str(&sql[start..i]);
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                let start = i;
+                i = match sql[i + 2..].find("*/") {
+                    Some(end) => i + 2 + end + 2,
+                    None => sql.len(),
+                };
+                out.push_str(&sql[start..i]);
+            }
+            b'?' => {
+                if matches!(params.get(param_index), Some(Value::Vector(_))) {
+                    out.push_str("UNHEX(?)");
+                } else {
+                    out.push('?');
+                }
+                param_index += 1;
+                i += 1;
+            }
+            _ => {
+                let ch_len = sql[i..].chars().next().map_or(1, char::len_utf8);
+                out.push_str(&sql[i..i + ch_len]);
+                i += ch_len;
+            }
+        }
+    }
+    Cow::Owned(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rewrite_vector_placeholders_skips_quotes_and_comments() {
+        let params: [Value<'static>; 3] = [
+            Value::Text(Some(Cow::Borrowed("label"))),
+            Value::Vector(Some(Cow::Owned(vec![0.0, 1.0]))),
+            Value::Vector(None),
+        ];
+        let sql = "INSERT INTO `t?` (a, b, c) VALUES ('?' /* ? */, ?, ? -- ?\n)";
+        assert_eq!(
+            rewrite_vector_placeholders(sql, &params),
+            "INSERT INTO `t?` (a, b, c) VALUES ('?' /* ? */, ?, UNHEX(?) -- ?\n)"
+        );
+
+        let sql2 = "INSERT INTO t (a, b, c) VALUES (?, ?, ?)";
+        assert_eq!(
+            rewrite_vector_placeholders(sql2, &params),
+            "INSERT INTO t (a, b, c) VALUES (?, UNHEX(?), UNHEX(?))"
+        );
+
+        let plain: [Value<'static>; 2] = [Value::Text(Some(Cow::Borrowed("a"))), Value::BigInteger(Some(1))];
+        assert!(matches!(rewrite_vector_placeholders(sql2, &plain), Cow::Borrowed(_)));
+    }
 }
