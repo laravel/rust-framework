@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 
 use super::find_error;
 use super::json::{
-    AssertableJson, Match, descend, difference, entries, fail, find_fragment, pretty, rejection, sorted,
+    AssertableJson, Match, descend, difference, entries, fail, find_fragment, lookup, pretty, rejection, sorted,
     structure_difference, subject, to_json,
 };
 use crate::error::Error;
@@ -660,7 +660,7 @@ impl TestResponse {
         assert!(
             actual == Some(expected),
             "expected the `{name}` header to be `{expected}`, but it's {}\n\n{}",
-            actual.map_or_else(|| "missing".to_owned(), |actual| format!("`{actual}`")),
+            quoted(actual),
             self.summary()
         );
         self
@@ -706,7 +706,7 @@ impl TestResponse {
         assert!(
             actual.is_some_and(|actual| actual.contains(text)),
             "expected the `{name}` header to contain `{text}`, but it's {}\n\n{}",
-            actual.map_or_else(|| "missing".to_owned(), |actual| format!("`{actual}`")),
+            quoted(actual),
             self.summary()
         );
         self
@@ -1598,9 +1598,7 @@ impl TestResponse {
     /// The values include those the request flashed for the next request. Returns `None` when
     /// the key is missing or the route has no session.
     pub fn session(&self, key: &str) -> Option<&Value> {
-        let (first, rest) = key.split_once('.').unwrap_or((key, ""));
-
-        descend(self.session.as_ref()?.get(first)?, rest)
+        lookup(key, |first| self.session.as_ref()?.get(first))
     }
 
     /// Assert a session value by dot-notation key, as the request left the session.
@@ -1804,9 +1802,7 @@ impl TestResponse {
     ///
     /// Returns `None` when the response isn't a view, or the view didn't receive the value.
     pub fn view_data(&self, name: &str) -> Option<&Value> {
-        let (first, rest) = name.split_once('.').unwrap_or((name, ""));
-
-        descend(self.view.as_ref()?.data.get(first)?, rest)
+        lookup(name, |first| self.view.as_ref()?.data.get(first))
     }
 
     /// The error the application handled while responding, if any.
@@ -2088,6 +2084,11 @@ impl Drop for TestResponse {
 /// A value for a failure message, which names a missing value.
 fn shown(value: Option<&Value>) -> String {
     value.map_or_else(|| "missing".to_owned(), ToString::to_string)
+}
+
+/// A header value for a failure message, which names a missing header.
+fn quoted(value: Option<&str>) -> String {
+    value.map_or_else(|| "missing".to_owned(), |value| format!("`{value}`"))
 }
 
 fn has_errors(forms: &Value) -> bool {

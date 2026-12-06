@@ -238,6 +238,13 @@ pub(super) fn descend<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
     })
 }
 
+/// The value at a dot-notation key, whose first segment `entry` reads from a map of names.
+pub(super) fn lookup<'a>(key: &str, entry: impl FnOnce(&str) -> Option<&'a Value>) -> Option<&'a Value> {
+    let (first, rest) = key.split_once('.').unwrap_or((key, ""));
+
+    descend(entry(first)?, rest)
+}
+
 pub(super) fn pretty(value: &impl Serialize) -> String {
     serde_json::to_string_pretty(value).unwrap_or_default()
 }
@@ -344,8 +351,9 @@ impl AssertableJson {
     /// Panics when the assertion fails.
     #[track_caller]
     pub fn has_any(&self, paths: &[&str]) -> &Self {
-        let found: Vec<bool> = paths.iter().map(|path| self.prop(path).is_some()).collect();
-        if !found.contains(&true) {
+        // Read every path, not only up to the first found, so each counts as asserted on...
+        let found = paths.iter().filter(|path| self.prop(path).is_some()).count();
+        if found == 0 {
             let paths: Vec<String> = paths.iter().map(|path| format!("`{}`", self.full_path(path))).collect();
             self.fail(format_args!("expected the JSON to have one of {}", paths.join(", ")));
         }
