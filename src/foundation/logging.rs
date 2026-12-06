@@ -15,7 +15,7 @@ use tracing_subscriber::fmt::format::{DefaultVisitor, JsonVisitor, Writer};
 use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, FormattedFields};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::registry::LookupSpan;
-use tracing_subscriber::{Layer, Registry};
+use tracing_subscriber::{EnvFilter, Layer, Registry};
 
 use super::Application;
 use super::telemetry::{
@@ -276,12 +276,9 @@ fn channel_layer(
     // Request metadata is rendered lazily from `Context` inside `WithContext` and `JsonLine`, so...
     // channels exclude the framework's `request` span just like operation spans; when no...
     // OpenTelemetry or custom layer is active, requests pay zero span overhead...
-    let filter = channel
-        .level
-        .as_ref()
-        .unwrap_or(&config.level)
-        .filter()
-        // Work spans are INFO, and the exclusion filter never raises a level: with these hints, `tracing` turns
+    let level = channel.level.as_ref().unwrap_or(&config.level);
+    let filter = EnvFilter::new(level.as_str())
+        // Work spans are INFO, and the exclusion filter never raises a level: with these hints, `tracing` turns...
         // off every callsite above the channels' levels for good, instead of asking the filters on each call...
         .or(
             filter_fn(|metadata| metadata.is_span() && work_span(metadata).is_some())

@@ -121,18 +121,6 @@ fn default_channels() -> Vec<LogChannel> {
     vec![LogChannel::stderr()]
 }
 
-impl Logging {
-    #[doc(hidden)]
-    pub fn duplicate_destination(&self) -> Option<Destination> {
-        self.channels.iter().enumerate().find_map(|(index, channel)| {
-            self.channels[..index]
-                .iter()
-                .any(|earlier| earlier.destination == channel.destination)
-                .then_some(channel.destination)
-        })
-    }
-}
-
 /// What's logged, as a level or as a filter of levels per module.
 ///
 /// Parsing checks the value, so a typo stops the application instead of silencing the logs.
@@ -146,11 +134,6 @@ impl LogLevel {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
-    }
-
-    #[doc(hidden)]
-    pub fn filter(&self) -> EnvFilter {
-        EnvFilter::new(&self.0)
     }
 }
 

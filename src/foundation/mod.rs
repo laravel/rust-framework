@@ -15,24 +15,22 @@ mod commands;
 mod connections;
 mod console;
 mod inspiring;
-pub(crate) use crate::console::signals::shutdown_signal;
 mod kernel;
 pub(crate) mod logging;
 #[cfg(feature = "opentelemetry")]
 pub(crate) mod opentelemetry;
 mod provider;
 mod providers;
-pub(crate) use laravel_core::foundation::{cloud, shutdown, telemetry};
 
-use crate::cache::CacheManagerInternals as _;
-use crate::console::ConsoleInternals as _;
-use crate::schedule::ScheduleInternals as _;
 use std::future::Future;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, Weak};
 
 use futures_util::FutureExt;
+
+pub(crate) use crate::console::signals::shutdown_signal;
+pub(crate) use laravel_core::foundation::{cloud, shutdown, telemetry};
 
 pub(crate) use self::boot::Boot;
 pub use self::inspiring::Inspiring;
@@ -41,10 +39,10 @@ pub(crate) use self::kernel::RecordRoot;
 pub use self::logging::{LogGuard, LogLayers, LoggingError};
 pub use self::provider::{Providers, ServiceProvider};
 pub(crate) use self::shutdown::Shutdown;
-use crate::cache::CacheManager;
+use crate::cache::{CacheManager, CacheManagerInternals as _};
 use crate::clock::Clock;
 use crate::config::{Config, Env, EnvInternals as _, InvalidEnv};
-use crate::console::{Commands, CommandsInternals as _};
+use crate::console::{Commands, CommandsInternals as _, ConsoleInternals as _};
 use crate::container::{CallbackResult, Container, Inject, Registrar, Services};
 use crate::context::{App, Context, Internals};
 use crate::crypt::{Cipher, Encrypter, KeyError};
@@ -56,7 +54,7 @@ use crate::http::MiddlewareConfig;
 use crate::queue::QueueManagerInternals as _;
 use crate::routing::assets::Assets;
 use crate::routing::{RouteTable, Routing, table};
-use crate::schedule::Schedule;
+use crate::schedule::{Schedule, ScheduleInternals as _};
 use crate::task::Ticks;
 use crate::view::{ViewConfig, ViewConfigInternals as _};
 #[doc(inline)]
@@ -1024,8 +1022,14 @@ fn read_config(
     }
 
     config.validate_env(&env)?;
-    if let Some(destination) = config.logging.duplicate_destination() {
-        return Err(StartupError::DuplicateLogChannel(destination.name()));
+    let channels = &config.logging.channels;
+    for (index, channel) in channels.iter().enumerate() {
+        if channels[..index]
+            .iter()
+            .any(|earlier| earlier.destination == channel.destination)
+        {
+            return Err(StartupError::DuplicateLogChannel(channel.destination.name()));
+        }
     }
 
     Ok((Arc::new(config), env.take_dotenv().into()))
