@@ -67,7 +67,7 @@ pub use self::boundary::ResponseBoundary;
 pub use laravel_rust_macros::Status;
 
 pub use self::report::__Status;
-use self::report::{Find, Matches, Report};
+use self::report::{Find, Matches, Redact, Report};
 #[doc(hidden)]
 pub use self::report::{RecordReports, Reporter};
 
@@ -114,6 +114,7 @@ pub struct Errors {
     renderers: Vec<Renderer>,
     reporters: Vec<Report>,
     ignored: Vec<Matches>,
+    redactors: Vec<Redact>,
     responders: Vec<Responder>,
     dont_flash: Vec<String>,
 }
@@ -126,6 +127,7 @@ impl Errors {
             renderers: Vec::new(),
             reporters: Vec::new(),
             ignored: Vec::new(),
+            redactors: Vec::new(),
             responders: Vec::new(),
             dont_flash: Vec::new(),
         };
@@ -264,6 +266,30 @@ impl Errors {
         self
     }
 
+    /// Replace errors before the framework prints or logs them, in the console, the error
+    /// reporters and the log. The function returns `Some` with the error to print and log instead of
+    /// the original, or `None` to keep it. Use it to hide details, such as a database server's
+    /// message, that must not reach the logs. The redacted error is also the one the reporters
+    /// receive. The response still renders the original error.
+    ///
+    /// ```
+    /// # use laravel::errors::Errors;
+    /// fn configure(errors: &mut Errors) {
+    ///     errors.redact(|error| {
+    ///         error
+    ///             .downcast_ref::<std::io::Error>()
+    ///             .map(|_| laravel::Error::msg("A disk operation failed"))
+    ///     });
+    /// }
+    /// ```
+    pub fn redact(
+        &mut self,
+        redact: impl Fn(&Error) -> Option<Error> + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.redactors.push(Arc::new(redact));
+        self
+    }
+
     /// Never flash these input fields, named by dot-notation path, as old input. Laravel never
     /// flashes `password`, `password_confirmation`, or `current_password` either. The list applies
     /// when an invalid browser form redirects back, and to
@@ -332,6 +358,7 @@ impl ErrorHandler {
             std::mem::take(&mut errors.statuses),
             std::mem::take(&mut errors.ignored),
             std::mem::take(&mut errors.reporters),
+            std::mem::take(&mut errors.redactors),
         );
 
         Self {

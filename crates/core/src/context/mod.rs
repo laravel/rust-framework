@@ -593,6 +593,9 @@ pub trait Internals: Sized {
     /// Report an error the console has already shown, so console log channels skip it.
     fn report_rendered(&self, error: &crate::Error);
 
+    /// The error to log in place of `error`, when the application's `redact` replaces it.
+    fn redact(&self, error: &crate::Error) -> Option<crate::Error>;
+
     /// A guard for background work, which shutdown waits for. `None` once shutdown no longer waits.
     fn background(&self) -> Option<Background>;
 
@@ -731,6 +734,10 @@ impl Internals for Context {
 
     fn report_rendered(&self, error: &crate::Error) {
         self.state.app.reporter.report_for_console(error);
+    }
+
+    fn redact(&self, error: &crate::Error) -> Option<crate::Error> {
+        self.state.app.reporter.redact(error)
     }
 
     fn background(&self) -> Option<Background> {

@@ -400,10 +400,13 @@ async fn heartbeat(job: Reserved) {
                 );
                 return;
             }
-            Err(error) => crate::foundation::telemetry::logging(
-                &error,
-                || tracing::warn!(target: "laravel::queue", %error, "The job's reservation couldn't be renewed"),
-            ),
+            Err(error) => {
+                let shown = logged(&error);
+                crate::foundation::telemetry::logging(
+                    &shown,
+                    || tracing::warn!(target: "laravel::queue", error = %shown, "The job's reservation couldn't be renewed"),
+                )
+            }
         }
     }
 }
@@ -512,10 +515,19 @@ impl Errors {
 }
 
 fn cache_failed(error: &Error) {
+    let shown = logged(error);
     crate::foundation::telemetry::logging(
-        error,
-        || tracing::warn!(target: "laravel::queue", %error, "A job's errors couldn't be counted in the cache"),
+        &shown,
+        || tracing::warn!(target: "laravel::queue", error = %shown, "A job's errors couldn't be counted in the cache"),
     );
+}
+
+/// The error a worker warning logs: the application's redacted replacement for `error`, or
+/// `error` itself when the application doesn't redact it.
+fn logged(error: &Error) -> Error {
+    Context::current()
+        .and_then(|context| context.redact(error))
+        .unwrap_or_else(|| error.clone())
 }
 
 fn backoff(delays: &[crate::time::ExactDuration], attempt: u32) -> Duration {
