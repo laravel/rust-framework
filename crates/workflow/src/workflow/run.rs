@@ -139,10 +139,11 @@ impl Run {
     /// # }
     /// ```
     pub fn set_attribute(&self, name: impl Into<String>, value: impl Into<String>) {
+        let (name, value) = (name.into(), value.into());
         self.attributes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(name.into(), value.into());
+            .insert(name, value);
     }
 
     /// The run's ID, which [`start`](super::Workflow::start) returned.

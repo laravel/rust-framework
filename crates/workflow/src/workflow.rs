@@ -32,7 +32,7 @@ mod token;
 mod url;
 
 #[doc(hidden)]
-pub use self::advance::{advance, encode_context, now};
+pub use self::advance::advance;
 #[doc(hidden)]
 pub use self::drivers::Factories;
 pub use self::drivers::{Drivers, StoreDefinition};
@@ -48,6 +48,8 @@ pub use self::registration::{__Registration, __WorkflowResult};
 pub use self::run::{
     CurrentStep, Inbox, Run, Sleep, Step, StepFailed, TimedWait, Wait, current_step, fatal, retry_after,
 };
+#[doc(hidden)]
+pub use self::start::starting_run;
 pub use self::start::{PendingStart, Started};
 pub use self::token::Token;
 #[doc(hidden)]
@@ -451,9 +453,18 @@ impl Manager {
         }
 
         let created = self.create()?;
-        let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        let resolved = {
+            let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+            match &*store {
+                Some(existing) => Arc::clone(existing),
+                None => {
+                    *store = Some(Arc::clone(&created));
+                    Arc::clone(&created)
+                }
+            }
+        };
 
-        Ok(Arc::clone(store.get_or_insert(created)))
+        Ok(resolved)
     }
 
     fn create(&self) -> Result<Arc<dyn ErasedStore>> {
