@@ -1158,20 +1158,20 @@ mod tests {
     }
 
     #[test]
-    fn replaces_middleware_in_place() {
+    fn replaces_middleware_and_layers_in_place() {
         let mut group = group();
-        group.replace(TrimStrings::except(["secret"]));
+        group
+            .replace(layer(Identity::new()))
+            .replace(TrimStrings::except(["secret"]));
 
-        assert_eq!(group.names().next(), Some(type_name::<TrimStrings>()));
-    }
-
-    #[test]
-    fn replaces_layers() {
-        let mut group = group();
-        group.replace(layer(Identity::new()));
-
-        assert_eq!(group.names().len(), 3);
-        assert!(group.contains::<Identity>());
+        assert_eq!(
+            group.names().collect::<Vec<_>>(),
+            [
+                type_name::<TrimStrings>(),
+                type_name::<Identity>(),
+                type_name::<ConvertEmptyStringsToNull>()
+            ]
+        );
     }
 
     #[test]
