@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::batch::{BatchId, BatchSpec};
 use super::callback::{Callback, EncodedCallback};
-use super::chain::Link;
+use super::chain::{Chain, Link};
 use super::payload::Payload;
 use super::queueable::ModelRows;
 use super::{Job, JobId, QueueManager, Queueable};
@@ -476,6 +476,14 @@ impl<J> Pushed<J> {
     }
 }
 
+impl<J> Deref for Pushed<J> {
+    type Target = J;
+
+    fn deref(&self) -> &J {
+        &self.job
+    }
+}
+
 /// The jobs waiting in a chain or a batch, as a test sees them.
 ///
 /// The list holds each job's name and the job as you dispatched it. A batch that's a step of a
@@ -603,12 +611,7 @@ impl PushedBatch {
             self.0
                 .jobs
                 .iter()
-                .filter_map(|chain| {
-                    let link = chain.jobs.first()?.clone();
-                    let connection = self.0.options.connection.as_deref().or(chain.connection.as_deref());
-                    let queue = self.0.options.queue.as_deref().or(chain.queue.as_deref());
-                    Some(with_routing(link, connection, queue))
-                })
+                .filter_map(|chain| Some(self.routed(chain, chain.jobs.first()?.clone())))
                 .collect(),
         )
     }
@@ -621,18 +624,23 @@ impl PushedBatch {
         let Some(chain) = self.0.jobs.get(index) else {
             return JobList::default();
         };
-        let connection = self.0.options.connection.as_deref().or(chain.connection.as_deref());
-        let queue = self.0.options.queue.as_deref().or(chain.queue.as_deref());
 
         JobList(
             chain
                 .jobs
                 .iter()
                 .skip(1)
-                .cloned()
-                .map(|link| with_routing(link, connection, queue))
+                .map(|link| self.routed(chain, link.clone()))
                 .collect(),
         )
+    }
+
+    /// A step of one of the batch's chains, with the routing its batch and chain give it.
+    fn routed(&self, chain: &Chain, link: Link) -> Link {
+        let connection = self.0.options.connection.as_deref().or(chain.connection.as_deref());
+        let queue = self.0.options.queue.as_deref().or(chain.queue.as_deref());
+
+        with_routing(link, connection, queue)
     }
 
     /// The callbacks the batch calls once every one of its jobs has succeeded.
@@ -707,14 +715,6 @@ job_types!(A, B, C, D, E, F);
 job_types!(A, B, C, D, E, F, G);
 job_types!(A, B, C, D, E, F, G, H);
 
-impl<J> Deref for Pushed<J> {
-    type Target = J;
-
-    fn deref(&self) -> &J {
-        &self.job
-    }
-}
-
 /// The models of a job or callback as it was dispatched, without their relationships, kept
 /// beside its encoded data so a queue fake's assertions can read them without a database.
 /// Payloads read from a queue have none.
@@ -768,7 +768,7 @@ fn dispatched<Q: Queueable>(dispatched: &Dispatched, data: Value, kind: &str) ->
 #[derive(Debug, Default)]
 pub(crate) struct Fakes(FakeStack<Recording>);
 
-impl std::ops::Deref for Fakes {
+impl Deref for Fakes {
     type Target = FakeStack<Recording>;
 
     fn deref(&self) -> &Self::Target {

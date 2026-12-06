@@ -96,17 +96,14 @@ impl EncodedCallback {
     ///
     /// Fails when the callback isn't registered, fails to decode, returns an error, or panics.
     pub async fn run(&self, point: Point<'_>) -> Result<()> {
-        let called = match registry().get(self.callback.as_str()) {
-            Some(registration) => registration.call(self.data.clone(), point),
-            None => Err(crate::error::fail(format!(
+        let registration = registry().get(self.callback.as_str()).ok_or_else(|| {
+            crate::error::fail(format!(
                 "no callback named `{}` is registered: was it renamed, or removed, after it was dispatched?",
                 self.callback
-            ))),
-        };
-        match called {
-            Ok(future) => panic::catch(future).await,
-            Err(error) => Err(error),
-        }
+            ))
+        })?;
+
+        panic::catch(registration.call(self.data.clone(), point)?).await
     }
 }
 
@@ -117,7 +114,7 @@ pub enum Point<'a> {
     Finally(&'a Batch),
 }
 
-impl<'a> std::fmt::Debug for Point<'a> {
+impl std::fmt::Debug for Point<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.debug_struct("Point").finish_non_exhaustive()
     }
@@ -211,7 +208,11 @@ fn finally<C: Finally>(data: Value, batch: &Batch) -> BoxFuture<'_, Result<()>> 
 /// Restore the callback, or return `None` to skip it when one of its models' rows is gone and it
 /// doesn't ask to fail.
 async fn restore_unless_missing<C: Callback>(data: Value) -> Result<Option<C>> {
-    match restore::<C>(data).await {
+    let restored = C::__restore(data)
+        .await
+        .map_err(|error| super::queueable::restore_error("callback", C::NAME, error));
+
+    match restored {
         Ok(callback) => Ok(Some(callback)),
         Err(error) if error.is::<MissingModels>() && !C::FAIL_WHEN_MISSING_MODELS => {
             crate::foundation::telemetry::logging(
@@ -223,12 +224,6 @@ async fn restore_unless_missing<C: Callback>(data: Value) -> Result<Option<C>> {
         }
         Err(error) => Err(error),
     }
-}
-
-pub(crate) async fn restore<C: Callback>(data: Value) -> Result<C> {
-    C::__restore(data)
-        .await
-        .map_err(|error| super::queueable::restore_error("callback", C::NAME, error))
 }
 
 fn registry() -> &'static HashMap<&'static str, &'static __CallbackRegistration> {
