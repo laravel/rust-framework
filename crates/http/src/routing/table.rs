@@ -358,6 +358,7 @@ fn names(handler: &'static str) -> impl Iterator<Item = &'static str> {
 }
 
 /// Whether `name` is one of the [`names`] of `handler`.
+#[cfg(any(feature = "minijinja", test))]
 fn is_named(handler: &str, name: &str) -> bool {
     handler == name || handler.strip_suffix(name).is_some_and(|parent| parent.ends_with("::"))
 }
