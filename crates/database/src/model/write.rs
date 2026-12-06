@@ -7,6 +7,8 @@ use std::borrow::{Borrow, Cow};
 use std::marker::PhantomData;
 use std::panic::Location;
 
+use futures_util::future::BoxFuture;
+
 use super::Entries;
 use super::create::{CreateBuilder, IntoCreate, IntoRow, PASS_PARENTS};
 use super::lifecycle::{Deleted, Draft, fire};
@@ -21,7 +23,6 @@ use crate::hash::{Password, PasswordHash};
 use crate::numeric::Decimal;
 use crate::time::{Timestamp, ZonedDateTime};
 use crate::validation::Sometimes;
-use futures_util::future::BoxFuture;
 
 /// A type that a [`Fill`] struct fills.
 ///
@@ -706,8 +707,8 @@ async fn insert_or_first<M: Model>(create: CreateBuilder<M>, query: Builder<M>) 
     match created {
         Ok(model) => Ok(FoundOrCreated::Created(model)),
         Err(error) if crate::db::is_unique_violation(&error) => {
-            // A MySQL transaction reads from its snapshot, which predates the row that won the
-            // race. A locking read sees the latest committed row...
+            // A MySQL transaction reads from its snapshot, which predates the row that won the...
+            // race, so a locking read sees the latest committed row...
             let existing = query.shared_lock().first().await?;
             existing.map(FoundOrCreated::Found).ok_or(error)
         }
