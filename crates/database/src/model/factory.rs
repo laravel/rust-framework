@@ -381,10 +381,7 @@ impl<M: Model> Many<M> {
             }
             let mut inserted = 0;
             for run in runs(rows) {
-                let per_insert = (PARAMETERS / run[0].len().max(1)).max(1);
-                for rows in run.chunks(per_insert) {
-                    inserted += table_of::<M>().called_at(location).insert(rows.to_vec()).await?;
-                }
+                inserted += table_of::<M>().called_at(location).insert(run).await?;
             }
             Ok(inserted)
         }
@@ -408,10 +405,6 @@ impl<M: Model> Many<M> {
         }
     }
 }
-
-/// The most values that one insert binds. SQLite allows 32,766, and PostgreSQL and MySQL allow
-/// 65,535.
-const PARAMETERS: usize = 30_000;
 
 impl<M: Model> Clone for Many<M> {
     fn clone(&self) -> Self {
