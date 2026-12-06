@@ -161,6 +161,7 @@ impl MiniJinja {
                 .map_err(|error| helper_error(&error))
         });
         environment.add_function("__", translate);
+        environment.add_function("trans_choice", translate_choice);
         environment.add_function("url", |path: &str| crate::url::to(path));
         environment.add_function("route", routes::route);
         environment.add_function("attributes", attributes::attributes);
@@ -211,6 +212,31 @@ fn translate(text: &str, replacements: Kwargs) -> Result<String, minijinja::Erro
         .collect::<Result<Vec<_>, minijinja::Error>>()?;
 
     Ok(crate::lang::replace(&crate::lang::translate(text), &replacements))
+}
+
+/// `trans_choice("apple|apples", count, name=user.name)`: the text in the current language, in
+/// its form for `count`: a number, a numeric string, or a list or map whose length is the count.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "MiniJinja passes arguments and keyword arguments by value"
+)]
+fn translate_choice(text: &str, count: Value, replacements: Kwargs) -> Result<String, minijinja::Error> {
+    let count = match count.kind() {
+        ValueKind::Seq | ValueKind::Map => count.len().map_or(0.0, |length| length as f64),
+        ValueKind::String => count.as_str().unwrap_or_default().trim().parse().map_err(|_| {
+            minijinja::Error::new(
+                ErrorKind::InvalidOperation,
+                format!("`trans_choice` can't count {count:?}"),
+            )
+        })?,
+        _ => f64::try_from(count)?,
+    };
+    let replacements = replacements
+        .args()
+        .map(|name| Ok((name, replacements.get::<Value>(name)?.to_string())))
+        .collect::<Result<Vec<_>, minijinja::Error>>()?;
+
+    Ok(crate::lang::translate_choice(text, count, &replacements))
 }
 
 impl Default for MiniJinja {

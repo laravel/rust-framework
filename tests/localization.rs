@@ -216,6 +216,121 @@ async fn templates_translate_text_and_escape_the_replacements() {
     );
 }
 
+const FRENCH_PLURALS: (&str, &str) = (
+    "lang/fr.json",
+    r#"{
+        "apple|apples": "pomme|pommes",
+        "{0} Your cart is empty|{1} :count item|[2,*] :count items": "{0} Votre panier est vide|{1} :count article|[2,*] :count articles",
+        ":name has one apple|:name has :count apples": ":name a une pomme|:name a :count pommes"
+    }"#,
+);
+
+const RUSSIAN_PLURALS: (&str, &str) = ("lang/ru.json", r#"{"apple|apples": "яблоко|яблока|яблок"}"#);
+
+#[tokio::test]
+async fn choice_picks_the_form_by_the_rule_of_the_language_that_translated_the_text() {
+    let root = root("choice", &[FRENCH_PLURALS, RUSSIAN_PLURALS]);
+
+    configure(&root)
+        .create()
+        .scope(async || {
+            assert_eq!(
+                lang::choice!("apple|apples", 0),
+                "pomme",
+                "English falls back to French, and French's rule counts zero as one"
+            );
+
+            for locale in ["fr", "fr-CA", "fr_CA"] {
+                lang::set_locale(locale);
+                assert_eq!(lang::choice!("apple|apples", 0), "pomme", "{locale}");
+                assert_eq!(lang::choice!("apple|apples", 1), "pomme", "{locale}");
+                assert_eq!(lang::choice!("apple|apples", 2), "pommes", "{locale}");
+            }
+
+            lang::set_locale("ru");
+            assert_eq!(
+                [1, 3, 5, 21, 22, 25].map(|count| lang::choice!("apple|apples", count)),
+                ["яблоко", "яблока", "яблок", "яблоко", "яблока", "яблок"]
+            );
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn choice_uses_english_rules_for_text_no_file_translates() {
+    let root = root("choice-source", &[FRENCH_PLURALS]);
+
+    configure(&root)
+        .create()
+        .scope(async || {
+            lang::set_locale("fr");
+
+            assert_eq!(
+                lang::choice!("pear|pears", 0),
+                "pears",
+                "French's rule would pick `pear`, but the English text is shown"
+            );
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn choice_fills_in_the_count_and_other_placeholders() {
+    let root = root("choice-placeholders", &[FRENCH_PLURALS]);
+    let cart = "{0} Your cart is empty|{1} :count item|[2,*] :count items";
+
+    configure(&root)
+        .create()
+        .scope(async || {
+            lang::set_locale("en");
+            assert_eq!(lang::choice!(cart, 0_usize), "Votre panier est vide");
+
+            lang::set_locale("fr-CA");
+            assert_eq!(lang::choice!(cart, 1), "1 article");
+            assert_eq!(lang::choice!(cart, vec!["mug", "shirt", "hat"]), "3 articles");
+            assert_eq!(lang::choice!(cart, ["mug", "shirt"]), "2 articles");
+            assert_eq!(lang::choice!(cart, 2.1_f32), "2.1 articles");
+            assert_eq!(lang::choice!(cart, 2.5), "2.5 articles");
+            assert_eq!(lang::choice!(cart, 7, count = "seven"), "seven articles");
+            assert_eq!(
+                lang::choice!(":name has one apple|:name has :count apples", 4, name = "Taylor"),
+                "Taylor a 4 pommes"
+            );
+        })
+        .await;
+}
+
+#[cfg(feature = "minijinja")]
+#[tokio::test]
+async fn templates_choose_the_form_for_a_count_or_a_list() {
+    let root = root(
+        "views-choice",
+        &[
+            FRENCH_PLURALS,
+            (
+                "resources/views/cart.html",
+                r#"{{ trans_choice("{0} Your cart is empty|{1} :count item|[2,*] :count items", items) }} / {{ trans_choice(":name has one apple|:name has :count apples", "1", name=name) }}"#,
+            ),
+        ],
+    );
+
+    let html = configure(&root)
+        .create()
+        .scope(async || {
+            lang::set_locale("fr");
+
+            laravel::view::view(
+                "cart",
+                laravel::view::data! { items => vec!["mug", "hat"], name => "<b>Taylor</b>" },
+            )
+            .render()
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(html.into_string(), "2 articles / &lt;b&gt;Taylor&lt;/b&gt; a une pomme");
+}
+
 #[derive(Default)]
 struct Locales(Mutex<Vec<String>>);
 
