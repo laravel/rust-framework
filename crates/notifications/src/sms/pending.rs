@@ -12,6 +12,7 @@ use crate::config::sms::SenderConfig;
 use crate::context::{Context, Internals};
 use crate::queue::{Attempt, Job, JobOptions, Placement, delivery};
 use crate::time::Moment;
+use crate::time::MomentInternals as _;
 
 /// The recipient and sender of a text message that is waiting for its message.
 ///

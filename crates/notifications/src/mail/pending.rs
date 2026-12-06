@@ -18,6 +18,7 @@ use crate::foundation::shutdown::Background;
 use crate::foundation::telemetry::MAIL_TARGET;
 use crate::queue::{Attempt, Job, JobOptions, Placement, delivery};
 use crate::time::Moment;
+use crate::time::MomentInternals as _;
 
 /// The recipients and mailer of an email that is waiting for its mailable.
 ///

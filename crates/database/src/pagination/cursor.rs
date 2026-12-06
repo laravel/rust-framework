@@ -11,6 +11,7 @@ use serde_json::{Map, Value as Json};
 
 use super::{Paginate, Urls, pending};
 use crate::db::Value;
+use crate::error::ErrorInternals as _;
 
 /// URL-safe base64 that writes no padding and reads a cursor with or without it.
 const CURSOR: GeneralPurpose = GeneralPurpose::new(

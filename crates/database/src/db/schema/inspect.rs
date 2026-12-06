@@ -10,6 +10,7 @@ use super::{On, Schema};
 use crate::Result;
 use crate::db::identifier::{TableName, quote};
 use crate::db::{AnyRow, Driver};
+use crate::error::ErrorInternals as _;
 
 /// A table that [`Schema::tables`] returns.
 #[derive(Clone, Debug, PartialEq, Eq)]

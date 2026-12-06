@@ -6,6 +6,7 @@ use serde::de::DeserializeOwned;
 
 use super::CurrentRoute;
 use super::params_de::Parameters;
+use crate::error::ErrorInternals as _;
 use crate::error::{Error, abort};
 
 /// A handler argument that parses the route's domain and path parameters into `T`.

@@ -1107,7 +1107,7 @@ fn register(
     registrar.commands.validate().map_err(StartupError::Commands)?;
     let schedule = std::mem::take(&mut registrar.schedule);
     registrar.instance(schedule);
-    registrar.ticks.validate().map_err(StartupError::Ticks)?;
+    crate::task::ticks::validate(&registrar.ticks).map_err(StartupError::Ticks)?;
     let ticks = std::mem::take(&mut registrar.ticks);
     registrar.instance(ticks);
     #[cfg(feature = "database")]

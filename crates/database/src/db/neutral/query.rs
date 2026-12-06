@@ -1,6 +1,7 @@
 use futures_util::stream::BoxStream;
 use futures_util::{StreamExt, TryStreamExt};
 
+use crate::error::ErrorInternals as _;
 use crate::{Error, Result};
 
 use super::super::{Query, sqlx};

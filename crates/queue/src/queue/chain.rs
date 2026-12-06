@@ -17,6 +17,7 @@ use super::queueable::ModelRows;
 use super::{Job, JobId, QueueManager};
 use crate::context::{Context, Internals, Values};
 use crate::time::Moment;
+use crate::time::MomentInternals as _;
 use crate::{Error, Result};
 
 /// A job encoded for its payload, with its ID, name, and data.

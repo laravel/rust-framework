@@ -19,6 +19,7 @@ use super::{Column, ColumnsOf, Field, Fill, ForeignKey, KeySource, Model, ModelK
 use super::{Creates, Entries};
 use crate::Result;
 use crate::db::{AnyConnection, AnyRow, Builder, Expr, IntoExpr, On, RowReader, Values};
+use crate::error::ErrorInternals as _;
 use futures_util::future::BoxFuture;
 
 /// The values of a row to insert, and the work to run around the insert.

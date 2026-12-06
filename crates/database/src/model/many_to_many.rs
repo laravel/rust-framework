@@ -13,6 +13,7 @@ use super::relation::{AnyRelation, JoinMorph, JoinTable};
 use super::{__create_many, CreateBuilder, CreateMany, IntoCreate, Model, Timestamps};
 use crate::Result;
 use crate::db::{Builder, Condition, Source, Values, col};
+use crate::error::ErrorInternals as _;
 use crate::str::Str;
 
 /// The related models of one parent through a `#[belongs_to_many]` relation, such as

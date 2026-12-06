@@ -18,6 +18,7 @@ use super::relation::load_all;
 use super::{Column, ComparableTo, Model, ModelNotFound};
 use crate::Result;
 use crate::db::{AnyRow, Builder, Expr, FromRow, IntoExpr, Selection, Values, col};
+use crate::error::ErrorInternals as _;
 use crate::pagination::{Paginate, Paginator, SimplePaginator};
 use crate::time::{Timestamp, ZonedDateTime};
 use crate::validation::Sometimes;

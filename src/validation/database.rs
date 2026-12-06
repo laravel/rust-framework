@@ -9,6 +9,7 @@ use super::{DatabaseRule, Field, InputValue, Rule};
 use crate::db::identifier::{is_identifier_path, quote};
 use crate::db::sqlx::AssertSqlSafe;
 use crate::db::{self, Condition, Driver, Expr, IntoCondition, IntoExpr, col};
+use crate::error::ErrorInternals as _;
 use crate::http::Request;
 use crate::model::Model;
 use crate::routing::RouteModel;

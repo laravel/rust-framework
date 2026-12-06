@@ -30,6 +30,7 @@ use crate::db::{
     Source,
 };
 use crate::db::{Direction, SourceKind, col, exists, row_number, sub};
+use crate::error::ErrorInternals as _;
 
 /// The most keys that one eager-loading query binds. Larger key lists run as several queries, so
 /// no query exceeds a database's limit on bound parameters.

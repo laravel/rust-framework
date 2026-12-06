@@ -38,6 +38,7 @@ use crate::db::identifier::TableName;
 use crate::db::sqlx::AssertSqlSafe;
 use crate::db::transaction::ManagedTransaction;
 use crate::db::{AnyConnection, AnyQuery, AnyTransaction, Driver};
+use crate::error::ErrorInternals as _;
 
 pub use self::blueprint::{
     Blueprint, ColumnDefinition, DropColumns, ForeignColumns, ForeignKeyDefinition, IndexDefinition, IntoColumns,

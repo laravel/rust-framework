@@ -14,6 +14,7 @@ use futures_util::future::BoxFuture;
 use super::{Builder, Expr, IntoExpr, Selection};
 use crate::Result;
 use crate::db::{AnyRow, Values};
+use crate::error::ErrorInternals as _;
 
 /// Decoder that reads an inlined aggregate column from a row and stores it on a model.
 pub(crate) type InlinePut<M> = Box<dyn Fn(&mut M, &AnyRow) -> Result<()> + Send + Sync>;

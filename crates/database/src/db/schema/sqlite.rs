@@ -8,6 +8,7 @@ use super::Statements;
 use crate::Result;
 use crate::db::Driver;
 use crate::db::identifier::{TableName, quote};
+use crate::error::ErrorInternals as _;
 
 #[derive(Debug)]
 pub(super) enum Task {

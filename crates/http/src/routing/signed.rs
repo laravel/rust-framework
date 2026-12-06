@@ -9,6 +9,7 @@ use crate::context::{Context, Internals};
 use crate::crypt::hmac;
 use crate::error::Result;
 use crate::time::Moment;
+use crate::time::MomentInternals as _;
 
 const SIGNATURE: &str = "signature";
 const EXPIRES: &str = "expires";

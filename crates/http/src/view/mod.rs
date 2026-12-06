@@ -30,6 +30,7 @@ pub use self::finder::{ViewError, ViewFile, ViewFinder, ViewSource};
 pub use self::jinja::MiniJinja;
 use crate::config::Config;
 use crate::context::{Context, Internals};
+use crate::error::ErrorInternals as _;
 use crate::error::Result;
 pub use crate::http::html::Html;
 use crate::http::response_headers::PendingHeaders;

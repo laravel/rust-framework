@@ -16,6 +16,7 @@ use crate::db::{
     RecordNotFound, col,
 };
 use crate::db::{On, Source, read};
+use crate::error::ErrorInternals as _;
 use crate::pagination::{CursorPaginator, Paginate, Paginator, SimplePaginator};
 
 /// Returns a new query of `M` on the model's connection.

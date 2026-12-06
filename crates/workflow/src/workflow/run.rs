@@ -17,6 +17,7 @@ use super::store::{Entry, EntryStatus, Kind, Lease, Waited};
 use super::{RunId, Token};
 use crate::errors::panic;
 use crate::time::Moment;
+use crate::time::MomentInternals as _;
 use crate::{Error, Result};
 
 /// How many times a step runs before it fails for good, unless it sets [`Step::tries`].

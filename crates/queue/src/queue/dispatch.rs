@@ -14,6 +14,7 @@ use crate::Result;
 use crate::container::Inject;
 use crate::context::{Context, Internals};
 use crate::time::Moment;
+use crate::time::MomentInternals as _;
 
 /// A job on its way to the queue.
 ///

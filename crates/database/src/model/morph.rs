@@ -24,6 +24,7 @@ use super::relation::{__RelationMethod, CHUNK, IntoEager, IntoHas, RelatedQuery,
 use super::{Column, ForeignKey, Model, ModelKey};
 use crate::Result;
 use crate::db::{AnyRow, Builder, Condition, Decode, IntoCondition, IntoExpr, Nullable, Value};
+use crate::error::ErrorInternals as _;
 
 /// An enum of the models that a `#[morph_to]` relation may hold, such as the posts and videos
 /// that a comment belongs to.
