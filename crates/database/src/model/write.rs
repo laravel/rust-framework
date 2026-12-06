@@ -226,29 +226,25 @@ macro_rules! token_values {
 
 token_values!(String, &str, &String);
 
-impl FillValue<Timestamp> for ZonedDateTime {
-    fn fill(self) -> impl Future<Output = Result<Timestamp>> + Send + 'static {
-        FillValue::<Timestamp>::fill(self.timestamp())
-    }
+/// Lets a `ZonedDateTime`, such as `laravel::now()`, fill a `Timestamp` column or an `Option` of
+/// one with its instant.
+macro_rules! zoned_values {
+    ($($zoned:ty),*) => { $(
+        impl FillValue<Timestamp> for $zoned {
+            fn fill(self) -> impl Future<Output = Result<Timestamp>> + Send + 'static {
+                FillValue::<Timestamp>::fill(self.timestamp())
+            }
+        }
+
+        impl FillValue<Option<Timestamp>> for $zoned {
+            fn fill(self) -> impl Future<Output = Result<Option<Timestamp>>> + Send + 'static {
+                FillValue::<Option<Timestamp>>::fill(self.timestamp())
+            }
+        }
+    )* };
 }
 
-impl FillValue<Option<Timestamp>> for ZonedDateTime {
-    fn fill(self) -> impl Future<Output = Result<Option<Timestamp>>> + Send + 'static {
-        FillValue::<Option<Timestamp>>::fill(self.timestamp())
-    }
-}
-
-impl FillValue<Timestamp> for &ZonedDateTime {
-    fn fill(self) -> impl Future<Output = Result<Timestamp>> + Send + 'static {
-        FillValue::<Timestamp>::fill(self.timestamp())
-    }
-}
-
-impl FillValue<Option<Timestamp>> for &ZonedDateTime {
-    fn fill(self) -> impl Future<Output = Result<Option<Timestamp>>> + Send + 'static {
-        FillValue::<Option<Timestamp>>::fill(self.timestamp())
-    }
-}
+zoned_values!(ZonedDateTime, &ZonedDateTime);
 
 impl FillValue<Option<Timestamp>> for Option<ZonedDateTime> {
     fn fill(self) -> impl Future<Output = Result<Option<Timestamp>>> + Send + 'static {
@@ -555,15 +551,7 @@ pub fn __refresh<M: Model>(model: &M) -> impl Future<Output = Result<M>> + Send 
 #[doc(hidden)]
 #[track_caller]
 pub fn __first_or_create<M: Model>(condition: impl IntoCondition, values: impl IntoCreate<M>) -> FindOrCreate<M> {
-    let location = Location::caller();
-    let condition = condition.into_condition();
-    let create = values
-        .__into_create(location)
-        .with_attributes(attributes(condition.as_ref()));
-    let query = __query::<M>()
-        .called_at(location)
-        .use_write_connection()
-        .filter(condition);
+    let (create, query) = find_or_create(condition, values, Location::caller());
     let existing = query.first();
     FindOrCreate(Box::pin(async move {
         match existing.await? {
@@ -576,15 +564,7 @@ pub fn __first_or_create<M: Model>(condition: impl IntoCondition, values: impl I
 #[doc(hidden)]
 #[track_caller]
 pub fn __update_or_create<M: Model>(condition: impl IntoCondition, values: impl IntoCreate<M>) -> FindOrCreate<M> {
-    let location = Location::caller();
-    let condition = condition.into_condition();
-    let create = values
-        .__into_create(location)
-        .with_attributes(attributes(condition.as_ref()));
-    let query = __query::<M>()
-        .called_at(location)
-        .use_write_connection()
-        .filter(condition);
+    let (create, query) = find_or_create(condition, values, Location::caller());
     let existing = query.first();
     FindOrCreate(Box::pin(async move {
         if let Some(mut model) = existing.await? {
@@ -603,6 +583,25 @@ pub fn __update_or_create<M: Model>(condition: impl IntoCondition, values: impl 
             created => Ok(created),
         }
     }))
+}
+
+/// Returns the create that a find-or-create runs when `condition` matches no row, starting from
+/// the condition's equalities, and the query that looks the row up on the writer connection.
+fn find_or_create<M: Model>(
+    condition: impl IntoCondition,
+    values: impl IntoCreate<M>,
+    location: &'static Location<'static>,
+) -> (CreateBuilder<M>, Builder<M>) {
+    let condition = condition.into_condition();
+    let create = values
+        .__into_create(location)
+        .with_attributes(attributes(condition.as_ref()));
+    let query = __query::<M>()
+        .called_at(location)
+        .use_write_connection()
+        .filter(condition);
+
+    (create, query)
 }
 
 /// A pending `first_or_create` or `update_or_create` call on a model.
