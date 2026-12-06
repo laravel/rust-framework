@@ -154,6 +154,19 @@ struct ArticleSearch {
     published: Option<String>,
 }
 
+async fn create_articles() -> laravel::Result<()> {
+    db::default_connection()?
+        .schema()
+        .create("articles", |table| {
+            table.id();
+            table.string("title");
+            table.text("body");
+            table.boolean("published");
+            table.big_integer("rank");
+        })
+        .await
+}
+
 async fn app_on(connection: ConnectionConfig, search: SearchConfig) -> Application {
     let app = Application::configure()
         .replace_env(Env::default())
@@ -200,16 +213,7 @@ async fn app_on(connection: ConnectionConfig, search: SearchConfig) -> Applicati
                 table.string("name");
             })
             .await?;
-        connection
-            .schema()
-            .create("articles", |table| {
-                table.id();
-                table.string("title");
-                table.text("body");
-                table.boolean("published");
-                table.big_integer("rank");
-            })
-            .await?;
+        create_articles().await?;
         connection
             .schema()
             .create("tickets", |table| {
@@ -380,7 +384,6 @@ async fn meilisearch_writes_searches_and_derives_settings_from_the_marks() {
             .await
             .assert_successful()
             .assert_error_output_contains("Index `articles` synced.");
-        // Running it again sends the settings again...
         app.command("search:index Article")
             .await
             .assert_successful()
@@ -511,7 +514,6 @@ async fn meilisearch_sets_up_its_own_embedder_once() {
             .with("meili.test/tasks/2", json!({ "uid": 2, "status": "succeeded" }))
             .prevent_stray_requests();
 
-        // Each run sends the settings...
         app.command("search:index Article")
             .await
             .assert_successful()
@@ -1266,7 +1268,6 @@ mod meaning {
                 })
             );
 
-            // `raw` is Meilisearch's one answer...
             assert_eq!(
                 Memo::search("pasta").hybrid().raw().await?["hits"],
                 json!([{ "id": 1 }, { "id": 3 }, { "id": 2 }])
@@ -1314,11 +1315,8 @@ mod meaning {
         let app = app(
             "search_typesense_meaning",
             EngineConfig::Typesense(TypesenseEngine {
-                host: "typesense.test".into(),
-                port: 8108,
-                protocol: "http".into(),
-                api_key: Some("xyz".into()),
                 embedding_model: Some("ts/all-MiniLM-L12-v2".into()),
+                ..typesense_settings()
             }),
         )
         .await;
@@ -1371,7 +1369,6 @@ mod meaning {
             assert_eq!(deletes.len(), 1);
             assert_eq!(query(&deletes[0]), BTreeMap::from([("filter_by".into(), "id:=[`5`]".into())]));
 
-            // Laravel keeps Typesense's order...
             let found = Memo::search("pasta").semantic().limit(10).get().await?;
             assert_eq!(memo_titles(&found), ["How I make carbonara", "Spaghetti for dessert"]);
             let fused = Memo::search("pasta")
@@ -1486,10 +1483,8 @@ mod meaning {
         let app = app(
             "search_turbopuffer_meaning",
             EngineConfig::Turbopuffer(TurbopufferEngine {
-                api_key: Some("tpuf".into()),
-                region: "gcp-us-central1".into(),
-                base_url: None,
                 embedding_model: Some("openai/text-embedding-3-small".into()),
+                ..turbopuffer_settings()
             }),
         )
         .await;
@@ -1573,7 +1568,6 @@ mod meaning {
                 })
             );
 
-            // Laravel keeps Turbopuffer's order...
             let found = Memo::search("pasta").semantic().limit(10).get().await?;
             assert_eq!(
                 memo_titles(&found),
@@ -1702,16 +1696,7 @@ async fn a_failed_sync_is_reported_and_the_write_succeeds() {
         })
         .create();
     app.scope(async || {
-        db::default_connection()?
-            .schema()
-            .create("articles", |table| {
-                table.id();
-                table.string("title");
-                table.text("body");
-                table.boolean("published");
-                table.big_integer("rank");
-            })
-            .await?;
+        create_articles().await?;
         let http = client::fake().with("*", 503).prevent_stray_requests();
 
         let mut article = create!(Article {
@@ -2002,20 +1987,7 @@ mod custom {
                 });
             })
             .create();
-        app.scope(async || {
-            db::default_connection()?
-                .schema()
-                .create("articles", |table| {
-                    table.id();
-                    table.string("title");
-                    table.text("body");
-                    table.boolean("published");
-                    table.big_integer("rank");
-                })
-                .await
-        })
-        .await
-        .unwrap();
+        app.scope(create_articles).await.unwrap();
 
         app
     }
@@ -2160,11 +2132,6 @@ mod live {
             },
         )
         .await
-    }
-
-    /// Run `body`, then delete the `articles` index this run created, then report `body`'s failure.
-    async fn with_cleanup(app: &Application, body: impl Future<Output = laravel::Result<()>>) {
-        cleaning(app, &["Article"], body).await;
     }
 
     /// Run `body`, then delete the indexes of `models` that this run created, then report
@@ -2582,7 +2549,7 @@ mod live {
     async fn search_articles_natively(engine: EngineConfig, prefix: &str, prepare: impl AsyncFnOnce(&Application)) {
         let directory = crate::support::TempDir::new("search-live-native");
         let app = live_app(&directory, engine, prefix).await;
-        with_cleanup(&app, async {
+        cleaning(&app, &["Article"], async {
             app.command("search:index Article").await.assert_successful();
             prepare(&app).await;
             for (title, body, published, rank) in [

@@ -344,14 +344,6 @@ async fn a_search_matches_text_prefixes_and_full_text(app: Application) -> larav
     .await
 }
 
-/// | Post | Title | Body |
-/// | --- | --- | --- |
-/// | 1 | Tomato soup | A winter classic |
-/// | 2 | Tomato sauce | For pasta |
-/// | 3 | Soup of the day | Roasted tomato and basil |
-/// | 4 | Weeknight soup | Lentils in an hour |
-/// | 5 | Gazpacho | A cold tomato soup |
-/// | 6 | Carbonara | Guanciale, eggs, and pecorino |
 async fn a_search_applies_the_model_querys_filters_and_orders(app: Application) -> laravel::Result<()> {
     app.scope(async || {
         seed().await?;
@@ -366,7 +358,6 @@ async fn a_search_applies_the_model_querys_filters_and_orders(app: Application) 
             ["Rust for web developers", "Shipping on Fridays", "Go concurrency"]
         );
 
-        // Each `filter` adds to the others...
         let narrowed = Post::search("rust")
             .filter(Post::rank.ge(20))
             .filter(Post::id.is_not_in([1]))
@@ -447,8 +438,6 @@ async fn a_search_rejects_what_only_sql_can_run(app: Application) -> laravel::Re
             "a search of `Post` can't order by `title`, which isn't marked `#[search(sortable)]`; add `sortable` to \
              the `#[search(..)]` of `Post`'s `title` field"
         );
-        // A condition on more than one field, or one that only SQL can run, names the forms a...
-        // search takes...
         let combined = "a search of `Post` filters on one field per `filter`, with `eq`, `ne`, `lt`, `le`, `gt`, \
                         `ge`, `is_in`, or `is_not_in` and a value; call `filter` once for each condition, put a \
                         condition that only SQL can run, such as `like`, a relationship's `has`, or `db::raw!`, in \
@@ -489,7 +478,7 @@ async fn search_pages_keep_the_query_string(app: Application) -> laravel::Result
     assert_eq!(page["data"][0]["title"], "Shipping on Fridays");
     assert_eq!(page["data"][1]["title"], "Rust for web developers");
     assert_eq!(page["prev_page_url"], "http://localhost/posts?q=rust&sort=rank&page=1");
-    assert_eq!(page["next_page_url"], serde_json::Value::Null);
+    assert_eq!(page["next_page_url"], Value::Null);
 
     let page = app.get("/posts/simple?q=rust&sort=rank").await.assert_ok().json();
     assert_eq!(page["data"][0]["title"], "Rust drafts");
@@ -809,7 +798,6 @@ async fn the_database_engine_has_no_index_to_import() {
         .await
         .assert_successful()
         .assert_error_output_contains("The `database` engine keeps no indexes, so there's nothing to do.");
-    // `search:index` still fails for a model that doesn't exist...
     app.command("search:index Nope")
         .await
         .assert_failed()
