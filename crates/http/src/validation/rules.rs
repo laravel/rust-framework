@@ -1425,14 +1425,11 @@ impl Rule {
         if let Kind::StrongPassword(rule) = &self.kind {
             let failures = super::passwords::strength(&field, *rule).boxed().await?;
             if field.message_override.is_some() {
-                let mut iter = failures.into_iter();
-                if let Some(mut combined) = iter.next() {
-                    for extra in iter {
-                        combined.extend_replacements(extra);
-                    }
-                    return Ok(vec![field.message(&combined)]);
-                }
-                return Ok(Vec::new());
+                let combined = failures.into_iter().reduce(|mut combined, failure| {
+                    combined.extend_replacements(failure);
+                    combined
+                });
+                return Ok(combined.iter().map(|failure| field.message(failure)).collect());
             }
             return Ok(failures.iter().map(|failure| field.message(failure)).collect());
         }
