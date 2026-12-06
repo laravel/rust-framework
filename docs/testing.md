@@ -535,7 +535,7 @@ app.post("/settings/password")
 <a name="inspecting-responses-directly"></a>
 ### Inspecting responses directly
 
-For custom assertions beyond these helpers, inspect the response directly with `status()`, `header(name)`, `cookie(name)`, `text()`, and `json()`. Because each assertion borrows the response, bind it to a variable if you also want to reuse its cookies or print its body while debugging:
+For custom assertions beyond these helpers, inspect the response directly with `status()`, `header(name)`, `cookie(name)`, `bytes()`, `text()`, and `json()`. Because each assertion borrows the response, bind it to a variable if you also want to reuse its cookies or print its body while debugging:
 
 ```rust
 let response = app.get("/posts").await;
@@ -544,6 +544,23 @@ response.assert_ok().assert_see("Posts");
 
 println!("{}", response.text());
 ```
+
+Use `bytes()` for images, PDFs, and other binary downloads. It borrows the original body without copying it. `text()` replaces invalid UTF-8, so converting that text back to bytes may change the body. To compare the entire body byte for byte, use `assert_body(expected)`:
+
+```rust
+let expected: &[u8] = b"\x00\xff\x80";
+let response = app.get("/download").await;
+
+response
+    .assert_ok()
+    .assert_header("content-type", "application/octet-stream")
+    .assert_body(expected);
+
+let bytes = response.bytes();
+assert_eq!(bytes, expected);
+```
+
+If a response stream fails part way through, `bytes()` exposes the bytes received before the error, and `assert_body()` compares that prefix. Call `assert_body_failed()` to acknowledge the stream failure; reading or comparing the body alone still leaves the test failing when the response is dropped.
 
 Cargo suppresses output from passing tests unless you pass `-- --nocapture` to `cargo test`.
 

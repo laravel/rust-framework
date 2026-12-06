@@ -279,7 +279,66 @@ impl TestResponse {
         decrypted.unwrap_or_else(|| cookie.value().to_owned())
     }
 
+    /// The response's original body bytes, borrowed without copying or decoding them.
+    ///
+    /// Use this for binary responses, such as images or downloads. Unlike [`text`](Self::text),
+    /// this preserves invalid UTF-8. If the response stream failed, this returns the bytes
+    /// received before the error; call [`assert_body_failed`](Self::assert_body_failed) to
+    /// acknowledge the failure.
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test(app: laravel::Application) {
+    /// let response = app.get("/avatar.png").await;
+    /// response.assert_ok().assert_header("content-type", "image/png");
+    /// assert!(response.bytes().starts_with(b"\x89PNG\r\n\x1a\n"));
+    /// # }
+    /// ```
+    pub fn bytes(&self) -> &[u8] {
+        &self.body
+    }
+
+    /// Assert that the entire response body matches `expected` byte for byte.
+    ///
+    /// No text decoding is performed. For a stream that failed part way through, this compares
+    /// the received prefix and doesn't replace [`assert_body_failed`](Self::assert_body_failed).
+    ///
+    /// ```no_run
+    /// # use laravel::testing::MakesHttpRequests;
+    /// # async fn test(app: laravel::Application) {
+    /// app.get("/download").await.assert_ok().assert_body(b"\x00\xff\x80");
+    /// # }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when the bytes differ. The message reports both lengths and the first differing
+    /// byte's zero-based offset, followed by a summary of the response.
+    #[track_caller]
+    pub fn assert_body(&self, expected: &[u8]) -> &Self {
+        let actual = self.bytes();
+        if actual != expected {
+            let offset = actual
+                .iter()
+                .zip(expected)
+                .position(|(actual, expected)| actual != expected)
+                .unwrap_or(actual.len().min(expected.len()));
+            let shown =
+                |byte: Option<&u8>| byte.map_or_else(|| "end of body".to_owned(), |byte| format!("0x{byte:02x}"));
+            panic!(
+                "expected response body of {} bytes, got {} bytes; first difference at byte {offset}: expected {}, got {}\n\n{}",
+                expected.len(),
+                actual.len(),
+                shown(expected.get(offset)),
+                shown(actual.get(offset)),
+                self.summary()
+            );
+        }
+        self
+    }
+
     /// The response's body as text, with invalid UTF-8 replaced by `�`.
+    /// Use [`bytes`](Self::bytes) to preserve a binary body exactly.
     pub fn text(&self) -> String {
         String::from_utf8_lossy(&self.body).into_owned()
     }
