@@ -3,14 +3,12 @@
 
 mod drivers;
 mod forgery;
-#[doc(hidden)]
-pub mod middleware;
+mod middleware;
 mod redirect;
 #[cfg(feature = "redis")]
 mod redis;
 mod request;
-#[doc(hidden)]
-pub mod store;
+mod store;
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -164,9 +162,15 @@ impl Session {
     /// ```
     #[must_use]
     pub fn old<T: DeserializeOwned>(&self, path: &str) -> Option<T> {
-        let input = self.get::<Map<String, Value>>("_old_input")?;
+        let value = {
+            let store = self.store();
+            let Value::Object(input) = store.attributes.get("_old_input")? else {
+                return None;
+            };
+            crate::http::input::get(input, path)?.clone()
+        };
 
-        T::deserialize(crate::http::input::get(&input, path)?).ok()
+        T::deserialize(value).ok()
     }
 
     /// Whether the session has a non-null value for the key.
