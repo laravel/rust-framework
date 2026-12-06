@@ -26,7 +26,7 @@ const VALUE: &str = "workflow_value";
 
 /// Build a signed URL that resumes the run that owns `token` with `value`.
 ///
-/// When anyone requests the URL with `GET` or `POST`, Laravel resumes the runs as
+/// When anyone requests the URL with `GET` or `POST`, Laravel resumes the run as
 /// [`resume`](super::resume) does. Put the URL in an email, such as an "Approve" link for a
 /// manager.
 ///
@@ -71,7 +71,7 @@ pub fn resume_url<T: Serialize>(token: impl Into<Token<T>>, value: T) -> Result<
 /// Build a signed URL that resumes the run that owns `token` with a request's JSON body.
 ///
 /// Use it for a service that calls back when it finishes, such as a payment provider. A request
-/// without a body resumes the runs with `null`, and a request whose body isn't JSON gets a `400`
+/// without a body resumes the run with `null`, and a request whose body isn't JSON gets a `400`
 /// response.
 ///
 /// ```no_run
@@ -244,7 +244,7 @@ impl Serialize for ResumeUrl {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct Resume<T> {
-    /// The value that resumed the runs.
+    /// The value that resumed the run.
     pub value: T,
     /// Whether a run took the value.
     ///
@@ -283,7 +283,7 @@ impl<S: Send + Sync, T: DeserializeOwned + Send> FromRequest<S> for Resume<T> {
         let (value, typed) = match param(VALUE) {
             Some(value) => {
                 let value: Value = serde_json::from_str(value)?;
-                let typed = decode(&value).map_err(|error| crate::error::fail(error))?;
+                let typed = decode(&value).map_err(crate::error::fail)?;
                 (value, typed)
             }
             None => {

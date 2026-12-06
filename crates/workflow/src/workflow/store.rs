@@ -74,34 +74,6 @@ pub struct NewRun {
     pub tokens: Vec<String>,
 }
 
-impl NewRun {
-    /// A run with a new ID that starts now, with no attributes, as a test starts one.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn __starting(
-        workflow: String,
-        input: String,
-        context: String,
-        (connection, queue): (String, String),
-        now: Timestamp,
-    ) -> Self {
-        Self {
-            id: RunId::generate(),
-            workflow,
-            input,
-            context,
-            connection,
-            queue,
-            created_at: now,
-            wake_at: now,
-            attributes: BTreeMap::new(),
-            unique: None,
-            purge: false,
-            tokens: Vec::new(),
-        }
-    }
-}
-
 /// What [`Store::create`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]

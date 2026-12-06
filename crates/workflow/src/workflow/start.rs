@@ -259,6 +259,32 @@ impl<W: Workflow, S> PendingStart<W, S> {
     }
 }
 
+/// Build a new run that starts now, with no attributes, for in-process workflow tests.
+#[must_use]
+pub fn starting_run(
+    workflow: String,
+    input: String,
+    context: &Context,
+    (connection, queue): (String, String),
+    tokens: Vec<String>,
+) -> NewRun {
+    let now = advance::now();
+    NewRun {
+        id: RunId::generate(),
+        workflow,
+        input,
+        context: encode_context(context).unwrap_or_default(),
+        connection,
+        queue,
+        created_at: now,
+        wake_at: now,
+        attributes: BTreeMap::new(),
+        unique: None,
+        purge: false,
+        tokens,
+    }
+}
+
 async fn start_after_commit(
     id: RunId,
     start: impl Future<Output = Result<Option<RunId>>> + Send + 'static,
