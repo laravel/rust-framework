@@ -4,7 +4,7 @@ use serde_json::json;
 
 use crate::config::Env;
 use crate::http::client;
-use crate::notification::Slack;
+use crate::notification::{Channel as _, Slack};
 use crate::queue::delivery::Refused;
 use crate::slack::{Message, Route};
 

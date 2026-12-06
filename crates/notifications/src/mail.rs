@@ -190,7 +190,7 @@ pub fn render<M: Mailable>(mailable: M) -> Result<Email> {
     pending::render(&context, &mailable, message::Envelope::default())
 }
 
-/// Reject text that would break a header onto another line...
+/// Reject text that would break a header onto another line.
 fn check_line(value: &str, what: &str) -> Result<()> {
     if value.chars().any(|c| c.is_control() && c != '\t') {
         return Err(crate::error::fail(format!(
@@ -202,7 +202,7 @@ fn check_line(value: &str, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// Accept only the characters that both Resend and SES allow in tag names and values...
+/// Accept only the characters that both Resend and SES allow in tag names and values.
 fn check_token(value: &str, what: &str) -> Result<()> {
     let valid = !value.is_empty()
         && value.len() <= 256

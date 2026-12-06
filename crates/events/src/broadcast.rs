@@ -187,7 +187,10 @@ pub struct Message {
 
 impl Message {
     /// A message with a checked event name and an object payload, before a socket is excluded.
-    #[doc(hidden)]
+    ///
+    /// # Errors
+    ///
+    /// Fails when the event name is invalid or `payload` doesn't serialize to a JSON object.
     pub fn new(name: String, channels: Vec<String>, payload: impl Serialize) -> Result<Self> {
         if name.is_empty() || name.len() > 200 || name.starts_with("pusher:") || name.chars().any(char::is_control) {
             return Err(crate::error::fail(format!(
@@ -230,9 +233,7 @@ impl Job for Delivery {
 
     async fn handle(self, attempt: &Attempt) -> Result<()> {
         let config = crate::config();
-        let connection = config
-            .broadcasting
-            .connection(&self.connection)
+        let connection = crate::broadcast::connection(&config.broadcasting, &self.connection)
             .map_err(|error| crate::error::fail(error))?;
 
         delivery::settle(attempt, publish(connection, &self.message).await)
@@ -265,7 +266,7 @@ async fn publish(connection: &ConnectionConfig, message: &Message) -> Result<()>
 ///
 /// Returns an error when the default connection isn't defined or its settings are invalid.
 pub fn validate(config: &crate::config::Config) -> std::result::Result<(), String> {
-    config.broadcasting.connection(&config.broadcasting.default)?;
+    crate::broadcast::connection(&config.broadcasting, &config.broadcasting.default)?;
     if let Some(connection) = &config.broadcasting.queue_connection
         && !config.queue.connections.contains_key(connection)
     {
@@ -284,7 +285,6 @@ pub struct __Registration {
 }
 
 impl __Registration {
-    #[doc(hidden)]
     pub const fn new<E: Broadcast>(now: bool) -> Self {
         Self {
             type_id: TypeId::of::<E>,
@@ -307,7 +307,7 @@ fn prepare<E: Broadcast>(event: &(dyn Any + Send + Sync)) -> Result<Option<Messa
     if channels.is_empty() {
         return Ok(None);
     }
-    let channels = channels.into_iter().map(Channel::into_wire_name).collect();
+    let channels = channels.iter().map(crate::broadcast::wire_name).collect();
 
     let payload = event.broadcast_with()?;
     #[cfg(feature = "inertia")]
@@ -358,7 +358,7 @@ fn deliver(
         let context = Context::expect("broadcast dispatch");
         let config = &context.config().broadcasting;
         let name = options.connection.unwrap_or_else(|| config.default.clone());
-        let connection = config.connection(&name).map_err(|error| crate::error::fail(error))?;
+        let connection = crate::broadcast::connection(config, &name).map_err(|error| crate::error::fail(error))?;
         let queue = (!now)
             .then(|| {
                 options.placement.resolve(
