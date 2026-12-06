@@ -1099,38 +1099,40 @@ async fn failures_show_short_bodies_whole_and_cut_long_ones_at_a_character() {
     assert!(message.ends_with("é…"), "{message}");
 }
 
-#[rstest]
-#[case::accepted(202, TestResponse::assert_accepted)]
-#[case::moved_permanently(301, TestResponse::assert_moved_permanently)]
-#[case::found(302, TestResponse::assert_found)]
-#[case::not_modified(304, TestResponse::assert_not_modified)]
-#[case::temporary_redirect(307, TestResponse::assert_temporary_redirect)]
-#[case::permanent_redirect(308, TestResponse::assert_permanent_redirect)]
-#[case::bad_request(400, TestResponse::assert_bad_request)]
-#[case::payment_required(402, TestResponse::assert_payment_required)]
-#[case::not_acceptable(406, TestResponse::assert_not_acceptable)]
-#[case::request_timeout(408, TestResponse::assert_request_timeout)]
-#[case::conflict(409, TestResponse::assert_conflict)]
-#[case::gone(410, TestResponse::assert_gone)]
-#[case::unsupported_media_type(415, TestResponse::assert_unsupported_media_type)]
-#[case::failed_dependency(424, TestResponse::assert_failed_dependency)]
-#[case::too_many_requests(429, TestResponse::assert_too_many_requests)]
-#[case::internal_server_error(500, TestResponse::assert_internal_server_error)]
-#[case::service_unavailable(503, TestResponse::assert_service_unavailable)]
 #[tokio::test]
-async fn status_shortcuts_assert_their_status_and_no_other(
-    #[case] status: u16,
-    #[case] assertion: for<'a> fn(&'a TestResponse) -> &'a TestResponse,
-) {
+async fn status_shortcuts_assert_their_status_and_no_other() {
+    type Assertion = fn(&TestResponse) -> &TestResponse;
+
     let app = app();
+    let shortcuts: [(u16, Assertion); 17] = [
+        (202, TestResponse::assert_accepted),
+        (301, TestResponse::assert_moved_permanently),
+        (302, TestResponse::assert_found),
+        (304, TestResponse::assert_not_modified),
+        (307, TestResponse::assert_temporary_redirect),
+        (308, TestResponse::assert_permanent_redirect),
+        (400, TestResponse::assert_bad_request),
+        (402, TestResponse::assert_payment_required),
+        (406, TestResponse::assert_not_acceptable),
+        (408, TestResponse::assert_request_timeout),
+        (409, TestResponse::assert_conflict),
+        (410, TestResponse::assert_gone),
+        (415, TestResponse::assert_unsupported_media_type),
+        (424, TestResponse::assert_failed_dependency),
+        (429, TestResponse::assert_too_many_requests),
+        (500, TestResponse::assert_internal_server_error),
+        (503, TestResponse::assert_service_unavailable),
+    ];
 
-    assertion(&app.get(format!("/status/{status}")).await);
-    let neighbour = app.get(format!("/status/{}", status + 1)).await;
-    let message = failure(|| {
-        assertion(&neighbour);
-    });
+    for (status, assertion) in shortcuts {
+        assertion(&app.get(format!("/status/{status}")).await);
+        let neighbour = app.get(format!("/status/{}", status + 1)).await;
+        let message = failure(|| {
+            assertion(&neighbour);
+        });
 
-    assert!(message.starts_with(&format!("expected status {status}")), "{message}");
+        assert!(message.starts_with(&format!("expected status {status}")), "{message}");
+    }
 }
 
 #[rstest]
@@ -1285,12 +1287,15 @@ async fn redirects_back_with_errors_flash_the_errors_and_the_input() {
 }
 
 #[tokio::test]
-async fn signed_redirects_need_a_valid_unexpired_signature() {
+async fn signed_redirects_need_a_valid_unexpired_signature_for_the_given_route() {
     let app = app();
 
-    app.get("/redirect/signed")
-        .await
-        .assert_redirect_to_signed_route(home, ());
+    let signed = app.get("/redirect/signed").await;
+    signed.assert_redirect_to_signed_route(home, ());
+    let wrong_route = failure(|| {
+        signed.assert_redirect_to_signed_route(created, ());
+    });
+
     let expiring = app.get("/redirect/expiring").await;
     expiring.assert_redirect_to_signed_route(home, ());
 
@@ -1307,23 +1312,13 @@ async fn signed_redirects_need_a_valid_unexpired_signature() {
         unsigned.assert_redirect_to_signed_route(home, ());
     });
 
+    assert!(
+        wrong_route.contains("expected a redirect to a signed URL of http://localhost/posts/1, but"),
+        "{wrong_route}"
+    );
     assert!(expired.contains("but its signature is expired"), "{expired}");
     assert!(invalid.contains("but its signature is invalid"), "{invalid}");
     assert!(missing.contains("but its signature is invalid"), "{missing}");
-}
-
-#[tokio::test]
-async fn signed_redirects_must_go_to_the_given_route() {
-    let response = app().get("/redirect/signed").await;
-
-    let message = failure(|| {
-        response.assert_redirect_to_signed_route(created, ());
-    });
-
-    assert!(
-        message.contains("expected a redirect to a signed URL of http://localhost/posts/1, but"),
-        "{message}"
-    );
 }
 
 #[tokio::test]
@@ -1497,17 +1492,17 @@ async fn json_paths_are_asserted_missing_or_by_a_check() {
 }
 
 #[rstest]
-#[case::nested_object(json!({ "name": "Laravel" }), true)]
-#[case::list_item(json!({ "id": 2, "name": "Abigail" }), true)]
-#[case::part_of_an_item(json!({ "name": "Taylor", "team": { "id": 7 } }), true)]
-#[case::nested_value(json!(7), true)]
-#[case::values_from_two_items(json!({ "id": 1, "name": "Abigail" }), false)]
-#[case::other_value(json!({ "name": "Jess" }), false)]
+#[case::nested_object(json!({ "name": "Laravel" }), Some("`data.0.team`"))]
+#[case::list_item(json!({ "id": 2, "name": "Abigail" }), Some("`data.1`"))]
+#[case::part_of_an_item(json!({ "name": "Taylor", "team": { "id": 7 } }), Some("`data.0`"))]
+#[case::nested_value(json!(7), Some("`data.0.team.id`"))]
+#[case::values_from_two_items(json!({ "id": 1, "name": "Abigail" }), None)]
+#[case::other_value(json!({ "name": "Jess" }), None)]
 #[tokio::test]
-async fn json_fragments_are_found_anywhere(#[case] fragment: Value, #[case] found: bool) {
+async fn json_fragments_are_found_anywhere(#[case] fragment: Value, #[case] found_at: Option<&str>) {
     let response = app().get("/api/users").await;
 
-    if found {
+    if let Some(location) = found_at {
         response.assert_json_fragment(&fragment);
         let message = failure(|| {
             response.assert_json_missing(&fragment);
@@ -1516,6 +1511,7 @@ async fn json_fragments_are_found_anywhere(#[case] fragment: Value, #[case] foun
             message.contains("expected the JSON response not to contain the fragment"),
             "{message}"
         );
+        assert!(message.contains(&format!("but {location} contains it")), "{message}");
     } else {
         response.assert_json_missing(&fragment);
         let message = failure(|| {
@@ -1526,17 +1522,6 @@ async fn json_fragments_are_found_anywhere(#[case] fragment: Value, #[case] foun
             "{message}"
         );
     }
-}
-
-#[tokio::test]
-async fn json_missing_names_where_it_found_the_fragment() {
-    let response = app().get("/api/users").await;
-
-    let message = failure(|| {
-        response.assert_json_missing(json!({ "name": "Laravel" }));
-    });
-
-    assert!(message.contains("but `data.0.team` contains it"), "{message}");
 }
 
 #[tokio::test]
