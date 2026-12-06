@@ -16,6 +16,8 @@ use crate::time::ExactDuration;
 /// | `default` | None | `default` |
 /// | `connections["default"]` | `REDIS_URL`, `REDIS_DB` | `redis://127.0.0.1:6379`, database 0 |
 /// | `connections["cache"]` | `REDIS_URL`, `REDIS_CACHE_DB` | `redis://127.0.0.1:6379`, database 1 |
+/// | Both connections' `max_retries` | `REDIS_MAX_RETRIES` | 3 |
+/// | Both connections' `backoff_base`, `backoff_cap` | `REDIS_BACKOFF_BASE`, `REDIS_BACKOFF_CAP`, in milliseconds | 100, 1000 |
 ///
 /// The connections need the `redis` feature. Reading the configuration doesn't open any
 /// connection.
@@ -59,14 +61,25 @@ impl Redis {
     /// connections use that database, and `REDIS_DB` and `REDIS_CACHE_DB` are ignored.
     pub fn from_env(env: &Env) -> Self {
         let url: String = env.get("REDIS_URL").unwrap_or_else(|| LOCAL_URL.into());
-        if selects_database(&url) {
-            return Self::on_server(&url, None, None);
+        let mut redis = if selects_database(&url) {
+            Self::on_server(&url, None, None)
+        } else {
+            let database = env.get("REDIS_DB").unwrap_or(0);
+            let cache_database = env.get("REDIS_CACHE_DB").unwrap_or(1);
+
+            Self::on_server(&url, Some(database), Some(cache_database))
+        };
+
+        let max_retries = env.get("REDIS_MAX_RETRIES");
+        let milliseconds = |key: &str| env.get(key).map(Duration::from_millis);
+        let (backoff_base, backoff_cap) = (milliseconds("REDIS_BACKOFF_BASE"), milliseconds("REDIS_BACKOFF_CAP"));
+        for connection in redis.connections.values_mut() {
+            connection.max_retries = max_retries.unwrap_or(connection.max_retries);
+            connection.backoff_base = backoff_base.map_or(connection.backoff_base, Into::into);
+            connection.backoff_cap = backoff_cap.map_or(connection.backoff_cap, Into::into);
         }
 
-        let database = env.get("REDIS_DB").unwrap_or(0);
-        let cache_database = env.get("REDIS_CACHE_DB").unwrap_or(1);
-
-        Self::on_server(&url, Some(database), Some(cache_database))
+        redis
     }
 
     fn on_server(url: &str, database: Option<u32>, cache_database: Option<u32>) -> Self {
@@ -111,7 +124,7 @@ fn selects_database(url: &str) -> bool {
     }
 }
 
-/// A Redis connection: what it connects to, its database, and its timeouts.
+/// A Redis connection: what it connects to, its database, its timeouts, and its retries.
 ///
 /// The `Debug` output redacts the source, which may contain credentials.
 ///
@@ -138,6 +151,22 @@ pub struct ConnectionConfig {
     /// The timeout doesn't apply to [dedicated connections](crate::redis::Connection::dedicated),
     /// which blocking commands use.
     pub response_timeout: Option<ExactDuration>,
+    /// How many more times opening a connection is tried before a command fails. The default is
+    /// 3.
+    ///
+    /// On a cluster, it's how many times a command is sent again after a lost connection or a
+    /// change in the cluster, such as a moved slot, and the default is 16.
+    pub max_retries: usize,
+    /// How long to wait before the first retry. Each later retry waits twice as long, up to
+    /// [`backoff_cap`](Self::backoff_cap), and each wait adds a random jitter of up to its own
+    /// length. The default is 100 milliseconds.
+    ///
+    /// On a cluster, each wait is a random time of at least `backoff_base`, and the default is
+    /// 1.28 seconds.
+    pub backoff_base: ExactDuration,
+    /// The longest wait between retries, before jitter. The default is 1 second, or 655.36 seconds
+    /// on a cluster.
+    pub backoff_cap: ExactDuration,
 }
 
 impl ConnectionConfig {
@@ -163,7 +192,12 @@ impl ConnectionConfig {
     /// ]);
     /// ```
     pub fn cluster(nodes: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self::from_source(Source::Cluster(nodes.into_iter().map(Into::into).collect()))
+        Self {
+            max_retries: 16,
+            backoff_base: ExactDuration::new(Duration::from_millis(1280)),
+            backoff_cap: ExactDuration::new(Duration::from_millis(655_360)),
+            ..Self::from_source(Source::Cluster(nodes.into_iter().map(Into::into).collect()))
+        }
     }
 
     const fn from_source(source: Source) -> Self {
@@ -172,6 +206,9 @@ impl ConnectionConfig {
             database: None,
             connect_timeout: ExactDuration::new(Duration::from_secs(1)),
             response_timeout: Some(ExactDuration::new(Duration::from_secs(5))),
+            max_retries: 3,
+            backoff_base: ExactDuration::new(Duration::from_millis(100)),
+            backoff_cap: ExactDuration::new(Duration::from_secs(1)),
         }
     }
 
@@ -209,6 +246,38 @@ impl ConnectionConfig {
 
         self
     }
+
+    /// Sets how many more times opening a connection is tried before a command fails. The
+    /// default is 3.
+    #[must_use]
+    pub const fn max_retries(mut self, retries: usize) -> Self {
+        self.max_retries = retries;
+
+        self
+    }
+
+    /// Sets how long to wait before the first retry, such as `100.milliseconds()`, and the
+    /// longest wait, such as `1.seconds()`. The defaults are 100 milliseconds and 1 second.
+    ///
+    /// ```
+    /// use laravel::config::redis::ConnectionConfig;
+    /// use laravel::time::ToSpan;
+    ///
+    /// let connection = ConnectionConfig::new("redis://127.0.0.1:6379")
+    ///     .max_retries(5)
+    ///     .backoff(200.milliseconds(), 2.seconds());
+    /// ```
+    #[must_use]
+    pub fn backoff(
+        mut self,
+        base: impl Into<ZonedDateTimeArithmetic>,
+        cap: impl Into<ZonedDateTimeArithmetic>,
+    ) -> Self {
+        self.backoff_base = crate::clock::exact_duration(base).into();
+        self.backoff_cap = crate::clock::exact_duration(cap).into();
+
+        self
+    }
 }
 
 /// What a Redis connection connects to: one server, or a cluster.
@@ -242,6 +311,8 @@ impl fmt::Debug for Source {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
 
     fn url(config: &ConnectionConfig) -> &str {
@@ -295,6 +366,68 @@ mod tests {
 
         let without = Redis::from_env(&Env::from_iter([("REDIS_URL", "redis://redis.internal:6379/")]));
         assert_eq!(without.connections["cache"].database, Some(1));
+    }
+
+    #[test]
+    fn retries_keep_the_clients_defaults() {
+        let redis = Redis::from_env(&Env::default());
+        let cluster = ConnectionConfig::cluster(["redis://10.0.0.1:6379"]);
+
+        for connection in [&redis.connections["default"], &redis.connections["cache"]] {
+            assert_eq!(connection.max_retries, 3);
+            assert_eq!(*connection.backoff_base, Duration::from_millis(100));
+            assert_eq!(*connection.backoff_cap, Duration::from_secs(1));
+        }
+        assert_eq!(cluster.max_retries, 16);
+        assert_eq!(*cluster.backoff_base, Duration::from_millis(1280));
+        assert_eq!(*cluster.backoff_cap, Duration::from_millis(655_360));
+    }
+
+    #[rstest]
+    #[case::without_a_database("redis://redis.internal:6379")]
+    #[case::with_a_database("redis://redis.internal:6379/2")]
+    fn reads_retries_and_backoff_from_the_environment(#[case] url: &str) {
+        let env = Env::from_iter([
+            ("REDIS_URL", url),
+            ("REDIS_MAX_RETRIES", "0"),
+            ("REDIS_BACKOFF_BASE", "50"),
+            ("REDIS_BACKOFF_CAP", "2000"),
+        ]);
+        let redis = Redis::from_env(&env);
+
+        for connection in [&redis.connections["default"], &redis.connections["cache"]] {
+            assert_eq!(connection.max_retries, 0);
+            assert_eq!(*connection.backoff_base, Duration::from_millis(50));
+            assert_eq!(*connection.backoff_cap, Duration::from_secs(2));
+        }
+        assert!(env.validate().is_ok());
+    }
+
+    #[rstest]
+    #[case::negative_retries("REDIS_MAX_RETRIES", "-1")]
+    #[case::fractional_retries("REDIS_MAX_RETRIES", "2.5")]
+    #[case::worded_base("REDIS_BACKOFF_BASE", "fast")]
+    #[case::unit_in_cap("REDIS_BACKOFF_CAP", "1s")]
+    fn invalid_retry_settings_are_reported_and_keep_the_defaults(#[case] key: &str, #[case] value: &str) {
+        let env = Env::from_iter([(key, value)]);
+        let redis = Redis::from_env(&env);
+        let connection = &redis.connections["default"];
+
+        assert_eq!(connection.max_retries, 3);
+        assert_eq!(*connection.backoff_base, Duration::from_millis(100));
+        assert_eq!(*connection.backoff_cap, Duration::from_secs(1));
+        assert!(env.validate().unwrap_err().to_string().contains(key));
+    }
+
+    #[test]
+    fn builders_set_retries_and_backoff() {
+        let config = ConnectionConfig::new("redis://127.0.0.1:6379")
+            .max_retries(5)
+            .backoff(Duration::from_millis(200), Duration::from_secs(2));
+
+        assert_eq!(config.max_retries, 5);
+        assert_eq!(*config.backoff_base, Duration::from_millis(200));
+        assert_eq!(*config.backoff_cap, Duration::from_secs(2));
     }
 
     #[test]

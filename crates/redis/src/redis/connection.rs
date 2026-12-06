@@ -31,8 +31,8 @@ use crate::foundation::telemetry::Summary;
 /// only reads, such as `GET` and `HGETALL`, run again, and writes fail. Pipelines and transactions never run again.
 /// If the server hasn't answered for over five seconds, the next command sends `PING` first. If the check finds
 /// that the connection is lost, the command runs on a new connection.
-/// When Redis is unreachable, opening the connection tries three more times, waiting up to a second between
-/// attempts, before the command fails.
+/// When Redis is unreachable, opening the connection tries [`max_retries`](ConnectionConfig::max_retries) more
+/// times, three by default, with a growing wait between attempts, before the command fails.
 ///
 /// Every command of the [`client`](crate::redis::client) crate runs on a connection: the typed
 /// [`Commands`](crate::redis::Commands), [pipelines](crate::redis::client::Pipeline), and
@@ -500,6 +500,9 @@ struct Server {
     client: Client,
     connect_timeout: Duration,
     response_timeout: Option<Duration>,
+    max_retries: usize,
+    backoff_base: Duration,
+    backoff_cap: Duration,
     shared: Mutex<Option<Arc<SharedConnection>>>,
 }
 
@@ -538,6 +541,9 @@ impl Server {
             client: Client::open(info)?,
             connect_timeout: *config.connect_timeout,
             response_timeout: config.response_timeout.map(Duration::from),
+            max_retries: config.max_retries,
+            backoff_base: *config.backoff_base,
+            backoff_cap: *config.backoff_cap,
             shared: Mutex::new(None),
         })
     }
@@ -593,8 +599,9 @@ impl Server {
             let config = ConnectionManagerConfig::new()
                 .set_connection_timeout(Some(self.connect_timeout))
                 .set_response_timeout(self.response_timeout)
-                .set_number_of_retries(3)
-                .set_max_delay(Duration::from_secs(1));
+                .set_number_of_retries(self.max_retries)
+                .set_min_delay(self.backoff_base)
+                .set_max_delay(self.backoff_cap);
 
             let manager = ConnectionManager::new_lazy_with_config(self.client.clone(), config)
                 .expect("the configuration subscribes to nothing, so it has no push sender to require");
@@ -628,7 +635,11 @@ struct Cluster {
 
 impl Cluster {
     fn new(nodes: &[String], config: &ConnectionConfig) -> RedisResult<Self> {
-        let mut builder = ClusterClient::builder(nodes.to_vec()).connection_timeout(*config.connect_timeout);
+        let mut builder = ClusterClient::builder(nodes.to_vec())
+            .connection_timeout(*config.connect_timeout)
+            .retries(u32::try_from(config.max_retries).unwrap_or(u32::MAX))
+            .min_retry_wait(milliseconds(*config.backoff_base))
+            .max_retry_wait(milliseconds(*config.backoff_cap));
         if let Some(timeout) = config.response_timeout {
             builder = builder.response_timeout(*timeout);
         }
@@ -655,6 +666,11 @@ impl Cluster {
 
         connecting.await
     }
+}
+
+/// A wait in whole milliseconds, as the cluster client takes it.
+fn milliseconds(wait: Duration) -> u64 {
+    u64::try_from(wait.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Whether to run a command again on a new connection. A server that a failover demoted to a replica refuses
