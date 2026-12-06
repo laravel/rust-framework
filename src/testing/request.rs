@@ -559,7 +559,7 @@ impl TestRequest {
 
     async fn send(mut self) -> TestResponse {
         if let Err(error) = self.application.boot().await {
-            panic!("the application failed to boot: {error}\n\nat {}", self.location);
+            panic!("{error}\n\nat {}", self.location);
         }
         if let Err(problems) = self.application.check_auth_pages() {
             panic!("{problems}");

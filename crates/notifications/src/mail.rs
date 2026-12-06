@@ -29,7 +29,7 @@ pub use self::address::{Address, Recipients};
 pub use self::attachment::Attachment;
 #[doc(hidden)]
 pub use self::drivers::Factories;
-pub use self::drivers::{Drivers, MailerDefinition};
+pub use self::drivers::{Drivers, DriversInternals, MailerDefinition};
 pub use self::email::{Email, SentMessage, TransportOption};
 pub use self::fake::{MailFake, QueuedEmail, SentEmail, fake};
 pub use self::message::{Body, Mailable, Message};

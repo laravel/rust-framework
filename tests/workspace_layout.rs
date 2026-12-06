@@ -283,20 +283,20 @@ fn packages_depend_only_on_the_packages_the_graph_lists() {
 /// function beside the type. A member that a macro's output names starts with `__` and isn't
 /// counted.
 const FRAMEWORK_ONLY_MEMBERS: &[(&str, usize)] = &[
-    ("cache", 1),
+    ("cache", 0),
     ("client", 5),
     ("console", 4),
-    ("core", 4),
+    ("core", 3),
     ("database", 15),
     ("events", 0),
-    ("feature", 1),
-    ("http", 19),
-    ("notifications", 1),
-    ("queue", 4),
+    ("feature", 0),
+    ("http", 17),
+    ("notifications", 0),
+    ("queue", 3),
     ("redis", 0),
     ("schedule", 0),
     ("search", 0),
-    ("workflow", 1),
+    ("workflow", 0),
 ];
 
 #[test]

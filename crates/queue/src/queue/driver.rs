@@ -510,9 +510,20 @@ impl Drivers {
         );
         self
     }
+}
 
-    #[doc(hidden)]
-    pub fn register(self, app: &Bindings) -> Result<Factories, String> {
+/// Framework-only helpers on [`Drivers`].
+pub trait DriversInternals {
+    /// Validates configured custom queue drivers and returns their factories.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a configured custom queue driver isn't registered.
+    fn register(self, app: &Bindings) -> Result<Factories, String>;
+}
+
+impl DriversInternals for Drivers {
+    fn register(self, app: &Bindings) -> Result<Factories, String> {
         for (name, connection) in &app.config().queue.connections {
             if let ConnectionConfig::Custom(connection) = connection
                 && !self.factories.contains_key(&connection.driver.to_ascii_lowercase())

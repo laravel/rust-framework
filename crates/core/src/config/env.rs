@@ -94,11 +94,6 @@ impl Env {
         env
     }
 
-    #[doc(hidden)]
-    pub fn set(&mut self, vars: Vec<(String, String)>) {
-        self.vars.extend(vars);
-    }
-
     /// Returns a variable parsed into `T`, or `None` when the variable is missing, empty, or
     /// invalid, so a default can follow:
     ///
@@ -231,6 +226,9 @@ pub trait EnvInternals {
     /// Inserts each `(key, value)` whose `key` is currently unset or blank.
     fn set_fallbacks<'a>(&mut self, vars: impl IntoIterator<Item = (&'a str, &'a str)>);
 
+    /// Inserts or replaces variables from `vars`.
+    fn set(&mut self, vars: Vec<(String, String)>);
+
     /// Records a problem with `key`, such as a combination of variables a section can't use, for
     /// [`Env::validate`].
     fn record_problem(&self, key: &str, message: String);
@@ -257,6 +255,10 @@ impl EnvInternals for Env {
                 self.vars.insert(key.to_owned(), value.to_owned());
             }
         }
+    }
+
+    fn set(&mut self, vars: Vec<(String, String)>) {
+        self.vars.extend(vars);
     }
 
     fn record_problem(&self, key: &str, message: String) {

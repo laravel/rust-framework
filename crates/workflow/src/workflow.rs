@@ -35,7 +35,7 @@ mod url;
 pub use self::advance::advance;
 #[doc(hidden)]
 pub use self::drivers::Factories;
-pub use self::drivers::{Drivers, StoreDefinition};
+pub use self::drivers::{Drivers, DriversInternals, StoreDefinition};
 pub use self::erased_store::ErasedStore;
 #[doc(hidden)]
 pub use self::fake::Fakes;

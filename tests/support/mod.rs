@@ -165,6 +165,27 @@ pub async fn fresh_database(url: &str, name: &str) -> laravel::Result<laravel::c
     Ok(ConnectionConfig::new(format!("{server}/{name}")))
 }
 
+/// Runs `run` and returns its result alongside the SQL statements executed during it.
+#[cfg(feature = "database")]
+pub async fn statements<T>(run: impl AsyncFnOnce() -> laravel::Result<T>) -> laravel::Result<(T, Vec<String>)> {
+    let statements = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let listening = std::sync::Arc::new(std::sync::Mutex::new(true));
+    laravel::db::listen({
+        let statements = std::sync::Arc::clone(&statements);
+        let listening = std::sync::Arc::clone(&listening);
+        move |query| {
+            if *listening.lock().unwrap() {
+                statements.lock().unwrap().push(query.sql.clone());
+            }
+        }
+    });
+    let result = run().await?;
+    *listening.lock().unwrap() = false;
+    let statements = std::mem::take(&mut *statements.lock().unwrap());
+
+    Ok((result, statements))
+}
+
 /// The message of the panic that `assertion` fails with.
 #[track_caller]
 pub fn failure(assertion: impl FnOnce()) -> String {

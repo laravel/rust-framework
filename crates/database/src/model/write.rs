@@ -12,7 +12,6 @@ use futures_util::future::BoxFuture;
 use super::Entries;
 use super::create::{CreateBuilder, IntoCreate, IntoRow, PASS_PARENTS};
 use super::lifecycle::{Deleted, Draft, fire};
-use super::many_to_many::runs;
 use super::query::{__query, key_is, query_of, table_of};
 use super::update::Updates;
 use super::{Column, ColumnsOf, Model};
@@ -809,6 +808,18 @@ async fn values_of<M: Model>(rows: Vec<CreateBuilder<M>>, writer: &str) -> Resul
         values.push(row.into_row(writer, PASS_PARENTS).await?);
     }
     Ok(values)
+}
+
+/// Splits `rows` into runs of rows with the same columns, so one insert can write each run.
+pub(super) fn runs(rows: Vec<Values>) -> Vec<Vec<Values>> {
+    let mut runs: Vec<Vec<Values>> = Vec::new();
+    for row in rows {
+        match runs.last_mut() {
+            Some(run) if run[0].same_columns(&row) => run.push(row),
+            _ => runs.push(vec![row]),
+        }
+    }
+    runs
 }
 
 pub fn key_of<M: Model>(model: &M) -> M::Key {

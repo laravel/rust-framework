@@ -1,9 +1,7 @@
 //! Model writes and relation loading on each database. Eager loading builds window functions,
 //! joins, grouped counts, and correlated subqueries, whose SQL differs by database.
 
-use std::sync::{Arc, Mutex};
-
-use crate::support::on_each_database;
+use crate::support::{on_each_database, statements};
 use laravel::config::database::ConnectionConfig;
 use laravel::db::{self, Json, col};
 use laravel::model::{
@@ -685,25 +683,6 @@ async fn query_updates_and_doesnt_have_where(app: Application) -> laravel::Resul
         Ok(())
     })
     .await
-}
-
-/// The SQL of every query that runs while `run` does.
-async fn statements<T>(run: impl AsyncFnOnce() -> laravel::Result<T>) -> laravel::Result<(T, Vec<String>)> {
-    let statements = Arc::new(Mutex::new(Vec::new()));
-    let listening = Arc::new(Mutex::new(true));
-    db::listen({
-        let statements = Arc::clone(&statements);
-        let listening = Arc::clone(&listening);
-        move |query| {
-            if *listening.lock().unwrap() {
-                statements.lock().unwrap().push(query.sql.clone());
-            }
-        }
-    });
-    let result = run().await?;
-    *listening.lock().unwrap() = false;
-    let statements = std::mem::take(&mut *statements.lock().unwrap());
-    Ok((result, statements))
 }
 
 /// Aggregates group by each database's key type, and read sums and averages that PostgreSQL and

@@ -91,9 +91,21 @@ impl Drivers {
         );
         self
     }
+}
 
-    #[doc(hidden)]
-    pub fn register(self, app: &Bindings) -> Result<Option<Factories>> {
+/// Framework-only helpers on [`Drivers`].
+pub trait DriversInternals {
+    /// Validates configured custom cache drivers and returns their factories unless the
+    /// application already bound a [`CacheManager`].
+    ///
+    /// # Errors
+    ///
+    /// Fails when a configured custom driver isn't registered or failover configuration is invalid.
+    fn register(self, app: &Bindings) -> Result<Option<Factories>>;
+}
+
+impl DriversInternals for Drivers {
+    fn register(self, app: &Bindings) -> Result<Option<Factories>> {
         for (name, store) in &app.config().cache.stores {
             if let StoreConfig::Custom(store) = store
                 && !self.factories.contains_key(&store.driver.to_ascii_lowercase())

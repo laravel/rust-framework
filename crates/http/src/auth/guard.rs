@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
 use super::{Ability, Authenticatable, ErasedGuard, Provider, Registry, ResolveProvider, SESSION_KEY};
-use crate::context::{Context, Internals};
+use crate::context::Internals;
 use crate::cookie::{Cookie, EncryptCookies, QueuedCookies, Removal};
 use crate::crypt::{Encrypter, hmac};
 use crate::error::{Error, Result};
@@ -127,10 +127,7 @@ pub struct AuthCache(Arc<Mutex<TypeMap>>);
 impl AuthCache {
     /// The request's cache, from its extensions or else the active context.
     pub(crate) fn of(extensions: &http::Extensions) -> Option<Self> {
-        extensions
-            .get::<Self>()
-            .cloned()
-            .or_else(|| Context::with_current(|context| Self::clone(&context.local::<Self>())))
+        crate::context::from_request_or_context(extensions, |context| Self::clone(&context.local::<Self>()))
     }
 
     fn lock(&self) -> MutexGuard<'_, TypeMap> {

@@ -824,6 +824,18 @@ impl App {
     }
 }
 
+/// Returns `T` from `extensions`, or reads it from the active [`Context`] when present.
+pub fn from_request_or_context<T: Clone + Send + Sync + 'static>(
+    extensions: &http::Extensions,
+    from_context: impl FnOnce(&Context) -> T,
+) -> Option<T> {
+    if let Some(value) = extensions.get::<T>() {
+        return Some(value.clone());
+    }
+
+    Context::with_current(from_context)
+}
+
 impl fmt::Debug for Context {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Context")

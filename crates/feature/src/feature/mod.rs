@@ -22,7 +22,7 @@ pub use self::check::{Fakes, Memos};
 #[cfg(feature = "minijinja")]
 pub use self::middleware::add_template_function;
 pub use self::middleware::{__RequestScope, RequireFeature, ShareFeatures};
-pub use self::store::{Drivers, FeatureStore, Store, StoredValues};
+pub use self::store::{Drivers, DriversInternals, FeatureStore, Store, StoredValues};
 
 /// Make a function a feature flag.
 ///

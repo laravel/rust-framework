@@ -20,7 +20,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-pub use self::drivers::Drivers;
+pub use self::drivers::{Drivers, DriversInternals};
 pub use self::forgery::PreventRequestForgery;
 pub use self::middleware::StartSession;
 use self::store::FileStore;

@@ -37,7 +37,7 @@ pub use self::verification::MustVerifyEmail;
 #[doc(hidden)]
 pub use self::verification::verify_of;
 use crate::container::{Container, Services};
-use crate::context::{Context, Internals};
+use crate::context::Internals;
 use crate::crypt::{Encrypter, hmac};
 use crate::error::Result;
 use crate::hash::{self, Password, PasswordHash};
@@ -566,11 +566,20 @@ impl AuthConfig {
     pub fn __page<H: RouteHandler<T>, T>(&mut self, kind: __PageKind, handler: H, location: &'static str) {
         self.marks.mark(kind, HandlerId::of(handler), location);
     }
+}
 
-    /// Builds the registry, along with any problems with the verification pages. Fails with the
-    /// conflicts when two handlers are marked as the same page.
-    #[doc(hidden)]
-    pub fn finish(self) -> std::result::Result<(Registry, Vec<String>), Vec<String>> {
+/// Framework-only helpers on [`AuthConfig`].
+pub trait AuthConfigInternals {
+    /// Builds the registry, along with any problems with the verification pages.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the conflicts when two handlers are marked as the same page.
+    fn finish(self) -> std::result::Result<(Registry, Vec<String>), Vec<String>>;
+}
+
+impl AuthConfigInternals for AuthConfig {
+    fn finish(self) -> std::result::Result<(Registry, Vec<String>), Vec<String>> {
         if !self.marks.conflicts.is_empty() {
             return Err(self.marks.conflicts);
         }
@@ -752,11 +761,7 @@ pub async fn __authenticated(request: &Request) -> Result<bool> {
 ///
 /// Fails when neither the request extensions nor the active context carry the application's services.
 pub fn services(extensions: &http::Extensions) -> Result<Services> {
-    if let Some(services) = extensions.get::<Services>() {
-        return Ok(services.clone());
-    }
-
-    Context::with_current(|context| context.services().clone())
+    crate::context::from_request_or_context(extensions, |context| context.services().clone())
         .ok_or_else(|| crate::error::fail("authentication needs the application's services"))
 }
 

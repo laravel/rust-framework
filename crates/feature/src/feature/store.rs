@@ -329,9 +329,20 @@ impl Drivers {
         );
         self
     }
+}
 
-    #[doc(hidden)]
-    pub fn register(mut self, app: &mut Bindings) -> Result<()> {
+/// Framework-only helpers on [`Drivers`].
+pub trait DriversInternals {
+    /// Registers the configured feature store backend.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the configured feature store isn't registered or requires an enabled feature.
+    fn register(self, app: &mut Bindings) -> Result<()>;
+}
+
+impl DriversInternals for Drivers {
+    fn register(mut self, app: &mut Bindings) -> Result<()> {
         let config = &app.config().features;
         let name = match &config.store {
             StoreKind::Memory => "memory",

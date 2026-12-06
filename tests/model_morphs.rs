@@ -1,6 +1,4 @@
-use std::sync::{Arc, Mutex};
-
-use crate::support::on_each_database;
+use crate::support::{on_each_database, statements};
 use laravel::config::database::ConnectionConfig;
 use laravel::db;
 use laravel::model::{
@@ -305,26 +303,6 @@ async fn orphan() -> laravel::Result<()> {
         .insert(db::values! { body: "orphan", commentable_type: "post", commentable_id: 99 })
         .await?;
     Ok(())
-}
-
-/// The SQL of every query that runs while `run` does.
-async fn statements<T>(run: impl AsyncFnOnce() -> laravel::Result<T>) -> laravel::Result<(T, Vec<String>)> {
-    let statements = Arc::new(Mutex::new(Vec::new()));
-    let listening = Arc::new(Mutex::new(true));
-    db::listen({
-        let statements = Arc::clone(&statements);
-        let listening = Arc::clone(&listening);
-        move |query| {
-            if *listening.lock().unwrap() {
-                statements.lock().unwrap().push(query.sql.clone());
-            }
-        }
-    });
-    let result = run().await?;
-    *listening.lock().unwrap() = false;
-    let statements = statements.lock().unwrap().clone();
-
-    Ok((result, statements))
 }
 
 /// Each comment's body with what its `commentable` holds.

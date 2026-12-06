@@ -441,11 +441,7 @@ impl fmt::Debug for Encrypter {
 ///
 /// Fails when the request has no encrypter, or when the application's key is missing or invalid.
 pub fn of_request(extensions: &http::Extensions) -> Result<Encrypter, KeyError> {
-    if let Some(encrypter) = extensions.get::<Result<Encrypter, KeyError>>() {
-        return encrypter.clone();
-    }
-
-    Context::with_current(Internals::encrypter_result).unwrap_or(Err(KeyError::Missing))
+    crate::context::from_request_or_context(extensions, Internals::encrypter_result).unwrap_or(Err(KeyError::Missing))
 }
 
 #[derive(Serialize, Deserialize)]

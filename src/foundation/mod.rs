@@ -57,8 +57,15 @@ use crate::routing::{RouteTable, Routing, table};
 use crate::schedule::{Schedule, ScheduleInternals as _};
 use crate::task::Ticks;
 use crate::view::{ViewConfig, ViewConfigInternals as _};
+use laravel_cache::cache::DriversInternals as _;
 #[doc(inline)]
 pub use laravel_core::foundation::Host;
+use laravel_feature::feature::DriversInternals as _;
+use laravel_http::auth::AuthConfigInternals as _;
+use laravel_http::session::DriversInternals as _;
+use laravel_notifications::mail::DriversInternals as _;
+use laravel_queue::queue::DriversInternals as _;
+use laravel_workflow::workflow::DriversInternals as _;
 
 /// Returns the kind of process that runs the application.
 ///
@@ -259,7 +266,7 @@ impl Application {
 
     async fn boot_or_panic(&self) {
         if let Err(error) = self.boot().await {
-            panic!("the application failed to boot: {error:#}");
+            panic!("{error:#}");
         }
     }
 

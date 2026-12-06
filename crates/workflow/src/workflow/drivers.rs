@@ -107,9 +107,20 @@ impl Drivers {
         );
         self
     }
+}
 
-    #[doc(hidden)]
-    pub fn register(self, config: &Config) -> Result<Factories, String> {
+/// Framework-only helpers on [`Drivers`].
+pub trait DriversInternals {
+    /// Validates configured custom workflow drivers and returns their factories.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the default store is missing, a custom driver isn't registered, or workflow names conflict.
+    fn register(self, config: &Config) -> Result<Factories, String>;
+}
+
+impl DriversInternals for Drivers {
+    fn register(self, config: &Config) -> Result<Factories, String> {
         let workflow = &config.workflow;
         if !workflow.stores.contains_key(&workflow.default) {
             return Err(format!("default workflow store `{}` isn't defined", workflow.default));

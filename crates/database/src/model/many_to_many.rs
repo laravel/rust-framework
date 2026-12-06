@@ -203,7 +203,7 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
             if let Some(error) = missing {
                 return Err(error);
             }
-            for rows in runs(rows) {
+            for rows in super::write::runs(rows) {
                 table.insert(rows).await?;
             }
             Ok(())
@@ -740,16 +740,4 @@ fn join_rows<N: Model, V>(related: impl IntoKeys<N, V>) -> JoinRows<N> {
     let mut rows = JoinRows(Vec::new());
     related.__push_keys(&mut rows);
     rows
-}
-
-/// Splits `rows` into runs of rows with the same columns, so one insert can write each run.
-pub(super) fn runs(rows: Vec<Values>) -> Vec<Vec<Values>> {
-    let mut runs: Vec<Vec<Values>> = Vec::new();
-    for row in rows {
-        match runs.last_mut() {
-            Some(run) if run[0].same_columns(&row) => run.push(row),
-            _ => runs.push(vec![row]),
-        }
-    }
-    runs
 }

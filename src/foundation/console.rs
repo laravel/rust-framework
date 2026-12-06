@@ -12,7 +12,6 @@ use crate::config::dotenv;
 use crate::console::markup::clean;
 use crate::console::{CommandsInternals as _, Console, ConsoleInternals as _};
 use crate::context::{App, Context, Internals};
-use crate::error::ErrorInternals as _;
 use crate::errors::panic;
 
 impl Application {
@@ -198,9 +197,7 @@ impl Application {
         let shared = Arc::clone(&self.shared);
         let result = async {
             self.check_auth_pages().map_err(std::io::Error::other)?;
-            self.boot()
-                .await
-                .map_err(|error| std::io::Error::other(error.for_boot("the application failed to boot")))?;
+            self.boot().await.map_err(std::io::Error::other)?;
 
             let listener = tokio::net::TcpListener::bind(address).await?;
             self.serve_on(listener, console, shutdown_signal()).await
