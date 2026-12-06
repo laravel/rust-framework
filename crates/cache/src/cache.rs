@@ -1,6 +1,7 @@
 //! The implementation of `laravel::cache`. The `laravel-rust` package documents this module.
 
 mod drivers;
+pub mod events;
 mod failover;
 mod lazy;
 mod lock;

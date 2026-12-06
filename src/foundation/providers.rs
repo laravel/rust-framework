@@ -33,6 +33,7 @@ impl ServiceProvider for EventsServiceProvider {
     fn register(&self, app: &mut Registrar) {
         app.part(crate::broadcast::Fakes::default());
         app.part(laravel_core::event::Dispatch(crate::event::dispatch_erased_event));
+        app.part(laravel_core::event::Listened(crate::event::listened_event));
     }
 }
 

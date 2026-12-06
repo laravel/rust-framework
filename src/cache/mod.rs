@@ -37,9 +37,16 @@ pub(crate) use laravel_cache::cache::*;
 #[doc(inline)]
 pub use laravel_cache::cache::{
     Block, CacheManager, DiscardStore, Drivers, Lock, LockTimeout, MemoryStore, Repository, Store, StoreDefinition,
-    add, decrement, flexible, flush, forget, get, has, increment, increment_or_add, lock, manager, many, memo, pull,
-    put, put_many, remember, restore_lock, store, touch,
+    add, decrement, events, flexible, flush, forget, get, has, increment, increment_or_add, lock, manager, many, memo,
+    pull, put, put_many, remember, restore_lock, store, touch,
 };
+
+// The cache's I/O happens whether or not a database transaction commits, so its events reach every
+// listener at once, as `#[event(at_dispatch)]` events do...
+inventory::submit! { crate::event::__AtDispatch { type_id: || std::any::TypeId::of::<events::CacheHit>() } }
+inventory::submit! { crate::event::__AtDispatch { type_id: || std::any::TypeId::of::<events::CacheMissed>() } }
+inventory::submit! { crate::event::__AtDispatch { type_id: || std::any::TypeId::of::<events::KeyWritten>() } }
+inventory::submit! { crate::event::__AtDispatch { type_id: || std::any::TypeId::of::<events::KeyForgotten>() } }
 
 /// Define a migration's `migrate` function to create the `database` cache store's tables.
 ///

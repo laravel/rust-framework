@@ -464,6 +464,14 @@ pub fn dispatch_erased_event(
     ))
 }
 
+/// Whether an event of the type `id` would reach a listener, an active fake that records the
+/// type, or a broadcast. Crates below the dispatcher check this before building an event.
+pub fn listened_event(context: &Context, id: TypeId) -> bool {
+    let dispatcher = Dispatcher::of(context.services());
+
+    dispatcher.listeners.contains_key(&id) || dispatcher.fakes.records(id) || crate::broadcast::broadcasts(id)
+}
+
 #[track_caller]
 fn dispatch_with<E: Send + Sync + 'static>(
     event: E,
