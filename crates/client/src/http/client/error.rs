@@ -388,10 +388,7 @@ pub(super) fn redact_raw(raw: &str, redact_url: bool) -> String {
         return redact(raw);
     }
 
-    Url::parse(raw)
-        .ok()
-        .filter(|url| matches!(url.origin(), url::Origin::Tuple(..)))
-        .map_or_else(|| "[redacted]".to_owned(), |url| url.origin().ascii_serialization())
+    Url::parse(raw).map_or_else(|_| "[redacted]".to_owned(), |url| origin(&url))
 }
 
 pub(super) fn summarize(body: &[u8]) -> Option<String> {

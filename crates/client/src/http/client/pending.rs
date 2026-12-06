@@ -684,13 +684,13 @@ fn text_pairs(value: impl Serialize) -> Result<Vec<(String, String)>, String> {
 }
 
 fn pair(item: Value) -> Result<(Value, Value), String> {
-    match item {
-        Value::Array(pair) if pair.len() == 2 => {
-            let [key, value] = <[Value; 2]>::try_from(pair).expect("the pair has two items");
-            Ok((key, value))
-        }
-        _ => Err("expected pairs, such as `[(\"page\", 2)]`".to_owned()),
+    if let Value::Array(pair) = item
+        && let Ok([key, value]) = <[Value; 2]>::try_from(pair)
+    {
+        return Ok((key, value));
     }
+
+    Err("expected pairs, such as `[(\"page\", 2)]`".to_owned())
 }
 
 fn scalar(value: &Value) -> Option<String> {
