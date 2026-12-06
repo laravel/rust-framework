@@ -40,7 +40,7 @@ impl MissingDatabase {
             return Ok(None);
         }
 
-        // The writer's URL, or a test's own database, replaces the source. The writer's addresses stay.
+        // The writer's URL, or a test's own database, replaces the source. The writer's addresses stay...
         let source = connection.writer_source();
         let mut server = connection.configuration().clone();
         if let Some(write) = server.write.as_mut() {
@@ -61,7 +61,7 @@ impl MissingDatabase {
             Driver::MySql | Driver::MariaDb => {
                 let options = <sqlx::MySql as Backend>::options(&source, Path::new(""), None)?;
                 let name = database_name(options.get_database())?;
-                // Every MySQL and MariaDB account can open `information_schema`.
+                // Every MySQL and MariaDB account can open `information_schema`...
                 (name, Source::MySql(options.database("information_schema")))
             }
             _ => unreachable!("only PostgreSQL and MySQL report a missing database"),

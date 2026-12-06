@@ -514,9 +514,9 @@ async fn sqlite_steps(
     location: &'static Location<'static>,
     steps: Vec<Step>,
 ) -> Result<()> {
-    // A connection resolves `rename column` and `drop column` against the schema it read last,
-    // which lacks columns other connections added since. Reading `sqlite_master` first makes
-    // SQLite check the schema version and reload a stale schema.
+    // A connection resolves `rename column` and `drop column` against the schema it read last...
+    // which lacks columns other connections added since. Reading `sqlite_master` first makes...
+    // SQLite check the schema version and reload a stale schema...
     tx.query("select count(*) from sqlite_master".into())
         .at(location)
         .scalar::<i64>()
