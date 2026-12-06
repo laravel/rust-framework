@@ -1433,6 +1433,102 @@ async fn queued_email_a_provider_refuses_fails_for_good_and_a_transient_error_re
     );
 }
 
+/// A transport that refuses emails to `bounced@` for good, and fails every other email with a
+/// transient error.
+struct Bouncing;
+
+impl Transport for Bouncing {
+    async fn send(&self, email: &Email) -> laravel::Result<SentMessage> {
+        let recipients: Vec<String> = email.to().iter().map(ToString::to_string).collect();
+        if recipients.iter().any(|recipient| recipient.starts_with("bounced@")) {
+            return Err(laravel::Error::new(
+                500,
+                mail::Refused::new("every recipient bounced permanently"),
+            ));
+        }
+
+        Err(laravel::Error::new(503, std::io::Error::other("the provider is busy")))
+    }
+}
+
+#[cfg(feature = "database-sqlite")]
+#[tokio::test]
+async fn queued_email_a_custom_transport_refuses_fails_for_good_and_other_errors_retry() {
+    use laravel::config::database::ConnectionConfig;
+    use laravel::config::queue::DatabaseQueue;
+    use laravel::db;
+    use laravel::event::Event;
+    use laravel::queue::events::JobProcessed;
+    use laravel::testing::MakesConsoleRequests;
+
+    use crate::queue::Records;
+    use crate::queue::database::{create_failed_table, create_table};
+
+    // The same type, whichever module a package imports it from.
+    let _: laravel::queue::Refused = mail::Refused::new("refused");
+    assert_eq!(mail::Refused::new("refused").to_string(), "refused");
+
+    let root = views();
+    let database = TempDir::new("mail-queue-refused");
+    let url = format!("sqlite://{}?mode=rwc", database.join("queue.sqlite").display());
+    let app = configure(&root)
+        .with_config(move |config, _| {
+            config.database.default = "primary".into();
+            config
+                .database
+                .connections
+                .insert("primary".into(), ConnectionConfig::new(url));
+            config.queue.add_connection("database", DatabaseQueue::new());
+            config.queue.default = "database".into();
+            config.mail.add_mailer("bouncing", MailerConfig::custom("bouncing"));
+            config.mail.default = "bouncing".into();
+        })
+        .with_services(|services| {
+            services.instance(Records::default());
+            services
+                .mail()
+                .extend("bouncing", |_app, _definition: MailerDefinition| async { Ok(Bouncing) });
+        })
+        .with_events(|events, _| {
+            events.listen(
+                |event: Event<JobProcessed>, seen: laravel::container::Inject<Records>| async move {
+                    seen.push(format!("attempt {} {}", event.job.attempt, event.outcome));
+                },
+            );
+        })
+        .create();
+    app.scope(async || {
+        let connection = db::default_connection()?;
+        connection.query(create_table(connection.driver())).statement().await?;
+        connection
+            .query(create_failed_table(connection.driver()))
+            .statement()
+            .await?;
+
+        mail::to("bounced@laravel.com").queue(Message::new().text("Hi")).await?;
+        let worked = tokio::time::timeout(Duration::from_secs(30), app.command("queue:work --stop-when-empty"))
+            .await
+            .unwrap();
+        worked.assert_successful();
+
+        mail::to("taylor@laravel.com").queue(Message::new().text("Hi")).await?;
+        let worked = tokio::time::timeout(Duration::from_secs(30), app.command("queue:work --stop-when-empty"))
+            .await
+            .unwrap();
+        worked.assert_successful();
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+    .unwrap();
+
+    // The refused email fails on its first attempt, and the one that met a transient error is
+    // released for another.
+    assert_eq!(
+        app.resolve::<Records>().await.all(),
+        ["attempt 1 failed", "attempt 1 retrying"]
+    );
+}
+
 #[tokio::test]
 async fn mailables_messages_and_rendered_emails_preview_as_http_responses() {
     let root = views();

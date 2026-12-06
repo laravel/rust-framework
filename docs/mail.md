@@ -741,6 +741,16 @@ impl Transport for PostmarkTransport {
 
 The transport receives an email that Laravel has already rendered and validated. Return provider errors from `send` so queue workers retry failed deliveries. A `4xx` response from `ensure_successful`, other than `408`, `409`, or `429`, fails the email immediately without retrying because repeating the request would receive the same rejection.
 
+When a provider accepts the request but reports that it can't deliver the message, such as a `200 OK` response that lists every recipient as a permanent bounce, return an error that carries `laravel::mail::Refused`. A queued email then fails immediately without retrying, as it does for a `4xx` response. Put the reason in the `Refused` message, but not the recipient's address or the email's contents, because the message appears in the failed job and the logs:
+
+```rust
+use laravel::mail::Refused;
+
+if accepted.every_recipient_bounced() {
+    return Err(laravel::Error::new(500, Refused::new("every recipient bounced permanently")));
+}
+```
+
 Register the transport driver and add a mailer for it in `src/app.rs`. The driver factory runs lazily on the mailer's first send (if you are shipping a reusable transport as a crate, register it inside a [service provider](packages.md#service-providers) instead):
 
 ```rust

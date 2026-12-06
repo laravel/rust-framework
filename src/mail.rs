@@ -52,3 +52,5 @@ pub use laravel_notifications::mail::{
     PendingQueue, PendingSend, QueuedEmail, Recipients, SentEmail, SentMessage, Transport, TransportOption, fake,
     mailer, queue, render, resend, send, send_background, to,
 };
+#[doc(inline)]
+pub use laravel_queue::queue::Refused;
