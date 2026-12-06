@@ -441,7 +441,7 @@ async fn embed_rows<M: Searchable>(
     models: &[M],
     documents: &mut [Document],
 ) -> Result<()> {
-    if index.dimensions.is_none() || super::engine::discards() {
+    if index.dimensions.is_none() || engine::discards() {
         return Ok(());
     }
     let mut texts = Vec::new();

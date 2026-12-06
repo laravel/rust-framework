@@ -216,22 +216,18 @@ impl Engine for Turbopuffer {
         // every row, so they count every row...
         let mut count: Vec<Json> = Vec::new();
         if !blank && !semantic {
-            let mut matches: Vec<Json> = fields
+            let matches: Vec<Json> = fields
                 .iter()
                 .map(|field| json!([field.name, "ContainsAnyToken", search.terms, { "last_as_prefix": true }]))
                 .collect();
-            count.push(if matches.len() == 1 {
-                matches.remove(0)
-            } else {
-                json!(["Or", matches])
-            });
+            if let Some(matched) = combine("Or", matches) {
+                count.push(matched);
+            }
         }
         count.extend(filters);
         let mut body = json!({ "aggregate_by": { "count": ["Count"] } });
-        match count.len() {
-            0 => {}
-            1 => body["filters"] = count.remove(0),
-            _ => body["filters"] = json!(["And", count]),
+        if let Some(filter) = combine("And", count) {
+            body["filters"] = filter;
         }
         let counted = self.query(index, body).await?;
         let total = counted
@@ -425,7 +421,7 @@ fn check_name(name: &str) -> Result<()> {
 /// The filters as a Turbopuffer filter, such as `["published", "Eq", true]`, or `None` without
 /// filters. The key is `id`.
 fn filters(index: &Index, filters: &[Filter]) -> Option<Json> {
-    let mut all: Vec<Json> = filters
+    let all: Vec<Json> = filters
         .iter()
         .map(|filter| {
             let name = if filter.field == index.key {
@@ -446,9 +442,14 @@ fn filters(index: &Index, filters: &[Filter]) -> Option<Json> {
             json!([name, operator, filter.value])
         })
         .collect();
-    match all.len() {
+
+    combine("And", all)
+}
+
+fn combine(operator: &str, mut items: Vec<Json>) -> Option<Json> {
+    match items.len() {
         0 => None,
-        1 => all.pop(),
-        _ => Some(json!(["And", all])),
+        1 => items.pop(),
+        _ => Some(json!([operator, items])),
     }
 }
