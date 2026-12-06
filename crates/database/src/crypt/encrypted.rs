@@ -179,7 +179,7 @@ impl Encryptable for String {
 /// Encrypt a value's JSON, for the [`Encryptable`] impls of lists, maps, and `db::Json` types.
 #[doc(hidden)]
 pub fn __encrypt_json<T: Serialize>(value: &T, encrypter: &Encrypter) -> crate::Result<String> {
-    Ok(encrypter.encrypt_string(&serde_json::to_string(value)?)?)
+    Ok(encrypter.encrypt(value)?)
 }
 
 /// Decrypt a value's JSON, and whether a previous key decrypted it.

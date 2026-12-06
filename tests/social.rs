@@ -466,8 +466,8 @@ mod oauth_server {
 
     type Shared = Arc<Mutex<Codes>>;
 
-    /// Starts the server and returns its address. `prefix` is where its endpoints live, such as
-    /// `/oauth` for GitLab or `/login/oauth` and `/api/v3` for GitHub Enterprise.
+    /// Starts the server and returns its address, serving `user` at `user_info_path` (such as
+    /// `/oauth/userinfo` for GitLab or `/api/v3/user` for GitHub Enterprise).
     pub async fn start(user_info_path: &'static str, user: Value) -> String {
         let shared = Shared::default();
         let router = Router::new()
@@ -538,8 +538,8 @@ mod oauth_server {
     }
 }
 
-/// Logs in through the real OAuth server at `server`: visits the redirect route, follows it to the
-/// server's authorization endpoint, and visits the callback the server sends the user back to.
+/// Logs in through the local OAuth server: visits the redirect route, follows it to the server's
+/// authorization endpoint, and visits the callback the server sends the user back to.
 async fn log_in_through(app: &Application, provider: &str) -> TestResponse {
     let started = app.get(format!("/auth/{provider}/redirect")).await;
     let authorize = started

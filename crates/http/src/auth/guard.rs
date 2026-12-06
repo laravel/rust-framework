@@ -130,7 +130,7 @@ impl AuthCache {
         extensions
             .get::<Self>()
             .cloned()
-            .or_else(|| Context::current().map(|context| Self::clone(&context.local::<Self>())))
+            .or_else(|| Context::with_current(|context| Self::clone(&context.local::<Self>())))
     }
 
     fn lock(&self) -> MutexGuard<'_, TypeMap> {
