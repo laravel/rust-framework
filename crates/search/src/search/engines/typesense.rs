@@ -465,7 +465,6 @@ fn document(document: &Document) -> Json {
     if object.get(EMBEDDING_COLUMN).is_some_and(Json::is_null) {
         object.remove(EMBEDDING_COLUMN);
     }
-    object.remove("id");
     object.insert("id".to_owned(), Json::String(key_text(&document.key)));
     Json::Object(object)
 }

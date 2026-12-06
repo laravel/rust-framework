@@ -132,13 +132,12 @@ impl DeleteIndex {
     async fn handle(self, console: &mut Console) -> Result<()> {
         // An index no model uses any more, such as one left behind by a rename, is deleted by its...
         // name...
-        let registration = __Registration::named(&self.model);
-        let name = match registration {
+        let name = match __Registration::named(&self.model) {
             Some(registration) => registration.index_of().name,
             None => {
                 let prefix = Settings::current().prefix;
                 if self.model.starts_with(&prefix) {
-                    self.model.clone()
+                    self.model
                 } else {
                     format!("{prefix}{}", self.model)
                 }
