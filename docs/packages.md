@@ -45,7 +45,7 @@ Because Cargo unifies enabled features across the dependency graph, keeping defa
 ```toml
 # Cargo.toml
 [dependencies]
-laravel-rust = { version = "0.1", default-features = false, features = ["database"] }
+laravel-rust = { version = "0.2", default-features = false, features = ["database"] }
 ```
 
 <a name="service-providers"></a>
