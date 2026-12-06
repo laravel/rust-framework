@@ -127,7 +127,7 @@ impl QueueFake {
             .cloned()
             .collect();
 
-        // Check outside the lock, since deserialization may reenter the application...
+        // Decode outside the lock, since deserialization may reenter the application...
         records
             .into_iter()
             .map(|record| {

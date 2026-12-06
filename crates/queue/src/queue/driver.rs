@@ -278,15 +278,9 @@ pub enum Failed {
 /// previous `changed()` already observed it), and pends forever if its sender drops without
 /// signaling stop.
 pub(crate) async fn stopped(stop: &mut watch::Receiver<bool>) {
-    if *stop.borrow() {
-        return;
+    if stop.wait_for(|stopped| *stopped).await.is_err() {
+        std::future::pending().await
     }
-    while stop.changed().await.is_ok() {
-        if *stop.borrow() {
-            return;
-        }
-    }
-    std::future::pending().await
 }
 
 #[cfg(any(feature = "database", feature = "redis", feature = "sqs"))]

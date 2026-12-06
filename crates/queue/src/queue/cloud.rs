@@ -384,7 +384,7 @@ impl Agent {
             Ok(message @ Value::Object(_)) => message,
             _ => {
                 return Err(unreachable(
-                    "the Laravel Cloud agent returned a non-array body from `GET /next`",
+                    "the Laravel Cloud agent returned a non-object body from `GET /next`",
                 ));
             }
         };
@@ -499,36 +499,31 @@ impl Events {
         let mut line = event.to_string();
         line.push('\n');
 
+        if let Err(error) = self.write_line(line.as_bytes()).await {
+            self.dropped(&event, &error);
+        }
+    }
+
+    async fn write_line(&self, line: &[u8]) -> std::io::Result<()> {
         let mut socket = self.socket.lock().await;
-        if socket.is_none() {
-            match tokio::time::timeout(Self::TIMEOUT, self.connect()).await {
-                Ok(Ok(connected)) => *socket = Some(connected),
-                Ok(Err(error)) => return self.dropped(&event, &error),
-                Err(_) => {
-                    return self.dropped(
-                        &event,
-                        &std::io::Error::new(std::io::ErrorKind::TimedOut, "connecting timed out"),
-                    );
-                }
+        let stream = match socket.as_mut() {
+            Some(stream) => stream,
+            None => {
+                let connected = tokio::time::timeout(Self::TIMEOUT, self.connect())
+                    .await
+                    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "connecting timed out"))??;
+                socket.insert(connected)
             }
-        }
-        let Some(stream) = socket.as_mut() else {
-            return;
         };
-        match tokio::time::timeout(Self::TIMEOUT, stream.write_all(line.as_bytes())).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                *socket = None;
-                self.dropped(&event, &error);
-            }
-            Err(_) => {
-                *socket = None;
-                self.dropped(
-                    &event,
-                    &std::io::Error::new(std::io::ErrorKind::TimedOut, "writing timed out"),
-                );
-            }
+        let written = tokio::time::timeout(Self::TIMEOUT, stream.write_all(line))
+            .await
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "writing timed out"))
+            .and_then(|result| result);
+        if written.is_err() {
+            *socket = None;
         }
+
+        written
     }
 
     async fn connect(&self) -> std::io::Result<Box<dyn AsyncWrite + Send + Unpin>> {
@@ -576,8 +571,7 @@ impl Events {
 }
 
 fn timestamp() -> String {
-    jiff::Timestamp::try_from(crate::clock::system_now())
-        .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
+    crate::clock::system_timestamp()
         .strftime("%Y-%m-%d %H:%M:%S%.6f")
         .to_string()
 }
@@ -675,9 +669,8 @@ mod tests {
         use tokio::sync::oneshot;
 
         crate::tls::install_crypto_provider();
-        let directory = std::env::temp_dir().join(format!("laravel-cloud-stop-{}", crate::str::uuid7()));
-        std::fs::create_dir_all(&directory).unwrap();
-        let socket = directory.join("agent.sock");
+        let directory = tempfile::tempdir().unwrap();
+        let socket = directory.path().join("agent.sock");
         let listener = UnixListener::bind(&socket).unwrap();
 
         let (headers_sent_tx, headers_sent_rx) = oneshot::channel();
@@ -753,6 +746,5 @@ mod tests {
         assert!(result.is_none());
 
         server.abort();
-        std::fs::remove_dir_all(directory).unwrap();
     }
 }

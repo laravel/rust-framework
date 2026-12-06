@@ -214,14 +214,14 @@ impl Sqs {
         } else {
             0
         };
-        let mut body = encode(&envelope)?;
-        if body.len() > MAX_MESSAGE || self.overflow.as_ref().is_some_and(|overflow| overflow.always) {
-            body = self.overflow(envelope.clone(), body.len()).await?;
-        }
         let group = match &envelope.group {
             Some(group) => Some(group.clone()),
             None => fifo.then(|| url.rsplit('/').next().unwrap_or(url).to_owned()),
         };
+        let mut body = encode(&envelope)?;
+        if body.len() > MAX_MESSAGE || self.overflow.as_ref().is_some_and(|overflow| overflow.always) {
+            body = self.overflow(envelope, body.len()).await?;
+        }
         let deduplication_id = fifo.then(|| match deduplication_id {
             Some(id) => id.to_owned(),
             None => crate::str::uuid7().to_string(),

@@ -109,8 +109,9 @@ fn expand_function(options: Options, mut function: ItemFn) -> syn::Result<TokenS
     };
     function.sig.ident = format_ident!("__laravel_call", span = name.span());
 
-    let methods: Vec<_> = if error { vec!["catch"] } else { vec!["then", "finally"] }
-        .into_iter()
+    let names: &[&str] = if error { &["catch"] } else { &["then", "finally"] };
+    let methods: Vec<_> = names
+        .iter()
         .map(|method| {
             let method = format_ident!("{method}");
             quote! {

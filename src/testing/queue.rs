@@ -468,7 +468,7 @@ impl<C: Callback> TestCallback<C> {
 
         application
             .scope(async move || {
-                let now = jiff::Timestamp::try_from(crate::clock::system_now()).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+                let now = crate::clock::system_timestamp();
                 let batch = Batch::new(
                     BatchId::generate(),
                     batch.name,

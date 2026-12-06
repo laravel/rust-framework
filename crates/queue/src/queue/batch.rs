@@ -607,7 +607,7 @@ impl BatchInternals for Batch {
 impl Batch {
     fn pending(spec: &BatchSpec, cancelled: bool) -> Self {
         let total = u64::try_from(spec.member_ids().len()).unwrap_or(u64::MAX);
-        let now = Timestamp::try_from(crate::clock::system_now()).unwrap_or(Timestamp::UNIX_EPOCH);
+        let now = crate::clock::system_timestamp();
 
         <Self as BatchInternals>::new(
             spec.id,
