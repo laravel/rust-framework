@@ -203,7 +203,10 @@ fn app() -> Application {
                     });
                     route.get("/broken", broken);
                     route.post("/invalid", || async {
-                        let errors = json!({ "email": ["The email field must be a valid email address."] });
+                        let errors = json!({
+                            "email": ["The email field must be a valid email address."],
+                            "name": ["The name field is required."],
+                        });
                         (
                             http::StatusCode::UNPROCESSABLE_ENTITY,
                             Json(json!({ "errors": errors })),
@@ -803,11 +806,35 @@ async fn validation_messages_are_matched_by_part() {
 }
 
 #[tokio::test]
+async fn exact_validation_assertion_rejects_an_unexpected_field() {
+    let response = app().post("/api/invalid").await;
+
+    response.assert_only_invalid(&["name", "email"]);
+
+    let message = failure(|| {
+        response.assert_only_invalid(&["email"]);
+    });
+    assert!(message.contains("unexpected: [\"name\"]"), "{message}");
+
+    let message = failure(|| {
+        response.assert_only_invalid(&["email", "password"]);
+    });
+    assert!(message.contains("missing: [\"password\"]"), "{message}");
+    assert!(message.contains("unexpected: [\"name\"]"), "{message}");
+
+    let message = failure(|| {
+        response.assert_only_invalid(&[]);
+    });
+    assert!(message.contains("unexpected: [\"email\", \"name\"]"), "{message}");
+    app().get("/").await.assert_only_invalid(&[]);
+}
+
+#[tokio::test]
 async fn session_validation_failures_show_the_errors() {
     let app = app();
     let response = app.post("/invalid").await;
 
-    response.assert_invalid(&["title"]);
+    response.assert_invalid(&["title"]).assert_only_invalid(&["title"]);
     let invalid = failure(|| {
         response.assert_invalid(&["body"]);
     });

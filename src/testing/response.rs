@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::panic::Location;
 use std::sync::Arc;
@@ -1468,6 +1469,28 @@ impl TestResponse {
         }
 
         self.assert_fields_invalid(&errors, fields, "")
+    }
+
+    /// Assert that exactly these fields have validation errors in the JSON body or the session's
+    /// `default` form. An empty slice asserts that there are no validation errors.
+    ///
+    /// # Panics
+    ///
+    /// Panics when an expected field has no error or an unexpected field has an error.
+    #[track_caller]
+    pub fn assert_only_invalid(&self, fields: &[&str]) -> &Self {
+        let errors = self.validation_errors();
+        let expected: BTreeSet<_> = fields.iter().copied().collect();
+        let actual: BTreeSet<_> = errors.keys().map(String::as_str).collect();
+        if expected != actual {
+            let missing: Vec<_> = expected.difference(&actual).copied().collect();
+            let unexpected: Vec<_> = actual.difference(&expected).copied().collect();
+            panic!(
+                "validation error fields did not match\nmissing: {missing:?}\nunexpected: {unexpected:?}\n\n{}",
+                self.summary()
+            );
+        }
+        self
     }
 
     /// Assert validation errors in the session for the named
