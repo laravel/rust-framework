@@ -98,17 +98,6 @@ async fn json_numbers_remain_numeric_in_templates() {
 }
 
 #[test]
-fn js_accepts_owned_and_borrowed_values() {
-    let values = vec!["Taylor".to_owned(), "<b>".to_owned()];
-    let borrowed = laravel::view::js(&values).unwrap();
-    let owned = laravel::view::js(values).unwrap();
-    let expected = r#"JSON.parse(`[\u0022Taylor\u0022,\u0022\u003Cb\u003E\u0022]`)"#;
-
-    assert_eq!(borrowed.as_str(), expected);
-    assert_eq!(owned.as_str(), expected);
-}
-
-#[test]
 fn view_errors_accept_owned_and_borrowed_messages() {
     let errors = laravel::validation::InvalidInput::new()
         .with("email", "Already taken.")

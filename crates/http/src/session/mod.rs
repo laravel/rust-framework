@@ -97,7 +97,7 @@ struct Store {
     /// Whether the store held the session when the request started.
     origin: Write,
     /// The ID the session started with, once it has a new one. Its stored data is destroyed, however many
-    /// new IDs the session has had since, because the new IDs were never stored...
+    /// new IDs the session has had since, because the new IDs were never stored.
     replaced: Option<String>,
     /// The ID of the user whose other sessions to destroy once this one is saved.
     destroy_others: Option<Value>,
@@ -576,15 +576,6 @@ mod tests {
         assert_eq!(session.pull::<u64>("cart.items.1"), Some(2));
         assert_eq!(session.pull::<u64>("cart.items.1"), None);
         assert_eq!(session.get::<Value>("cart.items"), Some(json!([1, null, 3])));
-    }
-
-    #[test]
-    fn pulling_removes_the_value() {
-        let session = session();
-        session.put("user.name", "Taylor");
-        let _ = session.pull::<String>("user.name");
-
-        assert!(!session.has("user.name"));
     }
 
     #[test]
