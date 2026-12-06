@@ -452,6 +452,8 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
         "cache:prune",
         "db",
         "db:seed",
+        "event",
+        "event:list",
         "feature",
         "feature:purge",
         "key",
@@ -709,6 +711,89 @@ async fn route_listings_keep_domains_and_distinguish_shortened_handlers() {
     quiet.assert_successful();
     assert!(quiet.output().is_empty());
     assert!(quiet.error_output().is_empty());
+}
+
+mod listing_listeners {
+    use laravel::event::{Event, listener};
+
+    #[derive(laravel::event::Event, laravel::queue::Queueable, serde::Serialize, serde::Deserialize)]
+    pub struct OrderPlaced {
+        pub id: i64,
+    }
+
+    pub struct OrderShipped;
+
+    pub async fn send_receipt(_: Event<OrderPlaced>) {}
+
+    pub async fn reserve_stock(_: Event<OrderPlaced>) {}
+
+    #[listener(queued)]
+    pub async fn reward_points(_: Event<OrderPlaced>) {}
+
+    pub async fn notify_customer(_: Event<OrderShipped>) {}
+}
+
+#[tokio::test]
+async fn event_listings_show_each_events_listeners_in_registration_order() {
+    use listing_listeners::*;
+
+    let app = configure()
+        .with_events(|events, _| {
+            events
+                .listen(send_receipt)
+                .listen_at_dispatch(reserve_stock)
+                .listen(reward_points)
+                .listen(notify_customer)
+                .listen(|_: laravel::event::Event<OrderShipped>| async {});
+        })
+        .create();
+
+    let listing = app.command("event:list").await;
+    listing.assert_successful();
+    let output = listing.output();
+    for expected in [
+        "OrderPlaced",
+        "send_receipt",
+        "reserve_stock (at dispatch)",
+        "reward_points (queued)",
+        "OrderShipped",
+        "notify_customer",
+        "Closure",
+    ] {
+        assert!(output.contains(expected), "missing `{expected}` in:\n{output}");
+    }
+    assert!(!output.contains("console::listing_listeners"));
+    let order = |text: &str| output.find(text).unwrap();
+    assert!(order("OrderPlaced") < order("send_receipt"));
+    assert!(order("send_receipt") < order("reserve_stock"));
+    assert!(order("reserve_stock") < order("reward_points"));
+    assert!(order("OrderShipped") < order("notify_customer"));
+
+    let full = app.command("event:list -vv").await;
+    full.assert_successful()
+        .assert_output_contains("core::console::listing_listeners::OrderPlaced")
+        .assert_output_contains("core::console::listing_listeners::send_receipt");
+
+    let filtered = app.command("event:list --event=Shipped").await;
+    filtered.assert_successful().assert_output_contains("notify_customer");
+    assert!(!filtered.output().contains("send_receipt"));
+
+    let json = app.command("event:list --event=Placed --json").await;
+    json.assert_successful();
+    let listeners: serde_json::Value = serde_json::from_str(json.output()).unwrap();
+    assert_eq!(
+        listeners,
+        serde_json::json!([
+            {"event": "core::console::listing_listeners::OrderPlaced", "listener": "core::console::listing_listeners::send_receipt", "at_dispatch": false, "queued": false},
+            {"event": "core::console::listing_listeners::OrderPlaced", "listener": "core::console::listing_listeners::reserve_stock", "at_dispatch": true, "queued": false},
+            {"event": "core::console::listing_listeners::OrderPlaced", "listener": "core::console::listing_listeners::reward_points", "at_dispatch": false, "queued": true},
+        ])
+    );
+
+    app.command("event:list --event=Nothing")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("No listeners found.");
 }
 
 #[tokio::test]
