@@ -271,6 +271,8 @@ impl Application {
     }
 
     /// The service providers the application registered, in order, without the framework's internal providers.
+    /// Each provider is followed by the providers it adds with
+    /// [`ServiceProvider::providers`].
     #[must_use]
     pub const fn providers(&self) -> &Providers {
         &self.providers
@@ -1003,6 +1005,7 @@ impl ApplicationBuilder {
             providers: application_providers,
             framework_providers: mut providers,
         } = self;
+        let application_providers = application_providers.expand();
         providers.extend(application_providers.clone());
 
         let mut env = env.unwrap_or_else(Env::from_process);
@@ -1060,6 +1063,7 @@ fn register(
     for register in registrations {
         register(&mut registrar, config);
     }
+    registrar.bind_builders();
     if !registrar.services.conflicts.is_empty() {
         return Err(StartupError::Services(std::mem::take(
             &mut registrar.services.conflicts,

@@ -4,6 +4,8 @@
 - [Creating a package](#creating-a-package)
 - [Service providers](#service-providers)
     - [What a provider can add](#what-a-provider-can-add)
+    - [Providers of your own](#providers-of-your-own)
+    - [Builders of your own](#builders-of-your-own)
 - [Installing a package](#installing-a-package)
     - [Adding the crate](#adding-the-crate)
     - [Enabling package features](#enabling-package-features)
@@ -77,13 +79,14 @@ impl ServiceProvider for InspireServiceProvider {
 }
 ```
 
-All three methods are optional. Laravel invokes them in order:
+All four methods are optional. Laravel invokes them in order:
 
-1. **`config`** runs on every provider to register default [configuration](#configuration). Application configuration runs afterward so application settings override package defaults.
-2. **`register`** runs on every provider to bind services, routes, views, commands, and other hooks. Configuration is final at this stage, so you can inspect `app.config()` to decide what to register.
-3. **`boot`** runs once during application startup, before serving requests or running commands. Use it to resolve services and perform [startup checks](#checks-at-boot).
+1. **`providers`** adds [providers of your own](#providers-of-your-own). Laravel calls an added provider's `config`, `register`, and `boot` right after those of the provider that added it.
+2. **`config`** runs on every provider to register default [configuration](#configuration). Application configuration runs afterward so application settings override package defaults.
+3. **`register`** runs on every provider to bind services, routes, views, commands, and other hooks. Configuration is final at this stage, so you can inspect `app.config()` to decide what to register.
+4. **`boot`** runs once during application startup, before serving requests or running commands. Use it to resolve services and perform [startup checks](#checks-at-boot).
 
-`register` cannot resolve services directly because services are constructed lazily on first use. When one service depends on another, resolve the dependency inside the service's factory.
+`register` cannot resolve services directly because services are constructed lazily on first use. When one service depends on another, resolve the dependency inside the service's factory, or in `boot`, which runs after every provider has registered.
 
 <a name="what-a-provider-can-add"></a>
 ### What a provider can add
@@ -106,6 +109,67 @@ Inside `register`, `Registrar` exposes builders corresponding to the callbacks i
 | `sessions()`, `cache()`, `mail()`, `queue()`, `features()` | Custom drivers, like a [session store](session.md#session-stores-of-your-own) or [cache store](cache.md#custom-drivers) | `with_services` |
 
 Packages cannot register [authentication guards](authentication.md#registering-a-guard); only the application registers guards via `with_auth`.
+
+<a name="providers-of-your-own"></a>
+### Providers of your own
+
+A package may bring other providers with it, such as the providers of the packages it builds on. Add them in the `providers` method:
+
+```rust
+use laravel::foundation::{Providers, ServiceProvider};
+
+impl ServiceProvider for MonitoringServiceProvider {
+    fn providers(&self, providers: &mut Providers) {
+        providers.add(HealthServiceProvider);
+        providers.add(UptimeServiceProvider);
+    }
+}
+```
+
+The application only adds `MonitoringServiceProvider`. The providers it adds run right after it in every phase, in the order it adds them. An added provider may add providers of its own, and `Application::providers` lists them all.
+
+<a name="builders-of-your-own"></a>
+### Builders of your own
+
+A package that other packages extend can collect what they register in a builder of its own. `app.builder::<T>()` returns the builder of type `T`, and the first call creates it with `T::default()`. A trait of your own on `Registrar` gives the builder a method name:
+
+```rust
+use laravel::container::Registrar;
+
+#[derive(Default)]
+pub struct HealthChecks {
+    checks: Vec<Box<dyn Check>>,
+}
+
+impl HealthChecks {
+    pub fn add(&mut self, check: impl Check) -> &mut Self {
+        self.checks.push(Box::new(check));
+        self
+    }
+}
+
+pub trait RegistersHealthChecks {
+    fn health_checks(&mut self) -> &mut HealthChecks;
+}
+
+impl RegistersHealthChecks for Registrar {
+    fn health_checks(&mut self) -> &mut HealthChecks {
+        self.builder()
+    }
+}
+```
+
+Other providers and the application's `with_services` callbacks import the trait and call `app.health_checks().add(..)`. After all of them have run, each builder becomes a service of its type. Resolve it in a factory or in `boot`, or take `Inject<HealthChecks>` in a handler:
+
+```rust
+use laravel::container::Inject;
+
+async fn health(checks: Inject<HealthChecks>) -> laravel::Result<&'static str> {
+    checks.run().await?;
+
+    Ok("OK")
+}
+```
 
 <a name="installing-a-package"></a>
 ## Installing a package

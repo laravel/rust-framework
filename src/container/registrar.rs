@@ -1,6 +1,7 @@
 //! Service registration: the bindings that providers and the application declare, and the
 //! discovery of a crate's services.
 
+use std::any::{Any, TypeId};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
@@ -90,6 +91,8 @@ pub struct Registrar {
     pub(crate) seeders: crate::db::seeders::Seeders,
     /// Runtime application parts registered by framework providers, inserted into `App::parts` during assembly.
     pub(crate) parts: TypeMap,
+    /// The builders that packages add, which become services once everything has registered.
+    builders: HashMap<TypeId, Builder>,
     /// The crates whose services have been discovered.
     discovered_crates: HashSet<String>,
 }
@@ -123,7 +126,53 @@ impl Registrar {
             #[cfg(feature = "database")]
             seeders: crate::db::seeders::Seeders::default(),
             parts: TypeMap::default(),
+            builders: HashMap::new(),
             discovered_crates: HashSet::new(),
+        }
+    }
+
+    /// Returns the package builder of type `T`. The first call creates it with `T::default()`.
+    ///
+    /// A package that other packages extend collects what they register in a builder of its own.
+    /// Once every provider and `with_services` callback has run, the builder becomes a service of
+    /// type `T`. To give the builder a method, such as `app.health_checks()`, implement a trait of
+    /// your own for `Registrar`.
+    ///
+    /// ```
+    /// #[derive(Default)]
+    /// struct HealthChecks(Vec<&'static str>);
+    ///
+    /// let app = laravel::Application::configure()
+    ///     .replace_env(laravel::config::Env::default())
+    ///     .with_services(|app| {
+    ///         app.builder::<HealthChecks>().0.push("database");
+    ///     })
+    ///     .create();
+    ///
+    /// laravel::testing::__run(async {
+    ///     assert_eq!(app.resolve::<HealthChecks>().await.0, ["database"]);
+    /// });
+    /// ```
+    pub fn builder<T: Default + Send + Sync + 'static>(&mut self) -> &mut T {
+        self.builders
+            .entry(TypeId::of::<T>())
+            .or_insert_with(|| Builder {
+                value: Box::new(T::default()),
+                bind: |value, app| {
+                    if let Ok(value) = value.downcast::<T>() {
+                        app.instance(*value);
+                    }
+                },
+            })
+            .value
+            .downcast_mut()
+            .unwrap_or_else(|| unreachable!("each builder is stored under its own type's ID"))
+    }
+
+    /// Registers each package builder as a service.
+    pub(crate) fn bind_builders(&mut self) {
+        for (_, builder) in std::mem::take(&mut self.builders) {
+            (builder.bind)(builder.value, self);
         }
     }
 
@@ -726,6 +775,12 @@ impl Registrar {
             service: PhantomData,
         }
     }
+}
+
+/// A package's builder, with how to register it as a service.
+struct Builder {
+    value: Box<dyn Any + Send + Sync>,
+    bind: fn(Box<dyn Any + Send + Sync>, &mut Registrar),
 }
 
 impl fmt::Debug for Registrar {
