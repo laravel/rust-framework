@@ -127,9 +127,9 @@ impl Pages {
         if count == 0 {
             return (None, None);
         }
-        let from = self.offset() + 1;
+        let from = self.offset().saturating_add(1);
 
-        (Some(from), Some(from + count as u64 - 1))
+        (Some(from), Some(from.saturating_add(count as u64 - 1)))
     }
 }
 
@@ -387,7 +387,10 @@ impl<T> Paginator<T> {
     #[expect(clippy::single_range_in_vec_init, reason = "each range is one run of page links")]
     fn windows(&self) -> Vec<std::ops::RangeInclusive<u64>> {
         let (current, last, side) = (self.current_page(), self.last_page(), self.on_each_side);
-        if last < side * 2 + 8 {
+        let Some(threshold) = side.checked_mul(2).and_then(|double| double.checked_add(8)) else {
+            return vec![1..=last];
+        };
+        if last < threshold {
             return vec![1..=last];
         }
         let window = side + 4;
@@ -397,7 +400,7 @@ impl<T> Paginator<T> {
         if current <= window {
             vec![1..=window + side, finish]
         } else if current > last - window {
-            vec![start, last + 1 - (window + side)..=last]
+            vec![start, last - (window + side) + 1..=last]
         } else {
             vec![start, current - side..=current + side, finish]
         }
@@ -854,5 +857,22 @@ fn pending<P>(
         name: name.to_owned(),
         requested: None,
         fetch: Box::new(fetch),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_offsets_and_on_each_side_do_not_overflow() {
+        let saturated = Paginator::new(vec!["a", "b"], 1, u64::MAX, u32::MAX as u64);
+        let serialized = serde_json::to_value(&saturated).unwrap();
+        assert_eq!(serialized["from"], u64::MAX);
+        assert_eq!(serialized["to"], u64::MAX);
+
+        let wide = Paginator::new(vec!["a"], 100, 10, 1).on_each_side(u64::MAX);
+        assert_eq!(wide.windows(), vec![1..=10]);
+        assert!(serde_json::to_value(&wide).is_ok());
     }
 }
