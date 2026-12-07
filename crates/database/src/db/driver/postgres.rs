@@ -939,27 +939,24 @@ impl PgRow {
                 .ok_or_else(|| crate::error::fail("unsupported PostgreSQL jsonb version byte"))?;
             return Ok(std::str::from_utf8(payload)?.to_owned());
         }
-        // Binary results are a value's text only for these built-ins, so any other built-in (INT4,
-        // INET, an array, ...) fails cleanly instead of reading as its raw bytes. A type PostgreSQL
-        // doesn't define reads as text when it is an enum or a base type like CITEXT, and a domain
-        // arrives as its base type.
-        let is_text = match Type::from_oid(ty.oid()) {
-            Some(_) => matches!(
-                *ty,
-                Type::TEXT
-                    | Type::VARCHAR
-                    | Type::BPCHAR
-                    | Type::CHAR
-                    | Type::NAME
-                    | Type::JSON
-                    | Type::XML
-                    | Type::UNKNOWN
-                    | Type::CSTRING
-                    | Type::REFCURSOR
-                    | Type::PG_NODE_TREE
-            ),
-            None => matches!(ty.kind(), Kind::Simple | Kind::Enum(_)),
-        };
+        // Binary results are a value's text only for these types, enums, and CITEXT, so any other
+        // type (INT4, INET, an array, an extension's HSTORE, ...) fails cleanly instead of reading as
+        // its raw bytes. A domain arrives as its base type.
+        let is_text = matches!(
+            *ty,
+            Type::TEXT
+                | Type::VARCHAR
+                | Type::BPCHAR
+                | Type::CHAR
+                | Type::NAME
+                | Type::JSON
+                | Type::XML
+                | Type::UNKNOWN
+                | Type::CSTRING
+                | Type::REFCURSOR
+                | Type::PG_NODE_TREE
+        ) || matches!(ty.kind(), Kind::Enum(_))
+            || ty.name() == "citext";
         if !is_text {
             return Err(type_mismatch("String", ty));
         }
