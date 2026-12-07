@@ -276,6 +276,7 @@ fn parse_postgres_url_with(raw: &str, env: impl Fn(&str) -> Option<String>) -> R
                     options.socket = Some(value.into_owned().into());
                 } else if !value.is_empty() {
                     options.host = value.into_owned();
+                    options.socket = None;
                 }
             }
             "port" => {
@@ -539,6 +540,9 @@ mod tests {
         assert_eq!(options.socket, Some(PathBuf::from("/tmp")));
 
         let options = parse("postgres://primary/app", &[("PGHOST", "/tmp")]);
+        assert_eq!((options.socket, options.host.as_str()), (None, "primary"));
+
+        let options = parse("postgres:///app?host=primary", &[("PGHOST", "/tmp")]);
         assert_eq!((options.socket, options.host.as_str()), (None, "primary"));
     }
 
