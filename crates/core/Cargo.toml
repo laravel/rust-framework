@@ -23,6 +23,8 @@ database-postgres = ["database"]
 database-sqlite = ["database"]
 inertia = []
 opentelemetry = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:tracing-opentelemetry"]
+ring = ["rustls/ring"]
+aws-lc-rs = ["rustls/aws-lc-rs", "rustls/prefer-post-quantum"]
 
 [dependencies]
 aes.workspace = true

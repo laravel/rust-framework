@@ -5,8 +5,8 @@
 //! connection never opens it. The connection's first command opens it.
 //!
 //! TLS connections use rustls. Building the application installs rustls's `ring` crypto provider
-//! for the whole process, unless the application installed one first. To use another provider,
-//! such as `aws-lc-rs`, install it in `main` before the application starts.
+//! for the whole process, or `aws-lc-rs` with the `aws-lc-rs` feature, unless the application
+//! installed one first. To use another provider, install it in `main` before the application starts.
 //!
 //! ```no_run
 //! # async fn example() -> laravel::Result<()> {

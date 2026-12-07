@@ -52,6 +52,15 @@ const OVERFLOW_TTL: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
 const VISIBILITY: i32 = LEASE.as_secs() as i32;
 
+#[cfg(not(any(feature = "ring", feature = "aws-lc-rs")))]
+compile_error!("the `sqs` feature needs the `ring` or `aws-lc-rs` feature for TLS");
+
+/// rustls's crypto provider for SQS requests.
+#[cfg(feature = "aws-lc-rs")]
+const CRYPTO: CryptoMode = CryptoMode::AwsLc;
+#[cfg(all(feature = "ring", not(feature = "aws-lc-rs")))]
+const CRYPTO: CryptoMode = CryptoMode::Ring;
+
 pub(crate) struct Sqs {
     client: Client,
     prefix: String,
@@ -64,7 +73,7 @@ impl Sqs {
     pub(crate) async fn connect(config: &SqsQueue) -> Self {
         let mut loader = aws_config::defaults(BehaviorVersion::latest()).http_client(
             aws_smithy_http_client::Builder::new()
-                .tls_provider(Provider::Rustls(CryptoMode::Ring))
+                .tls_provider(Provider::Rustls(CRYPTO))
                 .build_https(),
         );
         if let Some(region) = &config.region {

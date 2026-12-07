@@ -12,6 +12,15 @@ use aws_smithy_http_client::tls::{Provider, rustls_provider::CryptoMode};
 use bytes::Bytes;
 use std::{sync::Arc, time::SystemTime};
 
+#[cfg(not(any(feature = "ring", feature = "aws-lc-rs")))]
+compile_error!("the `s3` feature needs the `ring` or `aws-lc-rs` feature for TLS");
+
+/// rustls's crypto provider for S3 requests.
+#[cfg(feature = "aws-lc-rs")]
+const CRYPTO: CryptoMode = CryptoMode::AwsLc;
+#[cfg(all(feature = "ring", not(feature = "aws-lc-rs")))]
+const CRYPTO: CryptoMode = CryptoMode::Ring;
+
 #[derive(Clone)]
 pub(crate) struct S3 {
     pub config: S3Disk,
@@ -58,7 +67,7 @@ impl S3 {
                 let mut config = aws_config::defaults(aws_config::BehaviorVersion::latest())
                     .http_client(
                         aws_smithy_http_client::Builder::new()
-                            .tls_provider(Provider::Rustls(CryptoMode::Ring))
+                            .tls_provider(Provider::Rustls(CRYPTO))
                             .build_https(),
                     )
                     .region(Region::new(self.config.region.clone()));

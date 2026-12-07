@@ -25,6 +25,8 @@ inertia = ["laravel_core/inertia", "laravel_http/inertia", "laravel_queue/inerti
 s3 = ["dep:aws-config", "dep:aws-smithy-http-client", "laravel_http/s3", "laravel_queue/s3"]
 ses = ["dep:aws-config", "dep:aws-sdk-sesv2", "dep:aws-smithy-http-client", "laravel_queue/ses"]
 sqs = ["dep:aws-config", "dep:aws-smithy-http-client", "laravel_queue/sqs"]
+ring = ["laravel_core/ring", "aws-smithy-http-client?/rustls-ring"]
+aws-lc-rs = ["laravel_core/aws-lc-rs", "aws-smithy-http-client?/rustls-aws-lc"]
 
 [dependencies]
 laravel_core.workspace = true

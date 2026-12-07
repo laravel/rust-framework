@@ -10,6 +10,15 @@ use super::{Email, SentMessage, Transport};
 use crate::config::mail::Ses;
 use crate::{Error, Result};
 
+#[cfg(not(any(feature = "ring", feature = "aws-lc-rs")))]
+compile_error!("the `ses` feature needs the `ring` or `aws-lc-rs` feature for TLS");
+
+/// rustls's crypto provider for SES requests.
+#[cfg(feature = "aws-lc-rs")]
+const CRYPTO: CryptoMode = CryptoMode::AwsLc;
+#[cfg(all(feature = "ring", not(feature = "aws-lc-rs")))]
+const CRYPTO: CryptoMode = CryptoMode::Ring;
+
 /// Sends email with SES's `SendEmail`, as raw MIME so attachments, inline images, and custom
 /// headers all arrive.
 pub(super) struct SesTransport {
@@ -30,7 +39,7 @@ impl SesTransport {
             .get_or_init(|| async {
                 let mut loader = aws_config::defaults(BehaviorVersion::latest()).http_client(
                     aws_smithy_http_client::Builder::new()
-                        .tls_provider(Provider::Rustls(CryptoMode::Ring))
+                        .tls_provider(Provider::Rustls(CRYPTO))
                         .build_https(),
                 );
                 if let Some(region) = &self.settings.region {

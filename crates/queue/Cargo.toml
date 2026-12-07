@@ -27,6 +27,8 @@ redis = ["dep:redis", "laravel_redis/redis", "laravel_cache/redis"]
 s3 = ["dep:aws-config", "dep:aws-smithy-http-client"]
 ses = ["dep:aws-config", "dep:aws-smithy-http-client"]
 sqs = ["dep:aws-config", "dep:aws-sdk-sqs", "dep:aws-smithy-http-client"]
+ring = ["laravel_core/ring", "aws-smithy-http-client?/rustls-ring"]
+aws-lc-rs = ["laravel_core/aws-lc-rs", "aws-smithy-http-client?/rustls-aws-lc"]
 
 [dependencies]
 laravel_core.workspace = true
