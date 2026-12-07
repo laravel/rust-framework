@@ -158,7 +158,8 @@ impl IntoResponse for FileResponse {
 }
 
 impl Disk {
-    /// Returns a public URL for a file. A public local disk's URL is under its mount, and an S3
+    /// Returns a public URL for a file. A local disk's URL is under its public URL when it has one,
+    /// and a public local disk's URL is otherwise under its mount. An S3
     /// disk's URL is under its public URL or bucket URL. A Laravel Cloud disk's URL is under its
     /// bucket's public URL. A read-through disk uses whichever disk
     /// has the file, without copying it.
@@ -171,8 +172,8 @@ impl Disk {
     ///
     /// # Errors
     ///
-    /// Fails when the disk has no public URL, such as a local disk that isn't public, has no
-    /// mount, or came from [`storage::build`](super::build). Also fails when the path is invalid,
+    /// Fails when the disk has no public URL, such as a local disk without a public URL that isn't
+    /// public, has no mount, or came from [`storage::build`](super::build). Also fails when the path is invalid,
     /// or when a read-through disk can't check its primary.
     ///
     /// # Panics
@@ -183,17 +184,21 @@ impl Disk {
         crate::error::returned_here(async move {
             let path = normalize(path, false)?;
             let store = self.read_store(&path).await?;
-            if let Some(name) = store.fake_without_mount() {
-                return Ok(crate::url::to(&format!("{}/{}", encode_segment(name), encode(&path))));
-            }
-            let base = store
-                .public_url()?
-                .ok_or_else(|| error::unsupported("this disk has no public URL"))?;
+            let Some(base) = store.public_url()? else {
+                if let Some(name) = store.fake_without_mount() {
+                    return Ok(crate::url::to(&format!("{}/{}", encode_segment(name), encode(&path))));
+                }
+                return Err(error::unsupported("this disk has no public URL"));
+            };
             let base = base.trim_end_matches('/');
             let url = format!("{base}/{}", encode(&path));
             if base.starts_with('/') {
                 require_registered_mount(store, &url)?;
                 return Ok(format!("{}{url}", Context::expect("storage::Disk::url()").origin()));
+            }
+            // A CDN in front of the mount must not get URLs for paths that another disk's mount serves...
+            if let Some(mount) = store.local_mount() {
+                require_registered_mount(store, &format!("{mount}/{}", encode(&path)))?;
             }
             Ok(url)
         })

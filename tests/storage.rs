@@ -1114,3 +1114,40 @@ async fn errors_point_to_the_call_that_returned_them(_app: laravel::Application)
     assert!(error.is::<NotFound>());
     assert_eq!(at(&error), Some((file!(), line)));
 }
+
+#[laravel::test(app = crate::storage::application)]
+async fn local_disks_with_a_public_url_build_file_urls_from_it(_app: laravel::Application) {
+    let (_root, manager) = fixture();
+    let served_elsewhere = manager
+        .build(LocalDisk::new("exports").public_url("https://files.example.com/"))
+        .unwrap();
+    assert_eq!(
+        served_elsewhere.url("reports/a b.pdf").await.unwrap(),
+        "https://files.example.com/reports/a%20b.pdf"
+    );
+
+    let unregistered_mount = manager
+        .build(
+            LocalDisk::new("cdn")
+                .mount("/media")
+                .public()
+                .public_url("https://cdn.example.com/media"),
+        )
+        .unwrap();
+    assert!(unregistered_mount.url("avatar.png").await.is_err());
+
+    for url in [
+        "cdn.example.com",
+        "ftp://cdn.example.com",
+        "/media",
+        "https://cdn.example.com/media?v=1",
+        "https://cdn.example.com/media#top",
+        "https:cdn.example.com",
+    ] {
+        let error = manager.build(LocalDisk::new("cdn").public_url(url)).unwrap_err();
+        assert!(
+            error.to_string().contains(&format!("the local disk URL `{url}`")),
+            "{error}"
+        );
+    }
+}

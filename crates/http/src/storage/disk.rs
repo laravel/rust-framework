@@ -961,7 +961,11 @@ impl Store {
 
     pub(crate) fn public_url(&self) -> Result<Option<String>> {
         match self {
-            Self::Local(local) => Ok(if local.public { local.mount.clone() } else { None }),
+            Self::Local(local) => Ok(match &local.public_url {
+                Some(url) => Some(url.clone()),
+                None if local.public => local.mount.clone(),
+                None => None,
+            }),
             #[cfg(feature = "s3")]
             Self::S3(s3) => s3.public_url().map(Some),
             Self::LaravelCloud(cloud) => Ok(cloud.public_url()),

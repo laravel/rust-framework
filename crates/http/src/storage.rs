@@ -20,7 +20,7 @@ pub use self::testing::{FakeDisk, fake};
 pub use self::web::{FileResponse, SignedRequest};
 use crate::{
     Result,
-    config::filesystems::{DiskConfig, Filesystems},
+    config::filesystems::{DiskConfig, Filesystems, LocalDisk},
     container::Inject,
     error::ErrorInternals as _,
 };
@@ -122,8 +122,9 @@ impl StorageManager {
     }
 
     /// Creates a disk from `config` without naming it. A read-through configuration's primary and
-    /// fallback must name defined disks. The new disk has no mount, so a local disk built this way
-    /// can't generate URLs.
+    /// fallback must name defined disks. The new disk isn't registered as a mount, so a local disk
+    /// built this way can't generate temporary URLs, and generates public URLs only under its
+    /// [public URL](crate::config::filesystems::LocalDisk::public_url) when it has no mount.
     ///
     /// # Errors
     ///
@@ -142,6 +143,7 @@ impl StorageManager {
                 if config.root.as_os_str().is_empty() {
                     return Err(error::config("the local disk's root is empty"));
                 }
+                require_public_url(config)?;
                 Backend::Store(Store::Local(Arc::new(Local::new(
                     self.base_path.join(&config.root),
                     config,
@@ -184,7 +186,8 @@ impl StorageManager {
     /// is deleted once the last handle to the fake is dropped.
     ///
     /// Install fakes before the application resolves any disk, because existing handles to the
-    /// real disk aren't replaced. A fake of a local disk keeps the disk's mount and visibility. A
+    /// real disk aren't replaced. A fake of a local disk keeps the disk's mount, visibility, and
+    /// public URL. A
     /// fake of a disk without a mount, such as an S3 disk, generates unsigned application URLs
     /// under the disk's name.
     ///
@@ -198,7 +201,10 @@ impl StorageManager {
             return Err(error::unsupported("install storage fakes before resolving disks"));
         }
         let config = match self.config.disks.get(name) {
-            Some(DiskConfig::Local(config)) => Some(config),
+            Some(DiskConfig::Local(config)) => {
+                require_public_url(config)?;
+                Some(config)
+            }
             Some(_) => None,
             None => return Err(error::unknown_disk(name)),
         };
@@ -207,6 +213,29 @@ impl StorageManager {
         registry.disks.insert(name.into(), disk.clone());
         Ok(FakeDisk(disk))
     }
+}
+
+/// Fails unless a local disk's public URL, if it has one, is an HTTP or HTTPS URL with a host,
+/// written with `//` so browsers don't read it as relative, and has no query or fragment that the
+/// file's path would land in.
+fn require_public_url(config: &LocalDisk) -> Result<()> {
+    let Some(url) = &config.public_url else {
+        return Ok(());
+    };
+    require_http_urls("local disk", [url])?;
+    let lowercase = url.to_ascii_lowercase();
+    if !lowercase.starts_with("http://") && !lowercase.starts_with("https://") {
+        return Err(error::config(format!(
+            "the local disk URL `{url}` must start with `http://` or `https://`"
+        )));
+    }
+    let parsed = url::Url::parse(url).map_err(|parse| error::config(parse.to_string()))?;
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(error::config(format!(
+            "the local disk URL `{url}` can't have a query or fragment"
+        )));
+    }
+    Ok(())
 }
 
 /// Fails unless every one of a disk's URLs is an HTTP or HTTPS URL with a host.

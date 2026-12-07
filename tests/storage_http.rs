@@ -516,3 +516,127 @@ async fn handlers_that_read_a_missing_file_or_an_invalid_path_are_server_errors(
     let not_found = missing.downcast_ref::<storage::NotFound>().expect("a missing file");
     assert_eq!(not_found.path(), "reports/missing.csv");
 }
+
+fn cdn_app(root: &std::path::Path) -> Application {
+    let root = root.to_owned();
+    Application::configure()
+        .replace_env(Env::default())
+        .with_config(move |config, _| {
+            config.app.base_path = root;
+            config.app.key = Some(laravel::crypt::Encrypter::generate_key(
+                laravel::crypt::Cipher::Aes256Cbc,
+            ));
+            config.session.driver = laravel::config::session::Driver::Memory;
+            config.filesystems.add_disk(
+                "cdn",
+                LocalDisk::new("cdn-files")
+                    .mount("/media")
+                    .public()
+                    .public_url("https://cdn.example.com/media"),
+            );
+            config
+                .filesystems
+                .add_disk("private", LocalDisk::new("private-files").mount("/media/private"));
+            config.filesystems.add_disk(
+                "exports",
+                LocalDisk::new("export-files").public_url("https://files.example.com"),
+            );
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/avatar-url", || async {
+                    storage::disk("cdn")?.url("avatars/1.png").await
+                });
+            });
+        })
+        .create()
+}
+
+#[tokio::test]
+async fn a_public_url_keeps_local_file_urls_the_same_on_every_host() {
+    let root = tempfile::tempdir().unwrap();
+    let app = cdn_app(root.path());
+    let outside = app
+        .scope(async || {
+            let disk = storage::disk("cdn").unwrap();
+            disk.put("avatars/1.png", "avatar").await.unwrap();
+            disk.url("avatars/1.png").await.unwrap()
+        })
+        .await;
+
+    assert_eq!(outside, "https://cdn.example.com/media/avatars/1.png");
+    app.get("/avatar-url")
+        .await
+        .assert_ok()
+        .assert_see("https://cdn.example.com/media/avatars/1.png");
+    app.get("/avatar-url")
+        .header("host", "localhost:8080")
+        .await
+        .assert_ok()
+        .assert_see("https://cdn.example.com/media/avatars/1.png");
+    app.get("/media/avatars/1.png").await.assert_ok().assert_see("avatar");
+    app.scope(async || {
+        let error = storage::disk("cdn")
+            .unwrap()
+            .url("private/invoice.txt")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("named disk mount"), "{error}");
+        assert_eq!(
+            storage::disk("exports").unwrap().url("report.pdf").await.unwrap(),
+            "https://files.example.com/report.pdf"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fakes_of_local_disks_keep_their_public_url() {
+    let root = tempfile::tempdir().unwrap();
+    let app = cdn_app(root.path());
+    app.scope(async || {
+        let disk = storage::fake("cdn").unwrap();
+        assert_eq!(
+            disk.url("avatars/1.png").await.unwrap(),
+            "https://cdn.example.com/media/avatars/1.png"
+        );
+
+        let unmounted = storage::fake("exports").unwrap();
+        assert_eq!(
+            unmounted.url("report.pdf").await.unwrap(),
+            "https://files.example.com/report.pdf"
+        );
+        let download = unmounted
+            .temporary_url("report.pdf", Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert!(
+            download.starts_with("http://localhost/exports/report.pdf?expires="),
+            "{download}"
+        );
+        assert!(
+            unmounted
+                .temporary_upload_url("incoming.csv", Duration::from_secs(60))
+                .await
+                .is_ok()
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fakes_check_a_local_disks_public_url() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config
+                .filesystems
+                .add_disk("ftp", LocalDisk::new("ftp-files").public_url("ftp://files.example.com"));
+        })
+        .create();
+    app.scope(async || {
+        let error = storage::fake("ftp").unwrap_err();
+        assert!(error.to_string().contains("isn't an HTTP or HTTPS URL"), "{error}");
+    })
+    .await;
+}

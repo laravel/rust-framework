@@ -83,6 +83,18 @@ With this configuration, a file stored at `banners/hero.png` on the `images` dis
 
 If one of your application routes matches the same path as a disk mount, your route takes precedence.
 
+File URLs on a local disk use the scheme and host of the current request, or `APP_URL` outside of a request. If a CDN or another server serves the disk's files, chain `public_url` with its base URL, and every file URL starts with it instead, whichever host the request arrived on:
+
+```rust
+filesystems.add_disk(
+    "public",
+    LocalDisk::new("storage/app/public")
+        .mount("/storage")
+        .public()
+        .public_url("https://cdn.example.com/storage"),
+);
+```
+
 <a name="laravel-cloud-object-storage"></a>
 ### Laravel Cloud Object Storage
 
@@ -214,7 +226,7 @@ let imports = storage::build(LocalDisk::new("/var/imports"))?;
 let orders = imports.get("orders.csv").await?;
 ```
 
-On-demand local disks are not registered as HTTP mounts and cannot generate URLs, though they can still serve [downloads](#downloading-files). On-demand S3 disks can generate both public and temporary URLs as usual.
+On-demand local disks are not registered as HTTP mounts and cannot generate URLs, though they can still serve [downloads](#downloading-files). The exception is a disk without a mount that has a [`public_url`](#the-public-disk), because another server serves its files: it generates public URLs under that URL. On-demand S3 disks can generate both public and temporary URLs as usual.
 
 <a name="retrieving-files"></a>
 ## Retrieving files
@@ -308,7 +320,7 @@ use laravel::storage;
 let url = storage::disk("public")?.url("avatars/1.png").await?;
 ```
 
-On the `public` disk, this returns `https://example.com/storage/avatars/1.png`. On a public Laravel Cloud bucket, it returns a URL under the bucket's public domain. On an S3 disk, it uses `AWS_URL` if configured, or the bucket's URL otherwise.
+On the `public` disk, this returns `https://example.com/storage/avatars/1.png`, or a URL under the disk's [`public_url`](#the-public-disk) when it has one. On a public Laravel Cloud bucket, it returns a URL under the bucket's public domain. On an S3 disk, it uses `AWS_URL` if configured, or the bucket's URL otherwise.
 
 <a name="temporary-urls"></a>
 ### Temporary URLs

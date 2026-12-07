@@ -121,6 +121,12 @@ pub enum DiskConfig {
 /// use laravel::config::filesystems::LocalDisk;
 ///
 /// let images = LocalDisk::new("storage/app/images").mount("/images").public();
+///
+/// // Behind a CDN, file URLs start with the CDN's URL instead of the request's host.
+/// let avatars = LocalDisk::new("storage/app/avatars")
+///     .mount("/avatars")
+///     .public()
+///     .public_url("https://cdn.example.com/avatars");
 /// ```
 #[derive(Debug, Clone)]
 #[must_use]
@@ -133,6 +139,9 @@ pub struct LocalDisk {
     /// Whether anyone may download the files from the mount. When `false`, only signed temporary
     /// URLs can download them.
     pub public: bool,
+    /// The base of the disk's public file URLs, such as a CDN's URL, or `None` to build them from
+    /// the request's scheme and host and the mount.
+    pub public_url: Option<String>,
 }
 
 impl LocalDisk {
@@ -142,6 +151,7 @@ impl LocalDisk {
             root: root.into(),
             mount: None,
             public: false,
+            public_url: None,
         }
     }
 
@@ -160,6 +170,17 @@ impl LocalDisk {
     /// Lets anyone download the disk's files from its mount, without a signed URL.
     pub fn public(mut self) -> Self {
         self.public = true;
+        self
+    }
+
+    /// Sets the base URL for public file URLs, such as a CDN in front of the mount, or another
+    /// server that serves the disk's directory. File URLs then stay the same on every host the
+    /// application answers on, and in jobs and commands.
+    ///
+    /// Laravel doesn't check where the URL points, so it must serve the disk's files under the
+    /// same paths. Temporary URLs still use the mount.
+    pub fn public_url(mut self, url: impl Into<String>) -> Self {
+        self.public_url = Some(url.into());
         self
     }
 }

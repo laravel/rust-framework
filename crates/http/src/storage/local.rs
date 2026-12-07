@@ -19,6 +19,7 @@ pub(crate) struct Local {
     dir: tokio::sync::OnceCell<Arc<Dir>>,
     pub mount: Option<String>,
     pub public: bool,
+    pub public_url: Option<String>,
     pub fake: Option<Fake>,
 }
 
@@ -45,6 +46,7 @@ impl Local {
             dir: tokio::sync::OnceCell::new(),
             mount: config.mount.clone(),
             public: config.public,
+            public_url: config.public_url.clone(),
             fake: None,
         }
     }
@@ -55,6 +57,7 @@ impl Local {
             dir: tokio::sync::OnceCell::new(),
             mount: config.and_then(|config| config.mount.clone()),
             public: config.is_some_and(|config| config.public),
+            public_url: config.and_then(|config| config.public_url.clone()),
             fake: Some(fake),
         }
     }
