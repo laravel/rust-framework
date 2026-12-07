@@ -458,20 +458,6 @@ impl Compiler<'_> {
     }
 
     fn is_null(&mut self, expr: &Expr, negated: bool) -> Result<()> {
-        if let (Driver::MySql | Driver::MariaDb, ExprKind::Json(_)) = (self.driver, &expr.0) {
-            let (missing, connective, json_null) = if negated {
-                ("is not null", "and", "<>")
-            } else {
-                ("is null", "or", "=")
-            };
-            self.sql.push_str("(json_extract(");
-            self.json_document_and_path(expr)?;
-            let _ = write!(self.sql, ") {missing} {connective} json_type(json_extract(");
-            self.json_document_and_path(expr)?;
-            // Comparing JSON types distinguishes null from the string "null" and keeps both collations the same...
-            let _ = write!(self.sql, ")) {json_null} json_type('null'))");
-            return Ok(());
-        }
         self.expr(expr)?;
         self.sql.push_str(if negated { " is not null" } else { " is null" });
 
@@ -812,7 +798,8 @@ impl Compiler<'_> {
                 self.json_arrows(json, !jsonb)?;
             }
             // `json_unquote` turns a JSON null into the text "null", so a JSON null reads as NULL
-            // instead, as it does on the other drivers and in `is_null`.
+            // instead, as it does on the other drivers. Comparing JSON types keeps the string "null"
+            // distinct and works under any connection collation.
             Driver::MySql | Driver::MariaDb => {
                 self.sql.push_str("case when json_type(json_extract(");
                 self.column_name(column);
