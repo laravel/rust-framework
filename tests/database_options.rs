@@ -343,3 +343,40 @@ async fn mysql_replicas_and_writer_follow_the_environment() -> laravel::Result<(
     let url = std::env::var("LARAVEL_TEST_MYSQL_URL")?;
     replicas_and_writer_follow_the_environment(&url, "information_schema", "SELECT DATABASE()").await
 }
+
+#[tokio::test]
+async fn an_in_memory_database_keeps_its_tables_across_concurrent_and_idle_queries() -> laravel::Result<()> {
+    let mut config = ConnectionConfig::new("sqlite::memory:");
+    config.idle_timeout = Some(Duration::from_millis(1).into());
+    let connection = manager().connect(config)?;
+    connection.query("CREATE TABLE notes (id INTEGER)").statement().await?;
+
+    let counts = (0..8).map(|_| connection.query("SELECT count(*) FROM notes").scalar::<i64>());
+    for count in futures_util::future::try_join_all(counts).await? {
+        assert_eq!(count, Some(0));
+    }
+
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(
+        connection.query("SELECT count(*) FROM notes").scalar::<i64>().await?,
+        Some(0)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn shared_cache_in_memory_databases_are_shared_by_one_pool_but_not_across_pools() -> laravel::Result<()> {
+    let manager = manager();
+    let first = manager.connect(ConnectionConfig::new("sqlite::memory:?cache=shared"))?;
+    let second = manager.connect(ConnectionConfig::new("sqlite::memory:?cache=shared"))?;
+    first.query("CREATE TABLE notes (id INTEGER)").statement().await?;
+
+    let counts = (0..8).map(|_| first.query("SELECT count(*) FROM notes").scalar::<i64>());
+    for count in futures_util::future::try_join_all(counts).await? {
+        assert_eq!(count, Some(0));
+    }
+
+    let tables = "SELECT count(*) FROM sqlite_master WHERE name = 'notes'";
+    assert_eq!(second.query(tables).scalar::<i64>().await?, Some(0));
+    Ok(())
+}

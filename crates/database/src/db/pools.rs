@@ -73,10 +73,16 @@ impl Pool {
     ) -> Arc<Self> {
         let pg_checkout_savepoint = test_pinned && options.driver() == Driver::Postgres;
         #[cfg(feature = "database-sqlite")]
-        let sqlite_in_memory =
-            matches!(&options, DriverOptions::Sqlite(sqlite) if sqlite.in_memory && !sqlite.shared_cache);
+        let (options, sqlite_memory) = isolate_sqlite_memory(options);
         #[cfg(not(feature = "database-sqlite"))]
-        let sqlite_in_memory = false;
+        let sqlite_memory = None;
+        let sqlite_in_memory = sqlite_memory == Some(SqliteMemory::Private);
+        // An in-memory database lives only as long as its connections, so the pool keeps them open.
+        let (max_connections, idle_timeout, max_lifetime) = match sqlite_memory {
+            Some(SqliteMemory::Private) => (1, None, None),
+            Some(SqliteMemory::Shared) => (max_connections, None, None),
+            None => (max_connections, idle_timeout, max_lifetime),
+        };
         let pool = Arc::new(Self {
             options,
             init_sql,
@@ -793,6 +799,32 @@ fn lazy_pools(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mode) -> Result
             Ok(pool)
         })
         .collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SqliteMemory {
+    Private,
+    Shared,
+}
+
+/// Recognizes an in-memory SQLite database and gives a shared-cache one a name of its own, so
+/// separate pools don't share it.
+#[cfg(feature = "database-sqlite")]
+fn isolate_sqlite_memory(mut options: DriverOptions) -> (DriverOptions, Option<SqliteMemory>) {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+
+    let DriverOptions::Sqlite(sqlite) = &mut options else {
+        return (options, None);
+    };
+    if !sqlite.in_memory && sqlite.filename != std::path::Path::new(":memory:") {
+        return (options, None);
+    }
+    if !sqlite.shared_cache {
+        return (options, Some(SqliteMemory::Private));
+    }
+    sqlite.in_memory = true;
+    sqlite.filename = format!("laravel-memory-{}", NEXT.fetch_add(1, Ordering::Relaxed)).into();
+    (options, Some(SqliteMemory::Shared))
 }
 
 fn is_sqlite(source: &Source) -> bool {

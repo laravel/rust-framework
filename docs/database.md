@@ -86,6 +86,8 @@ You may also set SQLite's [`journal_mode`](https://www.sqlite.org/pragma.html#pr
 DATABASE_URL=sqlite://storage/app/database.sqlite?mode=rwc&journal_mode=wal&synchronous=normal
 ```
 
+`sqlite::memory:` keeps the database in memory for as long as its connection pool lives. The pool holds a single connection and never closes it for being idle or old, since closing it would discard the database. With `sqlite::memory:?cache=shared`, the pool may open several connections that share one database, which no other pool sees.
+
 <a name="defining-more-connections"></a>
 ### Defining more connections
 
