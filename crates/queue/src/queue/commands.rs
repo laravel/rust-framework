@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::stream::{FuturesUnordered, StreamExt};
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::Instrument;
@@ -67,104 +68,137 @@ struct Work {
 #[crate::console::command(long_running)]
 impl Work {
     async fn handle(self, manager: Inject<QueueManager>, console: &mut Console) -> Result<()> {
-        let mut stop = trap_stop(console)?;
+        let stop = trap_stop(console)?;
         let (connection, queue) = manager.route(self.connection.as_deref(), None)?;
-        let worker = Arc::new(Worker::new(&manager, &connection).await?);
+        let worker = Worker::new(&manager, &connection, true).await?;
         let queues = if self.queue.is_empty() {
             vec![queue]
         } else {
             self.queue.clone()
         };
         announce(&connection, &queues, console);
+        let options = Options {
+            concurrency: self.concurrency,
+            sleep: Duration::from_secs(self.sleep),
+            max_jobs: self.max_jobs,
+            max_time: self.max_time.map(Duration::from_secs),
+            stop_when_empty: self.stop_when_empty,
+        };
 
-        let deadline = self
-            .max_time
-            .map(|seconds| Instant::now() + Duration::from_secs(seconds));
-        let sleep = Duration::from_secs(self.sleep);
-        let mut running = FuturesUnordered::new();
-        let mut taken = 0_u64;
-        let mut error_wait = None;
-        let mut signals = Signals::new(&connection, &queues).instrument(untraced()).await;
-        let mut lost = None;
-        loop {
-            if *stop.borrow()
-                || lost.is_some()
-                || self.max_jobs.is_some_and(|max| taken >= max)
-                || deadline.is_some_and(|deadline| Instant::now() >= deadline)
-            {
+        run(worker, &queues, &options, stop, Some(console)).await.map(drop)
+    }
+}
+
+pub(crate) struct Options {
+    pub(crate) concurrency: u16,
+    pub(crate) sleep: Duration,
+    pub(crate) max_jobs: Option<u64>,
+    pub(crate) max_time: Option<Duration>,
+    pub(crate) stop_when_empty: bool,
+}
+
+/// Process jobs from `queues` until `stop` or one of `options` stops the worker. Then wait for the
+/// running jobs, and return the number of jobs the worker processed. With a `console`, the worker
+/// prints each job's outcome, as `queue:work` does.
+pub(crate) async fn run(
+    worker: Worker,
+    queues: &[String],
+    options: &Options,
+    mut stop: watch::Receiver<bool>,
+    mut console: Option<&mut Console>,
+) -> Result<u64> {
+    let worker = Arc::new(worker);
+    let deadline = options.max_time.map(|max_time| Instant::now() + max_time);
+    let mut running = FuturesUnordered::new();
+    let mut taken = 0_u64;
+    let mut error_wait = None;
+    let mut signals = Signals::new(worker.connection(), queues).instrument(untraced()).await;
+    let mut lost = None;
+    loop {
+        if *stop.borrow()
+            || lost.is_some()
+            || options.max_jobs.is_some_and(|max| taken >= max)
+            || deadline.is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            break;
+        }
+        if running.len() >= usize::from(options.concurrency) {
+            tokio::select! {
+                biased;
+                () = stopped(&mut stop) => {}
+                Some(finished) = running.next() => lost = lost.or(write(finished, &worker, console.as_deref_mut())),
+            }
+            continue;
+        }
+
+        let unpaused = match signals.check(console.as_deref_mut()).instrument(untraced()).await {
+            Next::Restart => {
+                if let Some(console) = console.as_deref_mut() {
+                    console.info("Restart signal received.");
+                }
                 break;
             }
-            if running.len() >= usize::from(self.concurrency) {
-                tokio::select! {
-                    biased;
-                    () = stopped(&mut stop) => {}
-                    Some(finished) = running.next() => lost = lost.or(write(finished, console)),
-                }
+            Next::Reserve(unpaused) => unpaused,
+        };
+        let reserved = if unpaused.is_empty() {
+            Ok(None)
+        } else {
+            worker.reserve(&unpaused, &mut stop).instrument(untraced()).await
+        };
+        let wait = match reserved {
+            Ok(Some(job)) => {
+                taken += 1;
+                error_wait = None;
+                let worker = Arc::clone(&worker);
+                running.push(crate::task::spawn(async move { worker.process(job).await }));
                 continue;
             }
-
-            let unpaused = match signals.check(console).instrument(untraced()).await {
-                Next::Restart => {
-                    console.info("Restart signal received.");
-                    break;
-                }
-                Next::Reserve(unpaused) => unpaused,
-            };
-            let reserved = if unpaused.is_empty() {
-                Ok(None)
-            } else {
-                worker.reserve(&unpaused, &mut stop).instrument(untraced()).await
-            };
-            let wait = match reserved {
-                Ok(Some(job)) => {
-                    taken += 1;
-                    error_wait = None;
-                    let worker = Arc::clone(&worker);
-                    running.push(crate::task::spawn(async move { worker.process(job).await }));
-                    continue;
-                }
-                Ok(None) if *stop.borrow() || (self.stop_when_empty && running.is_empty()) => break,
-                Ok(None) => {
-                    error_wait = None;
-                    (!self.stop_when_empty).then_some(sleep)
-                }
-                Err(error) if self.stop_when_empty || stops_worker(&error) => {
-                    drain(&mut running, console).await;
-                    return Err(error);
-                }
-                Err(error) => {
-                    let wait = error_wait.map_or(sleep.max(Duration::from_secs(1)), |wait: Duration| {
-                        (wait * 2).min(MAX_ERROR_WAIT)
-                    });
-                    error_wait = Some(wait);
+            Ok(None) if *stop.borrow() || (options.stop_when_empty && running.is_empty()) => break,
+            Ok(None) => {
+                error_wait = None;
+                (!options.stop_when_empty).then_some(options.sleep)
+            }
+            Err(error) if options.stop_when_empty || stops_worker(&error) => {
+                drain(&mut running, &worker, console).await;
+                return Err(error);
+            }
+            Err(error) => {
+                let wait = error_wait.map_or(options.sleep.max(Duration::from_secs(1)), |wait: Duration| {
+                    (wait * 2).min(MAX_ERROR_WAIT)
+                });
+                error_wait = Some(wait);
+                if let Some(console) = console.as_deref_mut() {
                     console.error(format!(
                         "couldn't reserve a job, trying again in {}: {}",
                         elapsed(wait),
                         clean(&error.to_string())
                     ));
-                    Context::expect("queue:work").report_rendered(&error);
-                    Some(wait)
                 }
-            };
+                worker.report(&error);
+                Some(wait)
+            }
+        };
 
-            if *stop.borrow() {
-                break;
-            }
-            tokio::select! {
-                biased;
-                () = stopped(&mut stop) => {}
-                Some(finished) = running.next(), if !running.is_empty() => lost = lost.or(write(finished, console)),
-                () = tokio::time::sleep(wait.unwrap_or_default()), if wait.is_some() => {}
-            }
+        if *stop.borrow() {
+            break;
         }
+        tokio::select! {
+            biased;
+            () = stopped(&mut stop) => {}
+            Some(finished) = running.next(), if !running.is_empty() => lost = lost.or(write(finished, &worker, console.as_deref_mut())),
+            () = tokio::time::sleep(wait.unwrap_or_default()), if wait.is_some() => {}
+        }
+    }
 
+    if let Some(console) = console.as_deref_mut() {
         match running.len() {
             0 => {}
             1 => console.info("Waiting for 1 running job to finish."),
             running => console.info(format!("Waiting for {running} running jobs to finish.")),
         }
-        lost.or(drain(&mut running, console).await).map_or(Ok(()), Err)
     }
+    lost.or(drain(&mut running, &worker, console).await)
+        .map_or(Ok(taken), Err)
 }
 
 /// Start the worker's ticks and say which queues it works.
@@ -189,10 +223,14 @@ fn announce(connection: &str, queues: &[String], console: &mut Console) {
 }
 
 /// Wait for every running job, and return the first error that stops the worker.
-async fn drain(running: &mut FuturesUnordered<JoinHandle<Result<Processed>>>, console: &mut Console) -> Option<Error> {
+async fn drain(
+    running: &mut FuturesUnordered<JoinHandle<Result<Processed>>>,
+    worker: &Worker,
+    mut console: Option<&mut Console>,
+) -> Option<Error> {
     let mut lost = None;
     while let Some(finished) = running.next().await {
-        lost = lost.or(write(finished, console));
+        lost = lost.or(write(finished, worker, console.as_deref_mut()));
     }
 
     lost
@@ -211,14 +249,21 @@ fn stops_worker(error: &Error) -> bool {
 #[must_use]
 fn write(
     finished: std::result::Result<Result<Processed>, tokio::task::JoinError>,
-    console: &mut Console,
+    worker: &Worker,
+    console: Option<&mut Console>,
 ) -> Option<Error> {
     match finished.map_err(Error::from).and_then(|processed| processed) {
-        Ok(processed) => report(&processed, console),
+        Ok(processed) => {
+            if let Some(console) = console {
+                report(&processed, console);
+            }
+        }
         Err(error) if stops_worker(&error) => return Some(error),
         Err(error) => {
-            console.error(format!("a job couldn't be settled: {}", clean(&error.to_string())));
-            Context::expect("queue:work").report_rendered(&error);
+            if let Some(console) = console {
+                console.error(format!("a job couldn't be settled: {}", clean(&error.to_string())));
+            }
+            worker.report(&error);
         }
     }
 

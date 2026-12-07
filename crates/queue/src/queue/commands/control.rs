@@ -186,7 +186,7 @@ impl Signals {
         }
     }
 
-    pub(super) async fn check(&mut self, console: &mut Console) -> Next {
+    pub(super) async fn check(&mut self, mut console: Option<&mut Console>) -> Next {
         match crate::cache::many::<Value>(&self.keys).await {
             Ok(values) => {
                 let mut values = values.into_iter();
@@ -197,10 +197,12 @@ impl Signals {
                 for ((queue, was_paused), value) in self.queues.iter().zip(&mut self.paused).zip(values) {
                     let paused = all || value.is_some();
                     if paused != *was_paused {
-                        console.info(format!(
-                            "Queue `{queue}` {}.",
-                            if paused { "paused" } else { "resumed" }
-                        ));
+                        if let Some(console) = console.as_deref_mut() {
+                            console.info(format!(
+                                "Queue `{queue}` {}.",
+                                if paused { "paused" } else { "resumed" }
+                            ));
+                        }
                         *was_paused = paused;
                     }
                 }

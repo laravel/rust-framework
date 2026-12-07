@@ -28,6 +28,7 @@ mod queueable;
 mod redis;
 #[cfg(feature = "sqs")]
 mod sqs;
+mod work;
 mod worker;
 
 #[cfg(feature = "redis")]
@@ -79,6 +80,7 @@ pub use self::payload::{Outcome, Payload, Place, Ran};
 pub use self::queueable::{MissingModels, Queueable};
 #[doc(hidden)]
 pub use self::queueable::{restore_error, store as store_queueable};
+pub use self::work::{PendingWork, work};
 
 /// What `#[derive(Queueable)]` expands to.
 #[doc(hidden)]

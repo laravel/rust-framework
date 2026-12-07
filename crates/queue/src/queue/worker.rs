@@ -41,10 +41,11 @@ pub(crate) struct Worker {
     driver: Arc<dyn ErasedDriver>,
     #[cfg(feature = "database")]
     failed: Option<database::Failed>,
+    on_console: bool,
 }
 
 impl Worker {
-    pub(crate) async fn new(manager: &QueueManager, connection: &str) -> Result<Self> {
+    pub(crate) async fn new(manager: &QueueManager, connection: &str, on_console: bool) -> Result<Self> {
         let driver = manager.driver(connection).await?;
         #[cfg_attr(
             not(feature = "database"),
@@ -57,7 +58,12 @@ impl Worker {
             driver,
             #[cfg(feature = "database")]
             failed,
+            on_console,
         })
+    }
+
+    pub(crate) fn connection(&self) -> &str {
+        &self.connection
     }
 
     pub(crate) async fn reserve(
@@ -153,7 +159,7 @@ impl Worker {
                         .unwrap_or_else(JobId::generate);
                     self.record(job, id, &error).await;
                 }
-                Context::expect("a queue worker").report_rendered(&error);
+                self.report(&error);
             }
         }
 
@@ -187,6 +193,16 @@ impl Worker {
     #[cfg(not(feature = "database"))]
     #[expect(clippy::unused_async, reason = "the same signature as with a database")]
     async fn record(&self, _job: &Reserved, _id: JobId, _error: &Error) {}
+
+    /// Report an error. When `queue:work` has printed it, the console log channels skip it.
+    pub(crate) fn report(&self, error: &Error) {
+        let context = Context::expect("a queue worker");
+        if self.on_console {
+            context.report_rendered(error);
+        } else {
+            context.report(error.clone());
+        }
+    }
 
     fn finish(&self, reservation: Reservation) -> bool {
         if reservation == Reservation::Lost {
@@ -309,7 +325,7 @@ impl Run<'_> {
         let retry_in_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
         self.payload
             .in_context_with(context, async {
-                crate::errors::report::log_rendered(|| {
+                let log = || {
                     crate::foundation::telemetry::logging(&error, || {
                         tracing::warn!(
                             target: "laravel::queue",
@@ -319,7 +335,12 @@ impl Run<'_> {
                             "The job failed and will be retried: {error}"
                         );
                     });
-                });
+                };
+                if self.worker.on_console {
+                    crate::errors::report::log_rendered(log);
+                } else {
+                    log();
+                }
             })
             .await;
 
@@ -379,7 +400,7 @@ impl Run<'_> {
                     error: error.clone(),
                 })
                 .await;
-                Context::expect("a failed job").report_rendered(&error);
+                self.worker.report(&error);
             })
             .await;
 
@@ -408,7 +429,7 @@ async fn heartbeat(job: Reserved) {
     }
 }
 
-struct AbortOnDrop<T>(JoinHandle<T>);
+pub(crate) struct AbortOnDrop<T>(pub(crate) JoinHandle<T>);
 
 impl<T> Drop for AbortOnDrop<T> {
     fn drop(&mut self) {

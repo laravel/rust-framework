@@ -70,6 +70,9 @@
 //!
 //! # Workers
 //!
+//! `queue:work` runs a worker in its own process, and [`work`] runs one in the application's
+//! process.
+//!
 //! `queue:work` fails for the `sync` and `discard` connections. When a connection's backend is
 //! unavailable, the worker reports the error and tries again, doubling its wait each time up to a
 //! minute. A worker started with `--stop-when-empty` exits with status 1 instead.
@@ -96,9 +99,9 @@ pub use laravel_queue::queue::{
     Attempt, Batch, BatchId, Callback, CallbackList, Catch, ChainCatch, ChainDispatched, ConnectionDefinition, Driver,
     Drivers, Failed, Finally, HEARTBEAT, IntoBatchJob, IntoBatchJobs, IntoJobs, IntoMiddleware, Job, JobId, JobList,
     JobOptions, JobResult, JobTimedOut, JobTypes, LEASE, Middleware, MiddlewareGroup, MissingModels, Next,
-    ParseIdError, PendingBatch, PendingBulk, PendingChain, PendingDispatch, Pushed, PushedBatch, QueueFake,
-    QueueManager, QueueSizes, Queueable, Reservation, ReservedJob, Then, batch, bulk, callback, cancel_batch, chain,
-    dispatch, dispatch_sync, events, fake, find_batch, job, manager, middleware,
+    ParseIdError, PendingBatch, PendingBulk, PendingChain, PendingDispatch, PendingWork, Pushed, PushedBatch,
+    QueueFake, QueueManager, QueueSizes, Queueable, Reservation, ReservedJob, Then, batch, bulk, callback,
+    cancel_batch, chain, dispatch, dispatch_sync, events, fake, find_batch, job, manager, middleware, work,
 };
 
 /// Define a migration's `migrate` function to create the `database` queue driver's tables.

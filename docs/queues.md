@@ -42,6 +42,7 @@
     - [Worker concurrency](#worker-concurrency)
     - [Running workers in production](#running-workers-in-production)
     - [Running workers on Laravel Cloud](#laravel-cloud-workers)
+    - [Running a worker from code](#running-a-worker-from-code)
     - [Restarting workers](#restarting-workers)
     - [Pausing queues](#pausing-queues)
     - [Counting jobs](#counting-jobs)
@@ -1272,6 +1273,34 @@ If a worker is killed abruptly or its server crashes, another worker reclaims it
 When deploying to [Laravel Cloud](https://cloud.laravel.com) with [managed queues](#laravel-cloud), you don't need to configure systemd, Supervisor, or manually size worker clusters. Laravel Cloud continuously monitors your queues and scales worker concurrency automatically based on queue depth, job latency, and throughput.
 
 During traffic spikes, Cloud spins up additional workers to drain backlogs before wait times build up. When your queues are idle, workers can scale down to zero so you aren't paying for idle compute between bursts. Workers also roll over automatically on every deployment, and the Laravel Cloud dashboard provides real-time visibility into queue depth, throughput, and failed jobs.
+
+<a name="running-a-worker-from-code"></a>
+### Running a worker from code
+
+Some hosts don't let your application start a worker process. To process queued jobs in the application's own process instead, await `queue::work`. For example, a handler can start a worker in a [background task](tasks.md#managed-background-work). This worker processes every job that's ready, then stops:
+
+```rust
+use laravel::queue;
+
+laravel::task::background(async {
+    queue::work().stop_when_empty().await?;
+
+    Ok(())
+})?;
+```
+
+The worker handles retries, timeouts, failed jobs, pauses, and restarts as `queue:work` does, and it dispatches the same [events](#events). It runs outside the caller's request and database transaction. It writes nothing to the console and reports job errors to your [error handler](errors.md#reporting-errors). Awaiting it returns the number of jobs it processed.
+
+By default, the worker processes the default queue on your default connection and runs until the application shuts down or `queue:restart` restarts the workers. Once shutdown begins, the worker takes no more jobs and waits for the one it's running. Use these methods to choose the connection and queues, and to stop the worker sooner:
+
+| Method | Description | `queue:work` equivalent |
+| --- | --- | --- |
+| `on_connection("redis")` | The queue connection to process | `[connection]` |
+| `on_queues(["high", "default"])` | Queues to process, in priority order | `--queue=high,default` |
+| `stop_when_empty()` | Stop once all of its queues are empty | `--stop-when-empty` |
+| `once()` | Process the next job if one is ready, then stop | Laravel's `--once` |
+
+A worker started from code processes one job at a time.
 
 <a name="restarting-workers"></a>
 ### Restarting workers

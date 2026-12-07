@@ -1131,6 +1131,67 @@ mod sqlite {
     }
 
     #[tokio::test]
+    async fn code_can_work_queues_until_they_are_empty_or_one_job_at_a_time() {
+        let (_directory, url) = sqlite("queue-from-code");
+        let app = application(url).await;
+        for (name, queue) in [
+            ("low 1", "low"),
+            ("high 1", "high"),
+            ("low 2", "low"),
+            ("other", "other"),
+        ] {
+            app.scope(async || Note(name.into()).dispatch().on_queue(queue).await)
+                .await
+                .unwrap();
+        }
+        dispatch(&app, Flaky { id: 1, failures: 9 }).await;
+        statement(&app, "UPDATE jobs SET attempts = 2 WHERE queue = 'default'").await;
+
+        let taken = app
+            .scope(async || laravel::queue::work().on_queues(["high", "low"]).once().await)
+            .await
+            .unwrap();
+        assert_eq!((taken, records(&app).await), (1, vec!["high 1".to_owned()]));
+        let taken = app
+            .scope(async || {
+                laravel::queue::work()
+                    .on_queues(["high", "low"])
+                    .stop_when_empty()
+                    .await
+            })
+            .await
+            .unwrap();
+        assert_eq!(taken, 2);
+        assert_eq!(records(&app).await, ["high 1", "low 1", "low 2"]);
+
+        let taken = app
+            .scope(async || laravel::queue::work().on_connection("database").once().await)
+            .await
+            .unwrap();
+        assert_eq!(taken, 1);
+        let flaky = "queue::queue_worker::Flaky";
+        assert_eq!(
+            seen(&app).await[3..],
+            [
+                format!("{flaky} failed for good: flaky 1 broke"),
+                format!("{flaky} failed")
+            ]
+        );
+        assert_eq!(reported(&app).await, ["flaky 1 broke with step None"]);
+        assert_eq!(failed(&app).await.len(), 1);
+
+        let taken = tokio::time::timeout(
+            Duration::from_secs(10),
+            app.scope(async || laravel::queue::work().once().await),
+        )
+        .await
+        .expect("a worker that runs once stops when no job is ready")
+        .unwrap();
+        assert_eq!(taken, 0);
+        assert_eq!(rows(&app).await, [row("other", 0, 0)]);
+    }
+
+    #[tokio::test]
     async fn without_a_failed_jobs_table_failures_are_discarded() {
         let (_directory, url) = sqlite("queue-discard");
         drop(application(url.clone()).await);
