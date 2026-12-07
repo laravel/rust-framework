@@ -506,9 +506,11 @@ impl Task {
         {
             let seconds = i64::from(seconds);
             let next = (timestamp.as_second().div_euclid(seconds) + 1) * seconds;
-            return Timestamp::from_second(next)
-                .ok()
-                .map(|time| time.to_zoned_datetime(TimeZone::UTC));
+            if let Ok(next) = Timestamp::from_second(next)
+                && expression.matches(next)
+            {
+                return Some(next.to_zoned_datetime(TimeZone::UTC));
+            }
         }
         expression.next(timestamp)
     }
@@ -800,4 +802,32 @@ inventory::submit! {
             None => Summary::new("signal", "the process exited with a signal"),
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sub_minute_next_run_skips_times_outside_the_cron_window() {
+        let mut hourly = Task::new("hourly".to_owned(), Action::Command("inspire".to_owned()));
+        hourly.every_thirty_seconds().hourly();
+
+        assert_eq!(
+            hourly.next_run("2026-10-05T12:00:15Z".parse().unwrap()),
+            Some("2026-10-05T12:00:30Z".parse::<Timestamp>().unwrap().to_zoned_datetime(TimeZone::UTC))
+        );
+        assert_eq!(
+            hourly.next_run("2026-10-05T12:00:30Z".parse().unwrap()),
+            Some("2026-10-05T13:00:00Z".parse::<Timestamp>().unwrap().to_zoned_datetime(TimeZone::UTC))
+        );
+
+        let mut weekdays = Task::new("weekdays".to_owned(), Action::Command("inspire".to_owned()));
+        weekdays.every_thirty_seconds().weekdays();
+
+        assert_eq!(
+            weekdays.next_run("2026-10-09T23:59:30Z".parse().unwrap()),
+            Some("2026-10-12T00:00:00Z".parse::<Timestamp>().unwrap().to_zoned_datetime(TimeZone::UTC))
+        );
+    }
 }
