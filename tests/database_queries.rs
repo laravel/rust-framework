@@ -1172,6 +1172,70 @@ async fn postgres_statement_cache_handles_plan_cache_mode_mixed_types_and_schema
     Ok(())
 }
 
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn postgres_types_parameters_it_cant_infer_from_the_sql() -> laravel::Result<()> {
+    let url = std::env::var("LARAVEL_TEST_POSTGRES_URL")?;
+    let separator = if url.contains('?') { '&' } else { '?' };
+    for url in [url.clone(), format!("{url}{separator}statement_cache_capacity=0")] {
+        let mut config = ConnectionConfig::new(url);
+        config.max_connections = 1;
+        let connection = DatabaseManager::new(&Database::default(), "/tmp").connect(config)?;
+        connection
+            .query(
+                "DROP TABLE IF EXISTS laravel_untyped_tickets;
+                DROP TYPE IF EXISTS laravel_untyped_status;
+                CREATE TYPE laravel_untyped_status AS ENUM ('open', 'closed');
+                CREATE TABLE laravel_untyped_tickets (id INT PRIMARY KEY, status laravel_untyped_status NOT NULL);
+                INSERT INTO laravel_untyped_tickets VALUES (1, 'open'), (2, 'closed')",
+            )
+            .unprepared()
+            .await?;
+
+        for (status, expected) in [(None, 2), (Some("open"), 1)] {
+            let count = connection
+                .query("SELECT count(*) FROM laravel_untyped_tickets WHERE ($1 IS NULL OR status = $2)")
+                .bind(status)
+                .bind(status)
+                .scalar::<i64>()
+                .await?;
+            assert_eq!(count, Some(expected));
+        }
+        assert_eq!(
+            connection
+                .query("SELECT concat('%', $1, '%')")
+                .bind("search")
+                .scalar::<String>()
+                .await?
+                .as_deref(),
+            Some("%search%")
+        );
+        assert_eq!(
+            connection
+                .query("SELECT json_build_object('name', $1)::text")
+                .bind("Taylor")
+                .scalar::<String>()
+                .await?
+                .as_deref(),
+            Some(r#"{"name" : "Taylor"}"#)
+        );
+        let updated = connection
+            .query("UPDATE laravel_untyped_tickets SET status = 'closed' WHERE $1 IS NULL")
+            .bind(None::<&str>)
+            .update()
+            .await?;
+        assert_eq!(updated, 2);
+
+        connection
+            .query("DROP TABLE laravel_untyped_tickets; DROP TYPE laravel_untyped_status")
+            .unprepared()
+            .await?;
+        connection.close().await;
+    }
+    Ok(())
+}
+
 #[cfg(feature = "database-mysql")]
 #[tokio::test]
 #[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable database"]

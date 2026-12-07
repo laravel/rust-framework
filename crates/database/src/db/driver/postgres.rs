@@ -15,6 +15,7 @@ use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::Offset;
 use jiff::{Span, Timestamp};
 use tokio::task::JoinHandle;
+use tokio_postgres::error::SqlState;
 use tokio_postgres::types::{Format, FromSql, IsNull, Kind, ToSql, Type};
 use tokio_postgres::{Client, NoTls, Row as NativeRow, Statement};
 use tokio_postgres_rustls::MakeRustlsConnect;
@@ -245,18 +246,23 @@ impl PgConn {
     ) -> Result<DriverResult, DatabaseError> {
         validate_pg_params(params)?;
         let cached = persistent && self.statements.is_enabled();
+        let mut types = param_types(params);
         let mut retried = false;
         loop {
             let outcome = if cached {
-                let statement = self.prepare_cached(sql, params).await?;
-                self.client
-                    .execute_raw(&statement, pg_params(params, time_precision))
-                    .await
+                match self.prepare_cached(sql, params, &types).await {
+                    Ok(statement) => {
+                        self.client
+                            .execute_raw(&statement, pg_params(params, time_precision))
+                            .await
+                    }
+                    Err(error) => Err(error),
+                }
             } else {
                 let encoded: Vec<PgParam<'_>> = pg_params(params, time_precision).collect();
                 let typed: Vec<(&(dyn ToSql + Sync), Type)> = encoded
                     .iter()
-                    .zip(params.iter().map(param_oid_hint))
+                    .zip(types.iter().cloned())
                     .map(|(p, ty)| (p as &(dyn ToSql + Sync), ty))
                     .collect();
                 self.client.execute_typed(sql, &typed).await
@@ -269,6 +275,7 @@ impl PgConn {
                     });
                 }
                 Err(error) if self.should_retry_stale(&error, cached, sql, params, in_transaction, &mut retried) => {}
+                Err(error) if retype_undetermined(&error, params, &mut types, in_transaction) => {}
                 Err(error) => return Err(self.map_error(&error)),
             }
         }
@@ -339,9 +346,10 @@ impl PgConn {
     ) -> Result<BoxStream<'a, Result<DriverRow, DatabaseError>>, DatabaseError> {
         validate_pg_params(params)?;
         let cached = self.statements.is_enabled();
+        let mut types = param_types(params);
         let mut retried = false;
         loop {
-            match self.start_row_stream(sql, params, time_precision, cached).await? {
+            match self.start_row_stream(sql, params, &types, time_precision, cached).await {
                 Ok(stream) => {
                     let conn_error = Arc::clone(&self.conn_error);
                     return Ok(Box::pin(stream.map_ok(|row| DriverRow::Postgres(PgRow(row))).map_err(
@@ -355,6 +363,7 @@ impl PgConn {
                     )));
                 }
                 Err(error) if self.should_retry_stale(&error, cached, sql, params, in_transaction, &mut retried) => {}
+                Err(error) if retype_undetermined(&error, params, &mut types, in_transaction) => {}
                 Err(error) => return Err(self.map_error(&error)),
             }
         }
@@ -375,15 +384,17 @@ impl PgConn {
     {
         validate_pg_params(params)?;
         let cached = persistent && self.statements.is_enabled();
+        let mut types = param_types(params);
         let mut retried = false;
         loop {
-            let outcome = match self.start_row_stream(sql, params, time_precision, cached).await? {
+            let outcome = match self.start_row_stream(sql, params, &types, time_precision, cached).await {
                 Ok(stream) => consume(stream).await,
                 Err(error) => Err(error),
             };
             match outcome {
                 Ok(result) => return Ok(result),
                 Err(error) if self.should_retry_stale(&error, cached, sql, params, in_transaction, &mut retried) => {}
+                Err(error) if retype_undetermined(&error, params, &mut types, in_transaction) => {}
                 Err(error) => return Err(self.map_error(&error)),
             }
         }
@@ -393,35 +404,37 @@ impl PgConn {
         &mut self,
         sql: &str,
         params: &[Value<'static>],
+        types: &[Type],
         time_precision: u8,
         cached: bool,
-    ) -> Result<Result<tokio_postgres::RowStream, tokio_postgres::Error>, DatabaseError> {
+    ) -> Result<tokio_postgres::RowStream, tokio_postgres::Error> {
         if cached {
-            let statement = self.prepare_cached(sql, params).await?;
-            return Ok(self
+            let statement = self.prepare_cached(sql, params, types).await?;
+            return self
                 .client
                 .query_raw(&statement, pg_params(params, time_precision))
-                .await);
+                .await;
         }
 
         // Unnamed statement (`""`) in one pipelined round-trip so `statement_cache_capacity(0)`
         // works with PgBouncer transaction pooling without creating named prepared statements.
         let typed = params
             .iter()
-            .map(|value| (PgParam { value, time_precision }, param_oid_hint(value)));
-        Ok(self.client.query_typed_raw(sql, typed).await)
+            .zip(types.iter().cloned())
+            .map(|(value, ty)| (PgParam { value, time_precision }, ty));
+        self.client.query_typed_raw(sql, typed).await
     }
 
-    async fn prepare_cached(&mut self, sql: &str, params: &[Value<'static>]) -> Result<Statement, DatabaseError> {
+    async fn prepare_cached(
+        &mut self,
+        sql: &str,
+        params: &[Value<'static>],
+        types: &[Type],
+    ) -> Result<Statement, tokio_postgres::Error> {
         if let Some(statement) = self.statements.get(sql, params) {
             return Ok(statement.clone());
         }
-        let param_types: Vec<Type> = params.iter().map(param_oid_hint).collect();
-        let statement = self
-            .client
-            .prepare_typed(sql, &param_types)
-            .await
-            .map_err(|error| self.map_error(&error))?;
+        let statement = self.client.prepare_typed(sql, types).await?;
         // Dropping an evicted Statement sends PG `Close(S, name)` automatically.
         let _evicted = self.statements.insert(sql, params, statement.clone());
         Ok(statement)
@@ -487,6 +500,58 @@ fn param_oid_hint(value: &Value<'_>) -> Type {
         Value::Timestamp(Some(_)) => Type::TIMESTAMPTZ,
         Value::Uuid(Some(_)) => Type::UUID,
         _ => oid_unspecified(),
+    }
+}
+
+fn param_types(params: &[Value<'_>]) -> Vec<Type> {
+    params.iter().map(param_oid_hint).collect()
+}
+
+/// Gives a parameter PostgreSQL couldn't infer a type for (`42P18`, as in `$1 IS NULL` or
+/// `concat('%', $1, '%')`) the type its value implies, so the statement can be parsed again. A
+/// failed `Parse` aborts a transaction, so this only retries outside one.
+fn retype_undetermined(
+    error: &tokio_postgres::Error,
+    params: &[Value<'_>],
+    types: &mut [Type],
+    in_transaction: bool,
+) -> bool {
+    if in_transaction {
+        return false;
+    }
+    let Some(db) = error.as_db_error() else {
+        return false;
+    };
+    if *db.code() != SqlState::INDETERMINATE_DATATYPE {
+        return false;
+    }
+    // The message names the parameter ("... of parameter $2"); when the server translates its
+    // messages, every untyped parameter gets a type instead.
+    let named = db
+        .message()
+        .rsplit_once('$')
+        .and_then(|(_, number)| number.parse::<usize>().ok())
+        .and_then(|number| number.checked_sub(1));
+    let mut retyped = false;
+    for (index, (value, ty)) in params.iter().zip(types.iter_mut()).enumerate() {
+        if named.is_none_or(|named| named == index)
+            && ty.oid() == 0
+            && let Some(implied) = implied_type(value)
+        {
+            *ty = implied;
+            retyped = true;
+        }
+    }
+    retyped
+}
+
+/// The type an untyped parameter's value implies. A vector's type has no fixed OID.
+fn implied_type(value: &Value<'_>) -> Option<Type> {
+    match value {
+        Value::Vector(Some(_)) => None,
+        Value::Decimal(Some(_)) => Some(Type::NUMERIC),
+        Value::Json(Some(_)) => Some(Type::JSONB),
+        _ => Some(Type::TEXT),
     }
 }
 
