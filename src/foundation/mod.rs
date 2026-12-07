@@ -130,6 +130,10 @@ impl Application {
             booted: Vec::new(),
             providers: Providers::default(),
             framework_providers: provider::framework(),
+            #[cfg(feature = "database")]
+            refresh_database: false,
+            #[cfg(feature = "database")]
+            seed_once: None,
         }
     }
 
@@ -367,6 +371,10 @@ pub struct ApplicationBuilder {
     booted: Vec<boot::Booted>,
     providers: Providers,
     framework_providers: Providers,
+    #[cfg(feature = "database")]
+    refresh_database: bool,
+    #[cfg(feature = "database")]
+    seed_once: Option<&'static crate::db::seeders::__Seeder>,
 }
 
 impl ApplicationBuilder {
@@ -833,10 +841,21 @@ impl ApplicationBuilder {
     ///   then commit as they run, and the application's transactions fail. Laravel rebuilds the copy
     ///   before the next test uses it.
     #[cfg(feature = "database")]
-    pub fn refresh_database(self) -> Self {
-        self.registration(|app, _| {
-            app.instance(crate::db::migrations::refresh::RefreshDatabase);
-        })
+    pub fn refresh_database(mut self) -> Self {
+        self.refresh_database = true;
+        self
+    }
+
+    /// Turn off [`refresh_database`](Self::refresh_database) and [`seed_once`](Self::seed_once).
+    ///
+    /// Use this when a single test builds on `app::testing::configure()`, which enables
+    /// `refresh_database` for the rest of the suite, and overrides `APP_ENV` to another environment
+    /// such as `production`.
+    #[cfg(feature = "database")]
+    pub fn without_refresh_database(mut self) -> Self {
+        self.refresh_database = false;
+        self.seed_once = None;
+        self
     }
 
     /// Run a seeder in each test's transaction when the application boots.
@@ -903,7 +922,7 @@ impl ApplicationBuilder {
     /// attribute provides the name that the test databases use.
     #[cfg(feature = "database")]
     #[track_caller]
-    pub fn seed_once<S, F>(self, seeder: S) -> Self
+    pub fn seed_once<S, F>(mut self, seeder: S) -> Self
     where
         S: Fn() -> F,
         F: Future<Output = Result<()>>,
@@ -914,9 +933,8 @@ impl ApplicationBuilder {
                 std::any::type_name::<S>()
             );
         };
-        self.registration(move |app, _| {
-            app.instance(crate::db::seeders::SeedOnce(seeder));
-        })
+        self.seed_once = Some(seeder);
+        self
     }
 
     fn registration(mut self, register: impl FnOnce(&mut Registrar, &Config) + 'static) -> Self {
@@ -1002,13 +1020,25 @@ impl ApplicationBuilder {
             booted,
             providers: application_providers,
             framework_providers: mut providers,
+            #[cfg(feature = "database")]
+            refresh_database,
+            #[cfg(feature = "database")]
+            seed_once,
         } = self;
         providers.extend(application_providers.clone());
 
         let mut env = env.unwrap_or_else(Env::from_process);
         env.set(env_vars);
         let (config, dotenv) = read_config(env, config_files, &providers)?;
-        let registered = register(registrations, &providers, &config)?;
+        let registered = register(
+            registrations,
+            &providers,
+            &config,
+            #[cfg(feature = "database")]
+            refresh_database,
+            #[cfg(feature = "database")]
+            seed_once,
+        )?;
 
         assemble(registered, providers, application_providers, booted, config, dotenv)
     }
@@ -1046,6 +1076,8 @@ fn register(
     registrations: Vec<Registration>,
     providers: &Providers,
     config: &Arc<Config>,
+    #[cfg(feature = "database")] refresh_database: bool,
+    #[cfg(feature = "database")] seed_once: Option<&'static crate::db::seeders::__Seeder>,
 ) -> Result<Registered, StartupError> {
     let mut registrar = Registrar::new(Arc::clone(config));
     for provider in providers.iter() {
@@ -1118,7 +1150,7 @@ fn register(
     let ticks = std::mem::take(&mut registrar.ticks);
     registrar.instance(ticks);
     #[cfg(feature = "database")]
-    register_database(&mut registrar, config)?;
+    register_database(&mut registrar, config, refresh_database, seed_once)?;
     let events = std::mem::take(&mut registrar.events);
     registrar.instance(events);
 
@@ -1136,12 +1168,24 @@ fn register(
 /// Bind the migrations, schema dumps, and seeders, and check that the test database options fit
 /// the environment.
 #[cfg(feature = "database")]
-fn register_database(registrar: &mut Registrar, config: &Config) -> Result<(), StartupError> {
+fn register_database(
+    registrar: &mut Registrar,
+    config: &Config,
+    refresh_database: bool,
+    seed_once: Option<&'static crate::db::seeders::__Seeder>,
+) -> Result<(), StartupError> {
     let migrations = std::mem::take(&mut registrar.migrations);
     migrations.validate().map_err(StartupError::Migrations)?;
     registrar.instance(migrations);
     if !registrar.is_bound::<crate::db::SchemaDumps>() {
         registrar.instance(crate::db::SchemaDumps::default());
+    }
+
+    if refresh_database {
+        registrar.instance(crate::db::migrations::refresh::RefreshDatabase);
+    }
+    if let Some(seeder) = seed_once {
+        registrar.instance(crate::db::seeders::SeedOnce(seeder));
     }
 
     let refreshes = registrar.is_bound::<crate::db::migrations::refresh::RefreshDatabase>();

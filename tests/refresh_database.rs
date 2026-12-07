@@ -265,6 +265,16 @@ fn refreshing_outside_the_testing_environment_stops_the_application() {
     assert_eq!(error, StartupError::RefreshDatabase("local".into()));
 }
 
+#[test]
+fn without_refresh_database_turns_off_an_earlier_refresh_database() {
+    Application::configure()
+        .replace_env(Env::from_iter([("APP_ENV", "production")]))
+        .refresh_database()
+        .without_refresh_database()
+        .try_create()
+        .expect("turning off refresh_database should allow booting in production");
+}
+
 /// A database name of this process's own on `url`'s server, and the server's URL without it.
 #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
 fn disposable(url: &str, purpose: &str) -> (String, String) {

@@ -167,6 +167,17 @@ async fn prices_are_shown_in_euros(app: Application) {
 
 A test that names a factory still runs inside its application when it takes no argument, so it may leave the argument out when it only calls functions like `laravel::config()`.
 
+If a test overrides `APP_ENV` to another environment (such as `production`), chain `.without_refresh_database()` as well so `refresh_database` does not try to migrate a non-testing database:
+
+```rust
+fn production_app() -> Application {
+    app::testing::configure()
+        .without_refresh_database()
+        .with_env("APP_ENV", "production")
+        .create()
+}
+```
+
 <a name="making-requests"></a>
 ## Making requests
 

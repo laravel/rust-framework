@@ -395,6 +395,16 @@ fn seed_once_needs_refresh_database() {
 }
 
 #[test]
+fn without_refresh_database_clears_an_earlier_seed_once() {
+    configure(Env::from_iter([("APP_ENV", "production")]))
+        .refresh_database()
+        .seed_once(base)
+        .without_refresh_database()
+        .try_create()
+        .expect("turning off refresh_database should also clear seed_once");
+}
+
+#[test]
 #[should_panic(expected = "`seed_once` takes a function marked `#[seeder]`")]
 fn seed_once_takes_a_seeder() {
     let _ = configure(Env::from_iter([("APP_ENV", "testing")])).seed_once(|| async { Ok(()) });
