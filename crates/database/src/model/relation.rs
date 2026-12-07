@@ -18,7 +18,7 @@ use super::aggregate::{AGGREGATE, Aggregate, Function, Numeric, Ordered, Relatio
 use super::join_row::{JoinColumn, JoinItem, JoinRow};
 use super::loaded::Slot;
 use super::morph::{JoinMorphPath, MorphPair, MorphType, Variant, fill_morph};
-use super::query::__query;
+use super::query::{__query, model_query};
 use super::write::attributes;
 use super::{
     Column, CreateBuilder, Creates, Entries, InlineColumn, Loader, ManyToMany, Model, ModelKey, Parent, QueryTable,
@@ -167,7 +167,7 @@ pub trait Relation<M: Model>: Copy + Send + Sync + 'static {
     /// Panics when `self` isn't a relation method that `#[model]` generated.
     #[track_caller]
     fn exists(self) -> Condition {
-        self.__relation().exists(__query::<Self::Related>())
+        self.__relation().exists(model_query::<Self::Related>())
     }
 
     /// Returns the condition that a model has at least one related row that meets `condition`,
@@ -180,7 +180,7 @@ pub trait Relation<M: Model>: Copy + Send + Sync + 'static {
     /// Panics when `self` isn't a relation method that `#[model]` generated.
     #[track_caller]
     fn exists_where(self, condition: impl IntoCondition) -> Condition {
-        let query = __query::<Self::Related>().filter(condition);
+        let query = model_query::<Self::Related>().filter(condition);
         self.__relation().exists(query)
     }
 
@@ -194,7 +194,7 @@ pub trait Relation<M: Model>: Copy + Send + Sync + 'static {
     /// Panics when `self` isn't a relation method that `#[model]` generated.
     #[track_caller]
     fn count(self) -> RelationCount {
-        RelationCount::new(self.__relation().count(__query::<Self::Related>()))
+        RelationCount::new(self.__relation().count(model_query::<Self::Related>()))
     }
 
     /// Returns the number of a model's related rows that meet `condition`, like
@@ -205,7 +205,7 @@ pub trait Relation<M: Model>: Copy + Send + Sync + 'static {
     /// Panics when `self` isn't a relation method that `#[model]` generated.
     #[track_caller]
     fn count_where(self, condition: impl IntoCondition) -> RelationCount {
-        let query = __query::<Self::Related>().filter(condition);
+        let query = model_query::<Self::Related>().filter(condition);
         RelationCount::new(self.__relation().count(query))
     }
 
@@ -256,7 +256,7 @@ impl<M: Model, Q: RelationQuery> __RelationMethod<M> for Q {
 
     #[track_caller]
     fn __exists<F: 'static>(condition: Option<Condition>) -> Condition {
-        relation_of::<M, Q::Related, F>().exists(__query::<Q::Related>().filter(condition))
+        relation_of::<M, Q::Related, F>().exists(model_query::<Q::Related>().filter(condition))
     }
 }
 
@@ -395,8 +395,9 @@ impl<M: Model, N: Model> Eager<M, N> {
         Self {
             relation: relation_of::<M, N, F>(),
             related: RelatedQuery {
-                query: __query::<N>(),
+                query: model_query::<N>(),
                 has_clauses: false,
+                has_default_loads: false,
             },
         }
     }
@@ -408,25 +409,46 @@ impl<M: Model, N: Model> Eager<M, N> {
     /// Panics when one of `relations` isn't a relation method that `#[model]` generated.
     #[track_caller]
     pub fn with(mut self, relations: impl IntoEager<N>) -> Self {
+        self.related = self.related.with_defaults();
         self.related.query = self.related.query.with(relations);
         self
     }
 
     /// Adds clauses to the related query, like [`Relation::query`].
+    ///
+    /// The related query loads the related model's `#[model(with(..))]` relations, which
+    /// `without` and `with_only` drop.
     pub fn query(mut self, clauses: impl FnOnce(Builder<N>) -> Builder<N>) -> Self {
+        self.related = self.related.with_defaults();
         self.related.query = clauses(self.related.query);
         self.related.has_clauses = true;
         self
     }
 }
 
-/// The query that loads a relation's rows, and whether it has clauses from [`Relation::query`].
+/// The query that loads a relation's rows, whether it has clauses from [`Relation::query`], and
+/// whether the related model's `#[model(with(..))]` relations were added to it.
 ///
 /// A later load of the same relation keeps these clauses unless it has clauses of its own.
 #[derive(Clone)]
 pub(super) struct RelatedQuery<N> {
     pub(super) query: Builder<N>,
     pub(super) has_clauses: bool,
+    pub(super) has_default_loads: bool,
+}
+
+impl<N: Model> RelatedQuery<N> {
+    fn with_defaults(mut self) -> Self {
+        if !self.has_default_loads {
+            self.query = N::__with_defaults(self.query);
+            self.has_default_loads = true;
+        }
+        self
+    }
+
+    pub(super) fn loading(&self) -> Builder<N> {
+        self.clone().with_defaults().query
+    }
 }
 
 impl<N> RelatedQuery<N> {
@@ -447,6 +469,7 @@ impl<N> RelatedQuery<N> {
         Self {
             query,
             has_clauses: self.has_clauses || later.has_clauses,
+            has_default_loads: self.has_default_loads || later.has_default_loads,
         }
     }
 }
@@ -594,7 +617,7 @@ pub(super) fn add<M>(loaders: &mut Vec<Arc<dyn Loader<M>>>, loader: Arc<dyn Load
 
 impl<M: Model, N: Model> Loader<M> for Eager<M, N> {
     fn load<'a>(&'a self, models: &'a mut [&mut M], location: &'static Location<'static>) -> BoxFuture<'a, Result<()>> {
-        self.relation.load(models, self.related.query.clone(), location)
+        self.relation.load(models, self.related.loading(), location)
     }
 
     fn load_missing<'a>(
@@ -602,7 +625,7 @@ impl<M: Model, N: Model> Loader<M> for Eager<M, N> {
         models: &'a mut [&mut M],
         location: &'static Location<'static>,
     ) -> BoxFuture<'a, Result<()>> {
-        self.relation.load_missing(models, self.related.query.clone(), location)
+        self.relation.load_missing(models, self.related.loading(), location)
     }
 
     /// Merges this loader and `later` into one loader, like [`RelatedQuery::merge`].
@@ -616,6 +639,10 @@ impl<M: Model, N: Model> Loader<M> for Eager<M, N> {
             relation: self.relation,
             related: self.related.merge(&later.related),
         }))
+    }
+
+    fn relation(&self) -> Option<&'static str> {
+        Some(self.relation.name())
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -663,6 +690,10 @@ impl<M: Model, N: Model> Loader<M> for Aggregated<M, N> {
         }))
     }
 
+    fn relation(&self) -> Option<&'static str> {
+        None
+    }
+
     fn inline(
         &self,
         query: &Builder<M>,
@@ -705,6 +736,69 @@ impl<M: Model> Builder<M> {
     #[track_caller]
     pub fn with(self, relations: impl IntoEager<M>) -> Self {
         relations.__with(self)
+    }
+
+    /// Stops the query from loading `relations`, such as relations that the model's
+    /// `#[model(with(..))]` loads by default.
+    ///
+    /// Pass a relation method, such as `Post::comments`, or a tuple of them, such as
+    /// `(Post::author, Post::comments)`. The query still computes their aggregates, such as
+    /// `with_count`'s:
+    ///
+    /// ```no_run
+    /// # use laravel::model::{BelongsTo, HasMany, model};
+    /// # #[model] pub struct User { pub id: i64 }
+    /// # #[model] pub struct Comment { pub id: i64, pub post_id: i64 }
+    /// # #[model(with(author, comments))] pub struct Post { pub id: i64, pub author_id: i64, #[belongs_to] pub author: BelongsTo<User>, #[has_many] pub comments: HasMany<Comment> }
+    /// # async fn example() -> laravel::Result<()> {
+    /// let posts = Post::query().without(Post::comments).get().await?;
+    /// # Ok(()) }
+    /// ```
+    #[track_caller]
+    pub fn without(mut self, relations: impl IntoEager<M>) -> Self {
+        let dropped = relations.__with(model_query::<M>()).eager;
+        let dropped: Vec<&str> = dropped.iter().filter_map(|loader| loader.relation()).collect();
+        self.eager
+            .retain(|loader| loader.relation().is_none_or(|name| !dropped.contains(&name)));
+        self
+    }
+
+    /// Loads only `relations` into the models that the query returns, instead of the relations
+    /// it loaded before, such as those of `#[model(with(..))]`.
+    ///
+    /// The query still computes the aggregates it computed before, such as `with_count`'s:
+    ///
+    /// ```no_run
+    /// # use laravel::model::{BelongsTo, HasMany, model};
+    /// # #[model] pub struct User { pub id: i64 }
+    /// # #[model] pub struct Comment { pub id: i64, pub post_id: i64 }
+    /// # #[model(with(author, comments))] pub struct Post { pub id: i64, pub author_id: i64, #[belongs_to] pub author: BelongsTo<User>, #[has_many] pub comments: HasMany<Comment> }
+    /// # async fn example() -> laravel::Result<()> {
+    /// let posts = Post::query().with_only(Post::author).get().await?;
+    /// # Ok(()) }
+    /// ```
+    #[track_caller]
+    pub fn with_only(self, relations: impl IntoEager<M>) -> Self {
+        self.without_eager_loads().with(relations)
+    }
+
+    /// Loads no relations into the models that the query returns, including those of
+    /// `#[model(with(..))]`.
+    ///
+    /// The query still computes the aggregates it computed before, such as `with_count`'s:
+    ///
+    /// ```no_run
+    /// # use laravel::model::{BelongsTo, HasMany, model};
+    /// # #[model] pub struct User { pub id: i64 }
+    /// # #[model] pub struct Comment { pub id: i64, pub post_id: i64 }
+    /// # #[model(with(author, comments))] pub struct Post { pub id: i64, pub author_id: i64, #[belongs_to] pub author: BelongsTo<User>, #[has_many] pub comments: HasMany<Comment> }
+    /// # async fn example() -> laravel::Result<()> {
+    /// let posts = Post::query().without_eager_loads().get().await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn without_eager_loads(mut self) -> Self {
+        self.eager.retain(|loader| loader.relation().is_none());
+        self
     }
 
     /// Counts the related rows of a relation, or of each relation in a tuple, without loading
@@ -939,7 +1033,7 @@ pub(super) async fn load_all<M>(
 #[track_caller]
 pub fn __load<M: Model>(models: &mut [M], relations: impl IntoEager<M>) -> BoxFuture<'_, Result<()>> {
     let location = Location::caller();
-    let loaders = relations.__with(__query::<M>()).eager;
+    let loaders = relations.__with(model_query::<M>()).eager;
     Box::pin(async move { load_all(&loaders, models, location).await })
 }
 
@@ -1111,7 +1205,7 @@ impl<M: Model> ModelList<M> for [M] {
     #[track_caller]
     fn load_missing(&mut self, relations: impl IntoEager<M>) -> BoxFuture<'_, Result<()>> {
         let location = Location::caller();
-        let loaders = relations.__with(__query::<M>()).eager;
+        let loaders = relations.__with(model_query::<M>()).eager;
         Box::pin(async move {
             if self.is_empty() {
                 return Ok(());
@@ -1127,12 +1221,12 @@ impl<M: Model> ModelList<M> for [M] {
 
     #[track_caller]
     fn load_count(&mut self, relations: impl IntoCount<M>) -> BoxFuture<'_, Result<()>> {
-        load_aggregates(self, __query::<M>().with_count(relations))
+        load_aggregates(self, model_query::<M>().with_count(relations))
     }
 
     #[track_caller]
     fn load_exists(&mut self, relations: impl IntoCount<M>) -> BoxFuture<'_, Result<()>> {
-        load_aggregates(self, __query::<M>().with_exists(relations))
+        load_aggregates(self, model_query::<M>().with_exists(relations))
     }
 
     #[track_caller]
@@ -1142,7 +1236,7 @@ impl<M: Model> ModelList<M> for [M] {
         C: QueryTable<R::Related>,
         T: Numeric,
     {
-        load_aggregates(self, __query::<M>().with_sum(relation, column))
+        load_aggregates(self, model_query::<M>().with_sum(relation, column))
     }
 
     #[track_caller]
@@ -1152,7 +1246,7 @@ impl<M: Model> ModelList<M> for [M] {
         C: QueryTable<R::Related>,
         T: Ordered,
     {
-        load_aggregates(self, __query::<M>().with_max(relation, column))
+        load_aggregates(self, model_query::<M>().with_max(relation, column))
     }
 
     #[track_caller]
@@ -1162,7 +1256,7 @@ impl<M: Model> ModelList<M> for [M] {
         C: QueryTable<R::Related>,
         T: Ordered,
     {
-        load_aggregates(self, __query::<M>().with_min(relation, column))
+        load_aggregates(self, model_query::<M>().with_min(relation, column))
     }
 
     #[track_caller]
@@ -1172,7 +1266,7 @@ impl<M: Model> ModelList<M> for [M] {
         C: QueryTable<R::Related>,
         T: Numeric,
     {
-        load_aggregates(self, __query::<M>().with_avg(relation, column))
+        load_aggregates(self, model_query::<M>().with_avg(relation, column))
     }
 }
 
@@ -1996,7 +2090,7 @@ where
     /// an outer query's tables.
     fn candidates(&self, of_many: OfMany) -> Candidates<N> {
         let intermediate = reserved_alias();
-        let mut query = self.joined(__query::<N>(), &intermediate);
+        let mut query = self.joined(model_query::<N>(), &intermediate);
         let mut partition = self.through_on(&intermediate);
         let alias = alias_query(&mut query, N::META.table, &mut partition);
 
@@ -2151,7 +2245,9 @@ where
         location: &'static Location<'static>,
     ) -> Result<HashMap<K, Row>> {
         let mut rows = HashMap::new();
-        let mut owners = on_parents(__query::<P>(), parents).retyped::<()>().called_at(location);
+        let mut owners = on_parents(model_query::<P>(), parents)
+            .retyped::<()>()
+            .called_at(location);
         if let Some(value) = self.correlated_aggregate(&related, &owners.on, &through, aggregate, location)? {
             if self.parent_column != P::META.key.name() {
                 owners.select.group_by = vec![self.parent_column()];

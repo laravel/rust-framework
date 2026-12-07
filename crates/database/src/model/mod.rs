@@ -136,6 +136,13 @@ pub trait Model:
         None
     }
 
+    /// Returns `query` with the relations of `#[model(with(..))]` added to the relations it
+    /// loads.
+    #[doc(hidden)]
+    fn __with_defaults(query: crate::db::Builder<Self>) -> crate::db::Builder<Self> {
+        query
+    }
+
     /// Returns the connection the model was read from.
     #[doc(hidden)]
     fn __connection(&self) -> &__Connection;

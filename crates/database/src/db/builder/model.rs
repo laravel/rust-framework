@@ -48,6 +48,9 @@ pub(crate) trait Loader<M>: Send + Sync {
     /// One loader that does what this loader and `later` do, when both load the same relation.
     fn merge(&self, later: &dyn Loader<M>) -> Option<Arc<dyn Loader<M>>>;
 
+    /// The name of the relation that this loader loads, or `None` when it computes an aggregate.
+    fn relation(&self) -> Option<&'static str>;
+
     /// Returns a `SELECT` expression and decoder to compute this loader inline on `query`, or
     /// `None` when it must run as a separate query after the models are fetched.
     fn inline(

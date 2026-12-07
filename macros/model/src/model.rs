@@ -9,7 +9,7 @@ use syn::{Attribute, Field, Fields, Ident, ItemStruct, LitStr, Meta, Path, Token
 use crate::relation::{Marker, Relation, Rename, Serde};
 use crate::syntax;
 
-/// `#[model(table = "..", connection = "..", route_key = "..", morph = "..", hooks)]`.
+/// `#[model(table = "..", connection = "..", route_key = "..", morph = "..", hooks, with(..))]`.
 #[derive(Default)]
 pub(crate) struct Options {
     table: Option<LitStr>,
@@ -21,6 +21,8 @@ pub(crate) struct Options {
     hooks: bool,
     /// The model is searchable, and the application implements `Searchable` for it.
     searchable: Option<crate::search::Searchable>,
+    /// The relation fields that every query of the model loads, from `with(..)`.
+    with: Option<Punctuated<Ident, Token![,]>>,
 }
 
 impl Parse for Options {
@@ -29,6 +31,13 @@ impl Parse for Options {
         for option in Punctuated::<Meta, Token![,]>::parse_terminated(input)? {
             let option = match option {
                 Meta::NameValue(option) => option,
+                Meta::List(list) if list.path.is_ident("with") => {
+                    if options.with.is_some() {
+                        return Err(syn::Error::new_spanned(&list.path, "`with` is given twice"));
+                    }
+                    options.with = Some(list.parse_args_with(Punctuated::parse_terminated)?);
+                    continue;
+                }
                 option if option.path().is_ident("searchable") => {
                     if options.searchable.is_some() {
                         return Err(syn::Error::new_spanned(option, "`searchable` is given twice"));
@@ -46,7 +55,7 @@ impl Parse for Options {
                 option => {
                     return Err(syn::Error::new_spanned(
                         option,
-                        "expected an option such as `table = \"people\"`: `table`, `connection`, `route_key`, `morph`, `hooks` or `searchable`",
+                        "expected an option such as `table = \"people\"`: `table`, `connection`, `route_key`, `morph`, `hooks`, `searchable` or `with(..)`",
                     ));
                 }
             };
@@ -59,7 +68,7 @@ impl Parse for Options {
                 _ => {
                     return Err(syn::Error::new_spanned(
                         &option.path,
-                        "`#[model]` takes `table`, `connection`, `route_key`, `morph`, `hooks` and `searchable`",
+                        "`#[model]` takes `table`, `connection`, `route_key`, `morph`, `hooks`, `searchable` and `with(..)`",
                     ));
                 }
             };
@@ -215,6 +224,30 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
     };
     let parameter = LitStr::new(&snake, name.span());
     let hooks = (!options.hooks).then(|| quote!(impl ::laravel::model::Hooks for #name {}));
+    let default_with = match &options.with {
+        None => None,
+        Some(names) => {
+            for with in names {
+                if !relations
+                    .iter()
+                    .any(|relation| relation.ident().unraw() == with.unraw())
+                {
+                    return Err(syn::Error::new_spanned(
+                        with,
+                        format!("`{with}` isn't a relation field; `with(..)` names the model's relation fields"),
+                    ));
+                }
+            }
+            let names = names.iter();
+            Some(quote! {
+                fn __with_defaults(
+                    __laravel_query: ::laravel::db::Builder<Self>,
+                ) -> ::laravel::db::Builder<Self> {
+                    __laravel_query #(.with(Self::#names))*
+                }
+            })
+        }
+    };
     let search = match &options.searchable {
         None => None,
         Some(_) if !cfg!(feature = "search") => Some(crate::search::disabled(name.span())),
@@ -596,6 +629,8 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             #lookup
 
             #inverse
+
+            #default_with
 
             fn __connection(&self) -> &::laravel::model::__Connection {
                 &self.__connection

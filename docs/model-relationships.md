@@ -13,6 +13,7 @@
     - [Filtering by the number of related rows](#filtering-by-the-number-of-related-rows)
 - [Eager loading](#eager-loading)
     - [Nested eager loading](#nested-eager-loading)
+    - [Eager loading by default](#eager-loading-by-default)
     - [Constraining eager loads](#constraining-eager-loads)
     - [Counting related rows](#counting-related-rows)
     - [Sums, extremes, averages, and existence](#other-aggregate-functions)
@@ -631,6 +632,46 @@ let users = User::query()
     .get()
     .await?;
 ```
+
+<a name="eager-loading-by-default"></a>
+### Eager loading by default
+
+Sometimes you want to load a relationship every time you retrieve a model. List those relationship fields in the model's `with` option:
+
+```rust
+use laravel::model::{BelongsTo, HasMany, model};
+
+#[model(with(user, comments))]
+pub struct Post {
+    pub id: i64,
+    pub user_id: i64,
+    pub title: String,
+    #[belongs_to]
+    pub user: BelongsTo<User>,
+    #[has_many]
+    pub comments: HasMany<Comment>,
+}
+```
+
+Every query that starts from the model loads them: `Post::query()`, `Post::find`, `Post::all`, a relationship query that returns posts, such as `user.posts()`, and an eager load of posts from another model, such as `User::query().with(User::posts)`. Subqueries like `has` and `with_count` don't load them, and neither does the model that `create` returns.
+
+To skip some of them for one query, pass them to `without`:
+
+```rust
+let posts = Post::query().without(Post::comments).get().await?;
+```
+
+To load only the relationships you name instead, use `with_only`, and to load none of them, use `without_eager_loads`:
+
+```rust
+let posts = Post::query().with_only(Post::user).get().await?;
+
+let posts = Post::query().without_eager_loads().get().await?;
+```
+
+The query that a constrained eager load's closure receives already loads the related model's defaults, so the same methods drop them there, as in `User::posts.query(|posts| posts.without(Post::comments))`.
+
+A model's default relationships may point back at the same model, such as a category's `parent`. Each level loads when the one above it has rows, so loading stops at the root.
 
 <a name="constraining-eager-loads"></a>
 ### Constraining eager loads

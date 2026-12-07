@@ -136,6 +136,42 @@ mod similar_relation_names {
     }
 }
 
+mod default_loads {
+    use laravel::model::{BelongsTo, HasMany, HasOne, model};
+
+    use super::{Comment, Profile};
+
+    #[model(table = "users", with(profile))]
+    pub struct Author {
+        pub id: i64,
+        pub name: String,
+        #[has_one(foreign_key = "user_id")]
+        pub profile: HasOne<Option<Profile>>,
+        #[has_many(foreign_key = "user_id")]
+        pub articles: HasMany<Article>,
+    }
+
+    #[model(table = "posts", with(user, comments))]
+    pub struct Article {
+        pub id: i64,
+        pub user_id: i64,
+        pub title: String,
+        #[belongs_to(foreign_key = "user_id")]
+        pub user: BelongsTo<Author>,
+        #[has_many(foreign_key = "post_id")]
+        pub comments: HasMany<Comment>,
+    }
+
+    #[model(table = "categories", with(parent))]
+    pub struct Node {
+        pub id: i64,
+        pub parent_id: Option<i64>,
+        pub name: String,
+        #[belongs_to(foreign_key = "parent_id")]
+        pub parent: BelongsTo<Option<Node>>,
+    }
+}
+
 #[derive(Fill)]
 #[fills(Post)]
 pub struct NewPost {
@@ -316,6 +352,131 @@ async fn eager_loading_fills_each_parents_relations() -> laravel::Result<()> {
 
             let tag = Tag::query().with(Tag::posts).find_or_fail(2).await?;
             assert_eq!(titles(&tag.posts), ["One", "Two"]);
+
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn a_models_default_eager_loads_apply_to_every_query_it_starts() -> laravel::Result<()> {
+    use default_loads::{Article, Author, Node};
+
+    fn comment_counts(articles: &[Article]) -> Vec<usize> {
+        articles.iter().map(|article| article.comments.len()).collect()
+    }
+
+    app()
+        .scope(async || {
+            seed().await?;
+
+            let (articles, sql) = statements(async || Article::query().order_by(Article::id).get().await).await?;
+            assert_eq!(
+                sql.len(),
+                4,
+                "posts, their users, the users' profiles, and comments: {sql:#?}"
+            );
+            let authors: Vec<&str> = articles.iter().map(|article| article.user.name.as_str()).collect();
+            assert_eq!(authors, ["Taylor", "Taylor", "Taylor", "Abigail"]);
+            assert_eq!(comment_counts(&articles), [3, 1, 0, 0]);
+            assert!(articles[0].user.profile.is_none(), "the author's own default loaded");
+            assert_eq!(
+                articles[3].user.profile.as_ref().map(|profile| profile.bio.as_str()),
+                Some("Hi")
+            );
+
+            let article = Article::find_or_fail(1).await?;
+            assert_eq!((article.user.name.as_str(), article.comments.len()), ("Taylor", 3));
+            assert_eq!(Article::all().await?.len(), 4);
+            let article = Article::first_where(Article::title.eq("Two")).await?.unwrap();
+            assert_eq!(article.comments.len(), 1);
+
+            let abigail = Author::find_or_fail(2).await?;
+            let articles = abigail.articles().get().await?;
+            assert_eq!(
+                articles[0].user.name, "Abigail",
+                "a relation query returning Article loads its defaults"
+            );
+
+            let authors = Author::query()
+                .with(Author::articles)
+                .order_by(Author::id)
+                .get()
+                .await?;
+            assert_eq!(
+                comment_counts(&authors[0].articles),
+                [3, 1, 0],
+                "eager-loaded models load their own defaults"
+            );
+
+            let child = Node::find_or_fail(2).await?;
+            let parent = child.parent.as_ref().unwrap();
+            assert_eq!(parent.name, "Root");
+            assert!(parent.parent.is_none(), "a self-referencing default stops at the root");
+
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn a_query_drops_default_eager_loads_with_without_with_only_and_without_eager_loads() -> laravel::Result<()> {
+    use default_loads::{Article, Author};
+
+    app()
+        .scope(async || {
+            seed().await?;
+
+            let (article, sql) =
+                statements(async || Article::query().without(Article::comments).find_or_fail(1).await).await?;
+            assert_eq!(sql.len(), 3, "the post, its user, and the user's profile: {sql:#?}");
+            assert!(article.user.is_loaded());
+            assert!(!article.comments.is_loaded());
+
+            let (article, sql) = statements(async || {
+                Article::query()
+                    .without((Article::user, Article::comments))
+                    .find_or_fail(1)
+                    .await
+            })
+            .await?;
+            assert_eq!(sql.len(), 1, "{sql:#?}");
+            assert!(!article.user.is_loaded() && !article.comments.is_loaded());
+
+            let article = Article::query().with_only(Article::comments).find_or_fail(1).await?;
+            assert!(!article.user.is_loaded());
+            assert_eq!(article.comments.len(), 3);
+
+            let (article, sql) = statements(async || {
+                Article::query()
+                    .with_count(Article::comments)
+                    .without_eager_loads()
+                    .find_or_fail(1)
+                    .await
+            })
+            .await?;
+            assert_eq!(sql.len(), 2, "the post and its comment count: {sql:#?}");
+            assert!(!article.user.is_loaded() && !article.comments.is_loaded());
+            assert_eq!(article.comments.count(), 3, "aggregates stay");
+
+            let article = Article::query()
+                .without(Article::comments)
+                .with(Article::comments)
+                .find_or_fail(1)
+                .await?;
+            assert_eq!(article.comments.len(), 3, "a later `with` loads the relation again");
+
+            let authors = Author::query()
+                .with(Author::articles.query(|articles| articles.without(Article::comments)))
+                .order_by(Author::id)
+                .get()
+                .await?;
+            let article = &authors[0].articles[0];
+            assert!(article.user.is_loaded());
+            assert!(
+                !article.comments.is_loaded(),
+                "an eager load's clauses drop the related model's defaults"
+            );
 
             Ok(())
         })

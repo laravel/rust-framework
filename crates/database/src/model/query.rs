@@ -18,9 +18,16 @@ use crate::db::{
 use crate::error::ErrorInternals as _;
 use crate::pagination::{CursorPaginator, Paginate, Paginator, SimplePaginator};
 
-/// Returns a new query of `M` on the model's connection.
+/// Returns a new query of `M` on the model's connection, which loads the relations of
+/// `#[model(with(..))]`.
 #[doc(hidden)]
 pub fn __query<M: Model>() -> Builder<M> {
+    M::__with_defaults(model_query::<M>())
+}
+
+/// Returns a new query of `M` on the model's connection without the relations of
+/// `#[model(with(..))]`, for subqueries, writes, and loads into models already read.
+pub(crate) fn model_query<M: Model>() -> Builder<M> {
     let mut query = Builder::new(on::<M>(), Source::from(M::META.table));
     query.timestamps = Timestamps::of::<M>();
     query.model_table = Some(M::META.table);
@@ -111,7 +118,7 @@ impl std::hash::Hash for __Connection {
 /// Returns a `db::table` query of `M`'s table, on `M`'s connection and with its timestamps, for
 /// writes of rows that aren't read back as models.
 pub(crate) fn table_of<M: Model>() -> Builder {
-    let mut table = __query::<M>().retyped::<()>();
+    let mut table = model_query::<M>().retyped::<()>();
     table.timestamps = Timestamps::of::<M>();
     table
 }

@@ -326,6 +326,7 @@ pub use laravel_rust_model_macros::join_row;
 /// | `connection = ".."` | The connection queries run on, instead of the default connection |
 /// | `route_key = ".."` | The field that route model binding finds the model by, instead of the key. A route's `{post:slug}` names another for that route |
 /// | `hooks` | You implement [`Hooks`] for the model. Without it, the macro implements the defaults |
+/// | `with(..)` | The relation fields that every query of the model loads, as in `with(author, tags)`. A query drops them with `without`, `with_only`, or `without_eager_loads` |
 /// | `#[key]` | The key field, instead of `id` |
 /// | `#[column("..")]` | The field's column, instead of the field's name |
 /// | `#[default]` | The database supplies the column's value when an insert leaves it out |
@@ -341,6 +342,14 @@ pub use laravel_rust_model_macros::join_row;
 /// `of_many(Order::price, max)` names the column and `max` or `min`. Ties go to the larger or
 /// smaller key, and rows whose column is NULL are never picked. A condition on such a relation,
 /// in `has_where` or an eager load's `query`, applies to the row it picked.
+///
+/// `with(..)` names relation fields of the model, not columns:
+///
+/// ```compile_fail
+/// # use laravel::model::model;
+/// #[model(with(title))]
+/// pub struct Post { pub id: i64, pub title: String }
+/// ```
 ///
 /// Every relation attribute except `#[morph_to]` accepts `filter`, a condition that every related
 /// row meets, as in `#[has_many(filter = !Post::published_at.is_null())]`. The relation's query,

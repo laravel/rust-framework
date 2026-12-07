@@ -19,7 +19,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use super::Loader;
 use super::join_row::JoinRow;
 use super::loaded::{Aggregates, RelationKeys, deserialize_entries, not_loaded, serialize_entries};
-use super::query::{__Connection, __query};
+use super::query::{__Connection, __query, model_query};
 use super::relation::{__RelationMethod, CHUNK, IntoEager, IntoHas, RelatedQuery, add, correlated, load_all};
 use super::{Column, ForeignKey, Model, ModelKey};
 use crate::Result;
@@ -359,7 +359,7 @@ impl<E: Morph, N: Model<Key = E::Key>> __MorphVariant<E> for __Variant<E, N> {
     }
 
     fn exists(&self, parent_table: &'static str, id_column: crate::db::Expr) -> Condition {
-        correlated(__query::<N>(), N::META.key.expr(), parent_table, id_column)
+        correlated(model_query::<N>(), N::META.key.expr(), parent_table, id_column)
     }
 }
 
@@ -766,13 +766,13 @@ impl<K: MorphField, N: Model> MorphOf<K, N> {
     /// Returns the condition that the relation refers to an existing `N`.
     #[must_use]
     pub fn exists(self) -> Condition {
-        exists_of::<K, N>(__query::<N>())
+        exists_of::<K, N>(model_query::<N>())
     }
 
     /// Returns the condition that the relation refers to an `N` that meets `condition`.
     #[must_use]
     pub fn exists_where(self, condition: impl IntoCondition) -> Condition {
-        exists_of::<K, N>(__query::<N>().filter(condition))
+        exists_of::<K, N>(model_query::<N>().filter(condition))
     }
 }
 
@@ -785,13 +785,13 @@ where
     type Related = N;
 
     fn __exists(self, condition: Option<Condition>) -> Condition {
-        exists_of::<K, N>(__query::<N>().filter(condition))
+        exists_of::<K, N>(model_query::<N>().filter(condition))
     }
 
     /// Returns the condition for rows that refer to an `N` that no longer exists or doesn't meet
     /// `condition`. Rows that refer to another type don't match.
     fn __missing(self, condition: Option<Condition>) -> Condition {
-        K::TYPE.expr().eq(N::META.morph) & !refers_to::<K, N>(__query::<N>().filter(condition))
+        K::TYPE.expr().eq(N::META.morph) & !refers_to::<K, N>(model_query::<N>().filter(condition))
     }
 }
 
@@ -839,6 +839,7 @@ impl<K: MorphField> MorphEager<K> {
         self.variant(RelatedQuery {
             query: __query::<N>().with(relations),
             has_clauses: false,
+            has_default_loads: true,
         })
     }
 
@@ -851,6 +852,7 @@ impl<K: MorphField> MorphEager<K> {
         self.variant(RelatedQuery {
             query: clauses(__query::<N>()),
             has_clauses: true,
+            has_default_loads: true,
         })
     }
 
@@ -969,6 +971,10 @@ impl<K: MorphField> Loader<K::Parent> for MorphEager<K> {
             merged.add(*model, Arc::clone(query));
         }
         Some(Arc::new(merged))
+    }
+
+    fn relation(&self) -> Option<&'static str> {
+        Some(K::NAME)
     }
 
     fn as_any(&self) -> &dyn Any {
