@@ -48,7 +48,7 @@ pub struct CurrentRoute {
 }
 
 #[derive(Debug)]
-struct RouteIdentity {
+pub(super) struct RouteIdentity {
     handler: Option<HandlerId>,
     handler_name: String,
     uri: Arc<str>,
@@ -560,11 +560,20 @@ pub fn compile<B: BoundaryLayer>(
     assets: &Arc<Assets>,
 ) -> std::result::Result<(axum::Router, RouteTable), Vec<String>> {
     let (table, domains) = partition(files, middleware);
+    let single_host = domains.len() == 1;
 
     let mut problems = Vec::new();
     let mut hosts = Vec::new();
     for (pattern, routes) in &domains {
-        match compile_host(pattern.as_deref(), routes, middleware, serving, public_path, assets) {
+        match compile_host(
+            pattern.as_deref(),
+            routes,
+            single_host,
+            middleware,
+            serving,
+            public_path,
+            assets,
+        ) {
             Ok(host) => hosts.push(host),
             Err(mut host_problems) => problems.append(&mut host_problems),
         }
@@ -632,6 +641,7 @@ fn partition(files: RouteFiles, middleware: &MiddlewareConfig) -> (RouteTable, I
 fn compile_host<B: BoundaryLayer>(
     pattern: Option<&str>,
     routes: &DomainRoutes,
+    single_host: bool,
     middleware: &MiddlewareConfig,
     serving: &Serving<B>,
     public_path: &Path,
@@ -643,12 +653,14 @@ fn compile_host<B: BoundaryLayer>(
         .map_err(|error| vec![format!("domain `{}`: {error}", pattern.unwrap_or_default())])?;
 
     let mut problems = Vec::new();
+    let mut has_parameters = false;
     let mut routes_by_path: IndexMap<String, Vec<(&Method, usize, &Route)>> = IndexMap::new();
     let mut route_paths = Vec::new();
     for (order, route) in &routes.routes {
         let Some(paths) = check(route, domain.as_ref(), &mut problems) else {
             continue;
         };
+        has_parameters |= route.uri.contains('{');
         for path in &paths {
             let seen = routes_by_path.entry(path.clone()).or_default();
             for method in &route.methods {
@@ -661,22 +673,37 @@ fn compile_host<B: BoundaryLayer>(
             }
             seen.extend(route.methods.iter().map(|method| (method, *order, route)));
         }
-        route_paths.push((route, paths));
+        route_paths.push((*order, route, paths));
     }
 
-    let mut paths = matchit::Router::new();
-    for (path, routes) in routes_by_path {
-        let (_, _, first) = routes[0];
-        let methods = routes
-            .into_iter()
-            .map(|(method, order, _)| (method.clone(), order))
-            .collect();
-        if let Err(error) = paths.insert(path, methods) {
-            problems.push(format!(
-                "`{}` ({}) can't be registered: {error}",
-                first.uri, first.target
-            ));
+    let mut routes_by_method: IndexMap<&Method, IndexMap<String, (usize, &Route)>> = IndexMap::new();
+    for (order, route, paths) in &route_paths {
+        for path in paths {
+            for method in &route.methods {
+                routes_by_method
+                    .entry(method)
+                    .or_default()
+                    .insert(path.clone(), (*order, *route));
+            }
         }
+    }
+
+    let mut checked_methods = Vec::new();
+    for (method, entries) in routes_by_method {
+        let mut paths = matchit::Router::new();
+        for (path, (order, route)) in &entries {
+            let entry = super::dispatch::MethodMatch {
+                order: *order,
+                api: (route.group == Some(Group::Api)).then(|| identity(route)),
+            };
+            if let Err(error) = paths.insert(path.clone(), entry) {
+                problems.push(format!(
+                    "`{}` ({}) can't be registered: {error}",
+                    route.uri, route.target
+                ));
+            }
+        }
+        checked_methods.push((method, entries, paths));
     }
 
     let mut fallbacks = matchit::Router::new();
@@ -702,19 +729,42 @@ fn compile_host<B: BoundaryLayer>(
         return Err(problems);
     }
 
-    Ok(super::dispatch::HostRoutes {
-        domain,
-        paths,
-        fallbacks,
-        root_fallback,
-        router: compile_paths(
-            route_paths,
-            fallback_paths,
+    let use_fast_router = single_host && domain.is_none() && !has_parameters;
+    let mut compiled_methods = Vec::new();
+    if !use_fast_router {
+        for (method, entries, paths) in checked_methods {
+            let mut router = axum::Router::new();
+            for (path, (_, route)) in entries {
+                router = router.route(&path, compile_route(route, middleware, serving));
+            }
+            compiled_methods.push(super::dispatch::MethodRoutes {
+                method: method.clone(),
+                paths,
+                router,
+            });
+        }
+    }
+
+    let fallback = compile_fallback(fallback_paths, middleware, serving, public_path, Arc::clone(assets));
+    let fast_router = use_fast_router.then(|| {
+        compile_paths(
+            route_paths
+                .into_iter()
+                .map(|(_, route, paths)| (route, paths))
+                .collect(),
+            fallback.clone(),
             middleware,
             serving,
-            public_path,
-            Arc::clone(assets),
-        ),
+        )
+    });
+
+    Ok(super::dispatch::HostRoutes {
+        domain,
+        methods: compiled_methods,
+        fallbacks,
+        root_fallback,
+        fallback,
+        fast_router,
     })
 }
 
@@ -729,13 +779,54 @@ fn group_middleware(route: &Route, middleware: &MiddlewareConfig) -> MiddlewareG
     group.without(&route.excluded)
 }
 
-fn compile_paths<B: BoundaryLayer>(
-    routes: Vec<(&Route, Vec<String>)>,
+fn compile_fallback<B: BoundaryLayer>(
     fallbacks: Vec<(&Route, Vec<String>)>,
     middleware: &MiddlewareConfig,
     serving: &Serving<B>,
     public_path: &Path,
     assets: Arc<Assets>,
+) -> axum::Router {
+    let mut fallback = axum::Router::new();
+    let mut root_fallback = None;
+    for (route, paths) in fallbacks {
+        let compiled = compile_route(route, middleware, serving);
+
+        if paths.is_empty() {
+            root_fallback = Some(compiled);
+        } else {
+            for path in paths {
+                fallback = fallback.route(&path, compiled.clone());
+            }
+        }
+    }
+    let fallback =
+        fallback.fallback_service(root_fallback.unwrap_or_else(|| axum::routing::get(not_found).fallback(not_found)));
+
+    let unmatched = serving.unmatched;
+    let static_files = ServeDir::new(public_path)
+        .call_fallback_on_method_not_allowed(true)
+        .fallback(ServeAssets { assets, fallback });
+
+    axum::Router::new().fallback_service(axum::routing::any(move |request: axum::extract::Request| {
+        let static_files = static_files.clone();
+        async move {
+            match unmatched(request).await {
+                Ok(response) => response,
+                Err(request) => static_files
+                    .oneshot(request)
+                    .await
+                    .expect("file serving is infallible")
+                    .into_response(),
+            }
+        }
+    }))
+}
+
+fn compile_paths<B: BoundaryLayer>(
+    routes: Vec<(&Route, Vec<String>)>,
+    fallback: axum::Router,
+    middleware: &MiddlewareConfig,
+    serving: &Serving<B>,
 ) -> axum::Router {
     let mut by_path: IndexMap<String, (MethodRouter, Option<&Route>)> = IndexMap::new();
 
@@ -766,46 +857,13 @@ fn compile_paths<B: BoundaryLayer>(
         router = router.route(&path, method_router);
     }
 
-    let mut fallback = axum::Router::new();
-    let mut root_fallback = None;
-    for (route, paths) in fallbacks {
-        let compiled = compile_route(route, middleware, serving);
-
-        if paths.is_empty() {
-            root_fallback = Some(compiled);
-        } else {
-            for path in paths {
-                fallback = fallback.route(&path, compiled.clone());
-            }
-        }
-    }
-    let fallback =
-        fallback.fallback_service(root_fallback.unwrap_or_else(|| axum::routing::get(not_found).fallback(not_found)));
-
-    let unmatched = serving.unmatched;
-    let static_files = ServeDir::new(public_path)
-        .call_fallback_on_method_not_allowed(true)
-        .fallback(ServeAssets { assets, fallback });
-
     router
-        .fallback_service(axum::routing::any(move |request: axum::extract::Request| {
-            let static_files = static_files.clone();
-            async move {
-                match unmatched(request).await {
-                    Ok(response) => response,
-                    Err(request) => static_files
-                        .oneshot(request)
-                        .await
-                        .expect("file serving is infallible")
-                        .into_response(),
-                }
-            }
-        }))
+        .fallback_service(fallback)
         .method_not_allowed_fallback(method_not_allowed)
 }
 
 /// Axum adds `Allow`, and `OPTIONS` returns it with a successful response instead of a `405`.
-async fn method_not_allowed(method: Method) -> axum::response::Response {
+pub(super) async fn method_not_allowed(method: Method) -> axum::response::Response {
     if method == Method::OPTIONS {
         StatusCode::OK.into_response()
     } else {
@@ -979,7 +1037,7 @@ where
     }
 }
 
-fn attach_current_route(
+pub(super) fn attach_current_route(
     parts: &mut http::request::Parts,
     route: Arc<RouteIdentity>,
     params: Vec<(String, String)>,

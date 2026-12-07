@@ -1395,3 +1395,98 @@ mod scoped_custom_key_ancestors {
         Ok(())
     }
 }
+
+#[tokio::test]
+async fn static_paths_on_other_methods_do_not_shadow_parameterized_routes() {
+    let app = configure(|route| {
+        route.get("/onboarding/{step}", |Params(step): Params<String>| async move {
+            format!("step:{step}")
+        });
+        route.post("/onboarding/basics", || async { "saved basics" });
+        route.get("/users/{user}", |Params(user): Params<String>| async move {
+            format!("user:{user}")
+        });
+        route.get("/users/create", || async { "create user" });
+    })
+    .create();
+
+    app.get("/onboarding/basics")
+        .await
+        .assert_ok()
+        .assert_see("step:basics");
+    app.post("/onboarding/basics")
+        .await
+        .assert_ok()
+        .assert_see("saved basics");
+    app.request(Method::HEAD, "/onboarding/basics").await.assert_ok();
+    app.request(Method::OPTIONS, "/onboarding/basics")
+        .await
+        .assert_ok()
+        .assert_header("allow", "GET, HEAD, POST");
+    app.delete("/onboarding/basics")
+        .await
+        .assert_status(405)
+        .assert_header("allow", "GET, HEAD, POST");
+
+    app.get("/users/create").await.assert_ok().assert_see("create user");
+    app.get("/users/taylor").await.assert_ok().assert_see("user:taylor");
+}
+
+#[tokio::test]
+async fn api_405_and_multi_domain_work_across_per_method_static_and_parameter_routes() {
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_ENV", "testing")]))
+        .with_routing(|routing, _| {
+            routing
+                .api(|route| {
+                    route.get("/items/{item}", |Params(item): Params<String>| async move {
+                        Json(json!({ "item": item }))
+                    });
+                    route.post("/items/special", || async { Json(json!({ "special": true })) });
+                })
+                .routes(|route| {
+                    route.domain("admin.example.com").group(|route| {
+                        route.post("/people/invite", || async { "invited" });
+                    });
+                    route.domain("{account}.example.com").group(|route| {
+                        route.get(
+                            "/people/{person}",
+                            |Params((account, person)): Params<(String, String)>| async move {
+                                format!("{account}:{person}")
+                            },
+                        );
+                    });
+                });
+        })
+        .create();
+
+    app.get("/api/items/special")
+        .await
+        .assert_ok()
+        .assert_json(json!({ "item": "special" }));
+    app.post("/api/items/special")
+        .await
+        .assert_ok()
+        .assert_json(json!({ "special": true }));
+    app.delete("/api/items/special")
+        .await
+        .assert_status(405)
+        .assert_header("allow", "GET, HEAD, POST")
+        .assert_json(json!({ "message": "Method Not Allowed" }));
+
+    app.get("/people/invite")
+        .header("host", "admin.example.com")
+        .await
+        .assert_ok()
+        .assert_see("admin:invite");
+    app.post("/people/invite")
+        .header("host", "admin.example.com")
+        .await
+        .assert_ok()
+        .assert_see("invited");
+    app.delete("/people/invite")
+        .header("host", "admin.example.com")
+        .await
+        .assert_status(405)
+        .assert_header("allow", "GET, HEAD, POST");
+}
