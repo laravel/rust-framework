@@ -30,6 +30,8 @@ pub struct ViewConfig {
     base_path: PathBuf,
     #[cfg(feature = "minijinja")]
     minijinja: Vec<super::jinja::Configure>,
+    #[cfg(feature = "minijinja")]
+    preprocessors: Vec<super::jinja::Preprocess>,
 }
 
 impl ViewConfig {
@@ -113,6 +115,31 @@ impl ViewConfig {
         self.minijinja.push(Arc::new(configure));
         self
     }
+
+    /// Transforms a `MiniJinja` template's source before it is compiled.
+    ///
+    /// Preprocessors run in registration order (with `with_views` last) on templates loaded by
+    /// Laravel's built-in `MiniJinja` loader, including layouts and includes; templates added via
+    /// `Environment::add_template` or a custom loader bypass them. Each callback receives the view
+    /// name as written and its resolved [`ViewFile`], must not render another `MiniJinja` view,
+    /// and should preserve line breaks so debug error pages highlight the right line. Outside
+    /// debug mode, compiled templates are cached inside their `MiniJinja` environment.
+    ///
+    /// ```
+    /// use laravel::view::ViewConfig;
+    ///
+    /// fn views(views: &mut ViewConfig) {
+    ///     views.preprocess_minijinja(|_name, _file, source| Ok(source.replace("@year", "{{ year }}")));
+    /// }
+    /// ```
+    #[cfg(feature = "minijinja")]
+    pub fn preprocess_minijinja(
+        &mut self,
+        transform: impl Fn(&str, &ViewFile, String) -> crate::error::Result<String> + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.preprocessors.push(Arc::new(transform));
+        self
+    }
 }
 
 /// What Laravel's own crates do with a [`ViewConfig`].
@@ -136,6 +163,8 @@ impl ViewConfigInternals for ViewConfig {
             base_path: config.app.base_path.clone(),
             #[cfg(feature = "minijinja")]
             minijinja: Vec::new(),
+            #[cfg(feature = "minijinja")]
+            preprocessors: Vec::new(),
         }
     }
 
@@ -154,6 +183,8 @@ impl ViewConfigInternals for ViewConfig {
             shared: self.shared,
             #[cfg(feature = "minijinja")]
             minijinja: self.minijinja.into(),
+            #[cfg(feature = "minijinja")]
+            preprocessors: self.preprocessors.into(),
         }
     }
 }
@@ -178,6 +209,8 @@ pub struct Views {
     pub(super) shared: Map<String, Value>,
     #[cfg(feature = "minijinja")]
     pub(super) minijinja: Box<[super::jinja::Configure]>,
+    #[cfg(feature = "minijinja")]
+    pub(super) preprocessors: Arc<[super::jinja::Preprocess]>,
 }
 
 impl Views {

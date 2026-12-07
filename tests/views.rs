@@ -1042,6 +1042,116 @@ async fn packages_and_the_application_configure_minijinja_together() {
 }
 
 #[tokio::test]
+async fn minijinja_preprocessors_transform_loaded_templates_in_order() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ExpandTag(Arc<AtomicUsize>);
+    impl laravel::foundation::ServiceProvider for ExpandTag {
+        fn register(&self, app: &mut laravel::container::Registrar) {
+            let runs = Arc::clone(&self.0);
+            app.views().preprocess_minijinja(move |_, _, source| {
+                runs.fetch_add(1, Ordering::SeqCst);
+                Ok(source.replace("@tag", "@expanded"))
+            });
+        }
+    }
+
+    let root = root(
+        "preprocess",
+        &[
+            (
+                "resources/views/layouts/app.html",
+                "<main>@tag{% block content %}{% endblock %}</main>",
+            ),
+            ("resources/views/partial.html", "<span>@tag</span>"),
+            (
+                "resources/views/page.html",
+                r#"{% extends "layouts.app" %}{% block content %}@tag{% include "partial" %}{% endblock %}"#,
+            ),
+        ],
+    );
+    let runs = Arc::new(AtomicUsize::new(0));
+    let app = Application::configure()
+        .replace_env(Env::from_iter([
+            ("APP_BASE_PATH", root.to_str().unwrap()),
+            ("APP_DEBUG", "false"),
+        ]))
+        .with_providers(|providers| {
+            providers.add(ExpandTag(Arc::clone(&runs)));
+        })
+        .with_views(|views, _| {
+            views.preprocess_minijinja(|_, _, source| Ok(source.replace("@expanded", "{{ name }}")));
+        })
+        .create();
+
+    app.scope(async || {
+        for _ in 0..2 {
+            let html = view("page", data! { name => "Taylor" }).render().unwrap();
+            assert_eq!(html.as_str(), "<main>TaylorTaylor<span>Taylor</span></main>");
+        }
+    })
+    .await;
+    assert_eq!(runs.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn minijinja_preprocessor_errors_and_reentrant_renders_fail_cleanly() {
+    let root = root(
+        "preprocess-error",
+        &[
+            ("resources/views/page.html", r#"{% include "partial" %}"#),
+            ("resources/views/partial.html", r#"{% include "leaf" %}"#),
+            ("resources/views/leaf.html", "line 1\n@bad\n"),
+            ("resources/views/plain.html", "@fail"),
+            ("resources/views/reentrant.html", "@render"),
+            ("resources/views/other.html", "ok"),
+        ],
+    );
+    let app = Application::configure()
+        .replace_env(Env::from_iter([
+            ("APP_BASE_PATH", root.to_str().unwrap()),
+            ("APP_DEBUG", "false"),
+        ]))
+        .with_views(|views, _| {
+            views.preprocess_minijinja(|name, file, source| match name {
+                "leaf" => Err(laravel::view::TemplateError::new("unclosed directive", &file.path)
+                    .line(2)
+                    .contents(source)
+                    .into()),
+                "plain" => Err(laravel::Error::msg("invalid syntax")),
+                "reentrant" => {
+                    let _ = view("other", ()).render()?;
+                    Ok(source)
+                }
+                _ => Ok(source),
+            });
+        })
+        .create();
+
+    app.scope(async || {
+        let leaf_err = view("page", ()).render().unwrap_err();
+        let leaf = leaf_err.downcast_ref::<laravel::view::TemplateError>().unwrap();
+        assert_eq!(
+            (leaf.path(), leaf.line_number()),
+            (root.join("resources/views/leaf.html").as_path(), Some(2))
+        );
+
+        let plain_err = view("plain", ()).render().unwrap_err();
+        let plain = plain_err.downcast_ref::<laravel::view::TemplateError>().unwrap();
+        assert_eq!(plain.path(), root.join("resources/views/plain.html"));
+        assert!(std::error::Error::source(plain).is_some());
+
+        let reentrant = view("reentrant", ()).render().unwrap_err();
+        assert!(
+            reentrant.to_string().contains("can't render another MiniJinja view"),
+            "{reentrant}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn templates_read_the_session() {
     let root = root(
         "session",

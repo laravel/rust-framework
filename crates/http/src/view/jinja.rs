@@ -2,18 +2,21 @@ mod attributes;
 mod dates;
 mod routes;
 
+use std::borrow::Cow;
+use std::cell::Cell;
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock, Weak};
 
 use minijinja::value::{Enumerator, Kwargs, Object, ObjectRepr, Rest, ValueKind, merge_maps};
 use minijinja::{AutoEscape, Environment, ErrorKind, Output, State, UndefinedBehavior, Value};
 
-use super::{DataLayers, Engine, Format, Html, Template, TemplateError, ViewFinder};
+use super::{DataLayers, Engine, Format, Html, Template, TemplateError, ViewFile, ViewFinder};
 use crate::error::Result;
 use crate::html::escape;
 use crate::session::Session;
 
 pub(crate) type Configure = Arc<dyn Fn(&mut Environment<'static>) + Send + Sync>;
+pub(crate) type Preprocess = Arc<dyn Fn(&str, &ViewFile, String) -> Result<String> + Send + Sync>;
 
 /// Renders views in Jinja's syntax with `MiniJinja`. It is the default engine, for `.html`
 /// files.
@@ -114,7 +117,8 @@ impl MiniJinja {
 
         let finder = Arc::downgrade(template.finder());
         let extension = template.extension().to_owned();
-        environment.set_loader(move |name| load(&finder, &extension, name));
+        let preprocessors = Arc::clone(template.preprocessors);
+        environment.set_loader(move |name| load(&finder, &extension, &preprocessors, name));
 
         let escape = if template.is_plain_text() {
             AutoEscape::None
@@ -209,6 +213,14 @@ impl Default for MiniJinja {
 
 impl Engine for MiniJinja {
     fn render(&self, template: &Template<'_>) -> Result<Html> {
+        if PREPROCESSING.get() {
+            return Err(TemplateError::new(
+                "a MiniJinja preprocessor can't render another MiniJinja view",
+                template.path(),
+            )
+            .into());
+        }
+
         let layers = template.data_layers();
         let prepared = self.prepared(template);
 
@@ -380,7 +392,35 @@ fn strings(args: &[Value]) -> Result<Vec<String>, minijinja::Error> {
     Ok(strings)
 }
 
-fn load(finder: &Weak<ViewFinder>, extension: &str, name: &str) -> Result<Option<String>, minijinja::Error> {
+thread_local! {
+    static PREPROCESSING: Cell<bool> = const { Cell::new(false) };
+}
+
+struct PreprocessScope;
+
+impl Drop for PreprocessScope {
+    fn drop(&mut self) {
+        PREPROCESSING.set(false);
+    }
+}
+
+#[derive(Debug)]
+struct PreprocessError(crate::Error);
+
+impl fmt::Display for PreprocessError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl std::error::Error for PreprocessError {}
+
+fn load(
+    finder: &Weak<ViewFinder>,
+    extension: &str,
+    preprocessors: &[Preprocess],
+    name: &str,
+) -> Result<Option<String>, minijinja::Error> {
     let finder = finder
         .upgrade()
         .ok_or_else(|| minijinja::Error::new(ErrorKind::InvalidOperation, "the application's views are gone"))?;
@@ -388,15 +428,33 @@ fn load(finder: &Weak<ViewFinder>, extension: &str, name: &str) -> Result<Option
         .find_with(name, &[extension])
         .map_err(|error| minijinja::Error::new(ErrorKind::TemplateNotFound, error.to_string()))?;
 
-    file.contents()
-        .map(|source| Some(source.into_owned()))
-        .map_err(|error| {
-            minijinja::Error::new(
-                ErrorKind::InvalidOperation,
-                format!("the view `{name}` can't be read from {}", file.path.display()),
-            )
-            .with_source(error)
-        })
+    let mut source = file.contents().map(Cow::into_owned).map_err(|error| {
+        minijinja::Error::new(
+            ErrorKind::InvalidOperation,
+            format!("the view `{name}` can't be read from {}", file.path.display()),
+        )
+        .with_source(error)
+    })?;
+
+    if !preprocessors.is_empty() {
+        PREPROCESSING.set(true);
+        let _scope = PreprocessScope;
+        for transform in preprocessors {
+            source = transform(name, &file, source).map_err(|error| {
+                let wrapped = if error.downcast_ref::<TemplateError>().is_some() {
+                    error
+                } else {
+                    TemplateError::new(error.to_string(), &file.path)
+                        .caused_by(PreprocessError(error))
+                        .into()
+                };
+                minijinja::Error::new(ErrorKind::InvalidOperation, wrapped.to_string())
+                    .with_source(PreprocessError(wrapped))
+            })?;
+        }
+    }
+
+    Ok(Some(source))
 }
 
 /// `{{ error("email") }}` returns the field's first message from `errors`, or
@@ -463,6 +521,12 @@ fn escape_filter(value: &Value) -> Result<Value, minijinja::Error> {
 }
 
 fn template_error(error: minijinja::Error, template: &Template<'_>, environment: &Environment<'_>) -> crate::Error {
+    if let Some(error) = std::iter::successors(std::error::Error::source(&error), |source| source.source())
+        .find_map(|source| source.downcast_ref::<PreprocessError>())
+    {
+        return error.0.clone();
+    }
+
     let message = match hidden_helpers(&error, template, environment).as_slice() {
         [] => match error.detail() {
             Some(detail) => format!("{}: {detail}", error.kind()),

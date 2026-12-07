@@ -97,6 +97,8 @@ pub struct Template<'a> {
     pub(super) config: &'a Config,
     #[cfg(feature = "minijinja")]
     pub(super) minijinja: &'a [super::jinja::Configure],
+    #[cfg(feature = "minijinja")]
+    pub(super) preprocessors: &'a Arc<[super::jinja::Preprocess]>,
 }
 
 impl Template<'_> {

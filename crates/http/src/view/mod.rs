@@ -228,6 +228,8 @@ impl View {
             config: context.config(),
             #[cfg(feature = "minijinja")]
             minijinja: &views.minijinja,
+            #[cfg(feature = "minijinja")]
+            preprocessors: &views.preprocessors,
         })?;
         tracing::debug!(
             target: "laravel::view",
