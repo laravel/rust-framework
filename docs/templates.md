@@ -20,6 +20,8 @@
     - [Including views](#including-views)
 - [Components with macros](#components-with-macros)
     - [Component attributes](#component-attributes)
+- [Stacks](#stacks)
+    - [One-time blocks](#one-time-blocks)
 - [Laravel's helpers](#laravels-helpers)
     - [Assets with Vite](#assets-with-vite)
     - [URLs](#urls)
@@ -471,6 +473,55 @@ A component wrapping another component may merge its own defaults and forward th
     {% endcall %}
 {%- endmacro %}
 ```
+
+<a name="stacks"></a>
+## Stacks
+
+A page or a component often contributes markup that belongs elsewhere in the layout, such as a script in the `<head>` or a stylesheet that only one page needs. Use a stack to send that markup up to the layout:
+
+```html
+<!-- resources/views/layouts/app.html -->
+
+<head>
+    {{ stack("scripts") }}
+</head>
+<body>
+    {% block content %}{% endblock %}
+</body>
+```
+
+```html
+<!-- resources/views/posts/show.html -->
+
+{% extends "layouts.app" %}
+
+{% block content %}
+    {% call push("scripts") %}
+        <script src="/js/comments.js"></script>
+    {% endcall %}
+
+    <h1>{{ post.title }}</h1>
+{% endblock %}
+```
+
+The `push` block displays nothing where it is written; the layout's `stack` displays its markup instead. A layout usually renders the stack before the page pushes anything to it, so the pushed markup is collected during the render and each stack is filled once the templates have run. Pushes fill a stack in the order they run, so markup from a page and from its included partials appears in the order the template reaches them. The name of a stack is any string, and each name is a separate stack.
+
+Pushed markup is rendered like the rest of the template, so `{{ ... }}` escapes values and the [`safe` filter](#escaping) displays trusted HTML. `stack` is the one place that displays the pushed markup again, unescaped. Each render fills its stacks at the end of that same render, so a [fragment](views.md#rendering-fragments) starts with empty stacks, and nothing carries over from one request to the next.
+
+<a name="one-time-blocks"></a>
+### One-time blocks
+
+A component included many times on a page may carry a block that should be displayed only once, such as a `<style>` element or a script that defines a helper. Wrap that block in `once` with an identifier of your choice:
+
+```html
+<!-- resources/views/components/editor.html -->
+
+{% call once("editor-scripts") %}
+    <script src="/js/editor.js"></script>
+{% endcall %}
+```
+
+The block is displayed the first time that a render reaches it, and nothing is displayed afterwards. Each render starts with its own list of the blocks it has shown, so two requests that include the component each display the block once.
 
 <a name="laravels-helpers"></a>
 ## Laravel's helpers

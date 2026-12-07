@@ -1371,6 +1371,280 @@ async fn the_component_attribute_guide_is_accurate() {
     );
 }
 
+#[tokio::test]
+async fn layouts_display_pushed_markup_where_the_stack_is() {
+    let root = root(
+        "stacks-layout",
+        &[
+            (
+                "resources/views/layouts/app.html",
+                concat!(
+                    r#"<head>{{ stack("scripts") }}<meta charset="utf-8"></head>"#,
+                    r#"<main>{% block content %}{% endblock %}</main>"#,
+                ),
+            ),
+            (
+                "resources/views/posts/show.html",
+                concat!(
+                    r#"{% extends "layouts.app" %}"#,
+                    r#"{% block content %}"#,
+                    r#"{% call push("scripts") %}<script src="posts.js"></script>{% endcall %}"#,
+                    r#"<h1>Post</h1>"#,
+                    r#"{% endblock %}"#,
+                ),
+            ),
+        ],
+    );
+
+    let html = render(&root, view("posts.show", ())).await.unwrap();
+
+    assert_eq!(
+        html,
+        concat!(
+            r#"<head><script src="posts.js"></script><meta charset="utf-8"></head>"#,
+            r#"<main><h1>Post</h1></main>"#,
+        )
+    );
+}
+
+#[tokio::test]
+async fn pushes_fill_a_stack_in_the_order_they_run() {
+    let root = root(
+        "stacks-order",
+        &[
+            ("resources/views/layouts/app.html", r#"{{ stack("scripts") }}"#),
+            (
+                "resources/views/page.html",
+                concat!(
+                    r#"{% extends "layouts.app" %}"#,
+                    r#"{% call push("scripts") %}<script>first</script>{% endcall %}"#,
+                    r#"{% include "partials.middle" %}"#,
+                    r#"{% call push("scripts") %}<script>last</script>{% endcall %}"#,
+                ),
+            ),
+            (
+                "resources/views/partials/middle.html",
+                r#"{% call push("scripts") %}<script>middle</script>{% endcall %}"#,
+            ),
+        ],
+    );
+
+    let html = render(&root, view("page", ())).await.unwrap();
+
+    assert_eq!(
+        html,
+        "<script>first</script><script>middle</script><script>last</script>"
+    );
+}
+
+#[tokio::test]
+async fn empty_stacks_render_nothing_and_leave_no_marker() {
+    let root = root(
+        "stacks-empty",
+        &[
+            (
+                "resources/views/layouts/app.html",
+                concat!(
+                    r#"<head>[{{ stack("scripts") }}]</head>"#,
+                    r#"<body>[{{ stack("styles") }}]{% block content %}{% endblock %}</body>"#,
+                ),
+            ),
+            (
+                "resources/views/page.html",
+                r#"{% extends "layouts.app" %}{% block content %}Page{% endblock %}"#,
+            ),
+        ],
+    );
+
+    let html = render(&root, view("page", ())).await.unwrap();
+
+    assert_eq!(html, "<head>[]</head><body>[]Page</body>");
+}
+
+#[tokio::test]
+async fn one_time_blocks_render_once_even_when_included_many_times() {
+    let root = root(
+        "stacks-once",
+        &[
+            (
+                "resources/views/components.html",
+                r#"{% macro alert(message) %}{% call once("alert") %}<p>{{ message }}</p>{% endcall %}{% endmacro %}"#,
+            ),
+            (
+                "resources/views/page.html",
+                concat!(
+                    r#"{% from "components" import alert %}"#,
+                    r#"{{ alert(message) }}{% include "alert" %}{{ alert(message) }}"#,
+                    r#"{% call once("alert") %}<p>Never shown</p>{% endcall %}"#,
+                ),
+            ),
+            (
+                "resources/views/alert.html",
+                r#"{% call once("alert") %}<p>{{ message }}</p>{% endcall %}"#,
+            ),
+        ],
+    );
+
+    let html = render(&root, view("page", data! { message => "Saved" })).await.unwrap();
+
+    assert_eq!(html, "<p>Saved</p>");
+}
+
+#[tokio::test]
+async fn pushed_markup_is_escaped_like_the_rest_of_the_template() {
+    let root = root(
+        "stacks-escaping",
+        &[
+            ("resources/views/layouts/app.html", r#"{{ stack("scripts") }}"#),
+            (
+                "resources/views/page.html",
+                concat!(
+                    r#"{% extends "layouts.app" %}"#,
+                    r#"{% call push("scripts") %}<p>{{ name }}</p>{% endcall %}"#,
+                ),
+            ),
+        ],
+    );
+
+    let html = render(&root, view("page", data! { name => "<b>O'Brien</b>" }))
+        .await
+        .unwrap();
+
+    assert_eq!(html, "<p>&lt;b&gt;O&#039;Brien&lt;/b&gt;</p>");
+}
+
+#[tokio::test]
+async fn stacks_start_empty_for_each_render() {
+    let root = root(
+        "stacks-render-scope",
+        &[
+            (
+                "resources/views/first.html",
+                r#"{% call push("scripts") %}<script src="first.js"></script>{% endcall %}First"#,
+            ),
+            ("resources/views/second.html", r#"[{{ stack("scripts") }}]Second"#),
+        ],
+    );
+
+    let (first, second) = app(&root, false)
+        .scope(async || {
+            (
+                view("first", ()).render().map(Html::into_string).unwrap(),
+                view("second", ()).render().map(Html::into_string).unwrap(),
+            )
+        })
+        .await;
+
+    assert_eq!(first, "First");
+    assert_eq!(second, "[]Second");
+}
+
+#[tokio::test]
+async fn fragments_fill_stacks_without_leaving_markers() {
+    let root = root(
+        "stacks-fragment",
+        &[(
+            "resources/views/page.html",
+            concat!(
+                r#"{% block list %}"#,
+                r#"{% call push("scripts") %}<script src="list.js"></script>{% endcall %}"#,
+                r#"{{ stack("scripts") }}"#,
+                r#"{% endblock %}"#,
+            ),
+        )],
+    );
+
+    let html = app(&root, false)
+        .scope(async || view("page", ()).fragment("list").render().map(Html::into_string))
+        .await
+        .unwrap();
+
+    assert_eq!(html, "<script src=\"list.js\"></script>");
+}
+
+#[tokio::test]
+async fn stack_helpers_say_that_they_need_a_block() {
+    let root = root(
+        "stacks-errors",
+        &[
+            ("resources/views/pushed.html", r#"{{ push("scripts") }}"#),
+            ("resources/views/once.html", r#"{{ once("scripts") }}"#),
+        ],
+    );
+
+    for (name, helper) in [("pushed", "push"), ("once", "once")] {
+        let error = render(&root, view(name, ())).await.unwrap_err();
+        let message = format!("{error:#}");
+
+        assert!(
+            message.contains(&format!(
+                "`{helper}()` needs a block: use `{{% call {helper}(\"..\") %}}..{{% endcall %}}`"
+            )),
+            "{name}: {message}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_stack_guide_is_accurate() {
+    let root = root(
+        "stacks-guide",
+        &[
+            (
+                "resources/views/layouts/app.html",
+                r#"<head>
+    {{ stack("scripts") }}
+</head>
+<body>
+    {% block content %}{% endblock %}
+</body>"#,
+            ),
+            (
+                "resources/views/posts/show.html",
+                r#"{% extends "layouts.app" %}
+
+{% block content %}
+    {% call push("scripts") %}
+        <script src="/js/comments.js"></script>
+    {% endcall %}
+
+    <h1>{{ post.title }}</h1>
+{% endblock %}"#,
+            ),
+            (
+                "resources/views/components/editor.html",
+                r#"{% call once("editor-scripts") %}
+    <script src="/js/editor.js"></script>
+{% endcall %}"#,
+            ),
+            (
+                "resources/views/posts/edit.html",
+                r#"{% include "components.editor" %}{% include "components.editor" %}"#,
+            ),
+        ],
+    );
+    let app = app(&root, false);
+
+    let (show, edit) = app
+        .scope(async || {
+            (
+                view("posts.show", serde_json::json!({ "post": { "title": "A post" } }))
+                    .render()
+                    .map(Html::into_string)
+                    .unwrap(),
+                view("posts.edit", ()).render().map(Html::into_string).unwrap(),
+            )
+        })
+        .await;
+
+    let squash = |html: String| html.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(
+        squash(show),
+        r#"<head> <script src="/js/comments.js"></script> </head> <body> <h1>A post</h1> </body>"#
+    );
+    assert_eq!(squash(edit), r#"<script src="/js/editor.js"></script>"#);
+}
+
 fn within_seconds(seconds: u64, test: impl FnOnce() + Send + 'static) {
     let (done, finished) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

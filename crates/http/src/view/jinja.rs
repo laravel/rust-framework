@@ -1,6 +1,7 @@
 mod attributes;
 mod dates;
 mod routes;
+mod stacks;
 
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock, Weak};
@@ -21,8 +22,9 @@ pub(crate) type Configure = Arc<dyn Fn(&mut Environment<'static>) + Send + Sync>
 /// Templates find each other with view names, as in `{% extends "layouts.app" %}`, and have
 /// the framework's helpers: the functions `vite(..)`, `vite_react_refresh()`, `url(..)`,
 /// `route(..)`, `vendor_asset(..)`, `head()`, `csrf_token()`, `csrf_field()`, `session(name)`,
-/// `old(name)`, `error(name)`, `feature(name)`, and `attributes(..)`, the filters `js`, `date`,
-/// `for_humans`, and `compact_for_humans`, and the globals `app_name` and `app_url`. Strings escape HTML special
+/// `old(name)`, `error(name)`, `feature(name)`, `attributes(..)`, `stack(name)`, `push(name)`,
+/// and `once(id)`, the filters `js`, `date`, `for_humans`, and `compact_for_humans`, and the
+/// globals `app_name` and `app_url`. Strings escape HTML special
 /// characters without escaping slashes, `None` prints nothing, and printing or looping over
 /// data a view wasn't given is an error.
 ///
@@ -164,6 +166,9 @@ impl MiniJinja {
         environment.add_function("url", |path: &str| crate::url::to(path));
         environment.add_function("route", routes::route);
         environment.add_function("attributes", attributes::attributes);
+        environment.add_function("stack", stacks::stack);
+        environment.add_function("push", stacks::push);
+        environment.add_function("once", stacks::once);
         environment.add_function("vendor_asset", |namespace: &str, path: &str| {
             crate::url::vendor_asset(namespace, path)
         });
@@ -223,6 +228,7 @@ impl Engine for MiniJinja {
         let old = template
             .old_input()
             .map(|input| Value::from_iter([(OLD_INPUT, Value::from_object(TemplateOldInput(input.clone())))]));
+        let stacks = Arc::new(stacks::Stacks::default());
         let context = merge_maps([
             session.unwrap_or_default(),
             old.unwrap_or_default(),
@@ -231,6 +237,7 @@ impl Engine for MiniJinja {
             Value::from_serialize(layers.view),
             error_context(&layers),
             Value::from(markup),
+            stacks::context(&stacks),
         ]);
 
         let failed = |error: minijinja::Error| template_error(error, template, &prepared.environment);
@@ -246,7 +253,7 @@ impl Engine for MiniJinja {
                 .map_err(failed)?,
             None => compiled.render(&context).map_err(failed)?,
         };
-        Ok(Html::raw(markup))
+        Ok(Html::raw(stacks.fill(markup)))
     }
 }
 
