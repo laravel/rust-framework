@@ -939,24 +939,28 @@ impl PgRow {
                 .ok_or_else(|| crate::error::fail("unsupported PostgreSQL jsonb version byte"))?;
             return Ok(std::str::from_utf8(payload)?.to_owned());
         }
-        // Reject clearly non-text binary built-ins so reading an INT4 as String fails cleanly,
-        // while allowing TEXT, VARCHAR, BPCHAR, CHAR, NAME, JSON, CITEXT, XML, UNKNOWN, enums, and domains.
-        if matches!(
-            *ty,
-            Type::BOOL
-                | Type::INT2
-                | Type::INT4
-                | Type::INT8
-                | Type::FLOAT4
-                | Type::FLOAT8
-                | Type::BYTEA
-                | Type::DATE
-                | Type::TIME
-                | Type::TIMETZ
-                | Type::TIMESTAMP
-                | Type::TIMESTAMPTZ
-                | Type::NUMERIC
-        ) {
+        // Binary results are a value's text only for these built-ins, so any other built-in (INT4,
+        // INET, an array, ...) fails cleanly instead of reading as its raw bytes. A type PostgreSQL
+        // doesn't define reads as text when it is an enum or a base type like CITEXT, and a domain
+        // arrives as its base type.
+        let is_text = match Type::from_oid(ty.oid()) {
+            Some(_) => matches!(
+                *ty,
+                Type::TEXT
+                    | Type::VARCHAR
+                    | Type::BPCHAR
+                    | Type::CHAR
+                    | Type::NAME
+                    | Type::JSON
+                    | Type::XML
+                    | Type::UNKNOWN
+                    | Type::CSTRING
+                    | Type::REFCURSOR
+                    | Type::PG_NODE_TREE
+            ),
+            None => matches!(ty.kind(), Kind::Simple | Kind::Enum(_)),
+        };
+        if !is_text {
             return Err(type_mismatch("String", ty));
         }
         Ok(std::str::from_utf8(bytes)?.to_owned())

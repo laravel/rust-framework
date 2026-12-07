@@ -1172,6 +1172,29 @@ async fn postgres_statement_cache_handles_plan_cache_mode_mixed_types_and_schema
     Ok(())
 }
 
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn postgres_refuses_to_read_binary_types_as_strings() -> laravel::Result<()> {
+    let mut config = ConnectionConfig::new(std::env::var("LARAVEL_TEST_POSTGRES_URL")?);
+    config.max_connections = 1;
+    let connection = DatabaseManager::new(&Database::default(), "/tmp").connect(config)?;
+
+    // Each value's binary format is valid UTF-8, so its raw bytes would read as a String.
+    for (sql, type_name) in [("SELECT '127.0.0.1'::inet", "inet"), ("SELECT ARRAY[1, 2]", "_int4")] {
+        let error = connection.query(sql).scalar::<String>().await.unwrap_err();
+        assert!(
+            error.to_string().contains(&format!(
+                "Rust type `String` is not compatible with PostgreSQL type `{type_name}`"
+            )),
+            "{sql}: {error}"
+        );
+    }
+
+    connection.close().await;
+    Ok(())
+}
+
 #[cfg(feature = "database-mysql")]
 #[tokio::test]
 #[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable database"]
