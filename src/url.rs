@@ -14,6 +14,7 @@
 //! laravel::url::to("/about"); // http://localhost/about...
 //! laravel::url::signed_route(unsubscribe, 1)?;
 //! laravel::url::temporary_signed_route(unsubscribe, 1.day(), 1)?;
+//! laravel::url::relative_signed_route(unsubscribe, 1)?; // /unsubscribe/1?signature=...
 //! laravel::url::vendor_asset("billing", "app.css");
 //! # Ok(())
 //! # }
@@ -26,5 +27,6 @@
 pub use laravel_http::url::__private;
 #[doc(inline)]
 pub use laravel_http::url::{
-    InvalidSignature, RouteParam, RouteParams, route, signed_route, temporary_signed_route, to, vendor_asset,
+    InvalidSignature, RouteParam, RouteParams, relative_signed_route, route, signed_route,
+    temporary_relative_signed_route, temporary_signed_route, to, vendor_asset,
 };

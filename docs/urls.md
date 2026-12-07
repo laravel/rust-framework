@@ -204,6 +204,15 @@ use laravel::url;
 let url = url::temporary_signed_route(invoices::download, 30.minutes(), 42)?;
 ```
 
+If a link should work on whichever host the route answers on, such as in an application that serves several domains, use `url::relative_signed_route` or `url::temporary_relative_signed_route`. They return the path and query string without the scheme and host, and the signature covers only those:
+
+```rust
+// "/unsubscribe/1?signature=…"
+let url = url::relative_signed_route(newsletter::unsubscribe, 1)?;
+```
+
+Because a relative signature doesn't cover the host, it doesn't protect [domain parameters](#domain-parameters), such as `{account}` in `{account}.example.com`. Use an absolute signed URL when the action depends on them.
+
 Laravel signs URLs using your application's `APP_KEY`, so signing fails if `APP_KEY` isn't set. Signed URLs also reserve the `signature` and `expires` query parameters, so avoid using those names for your own route or query parameters.
 
 <a name="validating-signed-route-requests"></a>
@@ -231,6 +240,14 @@ pub async fn unsubscribe(request: Request) -> laravel::Result<Redirect> {
 
     Ok(Redirect::to("/"))
 }
+```
+
+To validate a relative signed URL, assign `ValidateSignature::relative()` instead, or call `has_valid_relative_signature` on the `Request`. A relative signature never passes an absolute check, and an absolute signature never passes a relative one:
+
+```rust
+route
+    .get("/unsubscribe/{user}", newsletter::unsubscribe)
+    .middleware(ValidateSignature::relative());
 ```
 
 > [!WARNING]

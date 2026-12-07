@@ -1,7 +1,7 @@
 use serde::de::DeserializeOwned;
 
 use super::pattern::{encode_text, needs_encoding};
-use super::signed::InvalidSignature;
+use super::signed::{InvalidSignature, Signed};
 use super::{CurrentRoute, Group, RouteHandler, RouteModel, signed};
 use crate::config::config_of;
 use crate::error::ErrorInternals as _;
@@ -172,11 +172,30 @@ impl Request {
         self.validate_signature(&[]).is_ok()
     }
 
+    /// Whether the application signed the request's path and query string with a
+    /// [relative signed URL](crate::url::relative_signed_route), whatever host the request arrived
+    /// on, and the signature hasn't expired.
+    pub fn has_valid_relative_signature(&self) -> bool {
+        self.check_signature(&[], Signed::Relative).is_ok()
+    }
+
     #[doc(hidden)]
     pub fn validate_signature(&self, ignore: &[String]) -> std::result::Result<(), InvalidSignature> {
+        self.check_signature(ignore, Signed::Absolute)
+    }
+
+    pub(crate) fn check_signature(
+        &self,
+        ignore: &[String],
+        covers: Signed,
+    ) -> std::result::Result<(), InvalidSignature> {
+        let origin = match covers {
+            Signed::Absolute => self.origin(),
+            Signed::Relative => String::new(),
+        };
         signed::verify(
             &config_of(&self.parts().extensions).app,
-            &self.origin(),
+            &origin,
             self.path(),
             self.uri().query(),
             ignore,

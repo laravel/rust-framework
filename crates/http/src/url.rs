@@ -2,7 +2,9 @@
 
 #[doc(inline)]
 pub use crate::__route as route;
-pub use crate::routing::signed::{InvalidSignature, signed_route, temporary_signed_route};
+pub use crate::routing::signed::{
+    InvalidSignature, relative_signed_route, signed_route, temporary_relative_signed_route, temporary_signed_route,
+};
 #[doc(hidden)]
 pub use crate::routing::url::__private;
 pub use crate::routing::url::{RouteParam, RouteParams, route, to, vendor_asset};

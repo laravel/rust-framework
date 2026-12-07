@@ -21,6 +21,6 @@ pub use laravel_http::http::middleware::{
     SpoofMethods, Throttle, TimedOut, Timeout, TrimStrings, TrustHosts,
 };
 #[doc(inline)]
-pub use laravel_http::routing::{ValidateSignature, ValidateSignatureIgnoring};
+pub use laravel_http::routing::{ValidateRelativeSignature, ValidateSignature, ValidateSignatureIgnoring};
 #[doc(inline)]
 pub use laravel_http::session::PreventRequestForgery;

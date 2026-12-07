@@ -51,6 +51,47 @@ where
         HandlerId::of(handler),
         parameters,
         None,
+        Signed::Absolute,
+    )
+}
+
+/// A signed URL, as [`signed_route`] builds it, without the scheme and host. The signature covers
+/// only the path and query string, so the URL works on any host the route answers on, such as
+/// behind a proxy that changes the host, or on every domain of a multi-domain application.
+///
+/// Because the signature doesn't cover the host, it doesn't protect domain parameters, such as
+/// `{account}` in `{account}.example.com`. Sign an absolute URL when the action depends on them.
+///
+/// Protect the route with [`ValidateSignature::relative`](super::ValidateSignature::relative):
+///
+/// ```no_run
+/// # mod newsletter { pub async fn unsubscribe() {} }
+/// # fn handler() -> laravel::Result<()> {
+/// // "/unsubscribe/1?signature=..."
+/// let url = laravel::url::relative_signed_route(newsletter::unsubscribe, 1)?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// Fails as [`signed_route`] does. It also fails when the path would start with `//`, which
+/// browsers open on another host, such as for a wildcard value that starts with a slash.
+///
+/// # Panics
+///
+/// Panics outside an application [`Context`](crate::context::Context).
+#[track_caller]
+pub fn relative_signed_route<H, T>(handler: H, parameters: impl RouteParams) -> Result<String>
+where
+    H: RouteHandler<T>,
+{
+    sign_route(
+        &Context::expect("laravel::url::relative_signed_route()"),
+        HandlerId::of(handler),
+        parameters,
+        None,
+        Signed::Relative,
     )
 }
 
@@ -98,7 +139,60 @@ pub fn temporary_signed_route_to(
     parameters: impl RouteParams,
 ) -> Result<String> {
     let context = Context::expect("laravel::url::temporary_signed_route()");
-    sign_route(&context, handler, parameters, Some(expiration.into().time()))
+    sign_route(
+        &context,
+        handler,
+        parameters,
+        Some(expiration.into().time()),
+        Signed::Absolute,
+    )
+}
+
+/// A [relative signed URL](relative_signed_route) that stops working at `expiration`, as
+/// [`temporary_signed_route`] builds it.
+///
+/// ```no_run
+/// # mod invoices { pub async fn download() {} }
+/// use laravel::time::ToSpan;
+///
+/// # fn handler() -> laravel::Result<()> {
+/// // "/invoices/1/download?expires=...&signature=..."
+/// let url = laravel::url::temporary_relative_signed_route(invoices::download, 30.minutes(), 1)?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// Fails as [`relative_signed_route`] does.
+///
+/// # Panics
+///
+/// Panics outside an application [`Context`](crate::context::Context).
+#[track_caller]
+pub fn temporary_relative_signed_route<H, T>(
+    handler: H,
+    expiration: impl Into<Moment>,
+    parameters: impl RouteParams,
+) -> Result<String>
+where
+    H: RouteHandler<T>,
+{
+    let context = Context::expect("laravel::url::temporary_relative_signed_route()");
+    sign_route(
+        &context,
+        HandlerId::of(handler),
+        parameters,
+        Some(expiration.into().time()),
+        Signed::Relative,
+    )
+}
+
+/// What a signature covers: the whole URL, or only its path and query string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Signed {
+    Absolute,
+    Relative,
 }
 
 fn sign_route(
@@ -106,6 +200,7 @@ fn sign_route(
     handler: HandlerId,
     parameters: impl RouteParams,
     expires: Option<SystemTime>,
+    signed: Signed,
 ) -> Result<String> {
     let params = parameters.into_params();
 
@@ -127,10 +222,33 @@ fn sign_route(
         let separator = if path.contains('?') { '&' } else { '?' };
         let _ = write!(path, "{separator}{EXPIRES}={}", unix_seconds(expires));
     }
-    sign_path(&context.config().app, &origin, &path)
+    match signed {
+        Signed::Absolute => sign_path(&context.config().app, &origin, &path),
+        Signed::Relative if leaves_the_site(&path) => Err(crate::error::fail(format!(
+            "a relative signed URL can't start with `{}`, which browsers open on another host: \
+             pass a wildcard value without leading slashes, or sign an absolute URL",
+            &path[..2]
+        ))),
+        Signed::Relative => signed_path(&context.config().app, "", &path),
+    }
+}
+
+/// Whether browsers would read a path as a host: `//host` or `/\host`. A wildcard value may start
+/// with a slash, and a route's own text may start with a backslash.
+fn leaves_the_site(path: &str) -> bool {
+    path.starts_with("//") || path.starts_with("/\\")
 }
 
 pub fn sign_path(app: &App, origin: &str, path: &str) -> Result<String> {
+    Ok(Destination {
+        origin: origin.to_owned(),
+        path: signed_path(app, origin, path)?,
+    }
+    .url())
+}
+
+/// The path and query string with a `signature` for them, signed with `origin` when it isn't empty.
+fn signed_path(app: &App, origin: &str, path: &str) -> Result<String> {
     let (path, query) = path
         .split_once('?')
         .map_or((path, None), |(path, query)| (path, Some(query)));
@@ -141,13 +259,7 @@ pub fn sign_path(app: &App, origin: &str, path: &str) -> Result<String> {
     let signature = hmac::sign(key, [payload(origin, path, query)]);
 
     let query = query.map_or_else(String::new, |query| format!("{query}&"));
-    let path = format!("{path}?{query}{SIGNATURE}={signature}");
-
-    Ok(Destination {
-        origin: origin.to_owned(),
-        path,
-    }
-    .url())
+    Ok(format!("{path}?{query}{SIGNATURE}={signature}"))
 }
 
 /// Check a request's signature by checking its URL, as it arrived, against the application's
@@ -224,6 +336,10 @@ fn payload(origin: &str, path: &str, query: Option<&str>) -> String {
 
     let url = format!("{origin}{path}");
     let mut payload = url.trim_end_matches('/').to_owned();
+    // A relative URL to the root keeps its slash, as Laravel signs it...
+    if payload.is_empty() && !url.is_empty() {
+        payload.push('/');
+    }
 
     if let Some(query) = query.filter(|query| !query.is_empty()) {
         payload.push('?');
@@ -316,6 +432,55 @@ mod tests {
         let url = sign_path(&app(), "http://localhost", "/invoices/1?expires=2000000000").unwrap();
 
         assert_eq!(url, LARAVEL);
+    }
+
+    /// The same URL signed as Laravel signs it with `absolute: false`: the path and query only.
+    const LARAVEL_RELATIVE: &str = "/invoices/1?expires=2000000000\
+                                    &signature=867d10090bec2add227b47e2890ae98ddd8db18e52a6ff0ade70f7a6975108fd";
+
+    #[test]
+    fn signs_relative_urls_as_laravel_does() {
+        let url = signed_path(&app(), "", "/invoices/1?expires=2000000000").unwrap();
+
+        assert_eq!(url, LARAVEL_RELATIVE);
+    }
+
+    #[test]
+    fn signs_relative_urls_to_the_root_as_laravel_does() {
+        assert_eq!(
+            signed_path(&app(), "", "/").unwrap(),
+            "/?signature=bacb3e294c7bcd89ecd64e5d20452a2422903e82133c637da180df951b8caf5a"
+        );
+        assert_eq!(
+            signed_path(&app(), "", "/?expires=2000000000").unwrap(),
+            "/?expires=2000000000&signature=48d8d92c34fa83819d261dc21dc0bf60cbccd9ac9bdda2a4e52412847bafd83c"
+        );
+    }
+
+    #[test]
+    fn paths_that_browsers_read_as_a_host_leave_the_site() {
+        assert!(leaves_the_site("//evil.example/x"));
+        assert!(leaves_the_site("/\\evil.example/x"));
+        assert!(!leaves_the_site("/"));
+        assert!(!leaves_the_site("/files/%2F%2Fx"));
+    }
+
+    #[test]
+    fn relative_signatures_validate_on_any_host_but_only_relatively() {
+        let uri: http::Uri = LARAVEL_RELATIVE.parse().unwrap();
+        let relative = |origin| verify(&app(), origin, uri.path(), uri.query(), &[], UNIX_EPOCH);
+
+        assert_eq!(relative(""), Ok(()));
+        assert_eq!(
+            check(&format!("http://localhost{LARAVEL_RELATIVE}"), &[], 0),
+            Err(InvalidSignature::Incorrect)
+        );
+
+        let uri: http::Uri = LARAVEL.parse().unwrap();
+        assert_eq!(
+            verify(&app(), "", uri.path(), uri.query(), &[], UNIX_EPOCH),
+            Err(InvalidSignature::Incorrect)
+        );
     }
 
     #[test]
@@ -447,5 +612,7 @@ mod tests {
             payload("http://example.com:8080", "/", Some("")),
             "http://example.com:8080"
         );
+        assert_eq!(payload("", "/", None), "/");
+        assert_eq!(payload("", "/", Some("a=1")), "/?a=1");
     }
 }

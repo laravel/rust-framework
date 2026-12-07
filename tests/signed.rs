@@ -14,12 +14,24 @@ async fn unsubscribe(request: Request) -> String {
     format!("Unsubscribed {}", request.route("user").unwrap_or_default())
 }
 
+async fn unsubscribe_relative(request: Request) -> String {
+    unsubscribe(request).await
+}
+
 async fn home() -> &'static str {
     "Home"
 }
 
 async fn check(request: Request) -> &'static str {
     if request.has_valid_signature() {
+        "valid"
+    } else {
+        "invalid"
+    }
+}
+
+async fn check_relative(request: Request) -> &'static str {
+    if request.has_valid_relative_signature() {
         "valid"
     } else {
         "invalid"
@@ -48,7 +60,11 @@ fn app_with_key(key: Option<String>) -> Application {
                 route
                     .get("/unsubscribe/{user}", unsubscribe)
                     .middleware(ValidateSignature::ignore(["utm_source"]));
+                route
+                    .get("/relative/{user}", unsubscribe_relative)
+                    .middleware(ValidateSignature::relative().ignore(["utm_source"]));
                 route.get("/check", check);
+                route.get("/check-relative", check_relative);
                 route.get("/", home).middleware(ValidateSignature);
             });
         })
@@ -268,4 +284,112 @@ async fn urls_cant_be_signed_without_a_key() {
         .unwrap_err();
 
     assert!(error.to_string().contains("without an `APP_KEY`"), "{error}");
+}
+
+#[tokio::test]
+async fn relative_signed_urls_leave_out_the_scheme_and_host_and_open_on_another_origin() {
+    use laravel::time::ToSpan;
+
+    let app = app();
+    let (url, temporary) = app
+        .scope(async || {
+            (
+                laravel::url::relative_signed_route(unsubscribe_relative, 1).unwrap(),
+                laravel::url::temporary_relative_signed_route(unsubscribe_relative, 1.hour(), 2).unwrap(),
+            )
+        })
+        .await;
+
+    assert!(url.starts_with("/relative/1?signature="), "{url}");
+    assert!(temporary.starts_with("/relative/2?expires="), "{temporary}");
+    app.get(&url).await.assert_ok().assert_see("Unsubscribed 1");
+    app.get(&url).header("host", "localhost:8080").await.assert_ok();
+    app.get(format!("{url}&utm_source=newsletter")).await.assert_ok();
+    app.get(url.replace("/1?", "/2?")).await.assert_forbidden();
+    app.get(format!("{url}&utm_medium=email")).await.assert_forbidden();
+    app.get(&temporary).await.assert_ok().assert_see("Unsubscribed 2");
+
+    app.travel(2.hours());
+    app.get(&temporary)
+        .await
+        .assert_forbidden()
+        .assert_see("we've sent you a new one");
+}
+
+#[tokio::test]
+async fn relative_and_absolute_signatures_dont_validate_each_other() {
+    let app = app();
+    let (relative, absolute) = app
+        .scope(async || {
+            (
+                laravel::url::relative_signed_route(unsubscribe, 1).unwrap(),
+                laravel::url::signed_route(unsubscribe_relative, 1).unwrap(),
+            )
+        })
+        .await;
+
+    app.get(&relative).await.assert_forbidden();
+    app.get(path(&absolute)).await.assert_forbidden();
+
+    let absolute = app
+        .scope(async || laravel::url::signed_route(unsubscribe, 1))
+        .await
+        .unwrap();
+    app.get(path(&absolute))
+        .header("host", "localhost:8080")
+        .await
+        .assert_forbidden();
+}
+
+#[tokio::test]
+async fn handlers_can_check_relative_signatures_themselves() {
+    let app = app();
+    let (relative, absolute) = app
+        .scope(async || {
+            (
+                laravel::url::relative_signed_route(check_relative, ()).unwrap(),
+                laravel::url::signed_route(check_relative, ()).unwrap(),
+            )
+        })
+        .await;
+
+    app.get(&relative).await.assert_see("valid").assert_dont_see("invalid");
+    app.get(path(&absolute)).await.assert_see("invalid");
+    app.get("/check-relative").await.assert_see("invalid");
+}
+
+#[tokio::test]
+async fn relative_signed_urls_refuse_paths_that_leave_the_site() {
+    async fn page(laravel::routing::Params(path): laravel::routing::Params<String>) -> String {
+        path
+    }
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.get("/{*path}", page).middleware(ValidateSignature::relative());
+            });
+        })
+        .create();
+
+    let (refused, absolute, kept) = app
+        .scope(async || {
+            (
+                laravel::url::relative_signed_route(page, "/evil.example/x"),
+                laravel::url::signed_route(page, "/evil.example/x"),
+                laravel::url::relative_signed_route(page, "docs/x"),
+            )
+        })
+        .await;
+
+    let error = refused.unwrap_err();
+    assert!(error.to_string().contains("can't start with `//`"), "{error}");
+    assert!(absolute.is_ok());
+    let kept = kept.unwrap();
+    assert!(kept.starts_with("/docs/x?signature="), "{kept}");
+    app.get(&kept).await.assert_ok().assert_see("docs/x");
 }
