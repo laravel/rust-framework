@@ -73,7 +73,7 @@ impl Pool {
     ) -> Arc<Self> {
         let pg_checkout_savepoint = test_pinned && options.driver() == Driver::Postgres;
         #[cfg(feature = "database-sqlite")]
-        let (options, sqlite_memory) = isolate_sqlite_memory(options);
+        let sqlite_memory = sqlite_memory(&options);
         #[cfg(not(feature = "database-sqlite"))]
         let sqlite_memory = None;
         let sqlite_in_memory = sqlite_memory == Some(SqliteMemory::Private);
@@ -807,24 +807,19 @@ enum SqliteMemory {
     Shared,
 }
 
-/// Recognizes an in-memory SQLite database and gives a shared-cache one a name of its own, so
-/// separate pools don't share it.
 #[cfg(feature = "database-sqlite")]
-fn isolate_sqlite_memory(mut options: DriverOptions) -> (DriverOptions, Option<SqliteMemory>) {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-
-    let DriverOptions::Sqlite(sqlite) = &mut options else {
-        return (options, None);
+fn sqlite_memory(options: &DriverOptions) -> Option<SqliteMemory> {
+    let DriverOptions::Sqlite(sqlite) = options else {
+        return None;
     };
     if !sqlite.in_memory && sqlite.filename != std::path::Path::new(":memory:") {
-        return (options, None);
+        return None;
     }
-    if !sqlite.shared_cache {
-        return (options, Some(SqliteMemory::Private));
-    }
-    sqlite.in_memory = true;
-    sqlite.filename = format!("laravel-memory-{}", NEXT.fetch_add(1, Ordering::Relaxed)).into();
-    (options, Some(SqliteMemory::Shared))
+    Some(if sqlite.shared_cache {
+        SqliteMemory::Shared
+    } else {
+        SqliteMemory::Private
+    })
 }
 
 fn is_sqlite(source: &Source) -> bool {

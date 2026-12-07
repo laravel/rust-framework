@@ -400,8 +400,7 @@ fn open_sqlite(options: &SqliteOptions) -> Result<Connection, DatabaseError> {
     let conn = if in_memory {
         if options.shared_cache {
             flags |= OpenFlags::SQLITE_OPEN_URI;
-            let uri = format!("file:{}?mode=memory&cache=shared", options.filename.display());
-            Connection::open_with_flags(uri, flags)
+            Connection::open_with_flags("file::memory:?cache=shared", flags)
         } else {
             Connection::open_in_memory_with_flags(flags)
         }
