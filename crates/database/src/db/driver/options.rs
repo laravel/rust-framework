@@ -243,9 +243,16 @@ fn parse_network_url(
     Ok(parsed)
 }
 
+/// Parses a PostgreSQL URL as libpq does: the `PG*` environment variables fill in what the URL leaves
+/// out, and a missing password is looked up in the password file.
 #[cfg(feature = "database-postgres")]
 pub(crate) fn parse_postgres_url(raw: &str) -> Result<PostgresOptions> {
-    let mut options = PostgresOptions::new();
+    parse_postgres_url_with(raw, |key| std::env::var(key).ok())
+}
+
+#[cfg(feature = "database-postgres")]
+fn parse_postgres_url_with(raw: &str, env: impl Fn(&str) -> Option<String>) -> Result<PostgresOptions> {
+    let mut options = postgres_environment(&env);
     let parsed = parse_network_url(
         raw,
         "PostgreSQL",
@@ -255,6 +262,12 @@ pub(crate) fn parse_postgres_url(raw: &str) -> Result<PostgresOptions> {
         &mut options.password,
         &mut options.database,
     )?;
+    if parsed.host_str().is_some_and(|host| !host.is_empty()) {
+        options.socket = None;
+        if options.host.starts_with('/') {
+            options.socket = Some(std::mem::replace(&mut options.host, "localhost".into()).into());
+        }
+    }
 
     for (key, value) in parsed.query_pairs() {
         match key.as_ref() {
@@ -274,11 +287,18 @@ pub(crate) fn parse_postgres_url(raw: &str) -> Result<PostgresOptions> {
             "password" => options.password = Some(value.into_owned()),
             "dbname" => options.database = Some(value.into_owned()),
             "sslmode" | "ssl-mode" => options.ssl_mode = value.parse::<SslMode>()?,
-            "sslrootcert" => options.ssl_root_cert = Some(value.into_owned().into()),
-            "sslcert" => options.ssl_client_cert = Some(value.into_owned().into()),
-            "sslkey" => options.ssl_client_key = Some(value.into_owned().into()),
+            "sslrootcert" | "ssl-root-cert" | "ssl-ca" => options.ssl_root_cert = Some(value.into_owned().into()),
+            "sslcert" | "ssl-cert" => options.ssl_client_cert = Some(value.into_owned().into()),
+            "sslkey" | "ssl-key" => options.ssl_client_key = Some(value.into_owned().into()),
             "application_name" => options.application_name = Some(value.into_owned()),
-            "options" => options.options = Some(value.into_owned()),
+            "options" => push_postgres_option(&mut options.options, &value),
+            key if key.starts_with("options[") && key.ends_with(']') => {
+                let name = &key["options[".len()..key.len() - 1];
+                push_postgres_option(
+                    &mut options.options,
+                    &format!("-c {}={}", escape_postgres_option(name), escape_postgres_option(&value)),
+                );
+            }
             "statement_cache_capacity" | "statement-cache-capacity" => {
                 options.statement_cache_capacity = value
                     .parse()
@@ -288,7 +308,56 @@ pub(crate) fn parse_postgres_url(raw: &str) -> Result<PostgresOptions> {
         }
     }
 
+    if options.password.is_none() {
+        options.password = super::pgpass::password(&options, &env);
+    }
+
     Ok(options)
+}
+
+#[cfg(feature = "database-postgres")]
+fn postgres_environment(env: &impl Fn(&str) -> Option<String>) -> PostgresOptions {
+    let mut options = PostgresOptions::new();
+    if let Some(host) = env("PGHOST").filter(|host| !host.is_empty()) {
+        if host.starts_with('/') {
+            options.socket = Some(host.into());
+        } else {
+            options.host = host;
+        }
+    }
+    if let Some(port) = env("PGPORT").and_then(|port| port.parse().ok()) {
+        options.port = port;
+    }
+    if let Some(username) = env("PGUSER") {
+        options.username = username;
+    }
+    options.password = env("PGPASSWORD");
+    options.database = env("PGDATABASE");
+    if let Some(mode) = env("PGSSLMODE").and_then(|mode| mode.parse().ok()) {
+        options.ssl_mode = mode;
+    }
+    options.ssl_root_cert = env("PGSSLROOTCERT").map(Into::into);
+    options.ssl_client_cert = env("PGSSLCERT").map(Into::into);
+    options.ssl_client_key = env("PGSSLKEY").map(Into::into);
+    options.application_name = env("PGAPPNAME");
+    options.options = env("PGOPTIONS");
+    options
+}
+
+#[cfg(feature = "database-postgres")]
+fn push_postgres_option(options: &mut Option<String>, option: &str) {
+    match options {
+        Some(existing) if !existing.is_empty() => {
+            existing.push(' ');
+            existing.push_str(option);
+        }
+        _ => *options = Some(option.to_owned()),
+    }
+}
+
+#[cfg(feature = "database-postgres")]
+fn escape_postgres_option(value: &str) -> String {
+    value.replace('\\', "\\\\").replace(' ', "\\ ")
 }
 
 #[cfg(feature = "database-mysql")]
@@ -411,4 +480,110 @@ pub(crate) fn parse_sqlite_url(raw: &str) -> Result<SqliteOptions> {
     }
 
     Ok(options)
+}
+
+#[cfg(all(test, feature = "database-postgres"))]
+mod tests {
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+
+    use super::parse_postgres_url_with;
+    use crate::config::database::{PostgresOptions, SslMode};
+
+    fn parse(url: &str, env: &[(&str, &str)]) -> PostgresOptions {
+        let env: HashMap<String, String> = env
+            .iter()
+            .map(|(key, value)| ((*key).into(), (*value).into()))
+            .collect();
+        parse_postgres_url_with(url, |key| env.get(key).cloned()).unwrap()
+    }
+
+    #[test]
+    fn the_environment_fills_in_what_the_url_leaves_out() {
+        let env = [
+            ("PGHOST", "db.internal"),
+            ("PGPORT", "6432"),
+            ("PGUSER", "app"),
+            ("PGPASSWORD", "secret"),
+            ("PGDATABASE", "app"),
+            ("PGSSLMODE", "verify-full"),
+            ("PGSSLROOTCERT", "/etc/ca.pem"),
+            ("PGAPPNAME", "worker"),
+            ("PGOPTIONS", "-c search_path=tenant"),
+        ];
+
+        let options = parse("postgres://", &env);
+        assert_eq!((options.host.as_str(), options.port), ("db.internal", 6432));
+        assert_eq!(options.username, "app");
+        assert_eq!(options.password.as_deref(), Some("secret"));
+        assert_eq!(options.database.as_deref(), Some("app"));
+        assert_eq!(options.ssl_mode, SslMode::VerifyFull);
+        assert_eq!(options.ssl_root_cert, Some(PathBuf::from("/etc/ca.pem")));
+        assert_eq!(options.application_name.as_deref(), Some("worker"));
+        assert_eq!(options.options.as_deref(), Some("-c search_path=tenant"));
+
+        let options = parse("postgres://other:pw@primary:5433/main?sslmode=disable", &env);
+        assert_eq!((options.host.as_str(), options.port), ("primary", 5433));
+        assert_eq!(options.username, "other");
+        assert_eq!(options.password.as_deref(), Some("pw"));
+        assert_eq!(options.database.as_deref(), Some("main"));
+        assert_eq!(options.ssl_mode, SslMode::Disable);
+    }
+
+    #[test]
+    fn a_socket_directory_can_be_the_host() {
+        let options = parse("postgres://%2Fvar%2Frun%2Fpostgresql/app", &[]);
+        assert_eq!(options.socket, Some(PathBuf::from("/var/run/postgresql")));
+
+        let options = parse("postgres:///app", &[("PGHOST", "/tmp")]);
+        assert_eq!(options.socket, Some(PathBuf::from("/tmp")));
+
+        let options = parse("postgres://primary/app", &[("PGHOST", "/tmp")]);
+        assert_eq!((options.socket, options.host.as_str()), (None, "primary"));
+    }
+
+    #[test]
+    fn sqlx_parameter_names_still_work() {
+        let options = parse(
+            "postgres://primary/app?ssl-ca=/ca.pem&ssl-cert=/cert.pem&ssl-key=/key.pem&options=-c%20a%3D1&options[search_path]=tenant%20one",
+            &[],
+        );
+        assert_eq!(options.ssl_root_cert, Some(PathBuf::from("/ca.pem")));
+        assert_eq!(options.ssl_client_cert, Some(PathBuf::from("/cert.pem")));
+        assert_eq!(options.ssl_client_key, Some(PathBuf::from("/key.pem")));
+        assert_eq!(options.options.as_deref(), Some(r"-c a=1 -c search_path=tenant\ one"));
+
+        let options = parse("postgres://primary/app?ssl-root-cert=/root.pem", &[]);
+        assert_eq!(options.ssl_root_cert, Some(PathBuf::from("/root.pem")));
+    }
+
+    #[test]
+    fn a_missing_password_comes_from_the_password_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("pgpass");
+        std::fs::write(&file, "primary:5432:app:app:from-file\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let path = file.to_str().unwrap();
+
+        let options = parse("postgres://app@primary/app", &[("PGPASSFILE", path)]);
+        assert_eq!(options.password.as_deref(), Some("from-file"));
+
+        let options = parse("postgres://app:given@primary/app", &[("PGPASSFILE", path)]);
+        assert_eq!(options.password.as_deref(), Some("given"));
+
+        let options = parse("postgres://app@replica/app", &[("PGPASSFILE", path)]);
+        assert_eq!(options.password, None);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let options = parse("postgres://app@primary/app", &[("PGPASSFILE", path)]);
+            assert_eq!(options.password, None);
+        }
+    }
 }

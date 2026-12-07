@@ -50,6 +50,8 @@ DATABASE_URL=postgres://postgres@127.0.0.1/laravel
 
 Laravel selects the driver from the URL scheme: `postgres://`, `mysql://`, `mariadb://`, or `sqlite:`. Although MySQL and MariaDB share a wire protocol, their SQL syntax differs in places, so use `mariadb://` for MariaDB servers so the query builder generates MariaDB-compatible SQL.
 
+A PostgreSQL URL is read as `libpq` reads it. The `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`, `PGSSLMODE`, `PGSSLROOTCERT`, `PGSSLCERT`, `PGSSLKEY`, `PGAPPNAME`, and `PGOPTIONS` environment variables fill in whatever the URL leaves out. When neither gives a password, Laravel looks it up in the [password file](https://www.postgresql.org/docs/current/libpq-pgpass.html), `~/.pgpass` or the file named by `PGPASSFILE`.
+
 <a name="drivers"></a>
 ### Drivers
 

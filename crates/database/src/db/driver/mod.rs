@@ -5,6 +5,8 @@ pub(crate) mod error;
 pub(crate) mod mysql;
 pub(crate) mod options;
 #[cfg(feature = "database-postgres")]
+mod pgpass;
+#[cfg(feature = "database-postgres")]
 pub(crate) mod postgres;
 #[cfg(feature = "database-sqlite")]
 pub(crate) mod sqlite;
