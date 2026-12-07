@@ -811,12 +811,19 @@ impl Compiler<'_> {
                 }
                 self.json_arrows(json, !jsonb)?;
             }
+            // `json_unquote` turns a JSON null into the text "null", so a JSON null reads as NULL
+            // instead, as it does on the other drivers and in `is_null`.
             Driver::MySql | Driver::MariaDb => {
-                self.sql.push_str("json_unquote(json_extract(");
+                self.sql.push_str("case when json_type(json_extract(");
                 self.column_name(column);
                 self.sql.push_str(", ");
                 self.json_path(json)?;
-                self.sql.push_str("))");
+                self.sql
+                    .push_str(")) <> json_type('null') then json_unquote(json_extract(");
+                self.column_name(column);
+                self.sql.push_str(", ");
+                self.json_path(json)?;
+                self.sql.push_str(")) end");
             }
             Driver::Sqlite => {
                 self.sql.push_str("json_extract(");
