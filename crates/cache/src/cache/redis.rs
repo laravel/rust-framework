@@ -115,6 +115,10 @@ impl Store for RedisStore {
             .map_err(self.failed())
     }
 
+    async fn forever(&self, key: &str, value: String) -> Result<()> {
+        self.connection()?.set(key, value).await.map_err(self.failed())
+    }
+
     async fn add(&self, key: &str, value: String, ttl: Duration) -> Result<bool> {
         let stored = self
             .connection()?

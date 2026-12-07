@@ -128,6 +128,19 @@ pub(crate) async fn store_contract(app: &Application, cache: &Repository) -> lar
     assert!(cache.touch("removed", Duration::ZERO).await?);
     assert!(!cache.has("removed").await?, "a zero lifetime removes the key");
 
+    cache.put("theme", "light", MINUTE).await?;
+    cache.forever("theme", "dark").await?;
+    let remembered = cache.remember_forever("locale", || async { Ok("en".to_owned()) });
+    assert_eq!(remembered.await?, "en");
+    app.travel(HOUR);
+    assert_eq!(
+        cache.get::<String>("theme").await?.as_deref(),
+        Some("dark"),
+        "forever replaced the value's lifetime"
+    );
+    let remembered = cache.remember_forever("locale", || async { Ok("nl".to_owned()) });
+    assert_eq!(remembered.await?, "en", "the remembered value outlived the hour");
+
     cache.put_many([("a", 1), ("b", 2), ("a", 3)], MINUTE).await?;
     cache.put_many([("b", 4)], MINUTE).await?;
     assert_eq!(
@@ -238,6 +251,20 @@ async fn the_memory_store_keeps_the_store_contract() -> laravel::Result<()> {
 
     app.scope(async || store_contract(&app, &cache::store("memory")?).await)
         .await
+}
+
+#[tokio::test]
+async fn the_memory_store_keeps_values_stored_forever_without_an_expiry() -> laravel::Result<()> {
+    let app = app();
+
+    app.scope(async || {
+        cache::forever("theme", "dark").await?;
+        app.travel(Duration::from_secs(100 * 365 * 24 * 60 * 60));
+
+        assert_eq!(cache::get::<String>("theme").await?.as_deref(), Some("dark"));
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]

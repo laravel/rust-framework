@@ -34,8 +34,9 @@ const TARGET: &str = crate::foundation::telemetry::CACHE_TARGET;
 ///
 /// Each key the repository reads, writes, or removes, and each flush, logs a `debug` line on the
 /// `laravel::cache` target with the store's name, the key without the prefix, and `duration_ms`.
-/// Writes also log `ttl_seconds`. For `many` and `put_many`, each key's line has the whole batch's
-/// duration. Counters, `touch`, locks, and the keys `flexible` keeps for itself aren't logged.
+/// Writes with a lifetime also log `ttl_seconds`. For `many` and `put_many`, each key's line has
+/// the whole batch's duration. Counters, `touch`, locks, and the keys `flexible` keeps for itself
+/// aren't logged.
 ///
 /// A repository's operations panic outside the application. To use a repository in a task,
 /// spawn the task with [`laravel::task::spawn`](crate::task::spawn), not `tokio::spawn`.
@@ -218,7 +219,37 @@ impl Repository {
         let span = self.span("cache.put", Some(key));
         self.trace(&span, self.store.put(&prefixed, value, ttl)).await?;
         self.forget_memoized(&context, [prefixed.as_str()]);
-        span.in_scope(|| self.written(key, ttl, started.elapsed()));
+        span.in_scope(|| self.written(key, Some(ttl), started.elapsed()));
+
+        Ok(())
+    }
+
+    /// Store a value that doesn't expire. The memory and Redis stores keep it without an expiry,
+    /// and the database store keeps it for ten years.
+    ///
+    /// ```no_run
+    /// # async fn example() -> laravel::Result<()> {
+    /// laravel::cache::forever("greeting", "Hello").await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails when the value can't be serialized, or when the store can't be written.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside an application context.
+    pub async fn forever(&self, key: &str, value: impl Serialize) -> Result<()> {
+        let context = context();
+        let value = self.encode(key, value)?;
+
+        let started = Instant::now();
+        let prefixed = self.key(key);
+        let span = self.span("cache.put", Some(key));
+        self.trace(&span, self.store.forever(&prefixed, value)).await?;
+        self.forget_memoized(&context, [prefixed.as_str()]);
+        span.in_scope(|| self.written(key, None, started.elapsed()));
 
         Ok(())
     }
@@ -276,7 +307,7 @@ impl Repository {
         let duration = started.elapsed();
         span.in_scope(|| {
             for key in &keys {
-                self.written(key, ttl, duration);
+                self.written(key, Some(ttl), duration);
             }
         });
 
@@ -309,7 +340,7 @@ impl Repository {
         let added = self.trace(&span, self.store.add(&prefixed, value, ttl)).await?;
         self.forget_memoized(&context, [prefixed.as_str()]);
         if added {
-            span.in_scope(|| self.written(key, ttl, started.elapsed()));
+            span.in_scope(|| self.written(key, Some(ttl), started.elapsed()));
         }
 
         Ok(added)
@@ -528,6 +559,44 @@ impl Repository {
 
         let value = callback().await?;
         self.put(key, &value, ttl).await?;
+
+        Ok(value)
+    }
+
+    /// The cached value of a key, or else the callback's value, which `remember_forever` stores
+    /// [forever](Self::forever). See [`remember`](Self::remember).
+    ///
+    /// ```no_run
+    /// # #[derive(serde::Serialize, serde::Deserialize)] struct User;
+    /// # async fn find_users() -> laravel::Result<Vec<User>> { Ok(Vec::new()) }
+    /// # async fn example() -> laravel::Result<()> {
+    /// let users: Vec<User> = laravel::cache::remember_forever("users", || async {
+    ///     find_users().await
+    /// }).await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be read or written, or with the callback's error.
+    ///
+    /// # Panics
+    ///
+    /// Panics outside an application context.
+    pub async fn remember_forever<T, F, Fut>(&self, key: &str, callback: F) -> Result<T>
+    where
+        T: Serialize + DeserializeOwned,
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<T>>,
+    {
+        if let (Some(value), _) = self.read(key).await?
+            && let Ok(value) = serde_json::from_str(&value)
+        {
+            return Ok(value);
+        }
+
+        let value = callback().await?;
+        self.forever(key, &value).await?;
 
         Ok(value)
     }
@@ -810,12 +879,12 @@ impl Repository {
         }
     }
 
-    fn written(&self, key: &str, ttl: Duration, duration: Duration) {
+    fn written(&self, key: &str, ttl: Option<Duration>, duration: Duration) {
         tracing::debug!(
             target: TARGET,
             store = %self.name,
             key,
-            ttl_seconds = ttl.as_secs(),
+            ttl_seconds = ttl.map(|ttl| ttl.as_secs()),
             duration_ms = duration_ms(duration),
             "Cache key written",
         );
@@ -841,7 +910,7 @@ impl Repository {
         let span = self.span("cache.put", Some(key));
         self.trace(&span, self.store.put_many(values, stale)).await?;
         self.forget_memoized(&context, [value_key.as_str(), created_key.as_str()]);
-        span.in_scope(|| self.written(key, stale, started.elapsed()));
+        span.in_scope(|| self.written(key, Some(stale), started.elapsed()));
 
         Ok(())
     }

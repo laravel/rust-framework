@@ -17,6 +17,10 @@ impl Store for LazyStore {
         self.get().await?.put(key, value, ttl).await
     }
 
+    async fn forever(&self, key: &str, value: String) -> Result<()> {
+        self.get().await?.forever(key, value).await
+    }
+
     async fn add(&self, key: &str, value: String, ttl: Duration) -> Result<bool> {
         self.get().await?.add(key, value, ttl).await
     }

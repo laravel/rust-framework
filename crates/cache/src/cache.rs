@@ -386,6 +386,19 @@ pub async fn put(key: &str, value: impl Serialize, ttl: impl Into<ZonedDateTimeA
     default_store()?.put(key, value, ttl).await
 }
 
+/// Store a value that doesn't expire in the default store. See [`Repository::forever`].
+///
+/// # Errors
+///
+/// Fails when the value can't be serialized, or when the store can't be written.
+///
+/// # Panics
+///
+/// Panics outside an application context.
+pub async fn forever(key: &str, value: impl Serialize) -> Result<()> {
+    default_store()?.forever(key, value).await
+}
+
 /// Store several values in the default store for `ttl`. See [`Repository::put_many`].
 ///
 /// # Errors
@@ -498,6 +511,25 @@ where
     Fut: Future<Output = Result<T>>,
 {
     default_store()?.remember(key, ttl, callback).await
+}
+
+/// The cached value of a key in the default store, or else the callback's value, which is then
+/// cached forever. See [`Repository::remember_forever`].
+///
+/// # Errors
+///
+/// Fails when the store can't be read or written, or with the callback's error.
+///
+/// # Panics
+///
+/// Panics outside an application context.
+pub async fn remember_forever<T, F, Fut>(key: &str, callback: F) -> Result<T>
+where
+    T: Serialize + DeserializeOwned,
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<T>>,
+{
+    default_store()?.remember_forever(key, callback).await
 }
 
 /// The cached value of a key in the default store. A stale value is still returned while a

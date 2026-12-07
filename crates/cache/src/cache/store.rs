@@ -55,11 +55,12 @@ use crate::error::{Error, Result};
 ///
 /// Keys arrive with the cache prefix already applied. Values are JSON that the
 /// [`Repository`](super::Repository) encodes. An integer is stored as its decimal digits, so a
-/// store can increment it in place. Every value arrives with a TTL, which is never zero.
+/// store can increment it in place. Every value arrives with a TTL, which is never zero, except a
+/// value stored [`forever`](Self::forever).
 ///
-/// By default, `increment_or_add`, `touch`, `many`, and `put_many` call the required methods. A
-/// store may override them to do the work in one step. `compare_and_swap` fails by default, and
-/// [rate limiting](crate::rate_limit) needs it.
+/// By default, `forever`, `increment_or_add`, `touch`, `many`, and `put_many` call the required
+/// methods. A store may override them to do the work in one step. `compare_and_swap` fails by
+/// default, and [rate limiting](crate::rate_limit) needs it.
 ///
 /// [Locks](super::Lock) are optional. A store supports them by implementing the five lock methods,
 /// from [`acquire_lock`](Self::acquire_lock) to [`lock_owner`](Self::lock_owner), which fail by
@@ -80,6 +81,19 @@ pub trait Store: Send + Sync + 'static {
     ///
     /// Fails when the store can't be written.
     fn put(&self, key: &str, value: String, ttl: Duration) -> impl Future<Output = Result<()>> + Send;
+
+    /// Store a value that doesn't expire, replacing any value and expiry the key had.
+    ///
+    /// By default, `forever` [puts](Self::put) the value for ten years, as Laravel's database
+    /// store does. A store that can keep a value without an expiry overrides it, as the memory
+    /// and Redis stores do.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the store can't be written.
+    fn forever(&self, key: &str, value: String) -> impl Future<Output = Result<()>> + Send {
+        self.put(key, value, TEN_YEARS)
+    }
 
     /// Store a value only when the key has none, atomically, and say whether it was stored.
     ///
@@ -285,6 +299,10 @@ impl<S: Store> Store for Arc<S> {
         self.as_ref().put(key, value, ttl).await
     }
 
+    async fn forever(&self, key: &str, value: String) -> Result<()> {
+        self.as_ref().forever(key, value).await
+    }
+
     async fn add(&self, key: &str, value: String, ttl: Duration) -> Result<bool> {
         self.as_ref().add(key, value, ttl).await
     }
@@ -407,6 +425,8 @@ impl Store for DiscardStore {
     }
 }
 
+const TEN_YEARS: Duration = Duration::from_secs(10 * 365 * 24 * 60 * 60);
+
 fn locks_unsupported() -> Error {
     crate::error::fail("this cache store doesn't support locks")
 }
@@ -454,6 +474,7 @@ impl std::error::Error for UnusableValue {}
 pub trait ErasedStore: Send + Sync {
     fn get<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>>>;
     fn put<'a>(&'a self, key: &'a str, value: String, ttl: Duration) -> BoxFuture<'a, Result<()>>;
+    fn forever<'a>(&'a self, key: &'a str, value: String) -> BoxFuture<'a, Result<()>>;
     fn add<'a>(&'a self, key: &'a str, value: String, ttl: Duration) -> BoxFuture<'a, Result<bool>>;
     fn increment<'a>(&'a self, key: &'a str, by: i64) -> BoxFuture<'a, Result<Option<i64>>>;
     fn forget<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<bool>>;
@@ -484,6 +505,10 @@ impl<S: Store> ErasedStore for S {
 
     fn put<'a>(&'a self, key: &'a str, value: String, ttl: Duration) -> BoxFuture<'a, Result<()>> {
         Box::pin(Store::put(self, key, value, ttl))
+    }
+
+    fn forever<'a>(&'a self, key: &'a str, value: String) -> BoxFuture<'a, Result<()>> {
+        Box::pin(Store::forever(self, key, value))
     }
 
     fn add<'a>(&'a self, key: &'a str, value: String, ttl: Duration) -> BoxFuture<'a, Result<bool>> {

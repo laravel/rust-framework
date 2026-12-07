@@ -245,6 +245,14 @@ let titles: Vec<String> = cache::remember("posts:titles", 1.hour(), async || {
 
 Because the closure returns a `laravel::Result`, you may use `?` inside it. If the closure returns an error, `remember` propagates the error without caching anything.
 
+To compute a value once and keep it until you remove it, use `cache::remember_forever`, which stores the closure's value [forever](#storing-items-forever):
+
+```rust
+use crate::models::Country;
+
+let countries: Vec<Country> = cache::remember_forever("countries", async || Country::all().await).await?;
+```
+
 If several concurrent requests miss the cache at the same time, each runs the closure. When the work should only run once at a time, coordinate it with an [atomic lock](#atomic-locks).
 
 <a name="stale-while-revalidate"></a>
@@ -271,7 +279,7 @@ Because the closure may execute after the HTTP response is sent, move or clone a
 <a name="storing-items"></a>
 ### Storing items
 
-Use `cache::put` to store a value for a given lifetime. Every cached item requires an expiration duration, so give values that rarely change a longer lifetime:
+Use `cache::put` to store a value for a given lifetime:
 
 ```rust
 use laravel::cache;
@@ -300,6 +308,17 @@ cache::put_many([("user:1:name", "Taylor"), ("user:2:name", "Abigail")], 10.minu
 
 cache::touch("report:monthly", 30.minutes()).await?;
 ```
+
+<a name="storing-items-forever"></a>
+#### Storing items forever
+
+Use `cache::forever` to store a value that doesn't expire. It stays in the cache until you remove it with `cache::forget`, or until the store evicts it:
+
+```rust
+cache::forever("settings:theme", "dark").await?;
+```
+
+The `memory` and `redis` stores keep the value without an expiration. Like Laravel's database store in PHP, the `database` store keeps it for ten years. A [custom driver](#custom-drivers) also keeps it for ten years, unless it implements `forever`.
 
 <a name="counters"></a>
 ### Counters
@@ -571,6 +590,15 @@ impl Store for MemcachedStore {
         // Delete every key...
         todo!()
     }
+}
+```
+
+If your backend can keep a value without an expiration, also implement `forever`. Otherwise, Laravel stores values cached forever with a ten-year lifetime:
+
+```rust
+async fn forever(&self, key: &str, value: String) -> laravel::Result<()> {
+    // Store the value under the key without an expiration...
+    todo!()
 }
 ```
 

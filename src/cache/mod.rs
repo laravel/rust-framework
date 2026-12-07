@@ -37,8 +37,8 @@ pub(crate) use laravel_cache::cache::*;
 #[doc(inline)]
 pub use laravel_cache::cache::{
     Block, CacheManager, DiscardStore, Drivers, Lock, LockTimeout, MemoryStore, Repository, Store, StoreDefinition,
-    add, decrement, flexible, flush, forget, get, has, increment, increment_or_add, lock, manager, many, memo, pull,
-    put, put_many, remember, restore_lock, store, touch,
+    add, decrement, flexible, flush, forever, forget, get, has, increment, increment_or_add, lock, manager, many, memo,
+    pull, put, put_many, remember, remember_forever, restore_lock, store, touch,
 };
 
 /// Define a migration's `migrate` function to create the `database` cache store's tables.

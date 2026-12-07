@@ -167,6 +167,15 @@ async fn store_contract(app: &Application) -> laravel::Result<()> {
     );
     cache.lock("shared", MINUTE).force_release().await?;
 
+    cache.forever("theme", "dark").await?;
+    app.travel(Duration::from_secs(10 * 365 * 24 * 60 * 60 - 60));
+    assert!(cache.has("theme").await?);
+    app.travel(MINUTE);
+    assert!(
+        !cache.has("theme").await?,
+        "forever keeps a value for ten years, as Laravel's database store does"
+    );
+
     prune_contract(app, &cache).await?;
     app.travel_back();
     Ok(())

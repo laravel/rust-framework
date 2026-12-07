@@ -129,6 +129,10 @@ impl Store for FailoverStore {
         self.attempt(|store| store.put(key, value.clone(), ttl)).await
     }
 
+    async fn forever(&self, key: &str, value: String) -> Result<()> {
+        self.attempt(|store| store.forever(key, value.clone())).await
+    }
+
     async fn add(&self, key: &str, value: String, ttl: Duration) -> Result<bool> {
         self.attempt(|store| store.add(key, value.clone(), ttl)).await
     }

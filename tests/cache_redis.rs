@@ -113,6 +113,15 @@ async fn values_contract(app: &Application, prefix: &str) -> laravel::Result<()>
         assert!(expires_in(&mut values, &raw(key)).await > 1_000_000_000_000_000);
     }
 
+    cache.put("theme", "light", MINUTE).await?;
+    cache.forever("theme", "dark").await?;
+    assert_eq!(values.get(raw("theme")).await?.as_deref(), Some(r#""dark""#));
+    assert_eq!(
+        expires_in(&mut values, &raw("theme")).await,
+        -1,
+        "forever leaves the key without an expiry, as Laravel does"
+    );
+
     cache.put("brief", true, Duration::from_millis(50)).await?;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(cache.get::<bool>("brief").await?, None);

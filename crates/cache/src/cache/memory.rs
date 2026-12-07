@@ -95,6 +95,11 @@ impl Store for MemoryStore {
         Ok(())
     }
 
+    async fn forever(&self, key: &str, value: String) -> Result<()> {
+        // A lifetime too long to represent never expires...
+        self.put(key, value, Duration::MAX).await
+    }
+
     async fn add(&self, key: &str, value: String, ttl: Duration) -> Result<bool> {
         let now = crate::clock::system_now();
         let mut entries = self.entries();

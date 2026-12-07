@@ -68,14 +68,20 @@ async fn writes_log_each_key_written() -> laravel::Result<()> {
             );
             cache::increment("a", 1).await?;
             cache::touch("a", MINUTE).await?;
+            cache::forever("theme", "dark").await?;
             Ok::<_, laravel::Error>(())
         })
         .await?;
 
-    assert_eq!(keys(&lines, "Cache key written"), ["user", "a", "b", "claim"]);
+    assert_eq!(keys(&lines, "Cache key written"), ["user", "a", "b", "claim", "theme"]);
     let written = &logged(&lines, "Cache key written")[2]["fields"];
     assert_eq!(written["store"], "memory");
     assert_eq!(written["ttl_seconds"], 60);
+    let forever = &logged(&lines, "Cache key written")[4]["fields"];
+    assert!(
+        forever.get("ttl_seconds").is_none(),
+        "a value without an expiry has no TTL: {forever}"
+    );
     Ok(())
 }
 
