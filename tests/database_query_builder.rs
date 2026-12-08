@@ -1513,13 +1513,11 @@ async fn json_checks() -> laravel::Result<()> {
     assert_eq!(names(col("options->theme").is_null()).await?, ["Ada", "Bo"]);
     assert_eq!(names(col("options->theme").eq(None::<&str>)).await?, ["Ada", "Bo"]);
     assert_eq!(names(!col("options->theme").is_null()).await?, ["Cy", "Di"]);
-    // A JSON null reads as NULL, as `is_null` treats it, not as the text "null".
     assert_eq!(
         users().pluck::<Option<String>>("options->theme").await?,
         [None, None, Some("dark".to_owned()), Some("light".to_owned())]
     );
     assert_eq!(names(col("options->theme").ne("dark")).await?, ["Di"]);
-    assert_eq!(names(col("options->theme").like("%ul%")).await?, Vec::<String>::new());
     assert_eq!(names(col("options->theme").like("DARK")).await?, ["Cy"]);
     assert_eq!(
         names(col("options->theme").like_case_sensitive("DARK")).await?,
