@@ -591,6 +591,11 @@ async fn the_previous_url_is_the_page_before_this_one() {
         .with_cookies_from(&second)
         .await
         .assert_redirect_to("/previous");
+    app.post("/go-back")
+        .header("referer", "https://evil.example/phish")
+        .with_cookies_from(&second)
+        .await
+        .assert_redirect_to("/previous");
 }
 
 #[tokio::test]
