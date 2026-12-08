@@ -479,24 +479,26 @@ impl PgConn {
     }
 }
 
-/// Chooses the PostgreSQL parameter OID hint for `Parse`. Leaving `Null`, `Text`, `Decimal`,
-/// `Json`, `Vector`, and `Ulid` as OID 0 lets PostgreSQL infer custom enum, domain, `citext`,
-/// `json`/`jsonb`, `numeric`, `inet`, `uuid`, and `vector` types directly from SQL context.
+/// Chooses the PostgreSQL parameter OID hint for `Parse`. Typed primitives (including their `None`
+/// values) and `Decimal` send concrete OIDs, while `Text`, `Ulid`, `Json`, and `Vector` send OID 0
+/// so PostgreSQL infers custom enums, domains, `citext`, `bpchar`, `inet`, `json`/`jsonb`, and
+/// `vector` directly from SQL context.
 fn param_oid_hint(value: &Value<'_>) -> Type {
     match value {
-        Value::Boolean(Some(_)) => Type::BOOL,
-        Value::SmallInteger(Some(_)) => Type::INT2,
-        Value::Integer(Some(_)) => Type::INT4,
-        Value::BigInteger(Some(_)) | Value::UnsignedInteger(Some(_)) => Type::INT8,
-        Value::Real(Some(_)) => Type::FLOAT4,
-        Value::Double(Some(_)) => Type::FLOAT8,
-        Value::Binary(Some(_)) => Type::BYTEA,
-        Value::Date(Some(_)) => Type::DATE,
-        Value::Time(Some(_)) => Type::TIME,
-        Value::DateTime(Some(_)) => Type::TIMESTAMP,
-        Value::Timestamp(Some(_)) => Type::TIMESTAMPTZ,
-        Value::Uuid(Some(_)) => Type::UUID,
-        _ => oid_unspecified(),
+        Value::Boolean(_) => Type::BOOL,
+        Value::SmallInteger(_) => Type::INT2,
+        Value::Integer(_) => Type::INT4,
+        Value::BigInteger(_) | Value::UnsignedInteger(_) => Type::INT8,
+        Value::Real(_) => Type::FLOAT4,
+        Value::Double(_) => Type::FLOAT8,
+        Value::Binary(_) => Type::BYTEA,
+        Value::Date(_) => Type::DATE,
+        Value::Time(_) => Type::TIME,
+        Value::DateTime(_) => Type::TIMESTAMP,
+        Value::Timestamp(_) => Type::TIMESTAMPTZ,
+        Value::Decimal(_) => Type::NUMERIC,
+        Value::Uuid(_) => Type::UUID,
+        Value::Text(_) | Value::Ulid(_) | Value::Json(_) | Value::Vector(_) => oid_unspecified(),
     }
 }
 
