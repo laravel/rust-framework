@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use laravel::auth::{Access, Auth, Authenticatable, Authenticated, Authorizable, RememberToken, UserProvider, policy};
 use laravel::hash::PasswordHash;
-use laravel::routing::{Bound, RouteModel};
+use laravel::routing::{Bound, RouteModel, resource};
 use laravel::testing::prelude::*;
 use laravel::validation::{Valid, Validate};
 use serde::Deserialize;
@@ -102,6 +102,10 @@ impl PostPolicy {
         post.published || user.is_some_and(|user| user.id == post.user_id)
     }
 
+    fn create(_user: &User) -> bool {
+        true
+    }
+
     fn update(user: &User, post: &Post) -> Access {
         if user.id == post.user_id {
             Access::allow()
@@ -164,6 +168,38 @@ async fn move_post(Valid(_): Valid<MovePost>) -> &'static str {
     "Moved"
 }
 
+async fn can_show(Bound(post): Bound<Post>) -> String {
+    format!("Can show {}", post.id)
+}
+
+async fn can_update(Bound(post): Bound<Post>) -> String {
+    format!("Can update {}", post.id)
+}
+
+async fn can_create() -> &'static str {
+    "Can create"
+}
+
+async fn can_delete(Bound(post): Bound<Post>) -> String {
+    format!("Can delete {}", post.id)
+}
+
+async fn can_move() -> &'static str {
+    "Can move"
+}
+
+mod can_photos {
+    use laravel::routing::Params;
+
+    pub async fn show(Params(post): Params<u64>) -> String {
+        format!("can_photos.show {post}")
+    }
+
+    pub async fn update(Params(post): Params<u64>) -> String {
+        format!("can_photos.update {post}")
+    }
+}
+
 async fn update_name(Valid(input): Valid<UpdateName>) -> String {
     format!("Renamed to {}", input.name)
 }
@@ -185,6 +221,33 @@ fn app() -> Application {
                 route.delete("/posts/{post}", destroy);
                 route.put("/posts/{post}/categories/{category}", move_post);
                 route.put("/name", update_name);
+
+                route.get("/can/posts/create", can_create).can(PostPolicy::create, ());
+                route.get("/can/posts/{post}", can_show).can(PostPolicy::view, "post");
+                route
+                    .put("/can/posts/{post}", can_update)
+                    .can(PostPolicy::update, "post");
+                route
+                    .delete("/can/posts/{post}", can_delete)
+                    .can(PostPolicy::delete, "post");
+                route
+                    .put("/can/posts/{post}/categories/{category}", can_move)
+                    .can(PostPolicy::move_to, ("post", "category"));
+                route.get("/can/missing", can_create).can(PostPolicy::view, "post");
+
+                route
+                    .prefix("/can/group")
+                    .can(PostPolicy::update, "post")
+                    .group(|route| {
+                        route.put("/posts/{post}", can_update);
+                    });
+
+                route
+                    .prefix("/can/resource")
+                    .can(PostPolicy::view, "post")
+                    .group(|route| {
+                        resource!(can_photos::{show, update}).parameters([("can_photos", "post")]);
+                    });
             });
         })
         .create()
@@ -281,6 +344,117 @@ async fn form_types_pass_several_records_to_a_policy() {
         .acting_as(&user(9))
         .await
         .assert_ok();
+}
+
+#[tokio::test]
+async fn routes_authorize_before_the_handler_runs() {
+    let app = app();
+
+    app.get("/can/posts/2").await.assert_ok().assert_see("Can show 2");
+    app.get("/can/posts/1")
+        .acting_as(&user(1))
+        .await
+        .assert_ok()
+        .assert_see("Can show 1");
+    app.get("/can/posts/1")
+        .acting_as(&user(2))
+        .header("accept", "application/json")
+        .await
+        .assert_forbidden()
+        .assert_json_path("message", "This action is unauthorized.");
+
+    app.put("/can/posts/1")
+        .acting_as(&user(1))
+        .await
+        .assert_ok()
+        .assert_see("Can update 1");
+    app.put("/can/posts/1")
+        .acting_as(&user(2))
+        .header("accept", "application/json")
+        .await
+        .assert_forbidden()
+        .assert_json_path("message", "You do not own this post.");
+    app.put("/can/posts/1")
+        .header("accept", "application/json")
+        .await
+        .assert_forbidden()
+        .assert_json_path("message", "This action is unauthorized.");
+
+    app.get("/can/posts/create")
+        .acting_as(&user(1))
+        .await
+        .assert_ok()
+        .assert_see("Can create");
+
+    app.put("/can/posts/1/categories/rust")
+        .acting_as(&user(1))
+        .await
+        .assert_ok()
+        .assert_see("Can move");
+    app.put("/can/posts/1/categories/news")
+        .acting_as(&user(1))
+        .await
+        .assert_forbidden();
+}
+
+#[tokio::test]
+async fn routes_check_asynchronous_abilities() {
+    let app = app();
+
+    app.delete("/can/posts/1")
+        .acting_as(&user(1))
+        .await
+        .assert_ok()
+        .assert_see("Can delete 1");
+    app.delete("/can/posts/1").acting_as(&user(2)).await.assert_not_found();
+    app.delete("/can/posts/1")
+        .acting_as(&user(9))
+        .await
+        .assert_ok()
+        .assert_see("Can delete 1");
+}
+
+#[tokio::test]
+async fn routes_check_abilities_on_groups_and_resources() {
+    let app = app();
+
+    app.put("/can/group/posts/1")
+        .acting_as(&user(1))
+        .await
+        .assert_ok()
+        .assert_see("Can update 1");
+    app.put("/can/group/posts/1")
+        .acting_as(&user(2))
+        .await
+        .assert_forbidden();
+
+    app.get("/can/resource/can-photos/1")
+        .acting_as(&user(1))
+        .await
+        .assert_ok()
+        .assert_see("can_photos.show 1");
+    app.get("/can/resource/can-photos/1")
+        .acting_as(&user(2))
+        .await
+        .assert_forbidden();
+}
+
+#[tokio::test]
+async fn routes_load_the_policys_models_like_route_binding_does() {
+    let app = app();
+    let before = finds(&app).await;
+
+    app.get("/can/posts/1").acting_as(&user(1)).await.assert_ok();
+
+    assert_eq!(
+        finds(&app).await - before,
+        1,
+        "`can` and the handler's `Bound` share one lookup"
+    );
+
+    app.get("/can/posts/3").acting_as(&user(1)).await.assert_not_found();
+    app.get("/can/posts/first").acting_as(&user(1)).await.assert_not_found();
+    app.get("/can/missing").acting_as(&user(1)).await.assert_not_found();
 }
 
 #[tokio::test]

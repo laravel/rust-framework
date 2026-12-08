@@ -406,6 +406,8 @@ route.prefix("/admin").middleware(Authenticate).group(|route| {
 
 `without_middleware` also works on middleware from the `web` and `api` groups (like CSRF protection), and on a whole group when you call it before `group`. To learn more, check out the middleware guide's section on [excluding middleware](middleware.md#excluding-middleware).
 
+To check a policy method before a route or a group runs, call `can` with the method and the route parameters that hold its records. See [authorizing a route](authorization.md#authorizing-a-route).
+
 <a name="domain-routing"></a>
 ### Domain routing
 

@@ -9,6 +9,7 @@
     - [Asynchronous checks](#asynchronous-checks)
 - [Checking abilities](#checking-abilities)
     - [Authorizing via Auth or Request](#checking-the-current-user)
+    - [Authorizing a route](#authorizing-a-route)
     - [Passing more arguments](#passing-more-arguments)
     - [Authorizing a form](#authorizing-a-form)
     - [Checking types other than users](#checking-types-other-than-users)
@@ -335,6 +336,40 @@ pub async fn create(request: Request) -> laravel::Result<Page> {
 ```
 
 Guests receive a `403` from `authorize` and `false` from `can` unless the policy method accepts [`Option<&User>`](#guests).
+
+<a name="authorizing-a-route"></a>
+### Authorizing a route
+
+A route may check a policy method before its handler runs with `can`. Name the route parameters that hold the method's records, in the method's order; `can` loads them the way [route model binding](models.md#route-model-binding) does and passes them to the policy, so the handler does not need to call `authorize`:
+
+```rust
+route.get("/posts/{post}", show).can(PostPolicy::view, "post");
+route.put("/posts/{post}", update).can(PostPolicy::update, "post");
+```
+
+Pass `()` when the method takes no record, as for `PostPolicy::create`:
+
+```rust
+route.get("/posts/create", create).can(PostPolicy::create, ());
+```
+
+For a method with several records, name each parameter in the method's order:
+
+```rust
+route
+    .put("/posts/{post}/move/{category}", move_post)
+    .can(PostPolicy::move_to, ("post", "category"));
+```
+
+Calling `can` on a route group checks every route in the group:
+
+```rust
+route.prefix("/admin").can(PostPolicy::create, ()).group(|route| {
+    route.get("/posts/create", create);
+});
+```
+
+A denied request gets the same response as `authorize`. A record that does not exist, a route parameter that does not parse, or a route that lacks the parameter gets a `404`. A guest is denied unless the method accepts [`Option<&User>`](#guests); put an authentication middleware before `can` when you want guests redirected to the login page instead.
 
 <a name="passing-more-arguments"></a>
 ### Passing more arguments

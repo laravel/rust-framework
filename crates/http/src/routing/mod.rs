@@ -3,6 +3,7 @@
 
 #[doc(hidden)]
 pub mod assets;
+mod can;
 mod dispatch;
 mod domain;
 mod files;
@@ -23,6 +24,8 @@ pub mod table;
 #[doc(hidden)]
 pub mod url;
 
+#[doc(hidden)]
+pub use self::can::{RouteAbility, RouteModels, RouteParameters};
 pub use self::files::Routing;
 #[doc(hidden)]
 pub use self::handler::HandlerId;

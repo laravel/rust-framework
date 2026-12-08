@@ -5,10 +5,12 @@ use std::panic::Location;
 use axum::routing::{MethodFilter, MethodRouter};
 use http::{Method, StatusCode};
 
+use super::can::{RouteAbility, RouteModels, RouteParameters};
 use super::handler::{Handler, HandlerId};
 use super::redirect;
 use super::resource::{Resource, ResourceRoutes};
 use super::table::{CurrentRoute, Group};
+use crate::auth::Authenticatable;
 use crate::head::Head;
 use crate::http::redirect::Redirect;
 use crate::http::{IntoMiddleware, MiddlewareGroup};
@@ -461,6 +463,42 @@ impl<'a> RouteGroup<'a> {
         self
     }
 
+    /// Check a policy method before each of the group's routes runs, as [`Route::can`] does.
+    ///
+    /// The policy's records come from the group's route parameters, which each route must have.
+    /// This example checks permission to create a post, a method that takes no record:
+    ///
+    /// ```
+    /// use laravel::auth::policy;
+    /// use laravel::routing::Router;
+    ///
+    /// # #[derive(Clone, laravel::auth::Authenticatable)]
+    /// # pub struct User { id: i64, password: Option<laravel::hash::PasswordHash>, remember_token: Option<laravel::auth::RememberToken> }
+    /// # pub struct PostPolicy;
+    /// # #[policy]
+    /// # impl PostPolicy {
+    /// #     pub fn create(_user: &User) -> bool { true }
+    /// # }
+    /// # async fn create() -> &'static str { "Created" }
+    /// fn routes(route: &mut Router) {
+    ///     route.prefix("/admin").can(PostPolicy::create, ()).group(|route| {
+    ///         route.get("/posts/create", create);
+    ///     });
+    /// }
+    /// ```
+    pub fn can<U, Models, Marker, F>(mut self, ability: F, parameters: impl RouteParameters) -> Self
+    where
+        U: Authenticatable,
+        Models: RouteModels + 'static,
+        Marker: 'static,
+        F: RouteAbility<U, Models, Marker> + 'static,
+    {
+        self.attributes
+            .middleware
+            .append(super::can::middleware(ability, parameters));
+        self
+    }
+
     /// Merge head metadata into the group's routes. Nested groups merge from the outer group to
     /// the inner one, and a route's own [`with_head`](Route::with_head) merges last.
     ///
@@ -597,6 +635,60 @@ impl Route {
     /// Add middleware to the route.
     pub fn middleware(&mut self, middleware: impl IntoMiddleware) -> &mut Self {
         self.middleware.append(middleware);
+        self
+    }
+
+    /// Check a policy method before this route's handler runs, as
+    /// [`Request::authorize`](crate::http::Request::authorize) does.
+    ///
+    /// The policy method's record arguments come from route parameters, which you name in the
+    /// method's order: `"post"` for `/posts/{post}`, or `("post", "category")` for a method that
+    /// takes both records. Pass `()` for a method without a record, such as
+    /// `PostPolicy::create`. Each record is loaded the way [route model
+    /// binding](crate::routing::RouteModel) loads it, once per request, so the policy and the
+    /// handler share it:
+    ///
+    /// ```
+    /// use laravel::auth::policy;
+    /// use laravel::routing::{RouteModel, Router};
+    ///
+    /// # #[derive(Clone, laravel::auth::Authenticatable)]
+    /// # pub struct User { id: i64, password: Option<laravel::hash::PasswordHash>, remember_token: Option<laravel::auth::RememberToken> }
+    /// #[derive(Clone)]
+    /// pub struct Post;
+    /// # impl RouteModel for Post {
+    /// #     const PARAMETER: &'static str = "post";
+    /// #     type Key = i64;
+    /// #     async fn find(_: i64) -> laravel::Result<Option<Self>> { Ok(None) }
+    /// # }
+    /// # pub struct PostPolicy;
+    /// # #[policy]
+    /// # impl PostPolicy {
+    /// #     pub fn update(_user: &User, _post: &Post) -> bool { true }
+    /// # }
+    /// # async fn update() -> &'static str { "Updated" }
+    /// fn routes(route: &mut Router) {
+    ///     route.get("/posts/{post}", update).can(PostPolicy::update, "post");
+    /// }
+    /// ```
+    ///
+    /// A denied request gets the policy's response, and a record that doesn't exist gets the
+    /// same `404` as route model binding. A guest gets the denial that
+    /// [`Request::authorize`](crate::http::Request::authorize) gives, unless the method takes
+    /// `Option<&User>`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the number of parameter names doesn't match the number of records that the
+    /// policy method takes.
+    pub fn can<U, Models, Marker, F>(&mut self, ability: F, parameters: impl RouteParameters) -> &mut Self
+    where
+        U: Authenticatable,
+        Models: RouteModels + 'static,
+        Marker: 'static,
+        F: RouteAbility<U, Models, Marker> + 'static,
+    {
+        self.middleware.append(super::can::middleware(ability, parameters));
         self
     }
 
