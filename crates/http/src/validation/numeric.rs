@@ -6,7 +6,7 @@ use num_bigint::BigUint;
 
 use super::Field;
 use super::messages::{Message, display_value};
-use crate::http::input::InputValue;
+use crate::http::input::{InputNumber, InputValue};
 
 /// A bound or divisor for the numeric rules, converted from a Rust integer or float.
 ///
@@ -188,30 +188,30 @@ impl Decimal {
 fn digits_mod(digits: &str, modulus: &BigUint) -> BigUint {
     if let Ok(modulus) = u64::try_from(modulus) {
         let modulus = u128::from(modulus);
-        let mut remainder = 0_u128;
-        for chunk in digits.as_bytes().chunks(18) {
-            let mut value = 0_u64;
-            let mut scale = 1_u64;
-            for &byte in chunk {
-                value = value * 10 + u64::from(byte - b'0');
-                scale *= 10;
-            }
-            remainder = (remainder * u128::from(scale) + u128::from(value)) % modulus;
-        }
+        let remainder = digits.as_bytes().chunks(18).fold(0_u128, |remainder, chunk| {
+            let (value, scale) = parse_digit_chunk(chunk);
+            (remainder * u128::from(scale) + u128::from(value)) % modulus
+        });
         return BigUint::from(remainder);
     }
 
-    let mut remainder = BigUint::default();
-    for chunk in digits.as_bytes().chunks(18) {
-        let mut value = 0_u64;
-        let mut scale = 1_u64;
-        for &byte in chunk {
-            value = value * 10 + u64::from(byte - b'0');
-            scale *= 10;
-        }
-        remainder = (remainder * scale + value) % modulus;
+    digits
+        .as_bytes()
+        .chunks(18)
+        .fold(BigUint::default(), |remainder, chunk| {
+            let (value, scale) = parse_digit_chunk(chunk);
+            (remainder * scale + value) % modulus
+        })
+}
+
+fn parse_digit_chunk(chunk: &[u8]) -> (u64, u64) {
+    let mut value = 0_u64;
+    let mut scale = 1_u64;
+    for &byte in chunk {
+        value = value * 10 + u64::from(byte - b'0');
+        scale *= 10;
     }
-    remainder
+    (value, scale)
 }
 
 fn parse_exponent(text: &str) -> Option<i64> {
@@ -222,11 +222,11 @@ fn parse_exponent(text: &str) -> Option<i64> {
     text.parse::<i64>().ok()
 }
 
-pub(super) fn same_number(left: &serde_json::Number, right: &serde_json::Number) -> bool {
+pub(super) fn same_number(left: &InputNumber, right: &InputNumber) -> bool {
     if left.is_f64() != right.is_f64() {
         return false;
     }
-    match (Decimal::parse(&left.to_string()), Decimal::parse(&right.to_string())) {
+    match (Decimal::parse(left.as_str()), Decimal::parse(right.as_str())) {
         (Some(left), Some(right)) => left == right,
         _ => left == right,
     }

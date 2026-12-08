@@ -1,11 +1,12 @@
 //! Middleware that normalize string input before handlers read it.
 
+use std::fmt::{self, Write as _};
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
 use crate::error::Result;
-use crate::http::input::PASSWORD_FIELDS;
+use crate::http::input::{PASSWORD_FIELDS, Transform, Transforms};
 use crate::http::{Middleware, Next};
 use crate::http::{Request, Response};
 
@@ -25,9 +26,16 @@ use crate::http::{Request, Response};
 ///     middleware.replace(TrimStrings::except(["signature"]));
 /// }
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TrimStrings {
     except: Arc<[String]>,
+    transform: Transform,
+}
+
+impl fmt::Debug for TrimStrings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TrimStrings").field("except", &self.except).finish()
+    }
 }
 
 impl TrimStrings {
@@ -40,31 +48,50 @@ impl TrimStrings {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        Self {
-            except: PASSWORD_FIELDS
-                .into_iter()
-                .map(str::to_owned)
-                .chain(fields.into_iter().map(Into::into))
-                .collect(),
-        }
+        let except: Arc<[String]> = PASSWORD_FIELDS
+            .into_iter()
+            .map(str::to_owned)
+            .chain(fields.into_iter().map(Into::into))
+            .collect();
+        let transform = build_trim_transform(Arc::clone(&except));
+        Self { except, transform }
     }
 
-    fn transform(&self) -> impl Fn(&mut Map<String, Value>) + Send + Sync + 'static {
-        let except = Arc::clone(&self.except);
+    pub(crate) fn apply_to_http(&self, request: &mut axum::extract::Request, can_skip_empty: bool) {
+        defer_transform(&self.transform, request, can_skip_empty);
+    }
+}
 
-        move |input| {
-            each_string(input, &|path, value| {
-                if let Value::String(string) = value
-                    && !except.iter().any(|field| field == path)
-                {
-                    let trimmed = string.trim_matches(|c: char| c.is_whitespace() || c == '\0');
-                    if trimmed.len() != string.len() {
-                        *string = trimmed.to_owned();
-                    }
+/// Add the transform for whenever the input is read. When every middleware in its chain is built in
+/// (`can_skip_empty`), a request without a query string, body, or loaded input has no input to
+/// transform, so it gets none.
+fn defer_transform(transform: &Transform, request: &mut axum::extract::Request, can_skip_empty: bool) {
+    if can_skip_empty
+        && request.uri().query().is_none()
+        && http_body::Body::is_end_stream(request.body())
+        && !crate::http::request::has_loaded_input(request.extensions())
+    {
+        return;
+    }
+    request
+        .extensions_mut()
+        .get_or_insert_default::<Transforms>()
+        .push(Arc::clone(transform));
+}
+
+fn build_trim_transform(except: Arc<[String]>) -> Transform {
+    Arc::new(move |input| {
+        each_string(input, &|path, value| {
+            if let Value::String(string) = value
+                && !except.iter().any(|field| field == path)
+            {
+                let trimmed = string.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+                if trimmed.len() != string.len() {
+                    *string = trimmed.to_owned();
                 }
-            });
-        }
-    }
+            }
+        });
+    })
 }
 
 impl Default for TrimStrings {
@@ -76,7 +103,7 @@ impl Default for TrimStrings {
 
 impl Middleware for TrimStrings {
     async fn handle(&self, mut request: Request, next: Next) -> Result<Response> {
-        request.transform_input(self.transform());
+        request.transform_input_arc(Arc::clone(&self.transform));
         Ok(next.run(request).await)
     }
 }
@@ -86,9 +113,18 @@ impl Middleware for TrimStrings {
 /// `ConvertEmptyStringsToNull` is in the default global middleware, after [`TrimStrings`], so a
 /// field that holds only whitespace also becomes `null`. Like `TrimStrings`, it converts the input
 /// when the handler reads it.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ConvertEmptyStringsToNull {
     except: Arc<[String]>,
+    transform: Transform,
+}
+
+impl fmt::Debug for ConvertEmptyStringsToNull {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConvertEmptyStringsToNull")
+            .field("except", &self.except)
+            .finish()
+    }
 }
 
 impl ConvertEmptyStringsToNull {
@@ -98,54 +134,65 @@ impl ConvertEmptyStringsToNull {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        Self {
-            except: fields.into_iter().map(Into::into).collect(),
-        }
+        let except: Arc<[String]> = fields.into_iter().map(Into::into).collect();
+        let transform = build_empty_to_null_transform(Arc::clone(&except));
+        Self { except, transform }
     }
 
-    fn transform(&self) -> impl Fn(&mut Map<String, Value>) + Send + Sync + 'static {
-        let except = Arc::clone(&self.except);
-
-        move |input| {
-            each_string(input, &|path, value| {
-                if value.as_str() == Some("") && !except.iter().any(|field| field == path) {
-                    *value = Value::Null;
-                }
-            });
-        }
+    pub(crate) fn apply_to_http(&self, request: &mut axum::extract::Request, can_skip_empty: bool) {
+        defer_transform(&self.transform, request, can_skip_empty);
     }
+}
+
+fn build_empty_to_null_transform(except: Arc<[String]>) -> Transform {
+    Arc::new(move |input| {
+        each_string(input, &|path, value| {
+            if value.as_str() == Some("") && !except.iter().any(|field| field == path) {
+                *value = Value::Null;
+            }
+        });
+    })
 }
 
 impl Default for ConvertEmptyStringsToNull {
     fn default() -> Self {
-        Self::except(Vec::<String>::new())
+        Self::except(std::iter::empty::<String>())
     }
 }
 
 impl Middleware for ConvertEmptyStringsToNull {
     async fn handle(&self, mut request: Request, next: Next) -> Result<Response> {
-        request.transform_input(self.transform());
+        request.transform_input_arc(Arc::clone(&self.transform));
         Ok(next.run(request).await)
     }
 }
 
 fn each_string(input: &mut Map<String, Value>, visit: &impl Fn(&str, &mut Value)) {
+    let mut path = String::new();
     for (key, value) in input.iter_mut() {
-        walk(value, key, visit);
+        path.clear();
+        path.push_str(key);
+        walk(value, &mut path, visit);
     }
 }
 
-fn walk(value: &mut Value, path: &str, visit: &impl Fn(&str, &mut Value)) {
+fn walk(value: &mut Value, path: &mut String, visit: &impl Fn(&str, &mut Value)) {
+    let parent = path.len();
     match value {
         Value::String(_) => visit(path, value),
         Value::Array(items) => {
             for (index, item) in items.iter_mut().enumerate() {
-                walk(item, &format!("{path}.{index}"), visit);
+                let _ = write!(path, ".{index}");
+                walk(item, path, visit);
+                path.truncate(parent);
             }
         }
         Value::Object(object) => {
             for (key, item) in object.iter_mut() {
-                walk(item, &format!("{path}.{key}"), visit);
+                path.push('.');
+                path.push_str(key);
+                walk(item, path, visit);
+                path.truncate(parent);
             }
         }
         _ => {}
@@ -170,8 +217,8 @@ mod tests {
             unreachable!()
         };
 
-        TrimStrings::default().transform()(&mut input);
-        ConvertEmptyStringsToNull::default().transform()(&mut input);
+        (TrimStrings::default().transform)(&mut input);
+        (ConvertEmptyStringsToNull::default().transform)(&mut input);
 
         assert_eq!(
             Value::Object(input),
@@ -191,7 +238,7 @@ mod tests {
             unreachable!()
         };
 
-        TrimStrings::except(["secret"]).transform()(&mut input);
+        (TrimStrings::except(["secret"]).transform)(&mut input);
 
         assert_eq!(
             Value::Object(input),
@@ -205,8 +252,28 @@ mod tests {
             unreachable!()
         };
 
-        ConvertEmptyStringsToNull::except(["kept"]).transform()(&mut input);
+        (ConvertEmptyStringsToNull::except(["kept"]).transform)(&mut input);
 
         assert_eq!(Value::Object(input), json!({ "kept": "", "nulled": null }));
+    }
+
+    #[test]
+    fn nested_fields_are_excepted_by_their_dot_path() {
+        let Value::Object(mut input) = json!({
+            "address": { "line_1": " a ", "line_2": " b " },
+            "tags": [" x ", " y "],
+        }) else {
+            unreachable!()
+        };
+
+        (TrimStrings::except(["address.line_2", "tags.1"]).transform)(&mut input);
+
+        assert_eq!(
+            Value::Object(input),
+            json!({
+                "address": { "line_1": "a", "line_2": " b " },
+                "tags": ["x", " y "],
+            })
+        );
     }
 }

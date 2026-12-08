@@ -1,15 +1,10 @@
-use serde_json::Value;
-
 use super::decoded::Decoded;
 use super::messages::{Message, display_value};
 use super::{Field, blank};
 use crate::http::input::InputValue;
 
 pub(super) fn filled_when_present(field: &Field<'_>) -> Option<Message> {
-    (!field.is_present() || field.is_filled())
-        .then_some(())
-        .is_none()
-        .then(|| Message::rule("filled"))
+    (field.is_present() && !field.is_filled()).then(|| Message::rule("filled"))
 }
 
 pub(super) fn prohibits(field: &Field<'_>, others: &[String]) -> Option<Message> {
@@ -21,7 +16,7 @@ pub(super) fn expect(field: &Field<'_>, rule: &'static str, valid: fn(&Field<'_>
     (!valid(field)).then(|| Message::rule(rule))
 }
 
-pub(super) fn required_if(field: &Field<'_>, other: &str, value: &Value) -> Option<Message> {
+pub(super) fn required_if(field: &Field<'_>, other: &str, value: &InputValue) -> Option<Message> {
     if field.is_filled() || !field.other_is_present(other) {
         return None;
     }
@@ -32,13 +27,19 @@ pub(super) fn if_equals(
     field: &Field<'_>,
     rule: &'static str,
     other: &str,
-    value: &Value,
+    value: &InputValue,
     valid: fn(&Field<'_>) -> bool,
 ) -> Option<Message> {
     equals_failure(field, rule, other, value, valid(field))
 }
 
-fn equals_failure(field: &Field<'_>, rule: &'static str, other: &str, value: &Value, valid: bool) -> Option<Message> {
+fn equals_failure(
+    field: &Field<'_>,
+    rule: &'static str,
+    other: &str,
+    value: &InputValue,
+    valid: bool,
+) -> Option<Message> {
     let actual = field.other_decoded(other);
     (actual.matches_condition(value) && !valid).then(|| {
         Message::rule(rule)
@@ -52,14 +53,14 @@ pub(super) fn unless_equals(
     rule: &'static str,
     parameter: &'static str,
     other: &str,
-    value: &Value,
+    value: &InputValue,
     valid: fn(&Field<'_>) -> bool,
 ) -> Option<Message> {
     let actual = field.other_decoded(other);
     (!actual.matches_condition(value) && !valid(field)).then(|| {
         Message::rule(rule)
             .with("other", field.other_label(other))
-            .with(parameter, display_value(&InputValue::from(value.clone())))
+            .with(parameter, display_value(value))
     })
 }
 

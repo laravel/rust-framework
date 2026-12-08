@@ -591,6 +591,11 @@ async fn the_previous_url_is_the_page_before_this_one() {
         .with_cookies_from(&second)
         .await
         .assert_redirect_to("/previous");
+    app.post("/go-back")
+        .header("referer", "https://evil.example/phish")
+        .with_cookies_from(&second)
+        .await
+        .assert_redirect_to("/previous");
 }
 
 #[tokio::test]
@@ -823,7 +828,7 @@ async fn cross_site_writes_without_the_csrf_token_are_rejected() {
     let token = page.text();
 
     cross_site(&app).await.assert_status(419).assert_see("Page Expired");
-    // A CSRF token in the query string is never accepted.
+    // A CSRF token in the query string is never accepted...
     app.post(format!("/echo?_token={token}"))
         .with_cookies_from(&page)
         .header("sec-fetch-site", "cross-site")
@@ -834,6 +839,32 @@ async fn cross_site_writes_without_the_csrf_token_are_rejected() {
         .await
         .assert_status(419)
         .assert_json(serde_json::json!({ "message": "CSRF token mismatch." }));
+}
+
+#[tokio::test]
+async fn a_long_key_doesnt_make_trimming_json_input_quadratic() {
+    // `LimitBody::none()` lifts the JSON key-byte cap, so the request reaches `TrimStrings`...
+    // and `ConvertEmptyStringsToNull`...
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| configure(config, Driver::Memory))
+        .with_routing(|routing, _| {
+            routing.web(|route: &mut Router| {
+                route.post("/echo", echo).middleware(LimitBody::none());
+            });
+        })
+        .create();
+    let mut body = serde_json::Map::new();
+    body.insert("k".repeat(1024 * 1024), json!(vec![0; 256 * 1024]));
+
+    let started = std::time::Instant::now();
+    cross_site(&app).json(body).await.assert_status(419);
+
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "reading the input took {:?}",
+        started.elapsed()
+    );
 }
 
 #[tokio::test]
@@ -1246,6 +1277,90 @@ async fn fallback_routes_run_their_groups_middleware() {
         response.cookie("XSRF-TOKEN").is_some(),
         "the web group should run for the fallback"
     );
+}
+
+#[tokio::test]
+async fn only_get_and_head_requests_reach_fallbacks() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| configure(config, Driver::Memory))
+        .with_routing(|routing, _| {
+            routing
+                .web(|route: &mut Router| {
+                    route.fallback(|| async { "web fallback" });
+                })
+                .api(|route: &mut Router| {
+                    route.get("/version", || async { "1" });
+                });
+        })
+        .create();
+
+    // A cross-site form posted to a missing page isn't refused for its CSRF token...
+    app.post("/missing")
+        .header("sec-fetch-site", "cross-site")
+        .await
+        .assert_not_found()
+        .assert_dont_see("web fallback")
+        .assert_cookie_missing("XSRF-TOKEN");
+    app.request(laravel::http::Method::HEAD, "/missing").await.assert_ok();
+
+    // Under the API prefix, the framework's fallback answers every method with JSON...
+    for response in [
+        app.get("/api/missing").await,
+        app.post("/api/missing").header("sec-fetch-site", "cross-site").await,
+        app.delete("/api").await,
+    ] {
+        response
+            .assert_not_found()
+            .assert_json(json!({ "message": "Not Found" }))
+            .assert_cookie_missing("laravel_session");
+    }
+}
+
+#[tokio::test]
+async fn api_routes_refuse_other_methods_with_json() {
+    let app = |domain: Option<&'static str>| {
+        Application::configure()
+            .replace_env(Env::from_iter([("APP_ENV", "testing")]))
+            .with_config(|config, _| configure(config, Driver::Memory))
+            .with_routing(move |routing, _| {
+                routing
+                    .web(|route: &mut Router| {
+                        route.get("/about", || async { "about" });
+                    })
+                    .api(move |route: &mut Router| {
+                        route.get("/version", || async { "1" });
+                        if let Some(domain) = domain {
+                            route.domain(domain).group(|route| {
+                                route.get("/users", || async { "users" });
+                            });
+                        }
+                    });
+            })
+            .create()
+    };
+
+    // One host, where Axum answers the wrong method, and several, where the dispatcher does...
+    for (app, host) in [
+        (app(None), None),
+        (app(Some("admin.example.com")), Some("admin.example.com")),
+    ] {
+        let with_host = |request: TestRequest| match host {
+            Some(host) => request.header("host", host),
+            None => request,
+        };
+        with_host(app.post("/api/version"))
+            .await
+            .assert_status(405)
+            .assert_json(json!({ "message": "Method Not Allowed" }));
+        with_host(app.request(laravel::http::Method::OPTIONS, "/api/version"))
+            .await
+            .assert_ok();
+        with_host(app.post("/about"))
+            .await
+            .assert_status(405)
+            .assert_header("content-type", "text/html; charset=utf-8");
+    }
 }
 
 fn cookie_session_app(env: laravel::config::app::Environment) -> (Application, Arc<std::sync::Mutex<Vec<String>>>) {

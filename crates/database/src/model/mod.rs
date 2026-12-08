@@ -29,7 +29,7 @@ use std::hash::Hash;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-pub(crate) use crate::db::{Creates, Entries, Loader, Timestamps};
+pub(crate) use crate::db::{Creates, Entries, InlineColumn, Loader, Timestamps};
 use crate::db::{Decode, FromRow, IntoExpr, Value};
 use crate::time::Timestamp;
 
@@ -75,7 +75,7 @@ pub use self::morph::{
 #[doc(hidden)]
 pub use self::query::{__Connection, __is, __query};
 #[doc(hidden)]
-pub use self::queued::__Models;
+pub use self::queued::{__Models, QueuedKey};
 #[doc(hidden)]
 pub use self::relation::__Counts;
 #[doc(hidden)]
@@ -272,6 +272,13 @@ pub fn __stamp<T: From<Timestamp>>(now: Timestamp) -> T {
 pub trait ModelKey:
     Clone + Eq + Hash + fmt::Debug + fmt::Display + Decode + IntoExpr + Serialize + DeserializeOwned + Send + Sync + 'static
 {
+    /// Whether every database's `max` and `min` accept the key.
+    ///
+    /// A relation that picks one of many rows by key, such as `#[has_one(latest_of_many)]`,
+    /// groups by `max` or `min` when they do, and ranks every related row when they don't.
+    /// PostgreSQL's `uuid` type has neither, so `Uuid` sets this to `false`.
+    const AGGREGATES: bool = true;
+
     /// Returns where `create` gets a new row's key when the create doesn't set one.
     fn source() -> KeySource<Self>;
 }
@@ -301,6 +308,8 @@ database_keys!(i16, i32, i64, u16, u32, u64);
 
 /// A version 7 UUID, which sorts by creation time.
 impl ModelKey for uuid::Uuid {
+    const AGGREGATES: bool = false;
+
     fn source() -> KeySource<Self> {
         KeySource::Generated(crate::str::uuid7())
     }

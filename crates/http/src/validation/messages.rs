@@ -42,8 +42,7 @@ impl Message {
     }
 
     /// A built-in rule's message, worded by the application's override or the rule's default.
-    #[doc(hidden)]
-    pub const fn rule(rule: &'static str) -> Self {
+    pub(crate) const fn rule(rule: &'static str) -> Self {
         Self::from_template(Template::Rule(rule))
     }
 
@@ -112,6 +111,18 @@ impl From<String> for Message {
     }
 }
 
+/// Framework-only [`Message`] operations, unexported by `laravel`.
+pub trait MessageInternals {
+    /// Returns a built-in rule's default message.
+    fn rule(rule: &'static str) -> Self;
+}
+
+impl MessageInternals for Message {
+    fn rule(rule: &'static str) -> Self {
+        Self::rule(rule)
+    }
+}
+
 fn render(template: &str, path: &str, presentation: &Presentation, replacements: &[(&str, String)]) -> String {
     let attribute = presentation.label.clone().unwrap_or_else(|| display_name(path));
     let index = path.split('.').find_map(|part| part.parse::<usize>().ok());
@@ -148,12 +159,16 @@ pub(super) fn display_value(value: &InputValue) -> String {
         InputValue::String(value) => value.clone(),
         InputValue::Bool(value) => value.to_string(),
         InputValue::File(file) => file.client_name().to_owned(),
-        InputValue::Number(number) if number.is_i64() => number.as_i64().expect("the number is an integer").to_string(),
-        InputValue::Number(number) => float_text(
-            number
-                .as_str()
-                .parse()
-                .expect("JSON numbers have valid floating-point syntax"),
+        InputValue::Number(number) => number.as_i64().map_or_else(
+            || {
+                float_text(
+                    number
+                        .as_str()
+                        .parse()
+                        .expect("JSON numbers have valid floating-point syntax"),
+                )
+            },
+            |integer| integer.to_string(),
         ),
     }
 }
