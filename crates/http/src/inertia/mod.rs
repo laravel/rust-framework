@@ -357,16 +357,22 @@ impl Inertia {
         self
     }
 
-    /// Redirect back to the previous page (the `Referer`), or `/`.
+    /// Redirect back to the previous page, as [`Redirect::back`](crate::http::Redirect::back)
+    /// does. That's the request's `Referer` when it's on the application's origin, or else the
+    /// last page the session saw, or else the application's URL.
     #[must_use = "a redirect does nothing unless it's returned"]
     pub fn back(&self) -> HttpResponse {
-        self.0.back()
+        match Context::current() {
+            Some(context) => ::inertia::redirect(&crate::session::redirect::previous_url(&context)),
+            None => ::inertia::redirect("/"),
+        }
     }
 
     /// Share validation errors with the next page and redirect back.
     #[must_use = "a redirect does nothing unless it's returned"]
     pub fn back_with_errors(&self, errors: impl Into<ValidationErrors>) -> HttpResponse {
-        self.0.back_with_errors(errors)
+        self.0.with_errors(errors);
+        self.back()
     }
 
     /// Redirect to an external URL, or force a full page load. Inertia visits receive a

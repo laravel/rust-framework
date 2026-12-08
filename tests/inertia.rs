@@ -11,6 +11,7 @@ use laravel::http::{IntoResponse, Request};
 use laravel::inertia::{self, HttpResponse, Inertia, Page, Props, ValidationErrors, props};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
+use rstest::rstest;
 
 struct HandleInertiaRequests;
 
@@ -491,6 +492,25 @@ async fn flash_data_and_errors_survive_an_outdated_assets_reload() {
         .await
         .flash("toast", "Draft not saved.")
         .equals("errors", serde_json::json!({ "title": "Required." }));
+}
+
+#[rstest]
+#[case::another_site("https://evil.example/phish")]
+#[case::user_info("http://localhost@evil.example/phish")]
+#[case::protocol_relative("//evil.example/phish")]
+#[tokio::test]
+async fn redirects_back_ignore_referers_from_other_sites(#[case] referer: &str) {
+    let app = app();
+
+    app.post("/").header("referer", referer).await.assert_redirect_to("/");
+
+    // The session's last page comes before the application's URL.
+    let visited = app.get("/about").await;
+    app.post("/")
+        .header("referer", referer)
+        .with_cookies_from(&visited)
+        .await
+        .assert_redirect_to("/about");
 }
 
 #[tokio::test]

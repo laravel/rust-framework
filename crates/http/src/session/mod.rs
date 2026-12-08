@@ -4,7 +4,7 @@
 mod drivers;
 mod forgery;
 mod middleware;
-mod redirect;
+pub(crate) mod redirect;
 #[cfg(feature = "redis")]
 mod redis;
 mod request;
