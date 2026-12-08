@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures_util::future::join_all;
 use tokio::sync::{Notify, OnceCell, OwnedSemaphorePermit, Semaphore};
@@ -29,10 +29,36 @@ const CHECKOUT_SAVEPOINT: &str = "SAVEPOINT laravel_checkout";
 const CHECKOUT_RELEASE: &str = "RELEASE SAVEPOINT laravel_checkout";
 const CHECKOUT_ROLLBACK: &str = "ROLLBACK TO SAVEPOINT laravel_checkout; RELEASE SAVEPOINT laravel_checkout";
 
+/// A point in time on two clocks.
+///
+/// The monotonic clock leaves out the time a process spends suspended or checkpointed, which is when a server is most
+/// likely to have dropped its connections. The system clock counts that time, so the longer of the two is used.
+#[derive(Clone, Copy)]
+struct Moment {
+    monotonic: Instant,
+    system: SystemTime,
+}
+
+impl Moment {
+    fn now() -> Self {
+        Self {
+            monotonic: Instant::now(),
+            system: SystemTime::now(),
+        }
+    }
+
+    /// How long before `now` this moment was. A system clock that was set back counts as no time passing.
+    fn elapsed(self, now: Self) -> Duration {
+        let monotonic = now.monotonic.saturating_duration_since(self.monotonic);
+        let system = now.system.duration_since(self.system).unwrap_or_default();
+        monotonic.max(system)
+    }
+}
+
 struct IdleConn {
     conn: DriverConn,
-    created_at: Instant,
-    idle_since: Instant,
+    created_at: Moment,
+    idle_since: Moment,
     needs_checkout_reset: bool,
     pending_rollback_to: Option<usize>,
 }
@@ -124,14 +150,14 @@ impl Pool {
         state.closed && state.idle.is_empty() && state.checked_out == 0 && state.in_flight_closes == 0
     }
 
-    fn is_expired(&self, entry: &IdleConn, now: Instant) -> bool {
+    fn is_expired(&self, entry: &IdleConn, now: Moment) -> bool {
         !self.test_pinned
             && (self
                 .idle_timeout
-                .is_some_and(|limit| now.saturating_duration_since(entry.idle_since) >= limit)
+                .is_some_and(|limit| entry.idle_since.elapsed(now) >= limit)
                 || self
                     .max_lifetime
-                    .is_some_and(|limit| now.saturating_duration_since(entry.created_at) >= limit))
+                    .is_some_and(|limit| entry.created_at.elapsed(now) >= limit))
     }
 
     fn finish_closes(&self, count: usize) {
@@ -202,7 +228,7 @@ impl Pool {
     }
 
     fn sweep_expired(&self) -> Vec<DriverConn> {
-        let now = Instant::now();
+        let now = Moment::now();
         let mut state = self.state();
         if state.closed {
             return state.idle.drain(..).map(|e| e.conn).collect();
@@ -243,7 +269,7 @@ impl Pool {
                 break;
             };
 
-            let now = Instant::now();
+            let now = Moment::now();
             if entry.conn.is_closed() || self.is_expired(&entry, now) {
                 entry.conn.close().await;
                 continue;
@@ -272,9 +298,7 @@ impl Pool {
                 }
             }
 
-            if !self.test_pinned
-                && now.saturating_duration_since(entry.idle_since) > PING_IDLE_AFTER
-                && entry.conn.ping().await.is_err()
+            if !self.test_pinned && entry.idle_since.elapsed(now) > PING_IDLE_AFTER && entry.conn.ping().await.is_err()
             {
                 entry.conn.close().await;
                 continue;
@@ -308,10 +332,10 @@ impl Pool {
             return Err(DatabaseError::PoolClosed);
         }
 
-        Ok(self.checkout(conn, Instant::now(), permit))
+        Ok(self.checkout(conn, Moment::now(), permit))
     }
 
-    fn checkout(self: &Arc<Self>, conn: DriverConn, created_at: Instant, permit: OwnedSemaphorePermit) -> Lease {
+    fn checkout(self: &Arc<Self>, conn: DriverConn, created_at: Moment, permit: OwnedSemaphorePermit) -> Lease {
         self.state().checked_out += 1;
         Lease {
             conn: Some(Box::new(conn)),
@@ -362,7 +386,7 @@ pub(crate) struct Lease {
     conn: Option<Box<DriverConn>>,
     pool: Arc<Pool>,
     _permit: OwnedSemaphorePermit,
-    created_at: Instant,
+    created_at: Moment,
     clean: AtomicBool,
     close_on_drop: bool,
     base_tx_depth: usize,
@@ -464,7 +488,7 @@ impl Drop for Lease {
                 state.idle.push(IdleConn {
                     conn,
                     created_at: self.created_at,
-                    idle_since: Instant::now(),
+                    idle_since: Moment::now(),
                     needs_checkout_reset: self.pool.pg_checkout_savepoint,
                     pending_rollback_to: self.pending_rollback_to,
                 });
@@ -828,4 +852,31 @@ fn random_index(count: usize) -> Result<usize> {
     let mut bytes = [0; size_of::<usize>()];
     getrandom::fill(&mut bytes).map_err(|_| crate::error::fail("couldn't randomize database hosts"))?;
     Ok(usize::from_ne_bytes(bytes) % count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_the_monotonic_clock_left_out_still_counts() {
+        let now = Moment::now();
+        let before_suspend = Moment {
+            monotonic: now.monotonic,
+            system: now.system - Duration::from_mins(5),
+        };
+
+        assert_eq!(before_suspend.elapsed(now), Duration::from_mins(5));
+    }
+
+    #[test]
+    fn a_system_clock_set_back_leaves_the_monotonic_time() {
+        let earlier = Moment::now();
+        let now = Moment {
+            monotonic: earlier.monotonic + Duration::from_mins(2),
+            system: earlier.system - Duration::from_hours(1),
+        };
+
+        assert_eq!(earlier.elapsed(now), Duration::from_mins(2));
+    }
 }
