@@ -4,8 +4,8 @@ use crate::context::{Context, Internals};
 use crate::http::Redirect;
 
 impl Redirect {
-    /// Redirect back to the previous page. That's the request's `Referer`, or else the last page
-    /// the session saw, or else the application's URL.
+    /// Redirect back to the previous page. That's the request's `Referer` when it's on the
+    /// application's origin, or else the last page the session saw, or else the application's URL.
     ///
     /// # Panics
     ///
@@ -16,8 +16,6 @@ impl Redirect {
     }
 }
 
-/// The URL that a redirect back goes to: the request's `Referer` when it's on the application's
-/// origin, or else the last page the session saw, or else the application's URL.
 pub(crate) fn previous_url(context: &Context) -> String {
     context
         .request()

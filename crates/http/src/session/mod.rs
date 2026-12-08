@@ -4,7 +4,7 @@
 mod drivers;
 mod forgery;
 mod middleware;
-pub(crate) mod redirect;
+mod redirect;
 #[cfg(feature = "redis")]
 mod redis;
 mod request;
@@ -23,6 +23,7 @@ use serde_json::{Map, Value};
 pub use self::drivers::{Drivers, DriversInternals};
 pub use self::forgery::{PreventRequestForgery, TokenMismatch};
 pub use self::middleware::StartSession;
+pub(crate) use self::redirect::previous_url;
 use self::store::FileStore;
 pub use self::store::{Identity, MemoryStore, SessionStore, Write};
 use crate::config::Config;
