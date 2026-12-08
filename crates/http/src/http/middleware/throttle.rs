@@ -1,8 +1,10 @@
 //! The `Throttle` middleware: a [rate limit](crate::rate_limit) on requests.
 
 use std::fmt::Write as _;
+use std::net::IpAddr;
 
 use http::HeaderValue;
+use ipnet::Ipv6Net;
 use jiff::ZonedDateTimeArithmetic;
 
 use crate::error::Result;
@@ -14,9 +16,9 @@ use crate::rate_limit::{Bucket, Limit, Quota};
 /// Limits how many requests each client may make, such as 60 a minute.
 ///
 /// `Throttle` counts each logged-in user's requests by the user's type and ID, and each guest's
-/// requests by IP address. A request over the limit doesn't reach the handler. Instead, it gets a
-/// `429 Too Many Requests` response with a `Retry-After` header. The counts live in the default
-/// cache store.
+/// requests by IP address, with IPv6 addresses grouped by their /64 subnet. A request over the
+/// limit doesn't reach the handler. Instead, it gets a `429 Too Many Requests` response with a
+/// `Retry-After` header. The counts live in the default cache store.
 ///
 /// ```
 /// # use laravel::routing::Router;
@@ -204,7 +206,13 @@ impl Throttle {
                     let _ = write!(key, "|user:{id}");
                 }
                 None => {
-                    let _ = write!(key, "|ip:{}", request.ip());
+                    let ip = match request.ip().to_canonical() {
+                        IpAddr::V4(v4) => v4.to_string(),
+                        // Group IPv6 by /64 subnet, the smallest block of IPv6 addresses
+                        // an end site is assigned (RFC 6177).
+                        IpAddr::V6(v6) => Ipv6Net::new_assert(v6, 64).trunc().to_string(),
+                    };
+                    let _ = write!(key, "|ip:{ip}");
                 }
             },
         }

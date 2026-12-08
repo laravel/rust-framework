@@ -71,7 +71,7 @@ route.get("/status", status::show).without_middleware::<Throttle>();
 <a name="how-requests-are-counted"></a>
 ### How requests are counted
 
-Throttles track a separate counter for each client. For authenticated users, Laravel keys the counter by user ID so all of their requests share one limit across devices and IP addresses. For guests, Laravel keys the counter by IP address as resolved by your [trusted proxies](middleware.md#trusting-proxies).
+Throttles track a separate counter for each client. For authenticated users, Laravel keys the counter by user ID so all of their requests share one limit across devices and IP addresses. For guests, Laravel keys the counter by IP address as resolved by your [trusted proxies](middleware.md#trusting-proxies). An IPv6 guest is counted by their /64 subnet rather than their exact address, since one client usually controls a whole /64 and could otherwise change addresses to get around the limit.
 
 Laravel resolves the authenticated user from the session or from a [request guard](authentication.md#request-guards) like `ApiTokens`. Because request guards authenticate inside `Authenticate::via`, attach `Throttle` after it so the throttle can identify the user rather than falling back to their IP address:
 

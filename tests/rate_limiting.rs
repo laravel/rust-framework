@@ -1,3 +1,4 @@
+use std::net::Ipv6Addr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -216,6 +217,10 @@ async fn handled(app: &Application) -> usize {
         .load(Ordering::SeqCst)
 }
 
+fn ipv6(address: &str) -> Ipv6Addr {
+    address.parse().unwrap()
+}
+
 fn retry_after(response: &TestResponse) -> i64 {
     response
         .header("retry-after")
@@ -289,6 +294,24 @@ async fn each_ip_address_and_each_user_has_its_own_count() {
     app.get("/custom").acting_as(&user(1)).await.assert_ok();
     app.get("/custom").acting_as(&user(1)).await.assert_status(429);
     app.get("/custom").acting_as(&user(2)).await.assert_ok();
+}
+
+#[tokio::test]
+async fn ipv6_guests_are_counted_by_their_64_subnet() {
+    let app = app();
+
+    app.get("/custom")
+        .with_ip(ipv6("2001:db8:1234:5678::1"))
+        .await
+        .assert_ok();
+    app.get("/custom")
+        .with_ip(ipv6("2001:db8:1234:5678:abcd::2"))
+        .await
+        .assert_status(429);
+    app.get("/custom")
+        .with_ip(ipv6("2001:db8:1234:5679::1"))
+        .await
+        .assert_ok();
 }
 
 #[tokio::test]
