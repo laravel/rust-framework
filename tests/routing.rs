@@ -1397,16 +1397,18 @@ mod scoped_custom_key_ancestors {
 }
 
 #[tokio::test]
-async fn static_paths_on_other_methods_do_not_shadow_parameterized_routes() {
+async fn each_method_matches_its_own_paths() {
     let app = configure(|route| {
         route.get("/onboarding/{step}", |Params(step): Params<String>| async move {
             format!("step:{step}")
         });
         route.post("/onboarding/basics", || async { "saved basics" });
-        route.get("/users/{user}", |Params(user): Params<String>| async move {
-            format!("user:{user}")
+        route.get("/posts/{post}", |Params(post): Params<String>| async move {
+            format!("show:{post}")
         });
-        route.get("/users/create", || async { "create user" });
+        route.delete("/posts/{id}", |Params(id): Params<String>| async move {
+            format!("delete:{id}")
+        });
     })
     .create();
 
@@ -1428,12 +1430,12 @@ async fn static_paths_on_other_methods_do_not_shadow_parameterized_routes() {
         .assert_status(405)
         .assert_header("allow", "GET, HEAD, POST");
 
-    app.get("/users/create").await.assert_ok().assert_see("create user");
-    app.get("/users/taylor").await.assert_ok().assert_see("user:taylor");
+    app.get("/posts/7").await.assert_ok().assert_see("show:7");
+    app.delete("/posts/7").await.assert_ok().assert_see("delete:7");
 }
 
 #[tokio::test]
-async fn api_405_and_multi_domain_work_across_per_method_static_and_parameter_routes() {
+async fn each_method_matches_its_own_paths_across_domains_and_api_routes() {
     let app = Application::configure()
         .replace_env(Env::from_iter([("APP_ENV", "testing")]))
         .with_routing(|routing, _| {
