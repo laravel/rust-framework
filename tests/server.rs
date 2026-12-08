@@ -69,10 +69,10 @@ fn the_server_is_configured_from_the_environment() {
 }
 
 #[test]
-fn idle_connections_close_after_125_seconds_by_default() {
+fn idle_connections_close_after_75_seconds_by_default() {
     let server = laravel::config::server::Server::from_env(&Env::default());
 
-    assert_eq!(server.idle_timeout, Duration::from_secs(125));
+    assert_eq!(server.idle_timeout, Duration::from_secs(75));
 }
 
 #[test]

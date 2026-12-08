@@ -1244,7 +1244,7 @@ mod tests {
         async fn stopping_finishes_requests_in_flight_and_ignores_silent_connections() {
             let entered = Arc::new(Notify::new());
             let (address, stopper, server) =
-                serving(app_noting(Duration::from_secs(125), 0, Arc::clone(&entered))).await;
+                serving(app_noting(Duration::from_secs(75), 0, Arc::clone(&entered))).await;
 
             let _silent = connect(address, b"").await;
             let mut running = connect(address, b"GET /slow HTTP/1.1\r\nHost: localhost\r\n\r\n").await;

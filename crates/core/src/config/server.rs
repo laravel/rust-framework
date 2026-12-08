@@ -35,7 +35,7 @@ pub struct Server {
     /// forever, read from `SERVER_IDLE_TIMEOUT`. The wait starts when a connection opens and after
     /// each response, and it also limits how long a request's headers may take to arrive. Keep it
     /// above the idle timeout of the proxy in front of the server.
-    #[env("SERVER_IDLE_TIMEOUT", seconds, default = 125)]
+    #[env("SERVER_IDLE_TIMEOUT", seconds, default = 75)]
     pub idle_timeout: ExactDuration,
     /// How many files one request may upload. The body limit caps the total size of the files
     /// but not their number, and the server writes each upload to a temporary file. A request
