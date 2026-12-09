@@ -86,6 +86,13 @@ You may also set SQLite's [`journal_mode`](https://www.sqlite.org/pragma.html#pr
 DATABASE_URL=sqlite://storage/app/database.sqlite?mode=rwc&journal_mode=wal&synchronous=normal
 ```
 
+<a name="sqlite-bulk-ingest"></a>
+#### Batching high-throughput writes
+
+Each `INSERT` is its own transaction, so a thousand single-row inserts pay a thousand transaction turnarounds. When one endpoint ingests many small rows, collect concurrent requests into one bulk `INSERT` instead: a channel hands each request's row to a single writer task, which drains what's waiting (up to a fixed batch size, with a short linger such as a millisecond to let a batch fill up) and writes the batch in one statement with a `RETURNING` clause, replying to every request with its own row's id. Reads keep using the pool and never wait on the batch.
+
+Fixed batch sizes matter twice: one statement per batch means one transaction, and identical batch sizes produce identical SQL so the per-connection prepared-statement cache stays hot. On a write-heavy endpoint, batching like this has measured several times the throughput of single-row [bulk inserts](queries.md#inserts) issued one request at a time (tens of thousands of requests per second on one node, where single inserts manage a fraction of that), at the cost of about a millisecond of median latency from the linger and all-or-nothing errors per batch: if the bulk statement fails, every request in that batch fails together. Keep single-row writes for ordinary endpoints, and reach for batching only where measurements show ingestion is the bottleneck.
+
 <a name="defining-more-connections"></a>
 ### Defining more connections
 
