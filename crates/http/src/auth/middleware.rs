@@ -11,9 +11,10 @@ use crate::routing::url::route_to;
 
 /// Middleware that lets through only users the session guard logged in.
 ///
-/// It sends a guest to the handler marked [`#[laravel::auth::page(login)]`](macro@super::page). For a `GET`
-/// request, the session remembers the page for [`Redirect::intended`]. A request that expects
-/// JSON, or any request in an application without a login page, gets a `401` instead.
+/// It sends a guest to the handler marked [`#[laravel::auth::page(login)]`](macro@super::page). The session
+/// remembers the page for [`Redirect::intended`]: a `GET` request's own page, or the page another
+/// request came from. A request that expects JSON, or any request in an application without a
+/// login page, gets a `401` instead.
 ///
 /// ```no_run
 /// # use laravel::routing::Router;
@@ -40,7 +41,7 @@ impl Middleware for Authenticate {
 }
 
 /// A guest where a logged-in user is needed. The error handler sends a browser to the login
-/// page, remembering a `GET` request's page for [`Redirect::intended`]. A request that expects
+/// page, remembering the page for [`Redirect::intended`]. A request that expects
 /// JSON, or an application without a login page, gets a `401`.
 #[derive(Debug, thiserror::Error)]
 #[error("Unauthenticated.")]
@@ -82,14 +83,21 @@ pub(crate) fn redirect_guest(
     Some(response)
 }
 
-/// Remembers a `GET` request's page for [`Redirect::intended`]. A route without a session, such as
-/// a route outside the `web` group that a [`RequestGuard`] protects, still redirects the guest,
-/// but the guest lands on the default page after logging in.
+/// Remembers the page for [`Redirect::intended`]: a `GET` request's own URL, or for another method
+/// the page the request came from. A route without a session, such as a route outside the `web`
+/// group that a [`RequestGuard`] protects, still redirects the guest, but the guest lands on the
+/// default page after logging in.
 fn remember_intended(request: &Request) {
-    if *request.method() == Method::GET
-        && let Ok(session) = request.session()
-    {
-        session.put(INTENDED, request.full_url());
+    let Ok(session) = request.session() else {
+        return;
+    };
+    let intended = if *request.method() == Method::GET {
+        Some(request.full_url())
+    } else {
+        crate::context::Context::current().and_then(|context| crate::session::previous_page(&context))
+    };
+    if let Some(intended) = intended {
+        session.put(INTENDED, intended);
     }
 }
 
@@ -184,8 +192,8 @@ impl Middleware for RedirectIfAuthenticated {
 /// derive [`MustVerifyEmail`](trait@super::MustVerifyEmail) always get through.
 ///
 /// It sends a user who hasn't verified their email to the handler marked
-/// [`#[laravel::auth::page(verification_notice)]`](macro@super::page). For a `GET` request, the session
-/// remembers the page for [`Redirect::intended`]. A request that expects JSON, or any request in
+/// [`#[laravel::auth::page(verification_notice)]`](macro@super::page). The session remembers the page
+/// for [`Redirect::intended`], as [`Authenticate`] does. A request that expects JSON, or any request in
 /// an application without a notice page, gets a `403` instead. A guest gets the response that
 /// [`Authenticate`] gives one.
 ///

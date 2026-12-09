@@ -364,7 +364,7 @@ pub fn routes(route: &mut Router) {
 <a name="redirecting-guests"></a>
 ### Redirecting guests
 
-`Authenticate` sends a guest to the [login page](#marking-pages). If the guest was visiting a page with `GET`, the session stores that URL so `Redirect::intended` can redirect them back after logging in. A request expecting JSON, or an application without a login page, receives a `401` instead.
+`Authenticate` sends a guest to the [login page](#marking-pages). The session stores the page the guest wanted so `Redirect::intended` can redirect them back after logging in: the URL of a `GET` request, or for a form submission, the page the form was on. A request expecting JSON, or an application without a login page, receives a `401` instead.
 
 <a name="pages-for-guests-only"></a>
 ### Pages for guests only

@@ -17,13 +17,18 @@ impl Redirect {
 }
 
 pub(crate) fn previous_url(context: &Context) -> String {
+    previous_page(context).unwrap_or_else(|| format!("{}/", context.origin()))
+}
+
+/// The request's `Referer` when it's on the application's origin, or else the last page the
+/// session saw.
+pub(crate) fn previous_page(context: &Context) -> Option<String> {
     context
         .request()
         .and_then(|request| request.referer())
         .filter(|referer| is_same_origin(referer, context.origin()))
         .map(str::to_owned)
         .or_else(|| Session::of(context)?.previous_url())
-        .unwrap_or_else(|| format!("{}/", context.origin()))
 }
 
 fn is_same_origin(url: &str, origin: &str) -> bool {

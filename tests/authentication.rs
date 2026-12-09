@@ -624,6 +624,34 @@ async fn guests_log_in_and_arrive_at_the_page_they_wanted() {
 }
 
 #[tokio::test]
+async fn guests_who_submit_a_form_log_in_and_arrive_back_at_the_form() {
+    let (app, _) = with_taylor().await;
+    let credentials = json!({ "email": "taylor@example.com", "password": "secret-password" });
+    let form = json!({ "current_password": "secret-password", "password": "new-password" });
+
+    for (referer, arrival) in [
+        (
+            "http://localhost/settings?tab=security",
+            "http://localhost/settings?tab=security",
+        ),
+        ("https://other.example/settings", "http://localhost/dashboard"),
+    ] {
+        let guest = app
+            .post("/password")
+            .header("referer", referer)
+            .form(form.clone())
+            .await;
+        guest.assert_redirect_to("http://localhost/login");
+
+        app.post("/login")
+            .with_cookies_from(&guest)
+            .form(credentials.clone())
+            .await
+            .assert_redirect_to(arrival);
+    }
+}
+
+#[tokio::test]
 async fn the_request_auth_and_authenticated_share_one_user_lookup() {
     let (app, users) = with_taylor().await;
     let response = log_in(&app, "secret-password", true).await;
