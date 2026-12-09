@@ -219,6 +219,12 @@ pub struct ConnectionConfig {
     /// read that runs concurrently with a write may still use a reader, so await the write first.
     /// Defaults to `true`.
     pub sticky: bool,
+    /// Whether SQLite writes go through a single dedicated writer lane (one connection) while
+    /// reads keep using the full pool. SQLite allows only one writer at a time, so serializing
+    /// writes before they reach the database lock avoids `SQLITE_BUSY` spinning across pooled
+    /// connections. Applies to file-backed SQLite databases in configured (non-test)
+    /// connections; other drivers ignore it. Defaults to `true`.
+    pub sqlite_serial_writes: bool,
 }
 
 impl ConnectionConfig {
@@ -311,6 +317,7 @@ impl ConnectionConfig {
             write: None,
             read: None,
             sticky: true,
+            sqlite_serial_writes: true,
         }
     }
 
@@ -442,6 +449,15 @@ impl ConnectionConfig {
 
         self
     }
+
+    /// Sets whether writes to a file-backed SQLite database go through a single dedicated
+    /// writer lane while reads keep using the full pool. Defaults to `true`.
+    #[must_use]
+    pub const fn sqlite_serial_writes(mut self, enabled: bool) -> Self {
+        self.sqlite_serial_writes = enabled;
+
+        self
+    }
 }
 
 impl fmt::Debug for ConnectionConfig {
@@ -457,6 +473,7 @@ impl fmt::Debug for ConnectionConfig {
             .field("write", &self.write)
             .field("read", &self.read)
             .field("sticky", &self.sticky)
+            .field("sqlite_serial_writes", &self.sqlite_serial_writes)
             .finish()
     }
 }

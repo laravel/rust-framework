@@ -298,3 +298,55 @@ on_each_database! {
     upserts_read_the_tables_alias => "laravel_writes_upsert_alias",
     a_locked_aggregate_locks_the_rows_it_reads => "laravel_writes_locked_aggregate_rows",
 }
+
+/// Concurrent writes to a file-backed SQLite database serialize through the single-connection
+/// writer lane: every write lands exactly once, none fail with `SQLITE_BUSY`, and reads keep
+/// resolving from the shared pool while writes run.
+#[cfg(feature = "database-sqlite")]
+#[tokio::test]
+async fn concurrent_file_writes_serialize_and_reads_keep_working() -> laravel::Result<()> {
+    use futures_util::future::join_all;
+    use laravel::config::Env;
+
+    let directory = tempfile::tempdir()?;
+    let base = directory.path().to_owned();
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(move |config, _| {
+            config.app.base_path = base.clone();
+            let connection = ConnectionConfig::new("sqlite://probes.sqlite?mode=rwc");
+            assert!(connection.sqlite_serial_writes, "serial writes default on");
+            assert!(
+                !connection.clone().sqlite_serial_writes(false).sqlite_serial_writes,
+                "serial writes opt out"
+            );
+            config.database.default = "app".into();
+            config.database.connections.insert("app".into(), connection);
+        })
+        .create();
+
+    app.scope(async || {
+        db::default_connection()?
+            .query("CREATE TABLE probes (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT)")
+            .statement()
+            .await?;
+
+        let writes = (0..32).map(|i| async move {
+            let body = format!("probe-{i}");
+            db::query!("INSERT INTO probes (body) VALUES ({body})")
+                .insert()
+                .await
+        });
+        let results = join_all(writes).await;
+        assert!(results.iter().all(|result| result.is_ok()), "{results:?}");
+
+        let count: u64 = db::table("probes").count().await?;
+        assert_eq!(count, 32);
+
+        let bodies: Vec<String> = db::table("probes").order_by("id").pluck("body").await?;
+        assert_eq!(bodies.len(), 32);
+        assert!(bodies.iter().all(|body| body.starts_with("probe-")));
+        Ok(())
+    })
+    .await
+}

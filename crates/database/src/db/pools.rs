@@ -571,17 +571,24 @@ pub(super) struct Pools {
     /// connection can't give them while a transaction holds it. SQLite has none, so those handles
     /// use the writer.
     pub(super) outside_transaction: Option<Group>,
+    /// A single-connection writer lane for file-backed SQLite databases. SQLite allows only one
+    /// writer at a time, so routing writes through one connection serializes them before they
+    /// contend on the database lock. Reads never use this lane.
+    pub(super) serial: Option<Group>,
 }
 
 impl Pools {
-    pub(super) fn new(mode: Mode, config: &ConnectionConfig) -> Self {
+    pub(super) fn new(mode: Mode, config: &ConnectionConfig, base_path: &std::path::Path) -> Self {
         let reader = (matches!(mode, Mode::Configured) && config.read.is_some()).then(|| Group::new(mode.clone()));
         let outside_transaction = (matches!(mode, Mode::Test { pinned: true, .. }) && !is_sqlite(&config.source))
             .then(|| Group::new(mode.clone()));
+        let serial = (matches!(mode, Mode::Configured) && serial_sqlite_lane(config, base_path))
+            .then(|| Group::new_capped(mode.clone(), 1));
         Self {
             writer: Group::new(mode),
             reader,
             outside_transaction,
+            serial,
         }
     }
 
@@ -594,6 +601,7 @@ impl Pools {
             Some(&self.writer),
             self.reader.as_ref(),
             self.outside_transaction.as_ref(),
+            self.serial.as_ref(),
         ]
         .into_iter()
         .flatten()
@@ -616,6 +624,9 @@ impl Pools {
 pub(super) struct Group {
     id: u64,
     mode: Mode,
+    /// Maximum connections per pool, overriding the connection's `max_connections`.
+    /// The serial SQLite writer lane uses `1`.
+    pool_max: Option<u32>,
     pools: OnceCell<Arc<Vec<Arc<Pool>>>>,
     preferred: AtomicUsize,
     retired: AtomicBool,
@@ -627,10 +638,17 @@ impl Group {
         Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             mode,
+            pool_max: None,
             pools: OnceCell::new(),
             preferred: AtomicUsize::new(0),
             retired: AtomicBool::new(false),
         }
+    }
+
+    fn new_capped(mode: Mode, max_connections: u32) -> Self {
+        let mut group = Self::new(mode);
+        group.pool_max = Some(max_connections.max(1));
+        group
     }
 
     async fn pools(&self, entry: &Entry, endpoint: Option<&Endpoint>) -> Result<&Arc<Vec<Arc<Pool>>>> {
@@ -640,7 +658,7 @@ impl Group {
         let pools = self
             .pools
             .get_or_try_init(|| async {
-                let pools = Arc::new(lazy_pools(entry, endpoint, &self.mode)?);
+                let pools = Arc::new(lazy_pools(entry, endpoint, &self.mode, self.pool_max)?);
                 entry.lifecycle.register(&pools)?;
                 Ok::<_, Error>(pools)
             })
@@ -739,7 +757,12 @@ impl Group {
     }
 }
 
-fn lazy_pools(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mode) -> Result<Vec<Arc<Pool>>> {
+fn lazy_pools(
+    entry: &Entry,
+    endpoint: Option<&Endpoint>,
+    mode: &Mode,
+    pool_max: Option<u32>,
+) -> Result<Vec<Arc<Pool>>> {
     let config = &entry.config;
     let expected = entry.driver;
     let targets = match mode.database() {
@@ -774,7 +797,7 @@ fn lazy_pools(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mode) -> Result
                 Mode::Configured => Pool::new(
                     options,
                     Arc::clone(&statements),
-                    config.max_connections,
+                    pool_max.unwrap_or(config.max_connections),
                     *config.acquire_timeout,
                     config.idle_timeout.map(Duration::from),
                     config.max_lifetime.map(Duration::from),
@@ -797,6 +820,25 @@ fn lazy_pools(entry: &Entry, endpoint: Option<&Endpoint>, mode: &Mode) -> Result
 
 fn is_sqlite(source: &Source) -> bool {
     DriverOptions::detect_driver(source) == Some(Driver::Sqlite)
+}
+
+/// Whether this connection earns a dedicated single-connection writer lane: a configured
+/// (non-test) file-backed SQLite database with serial writes enabled. In-memory databases
+/// keep the shared pool, where each connection may be its own database.
+#[cfg(feature = "database-sqlite")]
+fn serial_sqlite_lane(config: &ConnectionConfig, base_path: &std::path::Path) -> bool {
+    config.sqlite_serial_writes
+        && is_sqlite(&config.source)
+        && matches!(
+            DriverOptions::resolve(&config.source, base_path, None),
+            Ok(DriverOptions::Sqlite(options)) if !options.in_memory
+        )
+}
+
+/// Without the SQLite driver, there is never a serial lane.
+#[cfg(not(feature = "database-sqlite"))]
+fn serial_sqlite_lane(_config: &ConnectionConfig, _base_path: &std::path::Path) -> bool {
+    false
 }
 
 fn shuffled_targets<'a>(

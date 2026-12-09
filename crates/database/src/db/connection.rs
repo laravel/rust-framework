@@ -27,11 +27,14 @@ pub struct Connection {
     outside_transaction: bool,
 }
 
-/// The pools a connection comes from: the reader, routed by the request's state, or the writer.
+/// The pools a connection comes from: the reader, routed by the request's state, the writer,
+/// or the writer's shared pool for reads that can't use a replica. Actual writes use
+/// [`Side::Writer`], which is the serial SQLite lane when the connection has one.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Side<'a> {
     Reader(Option<&'a RoutingState>),
     Writer,
+    WriterGroup,
 }
 
 impl Connection {
@@ -101,6 +104,13 @@ impl Connection {
         self.acquire_from_pools(Side::Writer).await
     }
 
+    /// Lease a writer connection from the shared pool, bypassing the serial SQLite writer lane.
+    /// Explicit transactions start here so several can stay open at once; the lane's single
+    /// connection could only run one. Single-statement writes still use [`lease`](Self::lease).
+    pub(crate) async fn lease_pool(&self) -> Result<Lease> {
+        self.acquire_from_pools(Side::WriterGroup).await
+    }
+
     /// Acquire from `side`'s pools. A lost connection replaces the pools and closes the old ones,
     /// which fails every wait on them, so a closed wait moves to the new pools.
     pub(super) async fn acquire_from_pools(&self, side: Side<'_>) -> Result<Lease> {
@@ -120,9 +130,14 @@ impl Connection {
 
     async fn acquire_in(&self, pools: &Pools, side: Side<'_>) -> Result<Lease> {
         let config = &self.entry.config;
-        let (group, endpoint, state) = match (side, &pools.reader, &pools.outside_transaction) {
-            (Side::Reader(state), Some(reader), _) => (reader, config.read.as_ref(), state),
-            (_, _, Some(outside)) if self.outside_transaction => (outside, config.write.as_ref(), None),
+        let (group, endpoint, state) = match (side, &pools.reader, &pools.outside_transaction, &pools.serial) {
+            (Side::Reader(state), Some(reader), _, _) => (reader, config.read.as_ref(), state),
+            (_, _, Some(outside), _) if self.outside_transaction => (outside, config.write.as_ref(), None),
+            // Handles that opt out of the enclosing transaction need a connection of their
+            // own, which the single-connection serial lane can't give them while it runs
+            // the transaction. They use the shared writer pool instead.
+            _ if self.outside_transaction => (&pools.writer, config.write.as_ref(), None),
+            (Side::Writer, _, _, Some(serial)) => (serial, config.write.as_ref(), None),
             _ => (&pools.writer, config.write.as_ref(), None),
         };
         group.acquire(&self.entry, endpoint, state).await
@@ -174,7 +189,9 @@ impl Connection {
         if self.entry.pools().reader.is_some() && !self.uses_writer(state, force_write) {
             return self.acquire_from_pools(Side::Reader(state)).await;
         }
-        self.lease().await
+        // Reads without a replica use the writer's shared pool, never the serial SQLite
+        // writer lane: the lane is one connection, and reads must stay concurrent.
+        self.acquire_from_pools(Side::WriterGroup).await
     }
 
     /// Begin a transaction on one writer connection, which you commit or roll back yourself.
@@ -199,7 +216,7 @@ impl Connection {
         for attempt in 0..2 {
             let result = Transaction::new(
                 self.clone(),
-                super::transaction::share(self.lease().await?, self.driver()),
+                super::transaction::share(self.lease_pool().await?, self.driver()),
                 None,
             )
             .await;
@@ -340,7 +357,7 @@ impl Connection {
             return Ok((self.begin().await?, None));
         }
         self.entry.before_transaction(0)?;
-        let pinned = super::transaction::share(self.lease().await?, self.driver());
+        let pinned = super::transaction::share(self.lease_pool().await?, self.driver());
         let off = super::transaction::ForeignKeysOff::turn_off(&pinned, self.driver()).await?;
         let tx = Transaction::new(self.clone(), pinned, None).await?;
         Ok((tx, off))

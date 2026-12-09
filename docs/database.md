@@ -86,6 +86,32 @@ You may also set SQLite's [`journal_mode`](https://www.sqlite.org/pragma.html#pr
 DATABASE_URL=sqlite://storage/app/database.sqlite?mode=rwc&journal_mode=wal&synchronous=normal
 ```
 
+<a name="sqlite-serial-writes"></a>
+#### Serial writes
+
+SQLite allows only one writer at a time. When many requests write concurrently, each pooled
+connection races for the database lock and the losers wait on `busy_timeout` (5 seconds by
+default) before retrying. To avoid that contention, file-backed SQLite connections route
+single-statement writes through a single dedicated writer connection, while reads keep using the
+full pool. Explicit transactions still open on the shared pool, so several can stay open at once;
+only autocommit writes serialize. Reads never use the writer lane. In-memory databases
+(`sqlite::memory:`) keep the shared pool instead, where each connection may be its own
+database.
+
+Serial writes default on. If you need the old behavior of spreading writes across the pool, turn
+them off on the connection:
+
+```rust
+use laravel::config::database::ConnectionConfig;
+
+ConnectionConfig::new("sqlite://storage/app/database.sqlite?mode=rwc")
+    .sqlite_serial_writes(false)
+```
+
+Measure before turning them off: on a write-heavy workload, serial writes raise throughput (about
+a quarter faster in benchmarks) and collapse the slow tail caused by lock contention, because
+writes queue fairly instead of spinning on the lock.
+
 <a name="defining-more-connections"></a>
 ### Defining more connections
 

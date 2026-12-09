@@ -154,7 +154,7 @@ impl Entry {
     ) -> Arc<Self> {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-        let pools = Pools::new(mode, &config);
+        let pools = Pools::new(mode, &config, &manager.base_path);
         Arc::new(Self {
             id: id.unwrap_or_else(|| NEXT_ID.fetch_add(1, Ordering::Relaxed)),
             name,
@@ -200,7 +200,7 @@ impl Entry {
 
     /// Replace the pools with fresh ones that connect as `mode` says, and retire the old ones.
     fn connect_with(&self, mode: Mode) -> Arc<Pools> {
-        let fresh = Arc::new(Pools::new(mode, &self.config));
+        let fresh = Arc::new(Pools::new(mode, &self.config, &self.base_path));
         let old = std::mem::replace(&mut *self.pools.lock().unwrap_or_else(PoisonError::into_inner), fresh);
         old.retire();
         old
