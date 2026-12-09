@@ -20,10 +20,22 @@ pub fn parse(contents: &str) -> Result<Vec<(String, String)>, String> {
 }
 
 fn invalid_line(contents: &str, text: &str) -> String {
-    let Some(at) = contents.find(text) else {
+    let line_start = |at: usize| contents[..at].rfind('\n').map_or(0, |newline| newline + 1);
+    let fails_alone = |at: usize| {
+        let line = contents[line_start(at)..].lines().next().unwrap_or_default();
+        dotenvy::from_read_iter(line.as_bytes()).any(|result| result.is_err())
+    };
+    // dotenvy may report only the bad value, and an earlier valid line can hold the
+    // same text, so blame the first line holding it that fails to parse alone.
+    let Some(at) = contents
+        .match_indices(text)
+        .map(|(at, _)| at)
+        .find(|&at| fails_alone(at))
+        .or_else(|| contents.find(text))
+    else {
         return "a line is invalid".to_owned();
     };
-    let start = contents[..at].rfind('\n').map_or(0, |newline| newline + 1);
+    let start = line_start(at);
     let number = contents[..start].matches('\n').count() + 1;
     let line = contents[start..].lines().next().unwrap_or_default().trim_start();
     let name = line.find('=').and_then(|equals| {
@@ -120,6 +132,13 @@ mod tests {
             assert!(message.contains(expected), "{message}");
             assert!(!message.contains("secret"), "{message}");
         }
+    }
+
+    #[test]
+    fn mistakes_name_their_own_line_when_an_earlier_line_holds_the_same_text() {
+        let message = parse("APP_NAME=\"My Blog\"\nMAIL_FROM_NAME=My Blog\n").unwrap_err();
+
+        assert_eq!(message, "line 2 (`MAIL_FROM_NAME`) is invalid");
     }
 
     #[test]
