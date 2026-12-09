@@ -321,6 +321,8 @@ On [Laravel Cloud](https://laravel.com/cloud), you don't need to configure anyth
 
 Laravel builds absolute URLs (like password reset links) from the request's host, so a forged `Host` header could point those links at another site. In production, Laravel answers only requests for the host in your `APP_URL` and its subdomains, and other hosts get a `400 Bad Request`. In the `local` and `testing` environments, it doesn't check hosts.
 
+On [Laravel Cloud](https://laravel.com/cloud), Laravel also answers your environment's own domains, the only hosts Laravel Cloud sends to your application, so adding a custom domain needs no change in your application. A host from the `X-Forwarded-Host` header must still match your `APP_URL`, since visitors may set that header themselves.
+
 If your application also serves other hosts, list them. The list replaces the default, so include your `APP_URL`'s host too. `*.example.com` means every subdomain of `example.com`, but not `example.com` itself:
 
 ```rust
@@ -328,6 +330,8 @@ If your application also serves other hosts, list them. The list replaces the de
     middleware.trust_hosts(["example.com", "*.example.com", "example.org"]);
 })
 ```
+
+Once you list hosts, Laravel answers only those, on Laravel Cloud too.
 
 <a name="security-headers"></a>
 ### Security headers
