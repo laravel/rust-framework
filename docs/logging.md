@@ -286,26 +286,52 @@ A [service provider](packages.md#service-providers) may also register a layer vi
 <a name="sentry"></a>
 ### Sentry
 
-To send errors to [Sentry](https://sentry.io), add the `sentry` crate (with its `tracing` feature) and `tracing-subscriber` to your `Cargo.toml`. Then register Sentry's `tracing` layer for errors and initialize Sentry in a boot hook in `src/app.rs`:
+[Sentry](https://sentry.io) collects your application's errors as issues that alert your team, and keeps your traces and log lines alongside them. To send all three, add the `sentry` crate (with its `tracing` feature) and `tracing-subscriber` to your `Cargo.toml`:
+
+```toml
+[dependencies]
+sentry = { version = "0.49", features = ["tracing"] }
+tracing-subscriber = "0.3"
+```
+
+Then register Sentry's `tracing` layers and initialize Sentry in a boot hook in `src/app.rs`:
 
 ```rust
 // src/app.rs
 use laravel::prelude::*;
+use sentry::integrations::tracing::{ErrorLayer, LogLayer, SpanLayer};
 use tracing_subscriber::Layer;
 use tracing_subscriber::filter::LevelFilter;
 
 Application::configure()
     .with_logging(|logging, _| {
-        logging.layer(
-            sentry::integrations::tracing::layer().with_filter(LevelFilter::ERROR),
-        );
+        logging
+            .layer(SpanLayer::new().with_filter(LevelFilter::DEBUG))
+            .layer(LogLayer::new().with_filter(LevelFilter::INFO))
+            .layer(ErrorLayer::new().with_filter(LevelFilter::ERROR));
     })
     .with_services(|app| {
-        app.singleton(|_| async { Ok(sentry::init(sentry::ClientOptions::new())) });
+        app.singleton(|_| async {
+            Ok(sentry::init(sentry::ClientOptions::new().traces_sample_rate(1.0)))
+        });
     })
     .booted(|app| async move { app.resolve::<sentry::ClientInitGuard>().await.map(drop) })
 ```
 
+Each layer sends something different to Sentry:
+
+- `SpanLayer` sends each request, console command, and queued job as a trace, with the database queries, cache operations, and outgoing HTTP requests inside it. Laravel names each span for Sentry, so a request's trace is named by its route, such as `GET /users/{user}`. The `DEBUG` filter includes the database, cache, and Redis spans, which Laravel records at the `debug` level.
+- `LogLayer` sends your log lines at `info` and above to Sentry's logs, linked to the trace they were written in.
+- `ErrorLayer` opens a Sentry issue for each line logged at the `error` level. The error handler logs every server failure at that level, so each failure opens an issue alongside the errors you log yourself.
+
+A `traces_sample_rate` of `1.0` keeps every trace. On a busy production application, you may lower it, such as to `0.1` to keep 10% of traces.
+
 Initialize Sentry in the boot hook rather than in `main`. Laravel loads `.env` into the process environment right before booting, so `sentry::init` picks up the `SENTRY_DSN` defined there. Storing the `ClientInitGuard` in the container ensures Sentry flushes any pending events when your application exits, which keeps errors from short-lived console commands from being dropped.
 
-Because the error handler logs every server failure at the `error` level, failures arrive in Sentry alongside errors you log yourself. Note that Sentry's tracing layer doesn't automatically include values you [added to the request context](#adding-context). To include those context values (or forward failures to a service without a tracing layer), register an error [reporter](errors.md#reporting-errors) and read them with `context::all()`.
+Note that Sentry's layers don't automatically include values you [added to the request context](#adding-context). To include those context values (or forward failures to a service without a tracing layer), register an error [reporter](errors.md#reporting-errors) and read them with `context::all()`.
+
+To try Sentry on your machine before you deploy, run your application with [Sentry Local](https://local.sentry.dev), which gives your application a `SENTRY_DSN` and shows its errors, traces, and logs in your browser:
+
+```shell
+npx sentry@latest local run --session web --open -- cargo run -- serve
+```
