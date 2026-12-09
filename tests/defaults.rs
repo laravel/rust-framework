@@ -681,3 +681,37 @@ async fn configured_hosts_are_the_only_ones_trusted() {
     app.get("/").header("host", "shop.test").await.assert_ok();
     app.get("/").header("host", "example.com").await.assert_status(400);
 }
+
+const CLOUD_PRODUCTION: &[(&str, &str)] = &[
+    ("APP_ENV", "production"),
+    ("APP_URL", "https://example.com"),
+    ("LARAVEL_CLOUD", "1"),
+];
+
+#[tokio::test]
+async fn laravel_cloud_trusts_every_host_it_routes_to_the_app() {
+    let app = app(CLOUD_PRODUCTION);
+
+    app.get("/").header("host", "other.test").await.assert_ok();
+    app.get("/")
+        .header("x-forwarded-host", "evil.test")
+        .await
+        .assert_status(400);
+}
+
+#[tokio::test]
+async fn configured_hosts_are_the_only_ones_trusted_on_laravel_cloud() {
+    let app = Application::configure()
+        .replace_env(CLOUD_PRODUCTION.iter().copied().collect())
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/", || async { "home" });
+            });
+        })
+        .with_middleware(|middleware, _| {
+            middleware.trust_hosts(["shop.test"]);
+        })
+        .create();
+
+    app.get("/").header("host", "other.test").await.assert_status(400);
+}
