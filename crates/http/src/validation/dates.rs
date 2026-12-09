@@ -192,11 +192,12 @@ pub(super) fn datetime(field: &Field<'_>) -> Option<Message> {
 }
 
 pub(super) fn timezone(field: &Field<'_>) -> Option<Message> {
+    // Jiff resolves `Etc/Unknown` to its placeholder zone, which isn't a real IANA zone...
     field
         .decoded
         .as_str()
         .and_then(|name| jiff::tz::TimeZone::get(name).ok())
-        .is_none()
+        .is_none_or(|zone| zone.is_unknown())
         .then(|| Message::rule("timezone"))
 }
 

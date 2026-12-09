@@ -125,6 +125,7 @@ async fn timezone_uses_the_iana_database_ignoring_case() {
         (json!("America/Chicago"), true),
         (json!("america/chicago"), true),
         (json!("Mars/Olympus"), false),
+        (json!("Etc/Unknown"), false),
         (json!("+05:30"), false),
         (json!("EST5EDT,M3.2.0,M11.1.0"), false),
         (json!(123), false),
