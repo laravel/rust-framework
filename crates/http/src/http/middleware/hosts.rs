@@ -39,7 +39,8 @@ enum Hosts {
 }
 
 impl TrustHosts {
-    /// Trust the host in `APP_URL` and its subdomains. This is the default.
+    /// Trust the host in `APP_URL` and its subdomains, and on Laravel Cloud every host that
+    /// Laravel Cloud routes to the application. This is the default.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -106,13 +107,19 @@ impl TrustHosts {
     }
 
     fn is_off(&self, config: &Config, headers: &http::HeaderMap) -> bool {
-        matches!(config.app.env, Environment::Local | Environment::Testing)
-            || matches!(self.hosts, Hosts::Any)
+        if matches!(config.app.env, Environment::Local | Environment::Testing) {
+            return true;
+        }
+
+        match self.hosts {
+            Hosts::Any => true,
+            Hosts::Only(_) => false,
             // Laravel Cloud routes only the environment's own domains here, but the visitor may
             // still forge X-Forwarded-Host.
-            || (config.app.laravel_cloud
-                && matches!(self.hosts, Hosts::AppUrl)
-                && !headers.contains_key("x-forwarded-host"))
+            Hosts::AppUrl => {
+                config.app.laravel_cloud && headers.get("x-forwarded-host").is_none_or(|host| host.is_empty())
+            }
+        }
     }
 
     fn check_host(&self, host: &str, app_url: &str) -> Result<()> {
