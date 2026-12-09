@@ -471,6 +471,10 @@ async fn redirects_back_to_the_referer(#[case] referer: &str) {
 #[case::another_port("http://localhost:8080/users/1")]
 #[case::protocol_relative("//evil.example/phish")]
 #[case::backslashes("/\\evil.example/phish")]
+#[case::empty("")]
+#[case::whitespace("   ")]
+#[case::same_scheme_without_slashes("http:evil.example/phish")]
+#[case::relative_without_leading_slash("evil.example/phish")]
 #[tokio::test]
 async fn redirects_back_home_from_other_sites(#[case] referer: &str) {
     let app = app(false, &Trace::default());
