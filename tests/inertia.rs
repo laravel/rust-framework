@@ -351,6 +351,58 @@ async fn outdated_assets_reload_the_page() {
 }
 
 #[tokio::test]
+async fn outdated_assets_reload_the_page_at_the_host_a_trusted_proxy_forwarded() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.app.url = "https://app.example.com".to_owned();
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = Driver::Memory;
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route: &mut Router| {
+                route.get("/", home);
+                route.get("/host", |request: Request| async move {
+                    request.header("host").unwrap_or_default().to_owned()
+                });
+            });
+        })
+        .with_middleware(|middleware, _| {
+            middleware.trust_proxies(["10.0.0.0/8"]);
+            middleware.web(|web| {
+                web.append(inertia::middleware(HandleInertiaRequests));
+            });
+        })
+        .create();
+
+    app.get("/")
+        .with_ip([10, 0, 0, 1])
+        .header("host", "127.0.0.1:8000")
+        .header("x-forwarded-proto", "https")
+        .header("x-forwarded-host", "app.example.com")
+        .header("x-inertia", "true")
+        .header("x-inertia-version", "old")
+        .await
+        .assert_status(409)
+        .assert_header("x-inertia-location", "https://app.example.com/");
+    // Handlers still see the header the proxy sent...
+    app.get("/host")
+        .with_ip([10, 0, 0, 1])
+        .header("host", "127.0.0.1:8000")
+        .header("x-forwarded-host", "app.example.com")
+        .await
+        .assert_see("127.0.0.1:8000");
+    // An untrusted client can't pick the reload location...
+    app.get("/")
+        .header("x-forwarded-host", "evil.example.com")
+        .header("x-inertia", "true")
+        .header("x-inertia-version", "old")
+        .await
+        .assert_status(409)
+        .assert_header("x-inertia-location", "https://app.example.com/");
+}
+
+#[tokio::test]
 async fn routes_leave_out_inertias_middleware_by_its_type_or_the_adapters() {
     let app = app();
 

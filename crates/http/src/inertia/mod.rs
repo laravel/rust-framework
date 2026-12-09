@@ -723,10 +723,23 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
         let flashed = OnceLock::new();
         let flashed = &flashed;
 
+        // Inertia builds the page URL, such as an outdated client's reload location, from `Host`.
+        // Behind a trusted proxy that's the proxy's upstream, such as `127.0.0.1:8000`, so give
+        // Inertia the host the request was made to, and the handlers the original header back...
+        let mut http_request = request.into_http();
+        let replaced_host = public_host(&mut http_request);
+
         let response = layer
             .handle_with(
-                request.into_http(),
+                http_request,
                 |mut request| async move {
+                    if let Some(host) = replaced_host {
+                        match host {
+                            Some(host) => request.headers_mut().insert(http::header::HOST, host),
+                            None => request.headers_mut().remove(http::header::HOST),
+                        };
+                    }
+
                     let inertia = request
                         .extensions()
                         .get::<::inertia::Inertia>()
@@ -788,6 +801,23 @@ impl<M: Middleware> crate::http::Middleware for Handle<M> {
 
         crate::http::middleware::cache::tag_rendered(response).await
     }
+}
+
+/// Points `request`'s `Host` header at the host in its origin, which comes from a trusted proxy's
+/// forwarded headers, and returns the header it replaced. `None` when the header already matched.
+fn public_host<B>(request: &mut http::Request<B>) -> Option<Option<http::HeaderValue>> {
+    let origin = crate::http::request::origin(request.headers(), request.uri());
+    let host = origin.split_once("://").map_or(origin.as_str(), |(_, host)| host);
+    if request
+        .headers()
+        .get(http::header::HOST)
+        .is_some_and(|current| current == host)
+    {
+        return None;
+    }
+    let host = http::HeaderValue::from_str(host).ok()?;
+
+    Some(request.headers_mut().insert(http::header::HOST, host))
 }
 
 /// Shares the head as a lazy prop, so that it resolves after the handler and sees runtime and
