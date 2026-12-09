@@ -709,6 +709,31 @@ fn misused_blueprints_fail_with_the_fix() {
 
 #[cfg(feature = "database-mysql")]
 #[test]
+fn use_current_on_update_applies_only_to_date_time_and_timestamp_columns() {
+    let db = mysql();
+
+    assert_eq!(
+        error(&db.schema().create("users", |table| {
+            table.date("birthday").use_current_on_update();
+        })),
+        "`use_current_on_update` doesn't apply to the date column `birthday`"
+    );
+    assert_eq!(
+        error(&db.schema().create("users", |table| {
+            table.time("wakes_at").use_current_on_update();
+        })),
+        "`use_current_on_update` doesn't apply to the time column `wakes_at`"
+    );
+    assert_eq!(
+        sql(&db.schema().create("users", |table| {
+            table.date_time("seen_at").use_current_on_update();
+        })),
+        ["create table `users` (`seen_at` datetime(6) not null on update current_timestamp(6))"]
+    );
+}
+
+#[cfg(feature = "database-mysql")]
+#[test]
 fn mysql_comments_and_mariadb_expressions_reject_backslashes() {
     assert_eq!(
         error(&mysql().schema().create("files", |table| {

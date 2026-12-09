@@ -828,9 +828,11 @@ impl ColumnDefinition {
         self
     }
 
-    /// On MySQL and MariaDB, set a timestamp column to the current time whenever its row changes.
+    /// On MySQL and MariaDB, set a date and time or timestamp column to the current time whenever
+    /// its row changes.
     pub fn use_current_on_update(&mut self) -> &mut Self {
-        if !self.kind.is_temporal() {
+        // MySQL and MariaDB accept `on update` only on `datetime` and `timestamp` columns.
+        if !matches!(self.kind, Type::DateTime { .. } | Type::Timestamp { .. }) {
             return self.misused("use_current_on_update");
         }
         self.on_update_current = true;
