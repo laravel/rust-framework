@@ -10,7 +10,7 @@ use super::__query;
 use super::{AnyRelation, Column, Model};
 use crate::Result;
 use crate::db::{Builder, Condition, IntoExpr, col};
-use crate::routing::{__Parameter, RouteModel};
+use crate::routing::{__Parameter, Parent, RouteModel, Scoped};
 use crate::str::Str;
 
 #[doc(hidden)]
@@ -75,17 +75,71 @@ pub async fn __find_in_route<M: Model>(
 ) -> Result<Option<M>> {
     let condition = condition?;
     let query = match parents.split_last() {
-        Some((parent, grandparents)) => match scope(TypeId::of::<M>(), param, parent)? {
-            Some(scope) => *(scope.query)(parent, grandparents)
-                .await?
-                .downcast::<Builder<M>>()
-                .expect("a route scope queries its child"),
-            None => __query::<M>(),
-        },
+        Some((parent, grandparents)) => scoped_query::<M>(param, parent, grandparents)
+            .await?
+            .unwrap_or_else(__query::<M>),
         None => __query::<M>(),
     };
 
     query.filter(condition).first().await
+}
+
+/// `#[model]`'s [`RouteModel::find_scoped`]: the `M` with this route key among the rows that
+/// `parent` owns through one of the two models' relationships, or [`Scoped::Unscoped`] when no
+/// relationship connects them.
+#[doc(hidden)]
+pub async fn __find_scoped<M: Model>(key: impl IntoExpr, parent: Parent<'_>) -> Result<Scoped<M>> {
+    let (param, parent, grandparents) = parent.__parts();
+    let Some(query) = scoped_query::<M>(param, parent, grandparents).await? else {
+        return Ok(Scoped::Unscoped);
+    };
+    let route_key = col(format!("{}.{}", M::META.table, M::META.route_key));
+
+    Ok(Scoped::Found(query.filter(route_key.eq(key)).first().await?))
+}
+
+/// The query of the `M` rows that `parent` owns, or `None` when no relationship connects them.
+async fn scoped_query<M: Model>(
+    param: &__Parameter,
+    parent: &__Parameter,
+    grandparents: &[__Parameter],
+) -> Result<Option<Builder<M>>> {
+    let Some(scope) = scope(TypeId::of::<M>(), param, parent)? else {
+        #[cfg(debug_assertions)]
+        warn_unscoped::<M>(param, parent);
+        return Ok(None);
+    };
+    let query = (scope.query)(parent, grandparents)
+        .await?
+        .downcast::<Builder<M>>()
+        .expect("a route scope queries its child");
+
+    Ok(Some(*query))
+}
+
+/// Warns once per pair of parameters, in debug builds, that a scoped route finds a model without
+/// its parent because no relationship connects them.
+#[cfg(debug_assertions)]
+fn warn_unscoped<M: Model>(param: &__Parameter, parent: &__Parameter) {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+
+    static WARNED: OnceLock<Mutex<HashSet<(TypeId, String, String)>>> = OnceLock::new();
+    let first = WARNED
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert((TypeId::of::<M>(), param.name.clone(), parent.name.clone()));
+    if first {
+        tracing::warn!(
+            model = M::META.name,
+            "a route scopes `{{{}}}` to `{{{}}}`, but no relationship connects `{}` to it, so any `{}` matches",
+            param.name,
+            parent.name,
+            M::META.name,
+            M::META.name,
+        );
+    }
 }
 
 /// Returns the relationship that scopes the child model, bound by `param`, to the model that
