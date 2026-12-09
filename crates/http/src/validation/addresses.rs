@@ -35,7 +35,10 @@ pub(super) fn valid_url(value: &str, schemes: &[impl AsRef<str>]) -> bool {
     if !schemes
         .iter()
         .any(|allowed| scheme.eq_ignore_ascii_case(allowed.as_ref()))
-        || rest.split(['/', '?', '#']).next().is_none_or(str::is_empty)
+        || rest
+            .split(['/', '?', '#'])
+            .next()
+            .is_none_or(|authority| authority.is_empty() || authority.ends_with(':'))
     {
         return false;
     }
