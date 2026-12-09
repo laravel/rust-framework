@@ -3631,6 +3631,68 @@ async fn wrapped_and_keyed_ulids_reject_values_exceeding_128_bits() {
 }
 
 #[tokio::test]
+async fn wrapped_and_keyed_uuids_require_the_hyphenated_form() {
+    use std::collections::HashMap;
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    struct UuidContainers {
+        id: uuid::Uuid,
+        ids: Vec<uuid::Uuid>,
+        wrapped: Option<Box<uuid::Uuid>>,
+        by_id: HashMap<uuid::Uuid, String>,
+    }
+
+    let app = api_app(|route: &mut Router| {
+        route.post("/uuids", |Valid(_): Valid<UuidContainers>| async { "ok" });
+        route.post("/uuids-parse", |request: Request| async move {
+            let _ids: Vec<uuid::Uuid> = request.json()?;
+            Ok::<_, laravel::Error>("ok")
+        });
+    });
+
+    let hyphenated = "550e8400-e29b-41d4-a716-446655440000";
+
+    for id in [
+        hyphenated.replace('-', ""),
+        format!("{{{hyphenated}}}"),
+        format!("urn:uuid:{hyphenated}"),
+    ] {
+        let id = id.as_str();
+
+        app.post("/api/uuids")
+            .json(json!({
+                "id": id,
+                "ids": [id],
+                "wrapped": id,
+                "by_id": { id: "a" }
+            }))
+            .await
+            .assert_status(422)
+            .assert_invalid(&["id", "ids.0", "wrapped", &format!("by_id.{id}")])
+            .assert_json_path("errors.id", json!(["The id field must be a valid UUID."]));
+
+        app.post("/api/uuids-parse").json(json!([id])).await.assert_status(422);
+    }
+
+    for id in [hyphenated.to_owned(), hyphenated.to_uppercase()] {
+        let id = id.as_str();
+
+        app.post("/api/uuids")
+            .json(json!({
+                "id": id,
+                "ids": [id],
+                "wrapped": id,
+                "by_id": { id: "a" }
+            }))
+            .await
+            .assert_ok();
+
+        app.post("/api/uuids-parse").json(json!([id])).await.assert_ok();
+    }
+}
+
+#[tokio::test]
 async fn confirmed_containers_and_nested_structs_with_passwords_scrub_confirmations() {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};

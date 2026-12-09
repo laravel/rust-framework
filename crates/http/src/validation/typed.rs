@@ -204,6 +204,10 @@ fn is_ulid_target<T>() -> bool {
     is_wrapped_target::<T>(std::any::type_name::<ulid::Ulid>())
 }
 
+fn is_uuid_target<T>() -> bool {
+    is_wrapped_target::<T>(std::any::type_name::<uuid::Uuid>())
+}
+
 fn is_decimal_target<T>() -> bool {
     is_wrapped_target::<T>(std::any::type_name::<crate::numeric::Decimal>())
         || is_wrapped_target::<T>(crate::numeric::bigdecimal_type_name())
@@ -225,6 +229,13 @@ fn check_special_slot<T>(slot: Slot<'_>) -> Result<(), Failure> {
     {
         return Err(Failure::new(Kind::Invalid));
     }
+    // The parser also reads a UUID without hyphens, in braces, or as a URN, which the `uuid` rule rejects...
+    if is_uuid_target::<T>()
+        && let Slot::Value(InputValue::String(text)) = slot
+        && !super::text::valid_uuid(text, None)
+    {
+        return Err(Failure::new(Kind::Invalid));
+    }
     if is_decimal_target::<T>() {
         match slot {
             Slot::Value(InputValue::String(text)) if crate::numeric::validate_decimal_text(text).is_err() => {
@@ -243,6 +254,9 @@ fn check_special_slot<T>(slot: Slot<'_>) -> Result<(), Failure> {
 
 fn check_special_key<K>(key: &str) -> Result<(), Failure> {
     if is_ulid_target::<K>() && !super::text::ulid(key) {
+        return Err(Failure::new(Kind::Invalid));
+    }
+    if is_uuid_target::<K>() && !super::text::valid_uuid(key, None) {
         return Err(Failure::new(Kind::Invalid));
     }
     if is_decimal_target::<K>() && crate::numeric::validate_decimal_text(key).is_err() {
