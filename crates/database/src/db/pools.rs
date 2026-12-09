@@ -29,10 +29,7 @@ const CHECKOUT_SAVEPOINT: &str = "SAVEPOINT laravel_checkout";
 const CHECKOUT_RELEASE: &str = "RELEASE SAVEPOINT laravel_checkout";
 const CHECKOUT_ROLLBACK: &str = "ROLLBACK TO SAVEPOINT laravel_checkout; RELEASE SAVEPOINT laravel_checkout";
 
-/// A point in time on two clocks.
-///
-/// The monotonic clock leaves out the time a process spends suspended or checkpointed, which is when a server is most
-/// likely to have dropped its connections. The system clock counts that time, so the longer of the two is used.
+/// A point in time on both clocks so suspend and checkpoint restores that pause `Instant` still count.
 #[derive(Clone, Copy)]
 struct Moment {
     monotonic: Instant,
@@ -47,7 +44,6 @@ impl Moment {
         }
     }
 
-    /// How long before `now` this moment was. A system clock that was set back counts as no time passing.
     fn elapsed(self, now: Self) -> Duration {
         let monotonic = now.monotonic.saturating_duration_since(self.monotonic);
         let system = now.system.duration_since(self.system).unwrap_or_default();
@@ -257,23 +253,31 @@ impl Pool {
             .map_err(|_| DatabaseError::PoolClosed)?;
 
         loop {
-            let popped = {
+            let now = Moment::now();
+            let (popped, stale) = {
                 let mut state = self.state();
                 if state.closed {
                     return Err(DatabaseError::PoolClosed);
                 }
-                state.idle.pop()
+                let mut stale = Vec::new();
+                let popped = loop {
+                    let Some(entry) = state.idle.pop() else {
+                        break None;
+                    };
+                    if entry.conn.is_closed() || self.is_expired(&entry, now) {
+                        stale.push(entry.conn);
+                        continue;
+                    }
+                    break Some(entry);
+                };
+                state.in_flight_closes += stale.len();
+                (popped, stale)
             };
+            self.spawn_close(stale);
 
             let Some(mut entry) = popped else {
                 break;
             };
-
-            let now = Moment::now();
-            if entry.conn.is_closed() || self.is_expired(&entry, now) {
-                entry.conn.close().await;
-                continue;
-            }
 
             if self.pg_checkout_savepoint && entry.needs_checkout_reset {
                 if entry.conn.execute_simple(CHECKOUT_RELEASE).await.is_err() {
@@ -859,24 +863,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn time_the_monotonic_clock_left_out_still_counts() {
+    fn moment_elapsed_counts_suspended_time_and_ignores_backward_clock_steps() {
         let now = Moment::now();
         let before_suspend = Moment {
             monotonic: now.monotonic,
             system: now.system - Duration::from_mins(5),
         };
-
         assert_eq!(before_suspend.elapsed(now), Duration::from_mins(5));
-    }
 
-    #[test]
-    fn a_system_clock_set_back_leaves_the_monotonic_time() {
-        let earlier = Moment::now();
-        let now = Moment {
-            monotonic: earlier.monotonic + Duration::from_mins(2),
-            system: earlier.system - Duration::from_hours(1),
+        let after_step_back = Moment {
+            monotonic: now.monotonic + Duration::from_mins(2),
+            system: now.system - Duration::from_hours(1),
         };
-
-        assert_eq!(earlier.elapsed(now), Duration::from_mins(2));
+        assert_eq!(now.elapsed(after_step_back), Duration::from_mins(2));
     }
 }
