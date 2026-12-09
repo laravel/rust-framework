@@ -12,9 +12,11 @@ use crate::http::{Request, Response};
 /// request was made to. Without this check, a request with a forged `Host` header could make those
 /// links point at another site.
 ///
-/// By default, `TrustHosts` trusts the host in `APP_URL` and its subdomains. It checks nothing in
-/// the `local` and `testing` environments. It runs as global middleware, and you set the trusted
-/// hosts with [`MiddlewareConfig::trust_hosts`](crate::http::MiddlewareConfig::trust_hosts):
+/// By default, `TrustHosts` trusts the host in `APP_URL` and its subdomains. On Laravel Cloud, it
+/// also trusts every host that Laravel Cloud routes to the application, but not a host from
+/// `X-Forwarded-Host`. It checks nothing in the `local` and `testing` environments. It runs as
+/// global middleware, and you set the trusted hosts with
+/// [`MiddlewareConfig::trust_hosts`](crate::http::MiddlewareConfig::trust_hosts):
 ///
 /// ```
 /// use laravel::http::MiddlewareConfig;
@@ -78,7 +80,7 @@ impl TrustHosts {
 
         let checked = crate::context::Context::with_current(|context| {
             let config = context.config();
-            if self.is_off(config) {
+            if self.is_off(config, &parts.headers) {
                 return Ok(());
             }
             match context.request() {
@@ -94,7 +96,7 @@ impl TrustHosts {
         }
 
         let config = crate::config::config_of(&parts.extensions);
-        if self.is_off(&config) {
+        if self.is_off(&config, &parts.headers) {
             return Ok(());
         }
         self.check_host(
@@ -103,8 +105,14 @@ impl TrustHosts {
         )
     }
 
-    fn is_off(&self, config: &Config) -> bool {
-        matches!(config.app.env, Environment::Local | Environment::Testing) || matches!(self.hosts, Hosts::Any)
+    fn is_off(&self, config: &Config, headers: &http::HeaderMap) -> bool {
+        matches!(config.app.env, Environment::Local | Environment::Testing)
+            || matches!(self.hosts, Hosts::Any)
+            // Laravel Cloud routes only the environment's own domains here, but the visitor may
+            // still forge X-Forwarded-Host.
+            || (config.app.laravel_cloud
+                && matches!(self.hosts, Hosts::AppUrl)
+                && !headers.contains_key("x-forwarded-host"))
     }
 
     fn check_host(&self, host: &str, app_url: &str) -> Result<()> {
