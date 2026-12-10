@@ -4,8 +4,8 @@
 - [Creating a package](#creating-a-package)
 - [Service providers](#service-providers)
     - [What a provider can add](#what-a-provider-can-add)
-    - [Providers of your own](#providers-of-your-own)
-    - [Builders of your own](#builders-of-your-own)
+    - [Registering additional providers](#registering-additional-providers)
+    - [Custom registrar builders](#custom-registrar-builders)
 - [Installing a package](#installing-a-package)
     - [Adding the crate](#adding-the-crate)
     - [Enabling package features](#enabling-package-features)
@@ -53,16 +53,20 @@ laravel-rust = { version = "0.1", default-features = false, features = ["databas
 <a name="service-providers"></a>
 ## Service providers
 
-A service provider is a struct implementing `ServiceProvider` that serves as the entry point for everything your package registers:
+A service provider is a struct that implements `ServiceProvider` and acts as the entry point for everything your package registers:
 
 ```rust
 use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
-use laravel::foundation::ServiceProvider;
+use laravel::foundation::{Providers, ServiceProvider};
 
 pub struct InspireServiceProvider;
 
 impl ServiceProvider for InspireServiceProvider {
+    fn providers(&self, providers: &mut Providers) {
+        // Register additional providers bundled with your package...
+    }
+
     fn config(&self, config: &mut Config, env: &Env) {
         // Register your package's default configuration...
     }
@@ -81,12 +85,12 @@ impl ServiceProvider for InspireServiceProvider {
 
 All four methods are optional. Laravel invokes them in order:
 
-1. **`providers`** adds [providers of your own](#providers-of-your-own). Laravel calls an added provider's `config`, `register`, and `boot` right after those of the provider that added it.
+1. **`providers`** registers [additional service providers](#registering-additional-providers) that your package brings along. Laravel runs each added provider's `config`, `register`, and `boot` methods right after its parent's.
 2. **`config`** runs on every provider to register default [configuration](#configuration). Application configuration runs afterward so application settings override package defaults.
 3. **`register`** runs on every provider to bind services, routes, views, commands, and other hooks. Configuration is final at this stage, so you can inspect `app.config()` to decide what to register.
 4. **`boot`** runs once during application startup, before serving requests or running commands. Use it to resolve services and perform [startup checks](#checks-at-boot).
 
-`register` cannot resolve services directly because services are constructed lazily on first use. When one service depends on another, resolve the dependency inside the service's factory, or in `boot`, which runs after every provider has registered.
+`register` cannot resolve services directly because services are constructed lazily on first use. When one service depends on another, resolve the dependency inside the service's factory, or in `boot`, which runs after every provider has finished registering.
 
 <a name="what-a-provider-can-add"></a>
 ### What a provider can add
@@ -110,13 +114,15 @@ Inside `register`, `Registrar` exposes builders corresponding to the callbacks i
 
 Packages cannot register [authentication guards](authentication.md#registering-a-guard); only the application registers guards via `with_auth`.
 
-<a name="providers-of-your-own"></a>
-### Providers of your own
+<a name="registering-additional-providers"></a>
+### Registering additional providers
 
-A package may bring other providers with it, such as the providers of the packages it builds on. Add them in the `providers` method:
+Large packages are often split into smaller service providers by feature, or bundle supporting providers that an application shouldn't have to wire up one by one. For example, a monitoring package might split its health checks and uptime tracking into separate providers while exposing a single entry point for applications to register. You may attach those child providers from your package's `providers` method:
 
 ```rust
 use laravel::foundation::{Providers, ServiceProvider};
+
+pub struct MonitoringServiceProvider;
 
 impl ServiceProvider for MonitoringServiceProvider {
     fn providers(&self, providers: &mut Providers) {
@@ -126,25 +132,48 @@ impl ServiceProvider for MonitoringServiceProvider {
 }
 ```
 
-The application only adds `MonitoringServiceProvider`. The providers it adds run right after it in every phase, in the order it adds them. An added provider may add providers of its own, and `Application::providers` lists them all.
+Consuming applications only need to register `MonitoringServiceProvider` in `src/app.rs`. Laravel collects every added provider before configuration runs, then invokes each added provider's `config`, `register`, and `boot` methods right after its parent's, in the order they were added. Child providers may register additional providers too, and `app.providers()` lists every registered provider in execution order. Each provider type is registered once, so if two packages bundle the same shared provider, Laravel runs it only once.
 
-<a name="builders-of-your-own"></a>
-### Builders of your own
+<a name="custom-registrar-builders"></a>
+### Custom registrar builders
 
-A package that other packages extend can collect what they register in a builder of its own. `app.builder::<T>()` returns the builder of type `T`, and the first call creates it with `T::default()`. A trait of your own on `Registrar` gives the builder a method name:
+Sometimes you're building a package that other packages or the consuming application need to extend during startup. For example, a health-check package might let the application and other packages register their own checks, as Laravel lets packages add routes through `app.routing()` or commands through `app.commands()`.
+
+Inside `register` or `with_services`, calling `app.builder::<T>()` returns a mutable reference to a builder of type `T`, creating it with `T::default()` on the first call. The builder type must implement `Default + Send + Sync + 'static`. To give callers a readable method name on `Registrar`, define an extension trait in your package:
 
 ```rust
 use laravel::container::Registrar;
 
+pub struct HealthCheck {
+    pub name: String,
+    check: Box<dyn Fn() -> bool + Send + Sync>,
+}
+
 #[derive(Default)]
 pub struct HealthChecks {
-    checks: Vec<Box<dyn Check>>,
+    checks: Vec<HealthCheck>,
 }
 
 impl HealthChecks {
-    pub fn add(&mut self, check: impl Check) -> &mut Self {
-        self.checks.push(Box::new(check));
+    pub fn add(
+        &mut self,
+        name: impl Into<String>,
+        check: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.checks.push(HealthCheck {
+            name: name.into(),
+            check: Box::new(check),
+        });
+
         self
+    }
+
+    pub fn failing(&self) -> Vec<&str> {
+        self.checks
+            .iter()
+            .filter(|entry| !(entry.check)())
+            .map(|entry| entry.name.as_str())
+            .collect()
     }
 }
 
@@ -159,17 +188,45 @@ impl RegistersHealthChecks for Registrar {
 }
 ```
 
-Other providers and the application's `with_services` callbacks import the trait and call `app.health_checks().add(..)`. After all of them have run, each builder becomes a service of its type. Resolve it in a factory or in `boot`, or take `Inject<HealthChecks>` in a handler:
+Other packages and consuming applications can import `RegistersHealthChecks` and register checks inside their `register` method or `with_services` callback:
 
 ```rust
-use laravel::container::Inject;
+use laravel::container::Registrar;
+use laravel::foundation::ServiceProvider;
 
-async fn health(checks: Inject<HealthChecks>) -> laravel::Result<&'static str> {
-    checks.run().await?;
+impl ServiceProvider for QueueServiceProvider {
+    fn register(&self, app: &mut Registrar) {
+        app.health_checks().add("queue", || true);
+    }
+}
+```
+
+```rust
+// src/app.rs (in the consuming application)
+use laravel::Application;
+
+Application::configure()
+    .with_services(|app| {
+        app.health_checks().add("disk", || true);
+    })
+```
+
+Once every service provider and `with_services` callback has finished running, Laravel registers each builder in the container as a singleton service of its type (unless the application explicitly replaced that type with `app.instance`, `app.singleton`, or `app.bind`). You can resolve it inside a service factory or `boot`, or inject it into a route handler with `Inject<HealthChecks>`:
+
+```rust
+use laravel::prelude::*;
+
+pub async fn health(checks: Inject<HealthChecks>) -> laravel::Result<&'static str> {
+    if !checks.failing().is_empty() {
+        return Err(laravel::abort(503));
+    }
 
     Ok("OK")
 }
 ```
+
+> [!NOTE]
+> Laravel only binds a builder if something calls `app.builder::<T>()` during registration. Call `app.health_checks()` inside your package's own `register` method so `HealthChecks` is still available in the container when an application hasn't registered any checks.
 
 <a name="installing-a-package"></a>
 ## Installing a package

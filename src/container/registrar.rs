@@ -131,12 +131,17 @@ impl Registrar {
         }
     }
 
-    /// Returns the package builder of type `T`. The first call creates it with `T::default()`.
+    /// Returns the mutable builder of type `T`, creating it with `T::default()` on the first call.
     ///
-    /// A package that other packages extend collects what they register in a builder of its own.
-    /// Once every provider and `with_services` callback has run, the builder becomes a service of
-    /// type `T`. To give the builder a method, such as `app.health_checks()`, implement a trait of
-    /// your own for `Registrar`.
+    /// Packages that other packages or applications extend can use this to collect registrations
+    /// during `register` and `with_services`. After all providers and `with_services` callbacks
+    /// have run, each builder is bound in the container as a singleton service of type `T`.
+    ///
+    /// To expose a named method such as `app.health_checks()`, define an extension trait and
+    /// implement it for `Registrar`. Call this method from your own provider's `register` hook if
+    /// the service must be bound even when nothing registers into it. Registering `T` explicitly
+    /// with [`instance`](Self::instance), [`singleton`](Self::singleton), or [`bind`](Self::bind)
+    /// replaces the builder.
     ///
     /// ```
     /// #[derive(Default)]
@@ -159,7 +164,9 @@ impl Registrar {
             .or_insert_with(|| Builder {
                 value: Box::new(T::default()),
                 bind: |value, app| {
-                    if let Ok(value) = value.downcast::<T>() {
+                    if !app.is_bound::<T>()
+                        && let Ok(value) = value.downcast::<T>()
+                    {
                         app.instance(*value);
                     }
                 },

@@ -270,9 +270,9 @@ impl Application {
         }
     }
 
-    /// The service providers the application registered, in order, without the framework's internal providers.
-    /// Each provider is followed by the providers it adds with
-    /// [`ServiceProvider::providers`].
+    /// The service providers the application registered, in order, excluding the framework's internal providers.
+    ///
+    /// Each provider is followed by any providers it registers through [`ServiceProvider::providers`].
     #[must_use]
     pub const fn providers(&self) -> &Providers {
         &self.providers
