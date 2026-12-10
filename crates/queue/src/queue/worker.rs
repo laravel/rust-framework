@@ -418,13 +418,13 @@ async fn exhausted(job: &Reserved, payload: &Payload, options: &JobOptions, erro
     if expired(payload, options) {
         return Some(crate::error::fail(format!(
             "`{}` has run past its `retry_for`",
-            payload.job
+            payload.name()
         )));
     }
     if options.retry_for.is_none() && job.attempts() > tries {
         return Some(crate::error::fail(format!(
             "`{}` has been attempted more than its {tries} `tries` allow",
-            payload.job
+            payload.name()
         )));
     }
 
