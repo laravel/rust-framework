@@ -23,6 +23,10 @@ Laravel is accessible, yet powerful, providing tools needed for large, robust ap
 
 Laravel for Rust has extensive and thorough [documentation](https://laravel.com/rust/docs), making it a breeze to get started with the framework. If you're new to Laravel for Rust, start with the [installation guide](https://laravel.com/rust/docs/installation).
 
+## Contributing
+
+If you would like to contribute to the framework, see the [contributing guide](CONTRIBUTING.md) for local setup and testing instructions.
+
 ## Code of Conduct
 
 In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
