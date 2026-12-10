@@ -840,3 +840,22 @@ async fn seeding_the_faker_makes_factory_values_repeatable() -> laravel::Result<
 
     Ok(())
 }
+
+#[tokio::test]
+async fn seeding_the_faker_makes_recycled_parents_repeatable() -> laravel::Result<()> {
+    let run = async |seed: u64| -> laravel::Result<Vec<i64>> {
+        app()
+            .scope(async || {
+                migrate().await?;
+                Faker::seed(seed);
+                let users = User::factory().count(10).create().await?;
+                let comments = Comment::factory().count(20).recycle(&users).create().await?;
+                Ok(comments.iter().map(|comment| comment.user_id).collect())
+            })
+            .await
+    };
+
+    assert_eq!(run(42).await?, run(42).await?);
+
+    Ok(())
+}

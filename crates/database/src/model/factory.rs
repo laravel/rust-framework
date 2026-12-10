@@ -692,7 +692,8 @@ impl Recycled {
         Self(Arc::new(recycled))
     }
 
-    /// Returns a random one of the recycled models of type `N`.
+    /// Returns a random one of the recycled models of type `N`, drawn from the application's
+    /// [`Faker`] so a seed repeats the choice.
     fn pick<N: Model>(&self) -> Option<N> {
         let models: Vec<&N> = self
             .0
@@ -704,7 +705,7 @@ impl Recycled {
         if models.is_empty() {
             return None;
         }
-        Some(models[fake::rand::random_range(0..models.len())].clone())
+        Some((*Faker::current().pick(&models)).clone())
     }
 }
 
