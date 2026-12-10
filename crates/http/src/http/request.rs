@@ -338,7 +338,8 @@ impl Request {
     /// Fails with `413 Content Too Large` when the body is larger than its
     /// [`LimitBody`](crate::http::middleware::LimitBody), which defaults to 2 MB. It also fails
     /// with `413` when a JSON body's keys (each counted with its parent keys) add up to more than
-    /// ten times the `LimitBody`, when a multipart form is larger than its
+    /// ten times the `LimitBody`, when its parsed values exceed sixteen times the `LimitBody`,
+    /// when a multipart form is larger than its
     /// [`LimitUploads`](crate::http::middleware::LimitUploads) (16 MB by default), when a
     /// multipart form's text fields together are larger than the `LimitBody`, or when a form has
     /// more fields or files than the `server` config section allows. It fails with `408 Request
@@ -399,7 +400,13 @@ impl Request {
             transforms.apply_input(&mut body);
         }
 
-        Arc::make_mut(&mut self.input).extend(body);
+        if self.input.is_empty() {
+            if !body.is_empty() {
+                self.input = Arc::new(body);
+            }
+        } else {
+            Arc::make_mut(&mut self.input).extend(body);
+        }
         self.publish_form_input();
     }
 

@@ -846,6 +846,7 @@ async fn json_value_budget_scales_with_limit_body() {
                     payload["items"].as_array().map_or(0, Vec::len).to_string()
                 };
                 route.post("/default", count);
+                route.post("/tiny", count).middleware(LimitBody::bytes(4));
                 route.post("/large", count).middleware(LimitBody::megabytes(10));
                 route.post("/unlimited", count).middleware(LimitBody::none());
             });
@@ -884,6 +885,9 @@ async fn json_value_budget_scales_with_limit_body() {
         .await
         .assert_ok()
         .assert_see("1000000");
+
+    // A very small `LimitBody` still allows at least a single JSON value...
+    app.post("/api/tiny").json(json!({})).await.assert_ok().assert_see("0");
 }
 
 #[tokio::test]

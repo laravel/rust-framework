@@ -217,7 +217,7 @@ const JSON_VALUE_BYTES_MULTIPLIER: usize = 16;
 
 pub(crate) fn max_json_values(extensions: &http::Extensions) -> Option<usize> {
     max_in_memory(extensions)
-        .map(|limit| limit.saturating_mul(JSON_VALUE_BYTES_MULTIPLIER) / std::mem::size_of::<InputValue>())
+        .map(|limit| (limit.saturating_mul(JSON_VALUE_BYTES_MULTIPLIER) / std::mem::size_of::<InputValue>()).max(1))
 }
 
 /// What a JSON body may cost once parsed, from the limit closest to the request's route.

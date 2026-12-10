@@ -445,9 +445,9 @@ pub(crate) fn from_raw_json(
             }
         }
 
-        /// Make room for one more item in a full list. The list grows by doubling, as a `Vec`
-        /// does, but never past the values the budget has left, so its unused capacity can't take
-        /// more memory than the budget allows.
+        /// Make room for more items in a full list. The list grows by doubling, as a `Vec` does,
+        /// but never past the values the budget has left (including the item about to be pushed),
+        /// so its unused capacity can't take more memory than the budget allows.
         fn grow(&self, items: &mut Vec<InputValue>) {
             if items.len() < items.capacity() {
                 return;
@@ -456,7 +456,7 @@ pub(crate) fn from_raw_json(
                 .budget
                 .values
                 .map_or(usize::MAX, |limit| limit.saturating_sub(self.cost.values));
-            items.reserve_exact(items.len().max(4).min(left.max(1)));
+            items.reserve_exact(items.len().max(2).min(left.saturating_add(1)));
         }
 
         fn skip_ws(&mut self) {
@@ -564,13 +564,20 @@ pub(crate) fn from_raw_json(
             loop {
                 let index = items.len();
                 let parent = self.enter(index.checked_ilog10().map_or(1, |digits| digits as usize + 1))?;
-                self.grow(&mut items);
-                items.push(self.parse_value()?);
+                let value = self.parse_value()?;
                 self.prefix = parent;
                 self.skip_ws();
                 match self.peek() {
-                    Some(b',') => self.pos += 1,
+                    Some(b',') => {
+                        self.grow(&mut items);
+                        items.push(value);
+                        self.pos += 1;
+                    }
                     Some(b']') => {
+                        if items.len() == items.capacity() {
+                            items.reserve_exact(1);
+                        }
+                        items.push(value);
                         self.close();
                         return Ok(InputValue::Array(items));
                     }
@@ -1421,5 +1428,22 @@ mod tests {
 
         let err = from_raw_json(raw, values(5)).unwrap_err();
         assert_eq!(err.status(), http::StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[test]
+    fn from_raw_json_does_not_overallocate_small_arrays() {
+        let raw: &serde_json::value::RawValue = serde_json::from_str(r#"[[0],[0,1],[0,1,2]]"#).unwrap();
+        let (InputValue::Array(outer), _) = from_raw_json(raw, JsonBudget::default()).unwrap() else {
+            panic!("expected outer array");
+        };
+        assert_eq!(outer.capacity(), 3);
+        let capacities: Vec<usize> = outer
+            .iter()
+            .map(|item| match item {
+                InputValue::Array(items) => items.capacity(),
+                _ => panic!("expected inner array"),
+            })
+            .collect();
+        assert_eq!(capacities, [1, 2, 3]);
     }
 }

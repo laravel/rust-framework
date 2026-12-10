@@ -28,7 +28,8 @@ impl Request {
     ///
     /// Returns a `400` error when the body isn't JSON or is a multipart form, and a `413` error
     /// when a JSON body's keys (each counted with its parent keys) exceed ten times the route's
-    /// [`LimitBody`](crate::http::middleware::LimitBody). Like [`parse`](Self::parse), returns a
+    /// [`LimitBody`](crate::http::middleware::LimitBody) or its parsed values exceed sixteen times
+    /// the `LimitBody`. Like [`parse`](Self::parse), returns a
     /// `422` error that names the field when the body doesn't fit the type. In middleware that
     /// hasn't read the body with [`load_input`](Self::load_input), returns a `500` error.
     pub fn json<T: FromInput>(&self) -> Result<T> {
