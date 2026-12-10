@@ -1393,6 +1393,26 @@ async fn models_write_and_relate_on_the_connection_they_were_read_from() -> lara
 }
 
 #[tokio::test]
+async fn update_or_create_rejects_missing_lookup_condition() -> laravel::Result<()> {
+    let app = app();
+
+    app.scope(async || {
+        create_tables().await?;
+        let original = create!(User { ..register("Taylor", "taylor@laravel.com") }).await?;
+        let result = User::update_or_create(
+            None::<db::Condition>,
+            register("Someone else", "other@laravel.com"),
+        )
+        .await;
+        assert!(result.is_err(), "a missing lookup condition must be rejected");
+        assert_eq!(User::query().get().await?, vec![original]);
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn first_or_create_update_or_create_upsert_and_insert() -> laravel::Result<()> {
     let app = app();
 
