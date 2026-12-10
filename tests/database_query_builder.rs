@@ -782,6 +782,16 @@ async fn mariadb_upserts_read_the_new_values_with_values() {
 }
 
 #[tokio::test]
+async fn values_name_raw_identifier_columns_without_the_prefix() {
+    let insert = async |connection: &Connection| connection.table("posts").insert(values! { r#type: "draft" }).await;
+
+    assert_eq!(
+        written_sql(&sqlite(), insert).await,
+        ["insert into `posts` (`type`) values (?)"]
+    );
+}
+
+#[tokio::test]
 async fn reads_that_need_one_query_shape_fail_before_running() {
     assert_eq!(
         sqlite()
