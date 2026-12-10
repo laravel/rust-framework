@@ -202,6 +202,12 @@ fn replace_placeholders(template: &str, parameters: &[(&str, String)]) -> String
     let mut output = String::with_capacity(template.len());
     let mut rest = template;
     while let Some(start) = rest.find(':') {
+        if rest[..start].ends_with('\\') {
+            output.push_str(&rest[..start - 1]);
+            output.push(':');
+            rest = &rest[start + 1..];
+            continue;
+        }
         output.push_str(&rest[..start]);
         rest = &rest[start + 1..];
         let end = rest
@@ -356,5 +362,24 @@ mod tests {
         for (rule, template) in defaults {
             assert_eq!(super::default(&rule), template, "{rule}");
         }
+    }
+
+    #[test]
+    fn escaped_colons_are_not_interpreted_as_placeholders() {
+        let params = [("attribute", "email".to_owned())];
+
+        let actual = super::replace_placeholders(r"Use \:attribute literally, then show :attribute.", &params);
+
+        assert_eq!(actual, "Use :attribute literally, then show email.");
+    }
+
+    #[test]
+    fn escaped_and_unknown_placeholders_are_preserved() {
+        let params = [("attribute", "email".to_owned())];
+
+        assert_eq!(
+            super::replace_placeholders(r"\:attribute :unknown :attribute", &params,),
+            ":attribute :unknown email"
+        );
     }
 }
