@@ -181,7 +181,7 @@ impl DecimalInternals for Decimal {
 
 impl Decimal {
     /// Returns a decimal rounded to `round_digits` fractional digits, with halves rounded away
-    /// from zero (2.5 → 3, -2.5 → -3), matching PHP's `round()`.
+    /// from zero (2.5 → 3, -2.5 → -3).
     #[must_use]
     pub fn round(&self, round_digits: i64) -> Self {
         Self(self.0.with_scale_round(round_digits, RoundingMode::HalfUp))
@@ -492,7 +492,7 @@ mod tests {
     }
 
     #[test]
-    fn round_rounds_halves_away_from_zero_like_php() {
+    fn round_rounds_halves_away_from_zero() {
         let cases = [
             ("2.5", 0, "3"),
             ("-2.5", 0, "-3"),
