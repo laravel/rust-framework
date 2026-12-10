@@ -1286,6 +1286,14 @@ async fn json_and_identifier_contract(connection: &Connection) -> laravel::Resul
         .unwrap();
     assert_eq!(row.try_get::<uuid::Uuid>("id")?, user.id);
     assert_eq!(row.try_get::<laravel::str::Ulid>("ulid")?, user.ulid);
+    assert_eq!(row.try_get::<String>("ulid")?, "01arz3ndektsv4rrffq69g5fav");
+    let uppercase = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    assert_eq!(
+        db::query!(connection, "SELECT {uppercase}")
+            .scalar::<laravel::str::Ulid>()
+            .await?,
+        Some(user.ulid)
+    );
     assert_eq!(row.try_get::<db::Json<Preferences>>("preferences")?.0, user.preferences);
     assert_eq!(row.try_get::<Preferences>("preferences")?, user.preferences);
     assert_eq!(

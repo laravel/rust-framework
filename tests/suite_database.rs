@@ -43,8 +43,6 @@ mod model_relations;
 #[cfg(feature = "database-sqlite")]
 mod model_through;
 #[cfg(feature = "database-sqlite")]
-mod model_ulid_keys;
-#[cfg(feature = "database-sqlite")]
 mod models;
 #[cfg(feature = "database-sqlite")]
 mod pagination;

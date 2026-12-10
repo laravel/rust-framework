@@ -1,5 +1,4 @@
 use std::fmt;
-use std::ops::Deref;
 use std::str::FromStr;
 
 use ::ulid::DecodeError;
@@ -11,45 +10,25 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 /// accepts either case, so rows that were written in uppercase still load.
 ///
 /// ```
-/// use laravel::str::Ulid;
+/// use laravel::str::{self, Ulid};
 ///
-/// let id = Ulid::new();
+/// let id: Ulid = str::ulid();
 /// assert_eq!(id.to_string(), id.to_string().to_lowercase());
 ///
 /// let id: Ulid = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
 /// assert_eq!(id.to_string(), "01arz3ndektsv4rrffq69g5fav");
 /// ```
 ///
-/// A model whose key is a `Ulid` generates it on create. The type dereferences to the `ulid`
-/// crate's `Ulid`, so `timestamp_ms` and its other methods are available.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+/// [`str::ulid`](super::ulid) generates one, and a model whose key is a `Ulid` generates it on
+/// create. Convert to and from the `ulid` crate's `Ulid` with `From`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Ulid(::ulid::Ulid);
 
 impl Ulid {
-    /// Generates a ULID stamped with the system time. See [`ulid`](super::ulid).
+    /// Returns the time the ULID holds, in milliseconds since the Unix epoch.
     #[must_use]
-    pub fn new() -> Self {
-        super::ulid()
-    }
-
-    /// Builds a ULID from a time in milliseconds since the Unix epoch and 80 random bits.
-    #[must_use]
-    pub const fn from_parts(timestamp_ms: u64, random: u128) -> Self {
-        Self(::ulid::Ulid::from_parts(timestamp_ms, random))
-    }
-
-    /// Returns the `ulid` crate's value, whose own formatting is uppercase.
-    #[must_use]
-    pub const fn into_inner(self) -> ::ulid::Ulid {
-        self.0
-    }
-}
-
-impl Deref for Ulid {
-    type Target = ::ulid::Ulid;
-
-    fn deref(&self) -> &::ulid::Ulid {
-        &self.0
+    pub const fn timestamp_ms(&self) -> u64 {
+        self.0.timestamp_ms()
     }
 }
 
@@ -57,8 +36,9 @@ impl fmt::Display for Ulid {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut buffer = [0; ::ulid::ULID_LEN];
         let text = self.0.array_to_str(&mut buffer);
+        text.make_ascii_lowercase();
 
-        formatter.pad(&text.to_ascii_lowercase())
+        formatter.pad(text)
     }
 }
 
@@ -103,6 +83,7 @@ mod tests {
         let id: Ulid = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
 
         assert_eq!(id.to_string(), "01arz3ndektsv4rrffq69g5fav");
+        assert_eq!(format!("{id:>28}"), "  01arz3ndektsv4rrffq69g5fav");
         assert_eq!(serde_json::to_string(&id).unwrap(), "\"01arz3ndektsv4rrffq69g5fav\"");
         assert_eq!(
             serde_json::from_str::<Ulid>("\"01arz3ndektsv4rrffq69g5fav\"").unwrap(),
@@ -113,6 +94,5 @@ mod tests {
             id
         );
         assert!("not-a-ulid".parse::<Ulid>().is_err());
-        assert_eq!(id.timestamp_ms(), ::ulid::Ulid::from(id).timestamp_ms());
     }
 }
