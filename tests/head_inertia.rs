@@ -278,6 +278,7 @@ async fn ssr_head_elements_the_head_owns_are_dropped() {
         &[("resources/views/app.html", ROOT_VIEW), ("public/hot", &ssr)],
     );
     let app = configure(&root, false)
+        .with_env("APP_ENV", "local")
         .with_config(|config, _| config.inertia.ssr = true)
         .create();
 
@@ -290,6 +291,14 @@ async fn ssr_head_elements_the_head_owns_are_dropped() {
     );
     assert!(html.contains("Rendered on the server"), "{html}");
     assert_eq!(html.matches("<title").count(), 1, "{html}");
+
+    let production = configure(&root, false)
+        .with_env("APP_ENV", "production")
+        .with_config(|config, _| config.inertia.ssr = true)
+        .create();
+
+    let html = production.get("/dashboard").await.assert_ok().text();
+    assert!(!html.contains("Rendered on the server"), "{html}");
 }
 
 #[tokio::test]

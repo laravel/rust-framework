@@ -1013,12 +1013,15 @@ fn config<T: Middleware>(middleware: &Arc<T>, failure: &Arc<Mutex<Option<Error>>
     };
 
     if settings.inertia.ssr {
-        config.ssr(
-            HttpGateway::new()
-                .hot_file(settings.app.public_path("hot"))
-                .bundle(settings.app.base_path.join("bootstrap/ssr/app.js"))
-                .watch(settings.app.debug),
-        )
+        let gateway = HttpGateway::new()
+            .bundle(settings.app.base_path.join("bootstrap/ssr/app.js"))
+            .watch(settings.app.debug);
+        let gateway = if settings.app.env.is_production() {
+            gateway
+        } else {
+            gateway.hot_file(settings.app.public_path("hot"))
+        };
+        config.ssr(gateway)
     } else {
         config
     }
