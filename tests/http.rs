@@ -835,6 +835,58 @@ async fn json_key_budget_scales_with_limit_body() {
 }
 
 #[tokio::test]
+async fn json_value_budget_scales_with_limit_body() {
+    use laravel::http::middleware::LimitBody;
+
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                let count = |Json(payload): Json<serde_json::Value>| async move {
+                    payload["items"].as_array().map_or(0, Vec::len).to_string()
+                };
+                route.post("/default", count);
+                route.post("/large", count).middleware(LimitBody::megabytes(10));
+                route.post("/unlimited", count).middleware(LimitBody::none());
+            });
+        })
+        .create();
+
+    // Each parsed value takes the same memory however short its JSON is, so a 2 MB body of...
+    // zeros would hold a million values, about 55 times its size...
+    let zeros = json!({ "items": vec![0; 1_000_000] });
+    app.post("/api/default")
+        .json(zeros.clone())
+        .await
+        .assert_status(413)
+        .assert_header("content-type", "application/json")
+        .assert_json(json!({ "message": "The POST data is too large." }));
+    app.post("/api/default")
+        .json(json!({ "items": vec![json!({}); 600_000] }))
+        .await
+        .assert_status(413);
+
+    // A bulk import of 300,000 numbers still fits the default limit...
+    app.post("/api/default")
+        .json(json!({ "items": vec![12_345; 300_000] }))
+        .await
+        .assert_ok()
+        .assert_see("300000");
+
+    // Raising or removing `LimitBody` scales or removes the value budget...
+    app.post("/api/large")
+        .json(zeros.clone())
+        .await
+        .assert_ok()
+        .assert_see("1000000");
+    app.post("/api/unlimited")
+        .json(zeros)
+        .await
+        .assert_ok()
+        .assert_see("1000000");
+}
+
+#[tokio::test]
 async fn validation_and_decoding_cap_accumulated_error_bytes() {
     use std::collections::HashMap;
 

@@ -12,7 +12,7 @@ use http_body_util::LengthLimitError;
 use serde_json::{Map, Value};
 use sync_wrapper::SyncWrapper;
 
-use super::input::{self, InputObject, InputValue, PASSWORD_FIELDS, Transforms};
+use super::input::{self, InputObject, InputValue, JsonBudget, JsonCost, PASSWORD_FIELDS, Transforms};
 use super::upload;
 use crate::config::Config;
 use crate::config::config_of;
@@ -135,7 +135,7 @@ impl BodyKind {
 
 #[derive(Debug, Clone)]
 enum Loaded {
-    Bytes { bytes: Bytes, json_key_bytes: usize },
+    Bytes { bytes: Bytes, json: JsonCost },
     Multipart { length: usize },
 }
 
@@ -147,10 +147,13 @@ impl Loaded {
         }
     }
 
-    const fn json_key_bytes(&self) -> usize {
+    const fn json(&self) -> JsonCost {
         match self {
-            Self::Bytes { json_key_bytes, .. } => *json_key_bytes,
-            Self::Multipart { .. } => 0,
+            Self::Bytes { json, .. } => *json,
+            Self::Multipart { .. } => JsonCost {
+                key_bytes: 0,
+                values: 0,
+            },
         }
     }
 }
@@ -254,7 +257,11 @@ impl Request {
         let Some(request) = context.request() else {
             return;
         };
-        request.set_form_input(self.form_input());
+        // Only a failed validation flashes the input, so convert it then rather than hold a...
+        // second copy of every body's input...
+        let input = Arc::clone(&self.input);
+        let passwords = self.passwords.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        request.set_form_input(move || without_passwords(&input, &passwords));
     }
 
     /// The input without uploaded files or the [`Password`](crate::hash::Password) fields that
@@ -262,11 +269,7 @@ impl Request {
     /// flashed as old input.
     pub(crate) fn form_input(&self) -> Arc<Map<String, Value>> {
         let passwords = self.passwords.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let mut input = input::to_json_map(&self.input);
-        for path in &passwords {
-            input::forget_segments(&mut input, path);
-        }
-        Arc::new(input)
+        without_passwords(&self.input, &passwords)
     }
 
     /// Unwrap into a request from the `http` crate. Input already read from the body stays with
@@ -350,12 +353,7 @@ impl Request {
             if loaded.length() > limit {
                 return Err(limits::too_large(self.body_kind(), limit));
             }
-            if let Some(max_keys) = limits::max_json_key_bytes(&self.parts.extensions)
-                && loaded.json_key_bytes() > max_keys
-            {
-                return Err(limits::json_keys_too_large(max_keys));
-            }
-            return Ok(());
+            return loaded.json().check(limits::json_budget(&self.parts.extensions));
         }
 
         let body = std::mem::take(self.body.get_mut());
@@ -388,11 +386,11 @@ impl Request {
         })?;
 
         let max_fields = config_of(&self.parts.extensions).server.max_input_vars;
-        let max_key_bytes = limits::max_json_key_bytes(&self.parts.extensions);
-        let (body, json_key_bytes) = body_input(kind, &bytes, max_fields, max_key_bytes)?;
+        let budget = limits::json_budget(&self.parts.extensions);
+        let (body, json) = body_input(kind, &bytes, max_fields, budget)?;
 
         self.merge_body_input(body);
-        self.loaded = Some(Loaded::Bytes { bytes, json_key_bytes });
+        self.loaded = Some(Loaded::Bytes { bytes, json });
         Ok(())
     }
 
@@ -786,8 +784,8 @@ impl Request {
             }
         };
 
-        let max_key_bytes = limits::max_json_key_bytes(&self.parts.extensions);
-        let (mut value, _) = parse_json_body(bytes, max_key_bytes)?;
+        let budget = limits::json_budget(&self.parts.extensions);
+        let (mut value, _) = parse_json_body(bytes, budget)?;
         if let Some(transforms) = Transforms::of(&self.parts.extensions) {
             transforms.apply_value(&mut value);
         }
@@ -843,27 +841,33 @@ impl<S: Send + Sync> FromRequest<S> for Request {
     }
 }
 
-fn body_input(
-    kind: BodyKind,
-    bytes: &[u8],
-    max_fields: usize,
-    max_key_bytes: Option<usize>,
-) -> Result<(InputObject, usize)> {
+/// `input` without uploaded files or the fields at `passwords`, as JSON.
+fn without_passwords(input: &InputObject, passwords: &[Vec<String>]) -> Arc<Map<String, Value>> {
+    let mut input = input::to_json_map(input);
+    for path in passwords {
+        input::forget_segments(&mut input, path);
+    }
+    Arc::new(input)
+}
+
+fn body_input(kind: BodyKind, bytes: &[u8], max_fields: usize, budget: JsonBudget) -> Result<(InputObject, JsonCost)> {
     match kind {
-        BodyKind::Json if !bytes.is_empty() => match parse_json_body(bytes, max_key_bytes)? {
-            (InputValue::Object(object), key_bytes) => Ok((object, key_bytes)),
-            (_, key_bytes) => Ok((InputObject::new(), key_bytes)),
+        BodyKind::Json if !bytes.is_empty() => match parse_json_body(bytes, budget)? {
+            (InputValue::Object(object), cost) => Ok((object, cost)),
+            (_, cost) => Ok((InputObject::new(), cost)),
         },
-        BodyKind::Form => input::parse_form_body(bytes, max_fields).map(|form| (input::from_json_map(form), 0)),
-        _ => Ok((InputObject::new(), 0)),
+        BodyKind::Form => {
+            input::parse_form_body(bytes, max_fields).map(|form| (input::from_json_map(form), JsonCost::default()))
+        }
+        _ => Ok((InputObject::new(), JsonCost::default())),
     }
 }
 
 /// Parses a JSON body into an [`InputValue`], keeping exact raw number text via `serde_json::value::RawValue`.
-fn parse_json_body(bytes: &[u8], max_key_bytes: Option<usize>) -> Result<(InputValue, usize)> {
+fn parse_json_body(bytes: &[u8], budget: JsonBudget) -> Result<(InputValue, JsonCost)> {
     let text = std::str::from_utf8(bytes).map_err(|error| input::invalid_json(&error))?;
     let raw: &serde_json::value::RawValue = serde_json::from_str(text).map_err(|error| input::invalid_json(&error))?;
-    input::from_raw_json(raw, max_key_bytes)
+    input::from_raw_json(raw, budget)
 }
 
 async fn read_body(body: Body, limit: usize) -> std::result::Result<Bytes, axum::Error> {

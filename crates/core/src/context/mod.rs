@@ -217,8 +217,17 @@ pub struct RequestState {
 
 #[derive(Default)]
 struct ColdRequestState {
-    input: Mutex<Option<Arc<serde_json::Map<String, serde_json::Value>>>>,
+    input: Mutex<Option<Arc<FormInput>>>,
     locals: Locals,
+}
+
+type FormMap = Arc<serde_json::Map<String, serde_json::Value>>;
+
+/// A request's form input, made only once something asks for it. Only a failed validation flashes
+/// it, so making it for every request would hold a second copy of every body's input.
+struct FormInput {
+    make: Mutex<Option<Box<dyn FnOnce() -> FormMap + Send>>>,
+    made: OnceLock<FormMap>,
 }
 
 impl std::fmt::Debug for RequestState {
@@ -383,21 +392,37 @@ impl RequestState {
 
     /// The input the request's form was validated from, which a failed validation flashes.
     pub fn form_input(&self) -> Option<Arc<serde_json::Map<String, serde_json::Value>>> {
-        self.cold
+        let input = self
+            .cold
             .get()?
             .input
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+            .clone()?;
+        let made = input.made.get_or_init(|| {
+            let make = input.make.lock().unwrap_or_else(PoisonError::into_inner).take();
+            make.map_or_else(Default::default, |make| make())
+        });
+
+        Some(Arc::clone(made))
     }
 
-    pub fn set_form_input(&self, input: Arc<serde_json::Map<String, serde_json::Value>>) {
+    /// Set the input that [`form_input`](Self::form_input) returns, which `input` makes the first
+    /// time it's asked for.
+    pub fn set_form_input(
+        &self,
+        input: impl FnOnce() -> Arc<serde_json::Map<String, serde_json::Value>> + Send + 'static,
+    ) {
+        let input = FormInput {
+            make: Mutex::new(Some(Box::new(input))),
+            made: OnceLock::new(),
+        };
         *self
             .cold
             .get_or_init(Box::default)
             .input
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(input);
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(input));
     }
 
     /// The request's own `T`, created the first time it's asked for. The session keeps the

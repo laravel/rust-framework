@@ -349,16 +349,56 @@ pub(crate) fn from_json_map(map: Map<String, Value>) -> InputObject {
 /// default recursion limit.
 const MAX_JSON_DEPTH: usize = 128;
 
+/// How much a JSON body may cost once it's parsed. `LimitBody` sets both limits, and `None` means
+/// no limit.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct JsonBudget {
+    /// The cumulative bytes of the body's keys and array indexes, each counted with its parent
+    /// prefix.
+    pub(crate) key_bytes: Option<usize>,
+    /// How many values the body may hold. Each value takes `size_of::<InputValue>()` bytes once
+    /// parsed, however few bytes its JSON takes, so a body of short values such as `[0,0,0]`
+    /// would otherwise take dozens of times its own size.
+    pub(crate) values: Option<usize>,
+}
+
+/// What a parsed JSON body cost, so a route with a tighter [`JsonBudget`] can reject a body that a
+/// global middleware already parsed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct JsonCost {
+    pub(crate) key_bytes: usize,
+    pub(crate) values: usize,
+}
+
+impl JsonCost {
+    /// The `413` for a body that costs more than `budget` allows.
+    pub(crate) fn check(self, budget: JsonBudget) -> Result<(), Error> {
+        if let Some(limit) = budget.key_bytes
+            && self.key_bytes > limit
+        {
+            return Err(crate::http::middleware::limits::json_keys_too_large(limit));
+        }
+        if let Some(limit) = budget.values
+            && self.values > limit
+        {
+            return Err(crate::http::middleware::limits::json_values_too_many(limit));
+        }
+
+        Ok(())
+    }
+}
+
 /// Parses a validated raw JSON value into an [`InputValue`] in a single `O(N)` pass, preserving
-/// exact number text and enforcing [`MAX_JSON_DEPTH`] and an optional cumulative key-byte budget.
-/// Returns the parsed value along with the cumulative key bytes counted across all keys and array
-/// indexes (each counted with its parent prefix).
+/// exact number text and enforcing [`MAX_JSON_DEPTH`] and the [`JsonBudget`]. Returns the parsed
+/// value along with what it cost: the cumulative key bytes counted across all keys and array
+/// indexes (each counted with its parent prefix), and the number of values.
 pub(crate) fn from_raw_json(
     raw: &serde_json::value::RawValue,
-    max_key_bytes: Option<usize>,
-) -> Result<(InputValue, usize), Error> {
+    budget: JsonBudget,
+) -> Result<(InputValue, JsonCost), Error> {
     enum ParseError {
         TooLarge(usize),
+        TooManyValues(usize),
         Invalid(serde_json::Error),
     }
 
@@ -377,23 +417,46 @@ pub(crate) fn from_raw_json(
         pos: usize,
         depth: usize,
         prefix: usize,
-        key_bytes: usize,
-        max_key_bytes: Option<usize>,
+        budget: JsonBudget,
+        cost: JsonCost,
     }
 
     impl<'a> Cursor<'a> {
         /// Counts a key of `len` bytes under the current prefix, then makes the key and a dot the
         /// prefix of the keys in its value. Returns the prefix to restore after the value.
         fn enter(&mut self, len: usize) -> Result<usize, ParseError> {
-            self.key_bytes = self.key_bytes.saturating_add(self.prefix.saturating_add(len));
-            if let Some(limit) = self.max_key_bytes
-                && self.key_bytes > limit
+            self.cost.key_bytes = self.cost.key_bytes.saturating_add(self.prefix.saturating_add(len));
+            if let Some(limit) = self.budget.key_bytes
+                && self.cost.key_bytes > limit
             {
                 return Err(ParseError::TooLarge(limit));
             }
             let parent = self.prefix;
             self.prefix = self.prefix.saturating_add(len).saturating_add(1);
             Ok(parent)
+        }
+
+        /// Counts one more value, before it's allocated.
+        fn count_value(&mut self) -> Result<(), ParseError> {
+            self.cost.values += 1;
+            match self.budget.values {
+                Some(limit) if self.cost.values > limit => Err(ParseError::TooManyValues(limit)),
+                _ => Ok(()),
+            }
+        }
+
+        /// Make room for one more item in a full list. The list grows by doubling, as a `Vec`
+        /// does, but never past the values the budget has left, so its unused capacity can't take
+        /// more memory than the budget allows.
+        fn grow(&self, items: &mut Vec<InputValue>) {
+            if items.len() < items.capacity() {
+                return;
+            }
+            let left = self
+                .budget
+                .values
+                .map_or(usize::MAX, |limit| limit.saturating_sub(self.cost.values));
+            items.reserve_exact(items.len().max(4).min(left.max(1)));
         }
 
         fn skip_ws(&mut self) {
@@ -413,6 +476,7 @@ pub(crate) fn from_raw_json(
 
         fn parse_value(&mut self) -> Result<InputValue, ParseError> {
             self.skip_ws();
+            self.count_value()?;
             match self.peek() {
                 Some(b'n') => {
                     self.pos += 4;
@@ -500,6 +564,7 @@ pub(crate) fn from_raw_json(
             loop {
                 let index = items.len();
                 let parent = self.enter(index.checked_ilog10().map_or(1, |digits| digits as usize + 1))?;
+                self.grow(&mut items);
                 items.push(self.parse_value()?);
                 self.prefix = parent;
                 self.skip_ws();
@@ -563,13 +628,14 @@ pub(crate) fn from_raw_json(
         pos: 0,
         depth: 0,
         prefix: 0,
-        key_bytes: 0,
-        max_key_bytes,
+        budget,
+        cost: JsonCost::default(),
     };
     parse(&mut cursor)
-        .map(|value| (value, cursor.key_bytes))
+        .map(|value| (value, cursor.cost))
         .map_err(|error| match error {
             ParseError::TooLarge(limit) => crate::http::middleware::limits::json_keys_too_large(limit),
+            ParseError::TooManyValues(limit) => crate::http::middleware::limits::json_values_too_many(limit),
             ParseError::Invalid(error) => invalid_json(&error),
         })
 }
@@ -1290,7 +1356,7 @@ mod tests {
             "nested": [true, false, null, -0, 1e400]
         }"#;
         let raw: &serde_json::value::RawValue = serde_json::from_str(json).unwrap();
-        let (parsed, _) = from_raw_json(raw, None).unwrap();
+        let (parsed, _) = from_raw_json(raw, JsonBudget::default()).unwrap();
         assert_eq!(parsed.get("plain").and_then(InputValue::as_str), Some("hello"));
         assert_eq!(parsed.get("escaped").and_then(InputValue::as_str), Some("line1\n$ok"));
         assert_eq!(
@@ -1313,11 +1379,11 @@ mod tests {
 
         let ok_depth = format!("{}{}", "[".repeat(MAX_JSON_DEPTH), "]".repeat(MAX_JSON_DEPTH));
         let ok_raw: &serde_json::value::RawValue = serde_json::from_str(&ok_depth).unwrap();
-        assert!(from_raw_json(ok_raw, None).is_ok());
+        assert!(from_raw_json(ok_raw, JsonBudget::default()).is_ok());
 
         let too_deep = format!("{}{}", "[".repeat(MAX_JSON_DEPTH + 1), "]".repeat(MAX_JSON_DEPTH + 1));
         let too_deep_raw: &serde_json::value::RawValue = serde_json::from_str(&too_deep).unwrap();
-        let err = from_raw_json(too_deep_raw, Some(1024 * 1024)).unwrap_err();
+        let err = from_raw_json(too_deep_raw, keys(1024 * 1024)).unwrap_err();
         assert_eq!(err.status(), http::StatusCode::BAD_REQUEST);
     }
 
@@ -1327,10 +1393,33 @@ mod tests {
         // outer (5) + outer.inner (11) + outer.inner.0 (13) + outer.inner.1 (13)...
         // + sibling (7) + sibling.0 (9) + sibling.1 (9) + sibling.2 (9) = 76...
         let raw: &serde_json::value::RawValue = serde_json::from_str(json).unwrap();
-        let (_, key_bytes) = from_raw_json(raw, Some(76)).unwrap();
-        assert_eq!(key_bytes, 76);
+        let (_, cost) = from_raw_json(raw, keys(76)).unwrap();
+        assert_eq!(cost.key_bytes, 76);
 
-        let err = from_raw_json(raw, Some(75)).unwrap_err();
+        let err = from_raw_json(raw, keys(75)).unwrap_err();
+        assert_eq!(err.status(), http::StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    fn keys(limit: usize) -> JsonBudget {
+        JsonBudget {
+            key_bytes: Some(limit),
+            values: None,
+        }
+    }
+
+    #[test]
+    fn from_raw_json_counts_values_and_stops_at_the_value_budget() {
+        let raw: &serde_json::value::RawValue = serde_json::from_str(r#"{"a":[0,{},[]],"b":null}"#).unwrap();
+        let values = |limit| JsonBudget {
+            key_bytes: None,
+            values: Some(limit),
+        };
+
+        // The object, `a`, its three items, and `b`...
+        let (_, cost) = from_raw_json(raw, values(6)).unwrap();
+        assert_eq!(cost.values, 6);
+
+        let err = from_raw_json(raw, values(5)).unwrap_err();
         assert_eq!(err.status(), http::StatusCode::PAYLOAD_TOO_LARGE);
     }
 }

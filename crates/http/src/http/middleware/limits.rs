@@ -17,6 +17,7 @@ use http_body_util::Limited;
 use jiff::ZonedDateTimeArithmetic;
 
 use crate::error::Error;
+use crate::http::input::{InputValue, JsonBudget};
 use crate::http::request::BodyKind;
 use crate::http::{IntoMiddleware, MiddlewareGroup};
 use crate::time::ExactDuration;
@@ -29,7 +30,10 @@ use crate::time::ExactDuration;
 /// middleware and handler run, whether or not they read the body. When a body arrives without a
 /// length, the request fails once the input, an extractor such as `Json`, or a middleware reads
 /// past the limit. For JSON bodies, `LimitBody` also caps the cumulative byte length of all keys
-/// (each counted with its enclosing keys) at ten times the body limit (20 MB by default).
+/// (each counted with its enclosing keys) at ten times the body limit (20 MB by default), and the
+/// memory that the parsed values take at sixteen times the body limit (32 MB, or about 466,000
+/// values, by default). Each value takes the same memory however short its JSON is, so only a body
+/// whose values average fewer than five bytes, such as `[0,0,0,...]`, reaches that cap.
 ///
 /// Multipart forms, whose files stream to disk, are held to [`LimitUploads`] instead. A multipart
 /// form's text fields are read into memory, though, so those fields together are also held to
@@ -205,6 +209,25 @@ pub(crate) fn max_json_key_bytes(extensions: &http::Extensions) -> Option<usize>
     max_in_memory(extensions).map(|limit| limit.saturating_mul(JSON_KEY_BYTES_MULTIPLIER))
 }
 
+/// The multiplier from a route's [`LimitBody`] to the memory a JSON body's parsed values may take
+/// (32 MB at the default 2 MB body limit). A value takes `size_of::<InputValue>()` bytes however
+/// short its JSON is, so without a cap a body of `0`s, `{}`s, or `[]`s takes dozens of times its
+/// own size.
+const JSON_VALUE_BYTES_MULTIPLIER: usize = 16;
+
+pub(crate) fn max_json_values(extensions: &http::Extensions) -> Option<usize> {
+    max_in_memory(extensions)
+        .map(|limit| limit.saturating_mul(JSON_VALUE_BYTES_MULTIPLIER) / std::mem::size_of::<InputValue>())
+}
+
+/// What a JSON body may cost once parsed, from the limit closest to the request's route.
+pub(crate) fn json_budget(extensions: &http::Extensions) -> JsonBudget {
+    JsonBudget {
+        key_bytes: max_json_key_bytes(extensions),
+        values: max_json_values(extensions),
+    }
+}
+
 /// The `413` for a body whose `Content-Length` is over its limit, checked once the request is
 /// routed. A body sent without a length is instead held to its limit as it's read.
 pub(crate) fn check_length(parts: &http::request::Parts) -> Result<(), Error> {
@@ -249,6 +272,13 @@ pub(crate) fn json_keys_too_large(limit: usize) -> Error {
     post_too_large(format!(
         "the JSON body's keys add up to more than their {} limit (`LimitBody`)",
         size(limit)
+    ))
+}
+
+/// The `413` for a JSON body that holds more than `limit` values.
+pub(crate) fn json_values_too_many(limit: usize) -> Error {
+    post_too_large(format!(
+        "the JSON body holds more than {limit} values, which take more memory than its `LimitBody` allows"
     ))
 }
 

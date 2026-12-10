@@ -2234,7 +2234,7 @@ mod tests {
             r#"{"set":["1e9223372036854775807",1e9223372036854775807],"map":{"1e9223372036854775807":"x"}}"#,
         )
         .unwrap();
-        let (payload, _) = crate::http::input::from_raw_json(raw, None).unwrap();
+        let (payload, _) = crate::http::input::from_raw_json(raw, crate::http::input::JsonBudget::default()).unwrap();
         let invalid = deserialize::<IndexedDecimals>(&payload).unwrap_err();
         let fields: Vec<&str> = invalid.errors().keys().map(String::as_str).collect();
         assert_eq!(fields, ["set.0", "set.1", "map.1e9223372036854775807"]);
