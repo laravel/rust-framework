@@ -2501,6 +2501,7 @@ dependencies = [
  "inertia-laravel-rust",
  "inventory",
  "jiff 1.0.0",
+ "laravel-rust-ai",
  "laravel-rust-cache",
  "laravel-rust-client",
  "laravel-rust-console",
@@ -2555,6 +2556,43 @@ dependencies = [
  "ulid",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "laravel-rust-ai"
+version = "0.3.0"
+dependencies = [
+ "base64 0.23.1",
+ "futures-util",
+ "http",
+ "jiff 1.0.0",
+ "laravel-rust",
+ "laravel-rust-ai-macros",
+ "laravel-rust-client",
+ "laravel-rust-core",
+ "laravel-rust-database",
+ "laravel-rust-events",
+ "laravel-rust-http",
+ "mime_guess",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "ulid",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "laravel-rust-ai-macros"
+version = "0.3.0"
+dependencies = [
+ "laravel-rust-macro-support",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
