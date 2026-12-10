@@ -1106,6 +1106,8 @@ let user = User::update_or_create(
 .await?;
 ```
 
+`update_or_create` requires a lookup condition. Passing an optional condition that resolves to `None` returns an error rather than updating an unrelated row. Use a create builder directly when no lookup is intended.
+
 When you need to know whether the record was newly created or already existed (for example, to send a welcome email only on creation), chain `.found_or_created()` before awaiting. It returns `FoundOrCreated::Created(model)` or `FoundOrCreated::Found(model)`:
 
 ```rust
