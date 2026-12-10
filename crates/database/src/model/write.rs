@@ -16,6 +16,7 @@ use super::query::{__query, key_is, query_of, table_of};
 use super::update::Updates;
 use super::{Column, ColumnsOf, Model};
 use crate::Result;
+use crate::error::ErrorInternals as _;
 use crate::auth::RememberToken;
 use crate::db::{Builder, Condition, IntoCondition, IntoExpr, Values};
 use crate::hash::{Password, PasswordHash};
@@ -564,7 +565,13 @@ pub fn __first_or_create<M: Model>(condition: impl IntoCondition, values: impl I
 #[doc(hidden)]
 #[track_caller]
 pub fn __update_or_create<M: Model>(condition: impl IntoCondition, values: impl IntoCreate<M>) -> FindOrCreate<M> {
-    let (create, query) = find_or_create(condition, values, Location::caller());
+    let location = Location::caller();
+    let Some(condition) = condition.into_condition() else {
+        return FindOrCreate(Box::pin(async move {
+            Err(crate::error::fail("update_or_create requires a lookup condition").at(location))
+        }));
+    };
+    let (create, query) = find_or_create(condition, values, location);
     let existing = query.first();
     FindOrCreate(Box::pin(async move {
         if let Some(mut model) = existing.await? {
