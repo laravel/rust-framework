@@ -685,10 +685,7 @@ impl<'a> Decoded<'a> {
                 .is_some_and(|exp| *actual == exp),
             Self::String(actual) => actual.as_ref() == expected,
             Self::Uuid(actual) => uuid::Uuid::try_parse(expected).ok() == Some(*actual),
-            Self::Ulid(actual) => {
-                super::text::ulid(expected)
-                    && expected.parse::<crate::str::Ulid>().ok().as_ref() == Some(actual.as_ref())
-            }
+            Self::Ulid(actual) => expected.parse::<crate::str::Ulid>().ok().as_ref() == Some(actual.as_ref()),
             Self::Ip(actual) => expected.parse::<IpAddr>().ok().as_ref() == Some(actual.as_ref()),
             Self::Timestamp(actual) => expected.parse::<jiff::Timestamp>().ok() == Some(*actual),
             Self::Date(actual) => expected.parse::<jiff::civil::Date>().ok() == Some(*actual),
