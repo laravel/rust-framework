@@ -836,6 +836,10 @@ pub struct MySqlOptions {
     pub charset: String,
     /// Maximum prepared statements cached per physical connection. Defaults to `100`.
     pub statement_cache_capacity: usize,
+    /// Enables MySQL's `mysql_clear_password` client authentication plugin, which Amazon RDS and
+    /// Aurora IAM authentication require. Requires TLS (`SslMode::Require`, `SslMode::VerifyCa`,
+    /// or `SslMode::VerifyFull`). Defaults to `false`.
+    pub enable_cleartext_plugin: bool,
 }
 
 #[cfg(feature = "database-mysql")]
@@ -863,6 +867,7 @@ impl MySqlOptions {
             ssl_client_key: None,
             charset: "utf8mb4".into(),
             statement_cache_capacity: 100,
+            enable_cleartext_plugin: false,
         }
     }
 
@@ -937,6 +942,16 @@ impl MySqlOptions {
         self.statement_cache_capacity = capacity;
         self
     }
+
+    /// Enables or disables MySQL's `mysql_clear_password` client authentication plugin.
+    ///
+    /// Amazon RDS and Aurora IAM authentication require this plugin along with mandatory TLS
+    /// ([`SslMode::Require`], [`SslMode::VerifyCa`], or [`SslMode::VerifyFull`]).
+    #[must_use]
+    pub const fn enable_cleartext_plugin(mut self, enable: bool) -> Self {
+        self.enable_cleartext_plugin = enable;
+        self
+    }
 }
 
 #[cfg(feature = "database-mysql")]
@@ -952,6 +967,7 @@ impl fmt::Debug for MySqlOptions {
             .field("ssl_mode", &self.ssl_mode)
             .field("charset", &self.charset)
             .field("statement_cache_capacity", &self.statement_cache_capacity)
+            .field("enable_cleartext_plugin", &self.enable_cleartext_plugin)
             .finish_non_exhaustive()
     }
 }

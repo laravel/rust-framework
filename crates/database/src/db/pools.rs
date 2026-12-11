@@ -393,7 +393,7 @@ impl Pool {
         let provided = tokio::time::timeout_at(deadline, provider.password(request))
             .await
             .map_err(|_| DatabaseError::PoolTimedOut)?
-            .map_err(|error| DatabaseError::Password(error.into()))?;
+            .map_err(DatabaseError::Password)?;
         *password = Some(provided);
 
         Ok(Cow::Owned(options))
@@ -1081,8 +1081,12 @@ mod tests {
 
         #[tokio::test]
         async fn a_failed_password_provider_fails_the_acquire_without_connecting() {
+            #[derive(Debug, thiserror::Error)]
+            #[error("the token service is down")]
+            struct TokenServiceDown;
+
             let (port, connections, server) = spawn_pg_server(Behavior::StallAfterQuery(usize::MAX)).await;
-            let provider = PasswordProvider::new(|_| async { Err(crate::Error::msg("the token service is down")) });
+            let provider = PasswordProvider::new(|_| async { Err(crate::Error::from(TokenServiceDown)) });
             let pool = provided_pool(port, Duration::from_secs(5), provider);
 
             let result = pool.acquire(tokio::time::Instant::now() + pool.acquire_timeout).await;
@@ -1090,6 +1094,12 @@ mod tests {
                 panic!("expected the provider's error, got {result:?}");
             };
             assert!(error.to_string().contains("the token service is down"), "{error}");
+            let DatabaseError::Password(ref provider_error) = error else {
+                unreachable!();
+            };
+            assert!(provider_error.is::<TokenServiceDown>());
+            let wrapped = crate::Error::wrap(error, "couldn't acquire a connection");
+            assert!(wrapped.chain().any(|cause| cause.is::<TokenServiceDown>()));
             assert_eq!(connections.load(Ordering::Acquire), 0);
 
             pool.close().await;

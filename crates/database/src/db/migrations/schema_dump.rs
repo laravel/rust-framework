@@ -19,6 +19,8 @@ use crate::config::database::PostgresOptions;
 use crate::config::database::SslMode;
 #[cfg(feature = "database-sqlite")]
 use crate::db::AssertSqlSafe;
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+use crate::db::driver::DatabaseError;
 use crate::db::driver::DriverOptions;
 use crate::db::{Connection, Driver};
 
@@ -322,10 +324,15 @@ fn temporary(contents: &[u8]) -> Result<tempfile::NamedTempFile> {
 #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
 async fn writer_options(connection: &Connection) -> Result<DriverOptions> {
     let mut options = DriverOptions::resolve(&connection.writer_source(), Path::new(""), None)?;
-    if let Some(provider) = &connection.configuration().password_provider
+    let config = connection.configuration();
+    if let Some(provider) = &config.password_provider
         && let Some((request, password)) = options.login()
     {
-        *password = Some(provider.password(request).await?);
+        let provided = tokio::time::timeout(*config.acquire_timeout, provider.password(request))
+            .await
+            .map_err(|_| DatabaseError::PoolTimedOut)?
+            .map_err(DatabaseError::Password)?;
+        *password = Some(provided);
     }
 
     Ok(options)
@@ -441,8 +448,15 @@ impl Client {
         lines.push(String::new());
         let defaults = temporary(lines.join("\n").as_bytes())?;
         let connect = vec![format!("--defaults-extra-file={}", defaults.path().display()).into()];
+        let mut env = Vec::new();
+        if options.enable_cleartext_plugin {
+            // `LIBMYSQL_ENABLE_CLEARTEXT_PLUGIN=1` works with MySQL's `mysql` and `mysqldump`
+            // clients without failing on MariaDB's `mysqldump`, which rejects
+            // `--enable-cleartext-plugin`.
+            env.push(("LIBMYSQL_ENABLE_CLEARTEXT_PLUGIN", OsString::from("1")));
+        }
 
-        let mut client = Self::new(connect, Vec::new());
+        let mut client = Self::new(connect, env);
         client._defaults = Some(defaults);
         client.database = database.to_owned();
         client.mariadb = connection.driver() == Driver::MariaDb;
@@ -672,6 +686,47 @@ mod tests {
             assert_eq!(root(url, false), None, "{url}");
         }
     }
+
+    #[tokio::test]
+    async fn writer_options_stops_a_stalled_password_provider_at_acquire_timeout() {
+        use std::time::{Duration, Instant};
+
+        let manager = DatabaseManager::new(&Database::default(), "");
+        let mut config = ConnectionConfig::new("postgres://app@db/app").password_provider(|_| std::future::pending());
+        config.acquire_timeout = Duration::from_millis(150).into();
+        let connection = manager.connect(config).unwrap();
+
+        let started = Instant::now();
+        let error = writer_options(&connection).await.unwrap_err();
+        assert!(
+            matches!(error.downcast_ref::<DatabaseError>(), Some(DatabaseError::PoolTimedOut)),
+            "expected PoolTimedOut, got {error:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "writer_options waited {:?} past its 150ms acquire_timeout",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn writer_options_wraps_password_provider_errors_preserving_the_error_type() {
+        #[derive(Debug, thiserror::Error)]
+        #[error("token signing failed")]
+        struct TokenError;
+
+        let manager = DatabaseManager::new(&Database::default(), "");
+        let config = ConnectionConfig::new("postgres://app@db/app")
+            .password_provider(|_| async { Err(crate::Error::from(TokenError)) });
+        let connection = manager.connect(config).unwrap();
+
+        let error = writer_options(&connection).await.unwrap_err();
+        let Some(DatabaseError::Password(provider_error)) = error.downcast_ref::<DatabaseError>() else {
+            panic!("expected DatabaseError::Password, got {error:?}");
+        };
+        assert!(provider_error.is::<TokenError>());
+        assert!(error.chain().any(|cause| cause.is::<TokenError>()));
+    }
 }
 
 #[cfg(all(test, feature = "database-mysql"))]
@@ -711,5 +766,35 @@ mod mysql_tests {
         ] {
             assert_eq!(ca(url), None, "{url}");
         }
+    }
+
+    #[tokio::test]
+    async fn mysql_clients_set_cleartext_plugin_env_when_enabled() {
+        let manager = DatabaseManager::new(&Database::default(), "");
+        let plain = manager
+            .connect(ConnectionConfig::new("mysql://app@db/app?ssl-mode=verify_identity"))
+            .unwrap();
+        let client = Client::mysql(&plain).await.unwrap();
+        assert!(
+            !client
+                .env
+                .iter()
+                .any(|(key, _)| *key == "LIBMYSQL_ENABLE_CLEARTEXT_PLUGIN")
+        );
+
+        let iam = manager
+            .connect(ConnectionConfig::new(
+                "mysql://app@db/app?ssl-mode=verify_identity&enable_cleartext_plugin=true",
+            ))
+            .unwrap();
+        let client = Client::mysql(&iam).await.unwrap();
+        assert_eq!(
+            client
+                .env
+                .iter()
+                .find(|(key, _)| *key == "LIBMYSQL_ENABLE_CLEARTEXT_PLUGIN")
+                .map(|(_, value)| value.as_os_str()),
+            Some(std::ffi::OsStr::new("1"))
+        );
     }
 }

@@ -216,10 +216,13 @@ fn database(env: &Env) -> Database {
 
     // DATABASE_URL=postgres://app@my-cluster.cluster-abc123.eu-west-1.rds.amazonaws.com/app?sslmode=verify-full&sslrootcert=/etc/ssl/rds-global-bundle.pem
     let aws = Arc::new(OnceCell::new());
+
     let postgres = ConnectionConfig::new(env.require::<String>("DATABASE_URL")).password_provider(move |request| {
         let aws = Arc::clone(&aws);
+
         async move {
             let aws = aws.get_or_init(|| aws_config::load_defaults(aws_config::BehaviorVersion::latest())).await;
+
             let generator = AuthTokenGenerator::new(
                 Config::builder()
                     .hostname(&request.host)
@@ -228,6 +231,7 @@ fn database(env: &Env) -> Database {
                     .build()
                     .map_err(|error| laravel::Error::msg(error.to_string()))?,
             );
+
             let token = generator
                 .auth_token(aws)
                 .await
@@ -243,7 +247,11 @@ fn database(env: &Env) -> Database {
 }
 ```
 
-The connection's `max_lifetime`, 30 minutes by default, still replaces connections as usual, and each replacement asks for a new token. MySQL's IAM authentication also needs the client's cleartext password plugin, which Laravel doesn't enable, so the token example applies to PostgreSQL.
+The connection's `max_lifetime`, 30 minutes by default, still replaces connections as usual, and each replacement asks for a new token. For MySQL or Aurora MySQL IAM authentication, add `enable_cleartext_plugin=true` to the connection URL alongside a TLS mode that encrypts the connection (`ssl-mode=require`, `verify-ca`, or `verify-full`), or call `.enable_cleartext_plugin(true)` on `MySqlOptions`:
+
+```ini
+DATABASE_URL=mysql://app@my-cluster.cluster-abc123.eu-west-1.rds.amazonaws.com/app?ssl-mode=verify-full&ssl-ca=/etc/ssl/rds-global-bundle.pem&enable_cleartext_plugin=true
+```
 
 <a name="raw-queries"></a>
 ## Running queries
