@@ -111,7 +111,9 @@ impl Application {
             .clone()
             .scope(async {
                 let result = panic::catch(async {
-                    self.boot().await?;
+                    if boots(&arguments) {
+                        self.boot().await?;
+                    }
                     default_to_serve(&mut arguments);
                     let _ = context.local::<CommandApplication>().0.set(self.clone());
                     let _ = context.local::<crate::console::Invoker>().0.set(self.invoke());
@@ -328,6 +330,16 @@ async fn finish(shared: &Arc<App>, interrupted: impl Future<Output = ()>) {
     if tokio::time::timeout_at(deadline, close_database(shared)).await.is_err() {
         tracing::warn!(target: "laravel::db", "Database shutdown deadline expired with connections still checked out");
     }
+}
+
+/// Whether the command needs the application booted. `wayfinder:generate` reads only the routes
+/// and the types the binary links, so it runs without boot hooks and `booted` callbacks, which may
+/// need a database that a build machine doesn't have.
+fn boots(arguments: &[OsString]) -> bool {
+    arguments
+        .iter()
+        .find(|argument| !crate::console::is_global_option(argument))
+        .is_none_or(|command| command != "wayfinder:generate")
 }
 
 fn default_to_serve(arguments: &mut Vec<OsString>) {

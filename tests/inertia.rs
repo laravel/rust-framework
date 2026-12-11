@@ -19,7 +19,7 @@ impl inertia::Middleware for HandleInertiaRequests {
         Some("1".to_owned())
     }
 
-    async fn share(&self, request: &Request) -> laravel::Result<Props> {
+    async fn share(&self, request: &Request) -> laravel::Result<impl inertia::Shared> {
         let session = request.session()?;
 
         Ok(props! {
@@ -855,6 +855,58 @@ async fn inertia_pages_keep_response_cookies_when_the_placeholder_is_finished() 
     }));
 }
 
+/// Shared props as a struct, which `wayfinder:generate` types for every page.
+#[derive(serde::Serialize, laravel::wayfinder::Wayfinder)]
+#[serde(rename_all = "camelCase")]
+#[wayfinder(shared)]
+struct SharedProps {
+    app_name: String,
+    status: Option<String>,
+}
+
+struct TypedSharing;
+
+impl inertia::Middleware for TypedSharing {
+    async fn share(&self, request: &Request) -> laravel::Result<impl inertia::Shared> {
+        Ok(SharedProps {
+            app_name: laravel::config().app.name.clone(),
+            status: request.session()?.get("status"),
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_struct_marked_shared_is_shared_with_every_page() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.app.name = "Typed".to_owned();
+            config.app.key = Some(Encrypter::generate_key(Cipher::Aes256Cbc));
+            config.session.driver = Driver::Memory;
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route: &mut Router| {
+                route.get("/", home);
+            });
+        })
+        .with_middleware(|middleware, _| {
+            middleware.web(|web| {
+                web.append(inertia::middleware(TypedSharing));
+            });
+        })
+        .create();
+
+    app.get("/")
+        .header("x-inertia", "true")
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Home")
+        .equals("greeting", "Hello")
+        .equals("appName", "Typed")
+        .equals("status", serde_json::Value::Null);
+}
+
 struct FallibleSharing;
 
 impl inertia::Middleware for FallibleSharing {
@@ -862,7 +914,7 @@ impl inertia::Middleware for FallibleSharing {
         Some("1".to_owned())
     }
 
-    async fn share(&self, request: &Request) -> laravel::Result<Props> {
+    async fn share(&self, request: &Request) -> laravel::Result<impl inertia::Shared> {
         tokio::task::yield_now().await;
         match request.path() {
             "/share/forbidden" => return Err(laravel::abort_with(403, "Banned.")),

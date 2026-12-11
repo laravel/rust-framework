@@ -21,6 +21,8 @@ impl ServiceProvider for ConsoleServiceProvider {
         let commands = app.commands();
         commands.add::<Serve>();
         commands.add::<RouteList>();
+        #[cfg(feature = "wayfinder")]
+        commands.add::<WayfinderGenerate>();
         commands.add::<KeyGenerate>();
         commands.add::<List>();
         commands.add::<Help>();
@@ -55,6 +57,9 @@ impl Serve {
             console.error("the `serve` command requires the application's binary; use HTTP requests to test the application in-process");
             return Ok(1);
         }
+
+        #[cfg(feature = "wayfinder")]
+        refresh_wayfinder(app, console);
 
         let host = self.host.unwrap_or_else(|| app.config().server.host.clone());
         let port = self.port.unwrap_or_else(|| app.config().server.port);
@@ -124,6 +129,99 @@ impl RouteList {
         console.listing(headers, rows);
 
         Ok(())
+    }
+}
+
+/// Generate TypeScript for the frontend's routes and types.
+///
+/// It reads only the routes and the types the binary links, so the application doesn't boot: a
+/// build machine without the application's database or services can run it.
+#[cfg(feature = "wayfinder")]
+#[derive(clap::Parser)]
+#[command(name = "wayfinder:generate")]
+struct WayfinderGenerate {
+    /// The directory to write the files to.
+    #[arg(long, value_name = "PATH", default_value = crate::routing::wayfinder::DEFAULT_PATH)]
+    path: std::path::PathBuf,
+    /// Fail when the files are out of date, without writing them, as CI checks committed files.
+    #[arg(long)]
+    check: bool,
+}
+
+#[cfg(feature = "wayfinder")]
+#[crate::console::command]
+impl WayfinderGenerate {
+    async fn handle(self, app: &Application, console: &mut Console) -> crate::Result<u8> {
+        use crate::ErrorContext as _;
+        use crate::routing::wayfinder::{generate, sync};
+
+        let files = match generate(app.routes(), &app.config().app.base_path) {
+            Ok(files) => files,
+            Err(error) => {
+                console.error(error);
+                return Ok(1);
+            }
+        };
+        let changes = sync(&self.path, &files, !self.check)
+            .with_context(|| format!("failed to generate TypeScript in `{}`", self.path.display()))?;
+
+        if !self.check {
+            console.success(format!(
+                "Wrote {} of {} files to `{}`.",
+                changes.written.len(),
+                files.len(),
+                self.path.display()
+            ));
+            return Ok(0);
+        }
+        if changes.is_empty() {
+            console.success(format!("The TypeScript in `{}` is up to date.", self.path.display()));
+            return Ok(0);
+        }
+        let mut stale: Vec<String> = changes
+            .written
+            .iter()
+            .map(|path| format!("`{}` is out of date", path.display()))
+            .collect();
+        stale.extend(
+            changes
+                .removed
+                .iter()
+                .map(|path| format!("`{}` is no longer generated", path.display())),
+        );
+        console.error(format!(
+            "The TypeScript in `{}` is out of date, so run `wayfinder:generate`:\n{}",
+            self.path.display(),
+            stale.join("\n")
+        ));
+        Ok(1)
+    }
+}
+
+/// In the local environment, bring the frontend's TypeScript up to date before serving, so
+/// `laravel dev` regenerates it each time it restarts the server. Only an application with a
+/// `resources/js` directory has a frontend to write to.
+#[cfg(feature = "wayfinder")]
+fn refresh_wayfinder(app: &Application, console: &mut Console) {
+    use crate::routing::wayfinder::{DEFAULT_PATH, generate, sync};
+
+    if !app.config().app.env.is_local() || !Path::new("resources/js").is_dir() {
+        return;
+    }
+    let files = match generate(app.routes(), &app.config().app.base_path) {
+        Ok(files) => files,
+        Err(error) => {
+            console.warn(format!("Wayfinder couldn't update `{DEFAULT_PATH}`: {error}"));
+            return;
+        }
+    };
+    match sync(Path::new(DEFAULT_PATH), &files, true) {
+        Ok(changes) if changes.is_empty() => {}
+        Ok(changes) => console.info(format!(
+            "Updated {} TypeScript files in `{DEFAULT_PATH}`.",
+            changes.written.len() + changes.removed.len()
+        )),
+        Err(error) => console.warn(format!("Wayfinder couldn't update `{DEFAULT_PATH}`: {error}")),
     }
 }
 

@@ -393,11 +393,14 @@ impl Router {
             uri: join(&self.attributes.prefix, uri),
             domain: self.attributes.domain.clone(),
             group: None,
+            application: None,
             middleware: self.attributes.middleware.clone(),
             head: self.attributes.head.clone(),
             excluded: self.attributes.excluded.clone(),
             scoped_bindings: self.attributes.scoped_bindings,
             target,
+            arguments: H::__arguments(),
+            channels: Vec::new(),
             problem: None,
             handler,
             location: Location::caller(),
@@ -544,14 +547,33 @@ pub struct Route {
     pub(crate) uri: String,
     pub(crate) domain: Option<String>,
     pub(crate) group: Option<Group>,
+    /// The application's crate, such as `app`, when one of its route files registered the route,
+    /// for `wayfinder:generate`.
+    pub(crate) application: Option<&'static str>,
     pub(crate) middleware: MiddlewareGroup,
     pub(crate) head: Head,
     pub(crate) excluded: Vec<TypeId>,
     pub(crate) scoped_bindings: ScopedBindings,
     pub(crate) target: Target,
+    /// The types of the handler's arguments, for `wayfinder:generate`.
+    pub(crate) arguments: Vec<TypeId>,
+    /// The broadcast channels that the route authorizes, for `wayfinder:generate`.
+    pub(crate) channels: Vec<ChannelInfo>,
     pub(crate) problem: Option<String>,
     pub(crate) handler: MethodRouter,
     pub(crate) location: &'static Location<'static>,
+}
+
+/// A channel that [`Channels`](crate::broadcast::Channels) authorizes, for `wayfinder:generate`.
+#[derive(Clone, Debug)]
+#[cfg_attr(not(feature = "wayfinder"), allow(dead_code))]
+pub(crate) struct ChannelInfo {
+    pub(crate) presence: bool,
+    pub(crate) pattern: String,
+    /// The path of the handler, such as `app::routes::channels::order`.
+    pub(crate) handler: &'static str,
+    /// The types of the handler's arguments, which type the channel's parameters.
+    pub(crate) arguments: Vec<std::any::TypeId>,
 }
 
 /// What a route runs, which decides whether [`url::route`](crate::url::route) can link to the

@@ -34,6 +34,7 @@ impl Parse for Input {
 }
 
 pub(crate) fn expand(input: Input, mut item: ItemStruct) -> syn::Result<TokenStream> {
+    let typescript_options = crate::syntax::typescript::take(&mut item)?;
     let Fields::Named(fields) = &mut item.fields else {
         return Err(syn::Error::new_spanned(
             &item.ident,
@@ -48,6 +49,18 @@ pub(crate) fn expand(input: Input, mut item: ItemStruct) -> syn::Result<TokenStr
             }
         }
     }
+    // A JSON column that requests also fill is described by its column's derive...
+    let typescript = if crate::syntax::typescript::derived(&item.attrs) {
+        TokenStream::new()
+    } else {
+        crate::syntax::typescript::expand(
+            &item.clone().into(),
+            &crate::syntax::typescript::Options {
+                input: true,
+                ..typescript_options
+            },
+        )?
+    };
     let fill = input
         .fills
         .map(|model| quote!(#[derive(::laravel::model::Fill)] #[fills(#model)]));
@@ -57,6 +70,7 @@ pub(crate) fn expand(input: Input, mut item: ItemStruct) -> syn::Result<TokenStr
         #[serde(crate = "::laravel::validation::__private::serde")]
         #fill
         #item
+        #typescript
     })
 }
 

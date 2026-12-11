@@ -7,6 +7,7 @@ use syn::{Fields, ItemStruct, Meta, MetaNameValue};
 use crate::syntax::{NoArguments, serde_default, sometimes_inner};
 
 pub(crate) fn expand(_: NoArguments, mut item: ItemStruct) -> syn::Result<TokenStream> {
+    let typescript_options = crate::syntax::typescript::take(&mut item)?;
     let Fields::Named(fields) = &mut item.fields else {
         return Err(syn::Error::new_spanned(
             &item.ident,
@@ -83,6 +84,34 @@ pub(crate) fn expand(_: NoArguments, mut item: ItemStruct) -> syn::Result<TokenS
         }
     });
 
+    // `Query<Self>` gives the route functions' `query` option its type...
+    let extra = item.generics.params.is_empty().then(|| {
+        let name = &item.ident;
+        quote! {
+            ::laravel::__inventory::submit! {
+                ::laravel::wayfinder::__Argument {
+                    type_id: ::core::any::TypeId::of::<::laravel::http::Query<#name>>,
+                    describe: |__types| ::laravel::wayfinder::__Role::Query(
+                        <#name as ::laravel::wayfinder::TypeScript>::typescript(__types),
+                    ),
+                }
+            }
+        }
+    });
+    let typescript = if crate::syntax::typescript::derived(&item.attrs) {
+        let extra = extra.unwrap_or_default();
+        quote!(::laravel::__wayfinder! { #extra })
+    } else {
+        crate::syntax::typescript::expand(
+            &item.clone().into(),
+            &crate::syntax::typescript::Options {
+                input: true,
+                extra: extra.unwrap_or_default(),
+                ..typescript_options
+            },
+        )?
+    };
+
     Ok(quote! {
         #[derive(
             ::laravel::validation::__private::serde::Deserialize,
@@ -92,6 +121,7 @@ pub(crate) fn expand(_: NoArguments, mut item: ItemStruct) -> syn::Result<TokenS
         #[serde(crate = "::laravel::validation::__private::serde")]
         #item
         #defaults_impl
+        #typescript
     })
 }
 

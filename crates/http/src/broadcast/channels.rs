@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::Result;
 use crate::config::broadcasting::ConnectionConfig;
 use crate::http::Request;
+use crate::routing::ChannelInfo;
 
 /// A presence channel subscriber's identity: an ID, plus information that the channel's other
 /// subscribers see. A [`Channels::presence`] handler returns it.
@@ -71,6 +72,10 @@ struct Route {
     pattern: String,
     segments: Vec<Segment>,
     authorize: Authorize,
+    /// The path of the handler, such as `app::routes::channels::order`.
+    handler: &'static str,
+    /// The types of the handler's arguments.
+    arguments: Vec<std::any::TypeId>,
 }
 
 /// The handlers that decide who may subscribe to private and presence channels.
@@ -141,6 +146,7 @@ impl Channels {
         self.register(
             Kind::Private,
             pattern,
+            (std::any::type_name::<H>(), H::__arguments()),
             Arc::new(move |request| {
                 let handler = handler.clone();
                 Box::pin(async move {
@@ -171,6 +177,7 @@ impl Channels {
         self.register(
             Kind::Presence,
             pattern,
+            (std::any::type_name::<H>(), H::__arguments()),
             Arc::new(move |request| {
                 let handler = handler.clone();
                 Box::pin(async move {
@@ -192,7 +199,13 @@ impl Channels {
     }
 
     #[track_caller]
-    fn register(&mut self, kind: Kind, pattern: &str, authorize: Authorize) -> &mut Self {
+    fn register(
+        &mut self,
+        kind: Kind,
+        pattern: &str,
+        (handler, arguments): (&'static str, Vec<std::any::TypeId>),
+        authorize: Authorize,
+    ) -> &mut Self {
         assert!(
             !self
                 .routes
@@ -226,8 +239,23 @@ impl Channels {
             pattern: pattern.to_owned(),
             segments,
             authorize,
+            handler,
+            arguments,
         });
         self
+    }
+
+    /// The channels, for `wayfinder:generate`.
+    fn info(&self) -> Vec<ChannelInfo> {
+        self.routes
+            .iter()
+            .map(|route| ChannelInfo {
+                presence: route.kind == Kind::Presence,
+                pattern: route.pattern.clone(),
+                handler: route.handler,
+                arguments: route.arguments.clone(),
+            })
+            .collect()
     }
 
     async fn authorize(self, raw: axum::extract::Request) -> Result<Response> {
@@ -342,6 +370,12 @@ impl Handler<(Channels,), ()> for Channels {
 #[doc(hidden)]
 pub trait ChannelHandler<T, D>: Clone + Send + Sync + 'static {
     fn call(self, request: axum::extract::Request) -> BoxFuture<'static, std::result::Result<D, Response>>;
+
+    /// The types of the handler's arguments, which tell `wayfinder:generate` about its channel's
+    /// parameters.
+    fn __arguments() -> Vec<std::any::TypeId> {
+        Vec::new()
+    }
 }
 
 trait IntoDecision<D> {
@@ -406,8 +440,8 @@ macro_rules! channel_handler {
             F: FnOnce($($part,)* $last) -> Fut + Clone + Send + Sync + 'static,
             Fut: Future + Send + 'static,
             Fut::Output: IntoDecision<D>,
-            $($part: FromRequestParts<()> + Send,)*
-            $last: FromRequest<(), M> + Send,
+            $($part: FromRequestParts<()> + Send + 'static,)*
+            $last: FromRequest<(), M> + Send + 'static,
             M: 'static,
         {
             fn call(self, request: axum::extract::Request) -> BoxFuture<'static, std::result::Result<D, Response>> {
@@ -419,6 +453,10 @@ macro_rules! channel_handler {
                     self($($value,)* $last_value).await.into_decision().map_err(IntoResponse::into_response)
                 })
             }
+
+            fn __arguments() -> Vec<std::any::TypeId> {
+                vec![$(std::any::TypeId::of::<$part>(),)* std::any::TypeId::of::<$last>()]
+            }
         }
     };
 }
@@ -428,7 +466,7 @@ where
     F: FnOnce(A) -> Fut + Clone + Send + Sync + 'static,
     Fut: Future + Send + 'static,
     Fut::Output: IntoDecision<D>,
-    A: FromRequest<(), M> + Send,
+    A: FromRequest<(), M> + Send + 'static,
     M: 'static,
 {
     fn call(self, request: axum::extract::Request) -> BoxFuture<'static, std::result::Result<D, Response>> {
@@ -439,6 +477,10 @@ where
                 .into_decision()
                 .map_err(IntoResponse::into_response)
         })
+    }
+
+    fn __arguments() -> Vec<std::any::TypeId> {
+        vec![std::any::TypeId::of::<A>()]
     }
 }
 
@@ -466,11 +508,16 @@ impl crate::routing::Routing {
     /// `teams.{team}.orders.{order}` scope the child model to its parent. The endpoint denies a
     /// channel that no handler's pattern matches with a `403`. To use a custom path, middleware, or
     /// connection, register [`Channels`] as an ordinary `POST` handler instead.
-    pub fn channels(&mut self, register: impl FnOnce(&mut Channels) + 'static) -> &mut Self {
-        self.web(move |routes| {
+    pub fn channels<F: FnOnce(&mut Channels) + 'static>(&mut self, register: F) -> &mut Self {
+        // Registered as the application's own route file, so `wayfinder:generate` writes its
+        // channels...
+        self.web_of::<F>(move |routes| {
             let mut channels = Channels::default();
             register(&mut channels);
-            routes.post("/broadcasting/auth", channels).scope_bindings();
+            let info = channels.info();
+            let route = routes.post("/broadcasting/auth", channels);
+            route.channels = info;
+            route.scope_bindings();
         })
     }
 }

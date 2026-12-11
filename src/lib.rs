@@ -64,6 +64,7 @@
 //! | `opentelemetry` | Trace export over OTLP, configured by the `OTEL_*` variables |
 //! | `reverb` | The `reverb:start` command, which runs a Reverb server for local development |
 //! | `search` | Full-text search over models, in `laravel::search`. It needs a database driver feature too |
+//! | `wayfinder` | TypeScript for your routes, models, enums, and request input, from the `wayfinder:generate` command |
 //!
 //! Enabling `database` without a driver feature is a compile error, so enable a driver feature
 //! instead.
@@ -132,6 +133,7 @@ pub mod time;
 pub mod url;
 pub mod validation;
 pub mod view;
+pub mod wayfinder;
 pub mod workflow;
 
 #[cfg(test)]
@@ -139,7 +141,11 @@ mod tests;
 
 pub use axum;
 #[doc(hidden)]
+pub use laravel_core::__inertia;
+#[doc(hidden)]
 pub use laravel_core::__inventory;
+#[doc(hidden)]
+pub use laravel_core::__wayfinder;
 pub(crate) use laravel_core::*;
 
 pub use crate::config::config;
@@ -259,6 +265,19 @@ pub use laravel_rust_http_macros::input;
 /// }
 /// ```
 pub use laravel_rust_http_macros::query;
+
+/// Leave a handler out of `wayfinder:generate`, which otherwise writes a TypeScript function for
+/// each of the application's handlers, such as a webhook that only another server calls.
+///
+/// ```
+/// #[laravel::wayfinder(ignore)]
+/// async fn stripe() -> &'static str {
+///     "ok"
+/// }
+/// ```
+///
+/// Without the `wayfinder` feature, the attribute does nothing.
+pub use laravel_rust_http_macros::wayfinder;
 
 /// Make a notification from the `impl` block that holds its `mail` and `sms` methods.
 ///

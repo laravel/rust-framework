@@ -363,13 +363,13 @@ In an [Inertia](inertia.md) application, share this object from your middleware'
 
 ```rust
 // src/http/middleware/handle_inertia_requests.rs
-use laravel::inertia::{self, Props, props};
+use laravel::inertia::{self, props};
 use laravel::prelude::*;
 
 use crate::models::User;
 
 impl inertia::Middleware for HandleInertiaRequests {
-    async fn share(&self, request: &Request) -> laravel::Result<Props> {
+    async fn share(&self, request: &Request) -> laravel::Result<impl inertia::Shared> {
         let user: Option<User> = request.user().await?;
         let features = user.features().all().await?;
 

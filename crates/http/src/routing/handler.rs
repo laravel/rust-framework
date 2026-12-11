@@ -74,6 +74,13 @@ impl HandlerId {
 pub trait Handler<T>: Clone + Send + Sync + 'static {
     #[doc(hidden)]
     fn into_method_router(self, filter: MethodFilter) -> MethodRouter;
+
+    /// The types of the handler's arguments, which tell `wayfinder:generate` about its route's
+    /// parameters, query string, and body.
+    #[doc(hidden)]
+    fn __arguments() -> Vec<TypeId> {
+        Vec::new()
+    }
 }
 
 impl<F, Fut> Handler<()> for F
@@ -100,6 +107,10 @@ macro_rules! handler {
                 axum::routing::on(filter, move |$($part: $Part,)* $last: $Last| async move {
                     self($($part,)* $last).await.into_response().into_http()
                 })
+            }
+
+            fn __arguments() -> Vec<TypeId> {
+                vec![$(TypeId::of::<$Part>(),)* TypeId::of::<$Last>()]
             }
         }
     };

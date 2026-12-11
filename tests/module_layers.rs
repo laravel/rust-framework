@@ -35,6 +35,7 @@ const LAYERS: &[(&str, &[&[&str]])] = &[
             &["foundation"],
             &["auth"],
             &["validation"],
+            &["wayfinder"],
             &["testing"],
             &[
                 "clock",

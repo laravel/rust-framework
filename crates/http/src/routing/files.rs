@@ -8,36 +8,57 @@ use crate::embed::Embedded;
 
 type RouteFile = Box<dyn FnOnce(&mut Router)>;
 
+/// The crate that defines a function or closure, such as `app` for `app::routes::web`, or for a
+/// closure in `app::main`.
+fn crate_of<F>() -> &'static str {
+    let name = std::any::type_name::<F>();
+    name.split("::").next().unwrap_or(name)
+}
+
 /// The application's route files, which
 /// [`ApplicationBuilder::with_routing`](crate::foundation::ApplicationBuilder::with_routing)
 /// passes to its closure.
 #[derive(Default)]
 pub struct Routing {
-    files: Vec<(Option<Group>, RouteFile)>,
+    files: Vec<(Option<Group>, &'static str, RouteFile)>,
     api_prefix: Option<String>,
     #[doc(hidden)]
     pub health: Option<String>,
     #[doc(hidden)]
     pub assets: Vec<(String, Embedded)>,
+    /// The application's crate, which calls `with_routing`. `wayfinder:generate` writes only the
+    /// handlers of this crate that its route files register.
+    application: Option<&'static str>,
+}
+
+/// Take the crate that defines `F`, the closure that `with_routing` receives, as the application's.
+#[doc(hidden)]
+pub fn configured_by<F>(routing: &mut Routing) {
+    routing.application = Some(crate_of::<F>());
 }
 
 impl Routing {
     /// Register web routes, such as pages and forms, which run within the `web` middleware group.
-    pub fn web(&mut self, routes: impl FnOnce(&mut Router) + 'static) -> &mut Self {
-        self.files.push((Some(Group::Web), Box::new(routes)));
+    pub fn web<F: FnOnce(&mut Router) + 'static>(&mut self, routes: F) -> &mut Self {
+        self.web_of::<F>(routes)
+    }
+
+    /// Register web routes as the route file of the crate that defines `C`.
+    pub(crate) fn web_of<C>(&mut self, routes: impl FnOnce(&mut Router) + 'static) -> &mut Self {
+        self.files.push((Some(Group::Web), crate_of::<C>(), Box::new(routes)));
         self
     }
 
     /// Register API routes, which are prefixed with `/api` and run within the `api` middleware
     /// group.
-    pub fn api(&mut self, routes: impl FnOnce(&mut Router) + 'static) -> &mut Self {
-        self.files.push((Some(Group::Api), Box::new(routes)));
+    pub fn api<F: FnOnce(&mut Router) + 'static>(&mut self, routes: F) -> &mut Self {
+        self.files.push((Some(Group::Api), crate_of::<F>(), Box::new(routes)));
         self
     }
 
     /// Register routes without a middleware group.
-    pub fn routes(&mut self, routes: impl FnOnce(&mut Router) + 'static) -> &mut Self {
-        self.files.push((None, Box::new(routes)));
+    pub fn routes<F: FnOnce(&mut Router) + 'static>(&mut self, routes: F) -> &mut Self {
+        self.files.push((None, crate_of::<F>(), Box::new(routes)));
         self
     }
 
@@ -87,7 +108,7 @@ impl Routing {
 
         // A URI under the API prefix that matches no route gets a JSON `404`, like the errors of...
         // API routes. A fallback in an API route file replaces this one...
-        if self.files.iter().any(|(group, _)| *group == Some(Group::Api)) {
+        if self.files.iter().any(|(group, _, _)| *group == Some(Group::Api)) {
             let mut router = Router::default();
             router.prefix(&api_prefix).group(|route| {
                 route.fallback(super::table::not_found);
@@ -99,7 +120,8 @@ impl Routing {
             files.fallbacks.extend(router.fallbacks.into_iter().map(in_api));
         }
 
-        for (group, register) in self.files {
+        for (group, registrar, register) in self.files {
+            let application = self.application.is_none_or(|app| app == registrar).then_some(registrar);
             let mut router = Router::default();
 
             match group {
@@ -107,7 +129,11 @@ impl Routing {
                 _ => register(&mut router),
             }
 
-            let in_group = |route| Route { group, ..route };
+            let in_group = |route| Route {
+                group,
+                application,
+                ..route
+            };
             files.routes.extend(router.routes.into_iter().map(in_group));
             files.fallbacks.extend(router.fallbacks.into_iter().map(in_group));
         }

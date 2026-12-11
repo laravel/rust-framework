@@ -1,3 +1,4 @@
+use laravel_rust_macro_support::typescript::docs;
 use proc_macro2::TokenStream;
 use quote::quote;
 use std::collections::HashSet;
@@ -164,6 +165,7 @@ impl Broadcast {
             }
         };
         let mut payload = Vec::new();
+        let mut typed = Vec::new();
         let mut keys = HashSet::new();
         for field in fields {
             let mut skip = false;
@@ -204,6 +206,18 @@ impl Broadcast {
             payload.push(quote! {
                 payload.insert(::std::string::String::from(#key), ::laravel::broadcast::__serde_json::to_value(&self.#ident)?);
             });
+            let rust = ident.unraw().to_string();
+            let ty = &field.ty;
+            let docs = docs(&field.attrs);
+            typed.push(quote! {
+                ::laravel::wayfinder::__Field {
+                    rust: ::std::string::String::from(#rust),
+                    name: ::std::string::String::from(#key),
+                    ty: (&::laravel::wayfinder::__private::Probe::<#ty>::new()).__typescript(__types),
+                    optional: false,
+                    docs: ::std::string::String::from(#docs),
+                }
+            });
         }
         let mutable = (!payload.is_empty()).then(|| quote! { mut });
         let name = &event.ident;
@@ -218,12 +232,38 @@ impl Broadcast {
                 Ok(quote! { ::laravel::broadcast::Channel::#kind(#formatted)? })
             })
             .collect::<syn::Result<Vec<_>>>()?;
+        // Only the attribute's channels mean the payload is the `pub` fields: an event that
+        // implements `Broadcast` itself may build another with `broadcast_with`...
+        let event_docs = docs(&event.attrs);
+        let name_text = default_name.value();
         let implementation = (!channels.is_empty()).then(|| {
             quote! {
                 #[automatically_derived]
                 impl ::laravel::broadcast::Broadcast for #name {
                     fn broadcast_on(&self) -> ::laravel::Result<::std::vec::Vec<::laravel::broadcast::Channel>> {
                         ::laravel::Result::Ok(::std::vec![#(#channels),*])
+                    }
+                }
+
+                ::laravel::__wayfinder! {
+                    impl ::laravel::wayfinder::TypeScript for #name {
+                        fn typescript(__types: &mut ::laravel::wayfinder::Types) -> ::std::string::String {
+                            #[allow(unused_imports)]
+                            use ::laravel::wayfinder::__private::{Typed as _, Untyped as _};
+                            __types.declare::<Self>(
+                                ::core::concat!(::core::module_path!(), "::", #name_text),
+                                #event_docs,
+                                |__types| ::laravel::wayfinder::__private::object(&[#(#typed),*], &[]),
+                            )
+                        }
+                    }
+
+                    ::laravel::__inventory::submit! {
+                        ::laravel::wayfinder::__Event {
+                            name: #broadcast_name,
+                            path: ::core::concat!(::core::module_path!(), "::", #name_text),
+                            describe: <#name as ::laravel::wayfinder::TypeScript>::typescript,
+                        }
                     }
                 }
             }

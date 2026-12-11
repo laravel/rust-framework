@@ -327,7 +327,7 @@ if let Some(user_id) = auth.id().await? {
 When you have a `&Request` without extractors, like inside your Inertia middleware's [`share`](inertia.md#shared-data) method, call `request.user()` with an explicit type annotation:
 
 ```rust
-async fn share(&self, request: &Request) -> laravel::Result<Props> {
+async fn share(&self, request: &Request) -> laravel::Result<impl inertia::Shared> {
     let user: Option<User> = request.user().await?;
 
     Ok(props! { user => user })
