@@ -232,7 +232,26 @@ pub async fn show() -> View {
 }
 ```
 
-When middleware or an error responder needs to replace a response's body without dropping its status code or headers such as `Retry-After` and `Set-Cookie`, call `with_body`:
+When different branches of a handler return different kinds of responses, Rust requires the handler to return a single type. Return `Response` and call `.into_response()` on each branch. If the handler also uses `?`, return `laravel::Result<Response>` and wrap each branch in `Ok(..)`:
+
+```rust
+use laravel::prelude::*;
+
+pub async fn show(request: Request) -> Response {
+    let report = json!({ "title": "Q3 Sales", "total": 1_200 });
+
+    if request.wants_json() {
+        return Json(report).into_response();
+    }
+
+    view("reports.show", data! { report }).into_response()
+}
+```
+
+<a name="replacing-the-response-body"></a>
+#### Replacing the response body
+
+When middleware or an error responder needs to replace a response's body without dropping its status code or headers such as `Retry-After` and `Set-Cookie`, call `with_body`. It strips stale headers about the old body (such as `Content-Length`, `Content-Type`, and `ETag`) and applies the new body's headers instead:
 
 ```rust
 use laravel::http::{Next, middleware};
@@ -250,22 +269,6 @@ pub async fn wrap_not_found(request: Request, next: Next) -> Response {
     response
         .with_body(Json(json!({ "error": "Not found" })))
         .with_header("content-type", "application/problem+json")
-}
-```
-
-When different branches of a handler return different kinds of responses, Rust requires the handler to return a single type. Return `Response` and call `.into_response()` on each branch. If the handler also uses `?`, return `laravel::Result<Response>` and wrap each branch in `Ok(..)`:
-
-```rust
-use laravel::prelude::*;
-
-pub async fn show(request: Request) -> Response {
-    let report = json!({ "title": "Q3 Sales", "total": 1_200 });
-
-    if request.wants_json() {
-        return Json(report).into_response();
-    }
-
-    view("reports.show", data! { report }).into_response()
 }
 ```
 
