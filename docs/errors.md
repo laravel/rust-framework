@@ -472,6 +472,81 @@ errors.respond(|response, _error, _request| {
 });
 ```
 
+Some JSON APIs require every error response to follow a shared schema, such as RFC 7807 Problem Details, instead of Laravel's default `{ "message": "..." }` payload. Because `respond` runs for every rendered error (including validation failures, panics, and unmatched `404` or `405` routes), you can reformat all JSON error responses in `src/app.rs`.
+
+Use `errors::public_message(error)` to get the client-safe message instead of `error.to_string()`, so developer context stays hidden on client errors and server failures still say `"Server Error"` outside debug mode. Call `response.with_body` to replace the body and its `Content-Type` while keeping the status code and headers such as `Retry-After`. Check `request.expects_json()` to match both routes in `src/routes/api.rs` and clients that send `Accept: application/json`, leaving browser error pages untouched:
+
+```rust
+use laravel::errors;
+use laravel::prelude::*;
+use laravel::validation::InvalidInput;
+use serde_json::json;
+
+Application::configure()
+    .with_errors(|errors, _| {
+        errors.respond(|response, error, request| {
+            if !request.expects_json() {
+                return response;
+            }
+
+            let status = response.status();
+
+            let mut body = json!({
+                "type": "about:blank",
+                "title": status.canonical_reason().unwrap_or("Error"),
+                "status": status.as_u16(),
+                "detail": errors::public_message(error),
+            });
+
+            if let Some(invalid) = error.downcast_ref::<InvalidInput>() {
+                body["errors"] = json!(invalid);
+            }
+
+            response
+                .with_body(Json(body))
+                .with_header("content-type", "application/problem+json")
+        });
+    })
+```
+
+If only a subset of routes needs a custom error format, or a middleware needs to inspect rendered errors, call `response.error()` after `next.run(request).await`. It returns `Some(&laravel::Error)` when the error handler rendered the response, and `None` for normal responses (including a handler that returned an error status directly):
+
+```rust
+use laravel::errors;
+use laravel::http::{Next, middleware};
+use laravel::prelude::*;
+use laravel::validation::InvalidInput;
+use serde_json::json;
+
+#[middleware]
+pub async fn problem_json(request: Request, next: Next) -> Response {
+    let response = next.run(request).await;
+
+    let Some(error) = response.error() else {
+        return response;
+    };
+
+    let status = response.status();
+
+    let mut body = json!({
+        "type": "about:blank",
+        "title": status.canonical_reason().unwrap_or("Error"),
+        "status": status.as_u16(),
+        "detail": errors::public_message(error),
+    });
+
+    if let Some(invalid) = error.downcast_ref::<InvalidInput>() {
+        body["errors"] = json!(invalid);
+    }
+
+    response
+        .with_body(Json(body))
+        .with_header("content-type", "application/problem+json")
+}
+```
+
+Use `errors.respond` when you want one format across your entire API, because unmatched `404` and `405` requests do not run route middleware.
+
 <a name="keeping-input-out-of-old-input"></a>
 ### Keeping input out of old input
 

@@ -232,6 +232,27 @@ pub async fn show() -> View {
 }
 ```
 
+When middleware or an error responder needs to replace a response's body without dropping its status code or headers such as `Retry-After` and `Set-Cookie`, call `with_body`:
+
+```rust
+use laravel::http::{Next, middleware};
+use laravel::prelude::*;
+use serde_json::json;
+
+#[middleware]
+pub async fn wrap_not_found(request: Request, next: Next) -> Response {
+    let response = next.run(request).await;
+
+    if response.status() != StatusCode::NOT_FOUND {
+        return response;
+    }
+
+    response
+        .with_body(Json(json!({ "error": "Not found" })))
+        .with_header("content-type", "application/problem+json")
+}
+```
+
 When different branches of a handler return different kinds of responses, Rust requires the handler to return a single type. Return `Response` and call `.into_response()` on each branch. If the handler also uses `?`, return `laravel::Result<Response>` and wrap each branch in `Ok(..)`:
 
 ```rust
