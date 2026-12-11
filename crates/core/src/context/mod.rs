@@ -352,9 +352,10 @@ impl RequestState {
         self.current_route.get()
     }
 
-    /// Record the outer `ResponseBoundary`'s snapshot of the request parts.
-    pub fn set_boundary_snapshot(&self, parts: Arc<http::request::Parts>) {
-        let _ = self.boundary_snapshot.set(parts);
+    /// Record the outer `ResponseBoundary`'s snapshot of the request parts, returning `true` when
+    /// this call recorded the first snapshot.
+    pub fn set_boundary_snapshot(&self, parts: Arc<http::request::Parts>) -> bool {
+        self.boundary_snapshot.set(parts).is_ok()
     }
 
     /// The outer `ResponseBoundary`'s snapshot of the request parts, if recorded.
@@ -379,8 +380,8 @@ impl RequestState {
         self.referer.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    /// Takes the request's `Referer` as middleware left it, so a middleware that rewrites the
-    /// header changes where `Redirect::back()` leads, as it does in Laravel.
+    /// Updates the request's `Referer` as middleware left it, so rewriting or removing the header
+    /// changes where `Redirect::back()` leads.
     pub fn set_referer(&self, referer: Option<&str>) {
         let mut current = self.referer.lock().unwrap_or_else(PoisonError::into_inner);
         if current.as_deref() != referer {
