@@ -119,7 +119,7 @@ pub async fn wrap_not_found(request: Request, next: Next) -> Response {
 }
 ```
 
-To inspect or reformat responses produced by Laravel's error handler inside middleware, call `response.error()`. To learn more about customizing error responses, check out the [error handling guide](errors.md#adjusting-every-error-response).
+To inspect or reformat responses produced by Laravel's error handler inside middleware, call `response.error()`. To learn more about customizing error responses, check out the [error handling guide](errors.md#formatting-json-error-responses).
 
 <a name="registering-middleware"></a>
 ## Registering middleware
