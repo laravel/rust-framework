@@ -440,11 +440,11 @@ impl Disk {
         crate::error::returned_here(async move { Ok(!self.exists(path).await?) })
     }
 
-    /// The file system path of `path` on a local disk, for a tool that needs a real file, such as
+    /// The filesystem path of `path` on a local disk, for a tool that needs a real file, such as
     /// an image library or a command-line program. An empty `path` is the disk's root. Returns
     /// `None` for a disk that isn't local, such as an S3 bucket. A read-through disk gives its
-    /// primary's path, even for a file that so far exists only on its fallback. The file doesn't
-    /// have to exist.
+    /// primary's path, even for a file that so far exists only on its fallback. The file and its
+    /// parent directories don't have to exist yet.
     ///
     /// ```no_run
     /// # fn example() -> laravel::Result<()> {
@@ -465,7 +465,11 @@ impl Disk {
         let path = normalize(path, true)?;
 
         Ok(match self.write_store() {
-            Store::Local(local) => Some(local.root.join(path)),
+            Store::Local(local) => Some(if path.is_empty() {
+                local.root.clone()
+            } else {
+                local.root.join(path)
+            }),
             #[cfg(feature = "s3")]
             Store::S3(_) => None,
             Store::LaravelCloud(_) => None,

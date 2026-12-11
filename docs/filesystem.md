@@ -12,8 +12,8 @@
     - [Downloading files](#downloading-files)
     - [File URLs](#file-urls)
     - [Temporary URLs](#temporary-urls)
-    - [File metadata](#file-metadata)
     - [File paths](#file-paths)
+    - [File metadata](#file-metadata)
 - [Storing files](#storing-files)
     - [Streaming large files](#streaming-large-files)
     - [Copying and moving files](#copying-and-moving-files)
@@ -333,6 +333,23 @@ let upload = storage::temporary_upload_url("incoming/video.mp4", 5.minutes()).aw
 // Send upload.url, upload.method, and upload.headers to the browser...
 ```
 
+<a name="file-paths"></a>
+### File paths
+
+Some tools only work with a real file on disk, like an image library or a command-line program. On a local disk, the `path` method returns where a file lives on the filesystem, and an empty path returns the disk's root. It returns `None` for non-local disks like S3 or Laravel Cloud buckets, where you should read the file's bytes instead:
+
+```rust
+use laravel::storage;
+
+if let Some(path) = storage::disk("local")?.path("imports/orders.csv")? {
+    // Hand `path` to a program that reads files...
+}
+```
+
+The `storage::path` function does the same for the default disk.
+
+A [read-through disk](#read-through-disks) returns its primary disk's path, even for a file that so far exists only on its fallback, and a [fake](#testing) disk returns a path inside its temporary directory. Neither the file nor its parent directories have to exist yet, so make sure the directory exists (for example with `make_directory`) before handing the path to a program that writes to it. Laravel's own reads and writes refuse a symbolic link that leads outside the disk's root, but a program you hand the path to follows it.
+
 <a name="file-metadata"></a>
 ### File metadata
 
@@ -353,23 +370,6 @@ let last_modified = metadata.last_modified;
 ```
 
 Because MIME types are inferred from the filename or reported by the storage backend rather than inspecting file bytes, do not rely on `mime_type` for security validation.
-
-<a name="file-paths"></a>
-### File paths
-
-Some tools only work with a real file, such as an image library or a command-line program. On a local disk, a disk's `path` method returns where a file lives on the file system, and an empty path returns the disk's root. It returns `None` for a disk that isn't local, such as an S3 bucket, so read the file's bytes there instead:
-
-```rust
-use laravel::storage;
-
-if let Some(path) = storage::disk("local")?.path("imports/orders.csv")? {
-    // Hand `path` to a program that reads files...
-}
-```
-
-The `storage::path` function does the same for the default disk.
-
-A [read-through disk](#read-through-disks) returns its primary disk's path, even for a file that so far exists only on its fallback, and a [fake](#testing) disk returns a path inside its temporary directory. The file doesn't have to exist yet, so a program can also write to the path. Laravel's own reads and writes refuse a symbolic link that leads outside the disk's root, but a program you hand the path to follows it.
 
 <a name="storing-files"></a>
 ## Storing files

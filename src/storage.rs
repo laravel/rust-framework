@@ -49,6 +49,7 @@
 //! | Existence or metadata | Primary, then fallback, without copying |
 //! | Public or temporary download URL | Primary if the file exists there, otherwise fallback, without copying |
 //! | Temporary upload URL | Primary |
+//! | Local filesystem path | Primary |
 //! | Delete a file or directory | Fallback first, then primary |
 //!
 //! If an operation fails after changing one disk, the change stays. `copy` writes to the primary

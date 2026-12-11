@@ -428,7 +428,7 @@ pub fn response(path: &str) -> Result<FileResponse> {
     default_disk()?.response(path)
 }
 
-/// The file system path of `path` on the default disk, when it's a local disk. See
+/// The filesystem path of `path` on the default disk, when it's a local disk. See
 /// [`Disk::path`].
 ///
 /// # Errors
@@ -439,7 +439,7 @@ pub fn response(path: &str) -> Result<FileResponse> {
 ///
 /// Panics outside an application context.
 #[track_caller]
-pub fn path(path: &str) -> Result<Option<std::path::PathBuf>> {
+pub fn path(path: &str) -> Result<Option<PathBuf>> {
     default_disk()?.path(path)
 }
 

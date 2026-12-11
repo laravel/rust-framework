@@ -314,7 +314,15 @@ async fn local_disks_give_file_system_paths_and_buckets_give_none(_app: laravel:
     let path = primary.path("reports/monthly.csv").unwrap().unwrap();
     assert_eq!(path, root.path().join("primary/reports/monthly.csv"));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "name,total");
-    assert_eq!(primary.path("").unwrap().unwrap(), root.path().join("primary"));
+    let expected_root = root.path().join("primary");
+    assert_eq!(
+        primary.path("").unwrap().unwrap().as_os_str(),
+        expected_root.as_os_str()
+    );
+    assert_eq!(
+        primary.path(".").unwrap().unwrap().as_os_str(),
+        expected_root.as_os_str()
+    );
     assert_eq!(
         primary.path("./reports//missing.csv").unwrap().unwrap(),
         root.path().join("primary/reports/missing.csv")
@@ -336,6 +344,14 @@ async fn local_disks_give_file_system_paths_and_buckets_give_none(_app: laravel:
         ))
         .unwrap();
     assert_eq!(bucket.path("reports/monthly.csv").unwrap(), None);
+
+    #[cfg(feature = "s3")]
+    {
+        let s3 = manager
+            .build(laravel::config::filesystems::S3Disk::new("reports", "us-east-1"))
+            .unwrap();
+        assert_eq!(s3.path("reports/monthly.csv").unwrap(), None);
+    }
 
     laravel::storage::fake("local").unwrap();
     laravel::storage::put("avatar.png", "png").await.unwrap();
@@ -1142,6 +1158,16 @@ async fn errors_point_to_the_call_that_returned_them(_app: laravel::Application)
 
     let line = line!() + 1;
     let error = disk.download("../outside").unwrap_err();
+    assert_eq!(at(&error), Some((file!(), line)));
+
+    let line = line!() + 1;
+    let error = disk.path("../outside").unwrap_err();
+    assert!(error.is::<InvalidPath>());
+    assert_eq!(at(&error), Some((file!(), line)));
+
+    let line = line!() + 1;
+    let error = laravel::storage::path("../outside").unwrap_err();
+    assert!(error.is::<InvalidPath>());
     assert_eq!(at(&error), Some((file!(), line)));
 
     let line = line!() + 1;
