@@ -873,6 +873,69 @@ async fn typesense_creates_the_collection_on_the_first_write_and_reads_text_keys
     assert_eq!(query(&sent[0]), BTreeMap::from([("truncate".into(), "true".into())]));
 }
 
+/// A hosted model, such as OpenAI's, embeds with the API key that `search:index` gives
+/// Typesense in the `embedding` field's model configuration. Typesense masks the key when it
+/// describes the collection, and refuses the same key sent again, so a second run sends nothing.
+#[tokio::test]
+async fn typesense_embeds_with_a_hosted_model_and_its_api_key() {
+    let directory = crate::support::TempDir::new("search-typesense-hosted-model");
+    let settings = TypesenseEngine::from_env(&Env::from_iter([
+        ("TYPESENSE_HOST", "typesense.test"),
+        ("TYPESENSE_API_KEY", "xyz"),
+        ("TYPESENSE_EMBEDDING_MODEL", "openai/text-embedding-3-small"),
+        ("TYPESENSE_EMBEDDING_API_KEY", "sk-live-1234"),
+    ]));
+    assert!(!format!("{settings:?}").contains("sk-live-1234"), "{settings:?}");
+    let app = app(&directory, EngineConfig::Typesense(settings)).await;
+    let http = app
+        .scope(async || {
+            client::fake()
+                .with(
+                    "typesense.test:8108/collections/articles",
+                    client::sequence().push(404).push(json!({ "fields": [
+                        { "name": "title", "type": "string" },
+                        { "name": "body", "type": "string" },
+                        { "name": "published", "type": "bool" },
+                        { "name": "rank", "type": "int64" },
+                        {
+                            "name": "embedding",
+                            "type": "float[]",
+                            "embed": {
+                                "from": ["title", "body"],
+                                "model_config": { "model_name": "openai/text-embedding-3-small", "api_key": "sk-li*******" },
+                            },
+                        },
+                    ] })),
+                )
+                .with("*", json!({}))
+                .prevent_stray_requests()
+        })
+        .await;
+
+    app.command("search:index Article").await.assert_successful();
+    app.command("search:index Article").await.assert_successful();
+    let sent = http.sent();
+    assert_eq!(
+        sent.iter().map(path).collect::<Vec<_>>(),
+        [
+            "GET /collections/articles",
+            "POST /collections",
+            "GET /collections/articles"
+        ]
+    );
+    assert_eq!(
+        sent[1].json::<Value>().unwrap()["fields"][4],
+        json!({
+            "name": "embedding",
+            "type": "float[]",
+            "embed": {
+                "from": ["title", "body"],
+                "model_config": { "model_name": "openai/text-embedding-3-small", "api_key": "sk-live-1234" },
+            },
+        })
+    );
+}
+
 #[tokio::test]
 async fn turbopuffer_ranks_by_weighted_bm25_and_orders_only_a_search_without_terms() {
     let directory = crate::support::TempDir::new("search-turbopuffer");
