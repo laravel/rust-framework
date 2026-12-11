@@ -12,7 +12,6 @@ use serde_json::{Value, json};
 use crate::Result;
 use crate::config::broadcasting::ConnectionConfig;
 use crate::http::Request;
-use crate::routing::CurrentRoute;
 
 /// A presence channel subscriber's identity: an ID, plus information that the channel's other
 /// subscribers see. A [`Channels::presence`] handler returns it.
@@ -254,22 +253,21 @@ impl Channels {
             .ok_or_else(|| crate::abort(403))?;
         let config = crate::config();
         let connection = self.connection.as_ref().unwrap_or(&config.broadcasting.default);
-        let settings = match config
-            .broadcasting
-            .connection(connection)
-            .map_err(|error| crate::error::fail(error))?
-        {
-            ConnectionConfig::Reverb(settings) => settings,
-            ConnectionConfig::Log | ConnectionConfig::Discard => return Err(crate::abort(403)),
-            _ => unreachable!("every broadcast connection the configuration defines is handled above"),
-        };
+        let settings =
+            match super::connection(&config.broadcasting, connection).map_err(|error| crate::error::fail(error))? {
+                ConnectionConfig::Reverb(settings) => settings,
+                ConnectionConfig::Log | ConnectionConfig::Discard => return Err(crate::abort(403)),
+                _ => unreachable!("every broadcast connection the configuration defines is handled above"),
+            };
         let socket = socket.to_owned();
         let wire = wire.to_owned();
-        let mut raw = request.into_http();
-        raw.extensions_mut()
-            .get_mut::<CurrentRoute>()
+        let mut current = request
+            .current_route()
             .expect("channels run as a route's handler")
-            .params = captures;
+            .clone();
+        current.params = captures;
+        let mut raw = request.into_http();
+        raw.extensions_mut().insert(current);
         let member = match (route.authorize)(raw).await {
             Ok(member) => member,
             Err(response) => return Ok(response),
@@ -288,7 +286,7 @@ impl Channels {
 }
 
 /// The kind and name of the channel a subscription asks to join. Only private and presence
-/// channels need authorization, and encrypted channels aren't supported, so others are forbidden...
+/// channels need authorization, and encrypted channels aren't supported, so others are forbidden.
 fn requested_channel(wire: &str) -> Result<(Kind, &str)> {
     let (kind, name, channel) = if wire.starts_with("private-encrypted-") {
         return Err(crate::abort(403));

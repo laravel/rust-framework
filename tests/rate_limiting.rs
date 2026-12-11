@@ -116,7 +116,7 @@ async fn throttle_teams(request: Request, next: Next) -> laravel::Result<Respons
     }
 }
 
-/// Throttles each team in its own named bucket at the limit the `x-limit` header names.
+/// Throttles each team's exports in their own named bucket.
 #[middleware]
 async fn throttle_team_exports(request: Request, next: Next) -> laravel::Result<Response> {
     let team = request.header("x-team").unwrap_or("default").to_owned();
@@ -268,7 +268,6 @@ async fn attempts_become_available_one_at_a_time_rather_than_all_at_once() {
     }
     app.get("/ten").await.assert_status(429);
 
-    // Two windows later, every attempt is available again; in between, they come back gradually...
     let mut allowed = 0;
     for _ in 0..120 {
         app.travel(1.second());
@@ -442,7 +441,7 @@ async fn a_middleware_function_chooses_the_limit_for_each_request() {
         .assert_status(429);
     app.get("/teams").header("x-team", "blue").await.assert_ok();
 
-    // A separate bucket with the same `by` key gets its own counter.
+    // A separate bucket with the same `by` key gets its own count...
     app.get("/team-exports")
         .header("x-team", "red")
         .with_ip([10, 0, 0, 1])
@@ -678,13 +677,52 @@ async fn throttle_convenience_constructors_match_limit_constructors() {
             });
         })
         .create();
+    app.travel_to("2026-10-28T12:00:00Z".parse::<Timestamp>().unwrap());
 
     app.get("/api/minute").await.assert_ok();
     app.get("/api/minute").await.assert_ok();
-    app.get("/api/minute").await.assert_status(429);
+    let rejected = app.get("/api/minute").await;
+    rejected.assert_status(429);
+    assert_eq!(retry_after(&rejected), 30);
 
-    for path in ["/api/second", "/api/hour", "/api/day", "/api/span"] {
+    for (path, expected_wait) in [
+        ("/api/second", 1),
+        ("/api/hour", 3_600),
+        ("/api/day", 86_400),
+        ("/api/span", 300),
+    ] {
         app.get(path).await.assert_ok();
-        app.get(path).await.assert_status(429);
+        let rejected = app.get(path).await;
+        rejected.assert_status(429);
+        assert_eq!(retry_after(&rejected), expected_wait, "{path}");
     }
+}
+
+#[tokio::test]
+async fn a_guest_behind_a_trusted_proxy_cant_leave_its_limit_by_claiming_another_address() {
+    let app = Application::configure()
+        .replace_env(
+            [("LARAVEL_CLOUD", "1"), ("CACHE_STORE", "memory")]
+                .into_iter()
+                .collect(),
+        )
+        .with_routing(|routing, _| {
+            routing.api(|route| {
+                route
+                    .post("/login", || async { "wrong password" })
+                    .middleware(Throttle::per_minute(1));
+            });
+        })
+        .create();
+
+    app.post("/api/login")
+        .with_ip([10, 0, 0, 1])
+        .header("x-forwarded-for", "203.0.113.1, 198.51.100.7")
+        .await
+        .assert_ok();
+    app.post("/api/login")
+        .with_ip([10, 0, 0, 1])
+        .header("x-forwarded-for", "203.0.113.2, 198.51.100.7")
+        .await
+        .assert_status(429);
 }

@@ -5,11 +5,9 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use http::{Method, StatusCode};
 
-use super::guard::GuestUser;
 use super::{Auth, AuthCache, Authenticatable, INTENDED, Registry, RequestGuard, RequestUser};
 use crate::error::{Error, Result};
-use crate::http::{Middleware, Next};
-use crate::http::{Redirect, Request, Response};
+use crate::http::{Middleware, Next, Redirect, Request, Response};
 use crate::routing::url::route_to;
 
 /// Middleware that lets through only users the session guard logged in.
@@ -363,7 +361,10 @@ impl<G: RequestGuard> Middleware for AuthenticateVia<G> {
             registry(&request).await?.definition::<G::User>()?;
         }
 
-        if request.extension::<RequestUser<G::User>>().is_none() {
+        if !request
+            .extension::<RequestUser<G::User>>()
+            .is_some_and(|user| user.acting_as)
+        {
             match self.authenticate(&request).await? {
                 Some(user) => {
                     forget_cached::<G::User>(&request);
@@ -371,18 +372,18 @@ impl<G: RequestGuard> Middleware for AuthenticateVia<G> {
                 }
                 None => match (self.session, self.optional) {
                     (true, false) => {
-                        clear_guest::<G::User>(&mut request);
+                        clear_request_state::<G::User>(&mut request);
                         if !Auth::<G::User>::of(request.parts()).await?.check().await? {
                             return Err(unauthenticated());
                         }
                     }
                     (true, true) => {
-                        clear_guest::<G::User>(&mut request);
+                        clear_request_state::<G::User>(&mut request);
                     }
                     (false, false) => return Err(unauthenticated()),
                     (false, true) => {
+                        RequestUser::<G::User>::mark_guest(request.extensions_mut());
                         forget_cached::<G::User>(&request);
-                        request.extensions_mut().insert(GuestUser::<G::User>::default());
                     }
                 },
             }
@@ -393,13 +394,13 @@ impl<G: RequestGuard> Middleware for AuthenticateVia<G> {
 }
 
 fn forget_cached<U: Authenticatable>(request: &Request) {
-    if let Some(cache) = request.extension::<AuthCache>() {
+    if let Some(cache) = AuthCache::of(&request.parts().extensions) {
         cache.forget::<U>();
     }
 }
 
-fn clear_guest<U: Authenticatable>(request: &mut Request) {
-    if request.extensions_mut().remove::<GuestUser<U>>().is_some() {
+fn clear_request_state<U: Authenticatable>(request: &mut Request) {
+    if RequestUser::<U>::clear(request.extensions_mut()) {
         forget_cached::<U>(request);
     }
 }

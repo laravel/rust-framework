@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::Instrument;
@@ -59,8 +60,12 @@ impl Worker {
         })
     }
 
-    pub(crate) async fn reserve(&self, queues: &[String]) -> Result<Option<Reserved>> {
-        self.driver.reserve(queues).await
+    pub(crate) async fn reserve(
+        &self,
+        queues: &[String],
+        stop: &mut watch::Receiver<bool>,
+    ) -> Result<Option<Reserved>> {
+        self.driver.reserve(queues, stop).await
     }
 
     pub(crate) async fn process(&self, job: Reserved) -> Result<Processed> {
@@ -115,7 +120,7 @@ impl Worker {
                 .await;
 
             Ok(Processed {
-                name: payload.display_name.clone().unwrap_or_else(|| payload.job.clone()),
+                name: payload.name().to_owned(),
                 outcome,
                 duration,
                 error: error.map(|error| error.to_string()),
@@ -136,20 +141,20 @@ impl Worker {
             .or_else(|| field("job"))
             .unwrap_or_else(|| "an unreadable job".to_owned());
 
-        let failed = job.fail(&error).await?;
-        if failed == Failed::Removed {
-            let id = field("id")
-                .and_then(|id| id.parse().ok())
-                .unwrap_or_else(JobId::generate);
-            self.record(job, id, &error).await;
-        }
-        let reservation = match failed {
-            Failed::Lost => Reservation::Lost,
-            Failed::Removed | Failed::Kept => Reservation::Held,
-        };
         let message = error.to_string();
-        if self.finish(reservation) {
-            Context::expect("a queue worker").report_rendered(&error);
+        match job.fail(&error).await? {
+            Failed::Lost => {
+                self.finish(Reservation::Lost);
+            }
+            failed => {
+                if failed == Failed::Removed {
+                    let id = field("id")
+                        .and_then(|id| id.parse().ok())
+                        .unwrap_or_else(JobId::generate);
+                    self.record(job, id, &error).await;
+                }
+                Context::expect("a queue worker").report_rendered(&error);
+            }
         }
 
         Ok(Processed {
@@ -238,7 +243,7 @@ impl Run<'_> {
             }
             Err(_) => (
                 Outcome::Failed {
-                    error: JobTimedOut::new(self.timeout).into(),
+                    error: JobTimedOut::new(self.payload.name(), self.timeout).into(),
                     retry: true,
                 },
                 None,
@@ -285,8 +290,8 @@ impl Run<'_> {
             return self.release(delay, JobOutcome::Released).await;
         }
 
-        // A job reports its error once, when it fails for good, so an attempt that will be
-        // retried only warns. A retry that would come back past `retry_for` fails now, so the
+        // A job reports its error once, when it fails for good, so an attempt that will be...
+        // retried only warns. A retry that would come back past `retry_for` fails now, so the...
         // failed job keeps this attempt's error rather than one saying the window has passed...
         let delay = backoff(&self.options.backoff, self.job.attempts());
         if retry && expires_within(self.payload, &self.options, delay) {
@@ -365,7 +370,9 @@ impl Run<'_> {
             .await
             .is_err()
         {
-            payload.report(JobTimedOut::new(self.timeout).into(), context).await;
+            payload
+                .report(JobTimedOut::new(payload.name(), self.timeout).into(), context)
+                .await;
         }
         payload
             .in_context_with(context, async {
@@ -416,13 +423,13 @@ async fn exhausted(job: &Reserved, payload: &Payload, options: &JobOptions, erro
     if expired(payload, options) {
         return Some(crate::error::fail(format!(
             "`{}` has run past its `retry_for`",
-            payload.job
+            payload.name()
         )));
     }
     if options.retry_for.is_none() && job.attempts() > tries {
         return Some(crate::error::fail(format!(
             "`{}` has been attempted more than its {tries} `tries` allow",
-            payload.job
+            payload.name()
         )));
     }
 
