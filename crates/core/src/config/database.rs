@@ -464,9 +464,10 @@ impl ConnectionConfig {
     /// ```
     /// use laravel::config::database::ConnectionConfig;
     ///
-    /// let connection = ConnectionConfig::new("postgres://app@db.internal/app").password_provider(
-    ///     |request| async move { Ok(format!("token-for-{}@{}", request.username, request.host)) },
-    /// );
+    /// let connection = ConnectionConfig::new("postgres://app@db.internal/app")
+    ///     .password_provider(|request| async move {
+    ///         Ok(format!("token-for-{}@{}", request.username, request.host))
+    ///     });
     ///
     /// assert!(connection.password_provider.is_some());
     /// ```
