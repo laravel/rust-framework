@@ -876,7 +876,7 @@ route.get("/authors/{author}/posts/{post}", posts::show).scope_bindings();
 
 In this handler, extract `post: Post` and look up the author with `request.model::<User>("author").await?`.
 
-If two models share multiple relationships and none matches the parameter names, Laravel responds with a `500` error listing the ambiguous relationships. If no relationship exists between the two models, the child binds without scoping.
+If two models share multiple relationships and none matches the parameter names, Laravel responds with a `500` error listing the ambiguous relationships. On a route that calls `scope_bindings`, if no relationship exists between the two models, Laravel responds with a `500` error too, rather than bind a child that may not belong to the parent. A route that only scopes a custom key, like `{post:slug}`, binds the child without scoping in that case. Laravel recognizes a parent model by its parameter name, such as `{user}` for `User`, so a parent parameter that no `#[model]` binds by that name, such as `{locale}`, `{writer}` for a `User` when the child has no `writer` relationship, or a type that implements `RouteModel` by hand, doesn't scope the child.
 
 To disable automatic scoping on a route with a custom key, call `without_scoped_bindings` on the route or group:
 
@@ -885,6 +885,31 @@ route.get("/users/{user}/blog/{post:slug}", blog::show).without_scoped_bindings(
 ```
 
 A route-level call overrides its group's setting, so an individual route inside a `scope_bindings` group can opt out with `without_scoped_bindings` and vice versa.
+
+A type that implements `RouteModel` by hand, rather than through `#[model]`, decides how it is scoped in `find_scoped`. The method has no default, so every implementation makes the choice explicitly: return `Scoped::Found` with a lookup narrowed to the parent, or `Scoped::Unscoped` to find the record by key alone. This example only finds posts under their user; under any other parent, it finds none:
+
+```rust
+use laravel::routing::{Parent, RouteModel, Scoped};
+
+impl RouteModel for Post {
+    const PARAMETER: &'static str = "post";
+    type Key = u64;
+
+    async fn find(id: u64) -> laravel::Result<Option<Self>> {
+        laravel::resolve::<Posts>().await?.find(id).await
+    }
+
+    async fn find_scoped(id: u64, parent: Parent<'_>) -> laravel::Result<Scoped<Self>> {
+        // A parent this type doesn't know owns no posts, so the route responds with a 404.
+        if !parent.is::<User>() {
+            return Ok(Scoped::Found(None));
+        }
+        let user: User = parent.find().await?;
+
+        Ok(Scoped::Found(Self::find(id).await?.filter(|post| post.user_id == user.id)))
+    }
+}
+```
 
 <a name="creating-models"></a>
 ## Creating models

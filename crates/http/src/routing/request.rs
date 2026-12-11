@@ -142,6 +142,9 @@ impl Request {
     /// #     const PARAMETER: &'static str = "post";
     /// #     type Key = i64;
     /// #     async fn find(_: i64) -> laravel::Result<Option<Self>> { Ok(None) }
+    /// #     async fn find_scoped(_: i64, _: laravel::routing::Parent<'_>) -> laravel::Result<laravel::routing::Scoped<Self>> {
+    /// #         Ok(laravel::routing::Scoped::Unscoped)
+    /// #     }
     /// # }
     /// # async fn authorize(request: &laravel::http::Request) -> laravel::Result<()> {
     /// let post: Post = request.model("post").await?;

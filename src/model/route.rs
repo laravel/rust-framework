@@ -10,7 +10,7 @@ use super::__query;
 use super::{AnyRelation, Column, Model};
 use crate::Result;
 use crate::db::{Builder, Condition, IntoExpr, col};
-use crate::routing::{__Parameter, RouteModel};
+use crate::routing::{__Parameter, Parent, RouteModel, Scoped};
 use crate::str::Str;
 
 #[doc(hidden)]
@@ -66,7 +66,8 @@ pub enum __Side {
 /// Finds the `M` that `param` names by `condition`, among the rows that the model of the
 /// previous parameter owns.
 ///
-/// When there are no `parents`, or no relationship connects the two models, it finds any `M`.
+/// When there are no `parents`, or the parent parameter doesn't name a `#[model]`, it finds any
+/// `M`. Under `scope_bindings`, a parent `#[model]` that no relationship connects to `M` fails with a `500`.
 #[doc(hidden)]
 pub async fn __find_in_route<M: Model>(
     condition: Result<Condition>,
@@ -75,17 +76,79 @@ pub async fn __find_in_route<M: Model>(
 ) -> Result<Option<M>> {
     let condition = condition?;
     let query = match parents.split_last() {
-        Some((parent, grandparents)) => match scope(TypeId::of::<M>(), param, parent)? {
-            Some(scope) => *(scope.query)(parent, grandparents)
-                .await?
-                .downcast::<Builder<M>>()
-                .expect("a route scope queries its child"),
-            None => __query::<M>(),
-        },
+        Some((parent, grandparents)) => scoped_query::<M>(param, parent, grandparents)
+            .await?
+            .unwrap_or_else(__query::<M>),
         None => __query::<M>(),
     };
 
     query.filter(condition).first().await
+}
+
+/// `#[model]`'s [`RouteModel::find_scoped`]: the `M` with this route key among the rows that
+/// `parent` owns through one of the two models' relationships, or [`Scoped::Unscoped`] when
+/// `parent` doesn't name a `#[model]`.
+#[doc(hidden)]
+pub async fn __find_scoped<M: Model>(key: impl IntoExpr, parent: Parent<'_>) -> Result<Scoped<M>> {
+    let (param, parent, grandparents) = parent.__parts();
+    let Some(query) = scoped_query::<M>(param, parent, grandparents).await? else {
+        return Ok(Scoped::Unscoped);
+    };
+    let route_key = col(format!("{}.{}", M::META.table, M::META.route_key));
+
+    Ok(Scoped::Found(query.filter(route_key.eq(key)).first().await?))
+}
+
+/// The query of the `M` rows that `parent` owns, or `None` when `parent` doesn't name a
+/// `#[model]`, as a plain parameter such as `{locale}` doesn't.
+///
+/// # Errors
+///
+/// Returns a `500` error when the route calls `scope_bindings` and `parent` names a `#[model]`
+/// that no relationship connects to `M`. A route that scopes only a custom key, as
+/// `{post:slug}` does, finds any `M` then, as it always has.
+async fn scoped_query<M: Model>(
+    param: &__Parameter,
+    parent: &__Parameter,
+    grandparents: &[__Parameter],
+) -> Result<Option<Builder<M>>> {
+    let Some(scope) = scope(TypeId::of::<M>(), param, parent)? else {
+        return match bound_model(&parent.name) {
+            Some(model) if param.scope_bindings => Err(crate::error::fail(format!(
+                "can't scope `{{{}}}` to `{{{}}}`: no relationship connects `{}` to `{model}`. Add one, or call \
+                     `without_scoped_bindings()` on the route",
+                param.name,
+                parent.name,
+                M::META.name,
+            ))),
+            _ => Ok(None),
+        };
+    };
+    let query = (scope.query)(parent, grandparents)
+        .await?
+        .downcast::<Builder<M>>()
+        .expect("a route scope queries its child");
+
+    Ok(Some(*query))
+}
+
+/// A `#[model]`'s route parameter, so that a scoped route can tell a parent model that owns
+/// nothing from a plain parameter.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct __RouteBinding {
+    pub parameter: &'static str,
+    pub model: &'static str,
+}
+
+inventory::collect!(__RouteBinding);
+
+/// The name of the `#[model]` that binds `parameter`, if any.
+fn bound_model(parameter: &str) -> Option<&'static str> {
+    inventory::iter::<__RouteBinding>
+        .into_iter()
+        .find(|binding| binding.parameter == parameter)
+        .map(|binding| binding.model)
 }
 
 /// Returns the relationship that scopes the child model, bound by `param`, to the model that

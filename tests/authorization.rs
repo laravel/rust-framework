@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use laravel::auth::{Access, Auth, Authenticatable, Authenticated, Authorizable, RememberToken, UserProvider, policy};
 use laravel::hash::PasswordHash;
-use laravel::routing::{Bound, RouteModel};
+use laravel::routing::{Bound, Parent, RouteModel, Scoped};
 use laravel::testing::prelude::*;
 use laravel::validation::{Valid, Validate};
 use serde::Deserialize;
@@ -74,6 +74,51 @@ impl RouteModel for Post {
             published: id == 2,
         }))
     }
+
+    /// Posts belong to their user, and to every category that isn't locked.
+    async fn find_scoped(id: u64, parent: Parent<'_>) -> laravel::Result<Scoped<Self>> {
+        if parent.name() == "user" {
+            let Ok(user_id) = parent.value().parse::<u64>() else {
+                return Ok(Scoped::Found(None));
+            };
+            return Ok(Scoped::Found(
+                Self::find(id).await?.filter(|post| post.user_id == user_id),
+            ));
+        }
+        if parent.is::<Category>() {
+            let category: Category = parent.find().await?;
+            return Ok(Scoped::Found(Self::find(id).await?.filter(|_| !category.locked)));
+        }
+
+        Ok(Scoped::Unscoped)
+    }
+}
+
+/// Comments 1 and 2, on posts 1 and 2.
+#[derive(Clone)]
+struct Comment {
+    id: u64,
+    post_id: u64,
+}
+
+impl RouteModel for Comment {
+    const PARAMETER: &'static str = "comment";
+    type Key = u64;
+
+    async fn find(id: u64) -> laravel::Result<Option<Self>> {
+        Ok((1..=2).contains(&id).then_some(Comment { id, post_id: id }))
+    }
+
+    async fn find_scoped(id: u64, parent: Parent<'_>) -> laravel::Result<Scoped<Self>> {
+        if !parent.is::<Post>() {
+            return Ok(Scoped::Found(None));
+        }
+        let post: Post = parent.find().await?;
+
+        Ok(Scoped::Found(
+            Self::find(id).await?.filter(|comment| comment.post_id == post.id),
+        ))
+    }
 }
 
 #[derive(Clone)]
@@ -87,6 +132,10 @@ impl RouteModel for Category {
 
     async fn find(slug: String) -> laravel::Result<Option<Self>> {
         Ok(Some(Category { locked: slug == "news" }))
+    }
+
+    async fn find_scoped(_slug: String, _parent: Parent<'_>) -> laravel::Result<Scoped<Self>> {
+        Ok(Scoped::Unscoped)
     }
 }
 
@@ -168,6 +217,10 @@ async fn update_name(Valid(input): Valid<UpdateName>) -> String {
     format!("Renamed to {}", input.name)
 }
 
+async fn post_id(Bound(post): Bound<Post>) -> String {
+    format!("Post {}", post.id)
+}
+
 fn app() -> Application {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
@@ -185,6 +238,18 @@ fn app() -> Application {
                 route.delete("/posts/{post}", destroy);
                 route.put("/posts/{post}/categories/{category}", move_post);
                 route.put("/name", update_name);
+                route.scope_bindings().group(|route| {
+                    route.get("/users/{user}/posts/{post}", post_id);
+                    route.get("/categories/{category}/posts/{post}", post_id);
+                    route.get("/tags/{tag}/posts/{post}", post_id);
+                    route.get(
+                        "/users/{user}/posts/{post}/comments/{comment}",
+                        |Bound(post): Bound<Post>, Bound(comment): Bound<Comment>| async move {
+                            format!("Comment {} on post {}", comment.id, post.id)
+                        },
+                    );
+                });
+                route.get("/any/users/{user}/posts/{post}", post_id);
             });
         })
         .create()
@@ -363,4 +428,35 @@ async fn types_other_than_users_check_their_own_policies() {
         ProjectPolicy::create(&unlimited),
         "`before` runs when the method is called directly"
     );
+}
+
+#[tokio::test]
+async fn scoped_routes_find_hand_written_route_models_with_find_scoped() {
+    let app = app();
+
+    app.get("/users/1/posts/1").await.assert_ok().assert_see("Post 1");
+    app.get("/users/2/posts/1").await.assert_not_found();
+    app.get("/users/someone/posts/1").await.assert_not_found();
+    app.get("/any/users/2/posts/1").await.assert_ok().assert_see("Post 1");
+    app.get("/categories/rust/posts/1")
+        .await
+        .assert_ok()
+        .assert_see("Post 1");
+    app.get("/categories/news/posts/1").await.assert_not_found();
+    app.get("/tags/anything/posts/1").await.assert_ok().assert_see("Post 1");
+    app.get("/tags/anything/posts/3").await.assert_not_found();
+}
+
+#[tokio::test]
+async fn scoped_routes_scope_each_hand_written_parent_to_its_own_parent() {
+    let app = app();
+
+    let before = finds(&app).await;
+    app.get("/users/1/posts/1/comments/1")
+        .await
+        .assert_ok()
+        .assert_see("Comment 1 on post 1");
+    assert_eq!(finds(&app).await - before, 1, "the post is found once per request");
+    app.get("/users/1/posts/1/comments/2").await.assert_not_found();
+    app.get("/users/2/posts/1/comments/1").await.assert_not_found();
 }

@@ -35,7 +35,7 @@ pub use self::model::find as find_model;
 #[cfg(feature = "database")]
 #[doc(hidden)]
 pub use self::model::find_at as find_model_at;
-pub use self::model::{Bound, RouteModel};
+pub use self::model::{Bound, Parent, RouteModel, Scoped};
 pub use self::params::Params;
 #[doc(hidden)]
 pub use self::params::parse as parse_params;

@@ -136,6 +136,12 @@ impl CurrentRoute {
     /// That's the case when the route calls [`scope_bindings`](super::Route::scope_bindings), or
     /// when the parameter has a custom key, such as `{post:slug}`, and the route doesn't call
     /// [`without_scoped_bindings`](super::Route::without_scoped_bindings).
+    /// Whether the route calls [`scope_bindings`](super::Route::scope_bindings), or belongs to a
+    /// group that does, rather than scoping only parameters with a custom key.
+    pub(crate) fn scopes_all_bindings(&self) -> bool {
+        matches!(self.route.scoped_bindings, ScopedBindings::All)
+    }
+
     pub(crate) fn scopes_binding(&self, param: &__Parameter) -> bool {
         match self.route.scoped_bindings {
             ScopedBindings::CustomKeys => param.field.is_some(),

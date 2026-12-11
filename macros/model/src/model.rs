@@ -968,6 +968,13 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
                 ::laravel::model::__find_by_route_key(__laravel_key)
             }
 
+            fn find_scoped(
+                __laravel_key: #route_key_ty,
+                __laravel_parent: ::laravel::routing::Parent<'_>,
+            ) -> #future<Output = #result<::laravel::routing::Scoped<Self>>> + #send {
+                ::laravel::model::__find_scoped(__laravel_key, __laravel_parent)
+            }
+
             fn __find_in_route<'a>(
                 __laravel_param: &'a ::laravel::routing::__Parameter,
                 __laravel_parents: &'a [::laravel::routing::__Parameter],
@@ -990,6 +997,13 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
         }
 
         #(#route_scopes)*
+
+        ::laravel::__inventory::submit! {
+            ::laravel::model::__RouteBinding {
+                parameter: #parameter,
+                model: ::core::stringify!(#name),
+            }
+        }
 
         impl<S: #send + ::core::marker::Sync> ::laravel::axum::extract::FromRequestParts<S> for #name {
             type Rejection = ::laravel::Error;
