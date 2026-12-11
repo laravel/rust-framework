@@ -324,12 +324,45 @@ let url = storage::temporary_url("invoices/1.pdf", 5.minutes()).await?;
 
 On a local disk, Laravel signs the URL with `APP_KEY` and serves it from the disk's [mount](#the-public-disk). On S3 and Laravel Cloud, the presigned URL directs the browser straight to your bucket.
 
+You can override response headers on a temporary download URL (such as forcing a download filename, setting an inline MIME type, or setting `Cache-Control`) with `temporary_url_with` and `TemporaryUrlOptions`:
+
+```rust
+use laravel::prelude::*;
+use laravel::storage::{self, TemporaryUrlOptions};
+
+let url = storage::temporary_url_with(
+    "invoices/1.pdf",
+    5.minutes(),
+    TemporaryUrlOptions::new()
+        .content_type("application/pdf")
+        .content_disposition("inline; filename=\"invoice-1.pdf\"")
+        .cache_control("private, no-store"),
+)
+.await?;
+```
+
+Note that an explicit `Cache-Control` `max-age` starts when the response is served, not when the signed URL was issued, so prefer `private, no-store` for private files whose access should end at URL expiry.
+
 You can also let browsers upload directly to a disk (avoiding routing large files like videos through your application server on S3 or Laravel Cloud) using `temporary_upload_url`, which returns the signed URL, HTTP method, and required headers:
 
 ```rust
 let upload = storage::temporary_upload_url("incoming/video.mp4", 5.minutes()).await?;
 
 // Send upload.url, upload.method, and upload.headers to the browser...
+```
+
+To sign upload headers such as `Content-Type` or `Cache-Control` into the request, use `temporary_upload_url_with` and `TemporaryUploadOptions`. The returned `upload.headers` includes the signed headers the client must send unchanged:
+
+```rust
+use laravel::prelude::*;
+use laravel::storage::{self, TemporaryUploadOptions};
+
+let upload = storage::temporary_upload_url_with(
+    "incoming/invoice.pdf",
+    5.minutes(),
+    TemporaryUploadOptions::new().content_type("application/pdf"),
+)
+.await?;
 ```
 
 <a name="file-metadata"></a>
