@@ -41,6 +41,9 @@ pub enum DatabaseError {
     /// A driver or wire-protocol error.
     #[error("{0}")]
     Protocol(String),
+    /// The connection's [password provider](crate::config::database::PasswordProvider) failed.
+    #[error("the database password provider failed: {0}")]
+    Password(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
 /// A structured error reported by the database server or SQLite engine.

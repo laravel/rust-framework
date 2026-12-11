@@ -141,7 +141,7 @@ pub async fn dump(connection: &Connection, path: &Path, migration_data: bool) ->
     let dumped = match connection.driver() {
         #[cfg(feature = "database-postgres")]
         Driver::Postgres => {
-            let client = Client::postgres(connection)?;
+            let client = Client::postgres(connection).await?;
             let mut dumped = client
                 .run("pg_dump", &["--no-owner", "--no-acl", "--schema-only"], None)
                 .await?;
@@ -167,7 +167,7 @@ pub async fn dump(connection: &Connection, path: &Path, migration_data: bool) ->
         }
         #[cfg(feature = "database-mysql")]
         Driver::MySql | Driver::MariaDb => {
-            let client = Client::mysql(connection)?;
+            let client = Client::mysql(connection).await?;
             let schema = client.mysqldump(&["--routines", "--no-data"]).await?;
             let schema = String::from_utf8_lossy(&schema);
             let auto_increment = regex::Regex::new(r"(?i)\s+AUTO_INCREMENT=[0-9]+").expect("the pattern is valid");
@@ -263,7 +263,7 @@ pub async fn load(connection: &Connection, dump: &SchemaFile) -> Result<()> {
     match connection.driver() {
         #[cfg(feature = "database-postgres")]
         Driver::Postgres => {
-            let client = Client::postgres(connection)?;
+            let client = Client::postgres(connection).await?;
             let stdin = Some(dump.contents());
             if dump.is_sql() {
                 client
@@ -279,7 +279,7 @@ pub async fn load(connection: &Connection, dump: &SchemaFile) -> Result<()> {
         }
         #[cfg(feature = "database-mysql")]
         Driver::MySql | Driver::MariaDb => {
-            let client = Client::mysql(connection)?;
+            let client = Client::mysql(connection).await?;
             let database = format!("--database={}", client.database);
             client.run("mysql", &[&database], Some(dump.contents())).await?;
         }
@@ -315,6 +315,20 @@ fn temporary(contents: &[u8]) -> Result<tempfile::NamedTempFile> {
     file.write_all(contents)?;
     file.flush()?;
     Ok(file)
+}
+
+/// The writer's options, with the password from the connection's password provider when it has
+/// one, so the clients log in as a new connection would.
+#[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+async fn writer_options(connection: &Connection) -> Result<DriverOptions> {
+    let mut options = DriverOptions::resolve(&connection.writer_source(), Path::new(""), None)?;
+    if let Some(provider) = &connection.configuration().password_provider
+        && let Some((request, password)) = options.login()
+    {
+        *password = Some(provider.password(request).await?);
+    }
+
+    Ok(options)
 }
 
 /// How to run the database's command-line clients against the connection's writer: the
@@ -354,8 +368,8 @@ impl Client {
     /// `pg_dump`, `psql`, and `pg_restore` take the password from `PGPASSWORD`, the TLS mode from
     /// `PGSSLMODE`, and the root certificate from `PGSSLROOTCERT`.
     #[cfg(feature = "database-postgres")]
-    fn postgres(connection: &Connection) -> Result<Self> {
-        let options = match DriverOptions::resolve(&connection.writer_source(), Path::new(""), None)? {
+    async fn postgres(connection: &Connection) -> Result<Self> {
+        let options = match writer_options(connection).await? {
             DriverOptions::Postgres(options) => options,
             #[cfg(any(feature = "database-mysql", feature = "database-sqlite"))]
             _ => return Err(crate::error::fail("database connection doesn't use PostgreSQL")),
@@ -395,8 +409,8 @@ impl Client {
     /// `mysqldump` and `mysql` read the password and the root certificate from a private option
     /// file, named first.
     #[cfg(feature = "database-mysql")]
-    fn mysql(connection: &Connection) -> Result<Self> {
-        let options = match DriverOptions::resolve(&connection.writer_source(), Path::new(""), None)? {
+    async fn mysql(connection: &Connection) -> Result<Self> {
+        let options = match writer_options(connection).await? {
             DriverOptions::MySql { options, .. } => options,
             #[cfg(any(feature = "database-postgres", feature = "database-sqlite"))]
             _ => return Err(crate::error::fail("database connection doesn't use MySQL")),

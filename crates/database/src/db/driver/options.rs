@@ -9,6 +9,7 @@ use std::time::Duration;
 use crate::Result;
 #[cfg(feature = "database-mysql")]
 use crate::config::database::MySqlOptions;
+use crate::config::database::PasswordRequest;
 #[cfg(feature = "database-postgres")]
 use crate::config::database::PostgresOptions;
 use crate::config::database::Source;
@@ -135,6 +136,40 @@ impl DriverOptions {
                 | (Driver::Sqlite, Driver::Sqlite)
                 | (Driver::MySql | Driver::MariaDb, Driver::MySql | Driver::MariaDb)
         )
+    }
+
+    /// The server and user the connection logs in to, and its password, which a password provider
+    /// replaces. SQLite connections don't log in.
+    pub(crate) fn login(&mut self) -> Option<(PasswordRequest, &mut Option<String>)> {
+        #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
+        let login = |host: &str, port: u16, socket: Option<&Path>, username: &str| match socket {
+            Some(socket) => PasswordRequest::new(socket.display().to_string(), port, username),
+            None => PasswordRequest::new(host, port, username),
+        };
+        match self {
+            #[cfg(feature = "database-postgres")]
+            Self::Postgres(options) => Some((
+                login(
+                    &options.host,
+                    options.port,
+                    options.socket.as_deref(),
+                    &options.username,
+                ),
+                &mut options.password,
+            )),
+            #[cfg(feature = "database-mysql")]
+            Self::MySql { options, .. } => Some((
+                login(
+                    &options.host,
+                    options.port,
+                    options.socket.as_deref(),
+                    &options.username,
+                ),
+                &mut options.password,
+            )),
+            #[cfg(feature = "database-sqlite")]
+            Self::Sqlite(_) => None,
+        }
     }
 
     /// The `host:port` or Unix socket path for error diagnostics (never includes credentials).
