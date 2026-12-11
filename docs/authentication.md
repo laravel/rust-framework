@@ -171,7 +171,7 @@ Laravel hashes passwords using Bcrypt. When you raise `BCRYPT_ROUNDS`, `attempt`
 <a name="throttling-login-attempts"></a>
 ### Throttling login attempts
 
-Throttle your login handler so an attacker can't try thousands of passwords a minute. Extract `ValidRequest<Login>` so you have the client's IP address, count the attempt with `rate_limit::attempt` before you check the password, and [clear the count](rate-limiting.md#counting-only-some-attempts) once the user signs in:
+Throttle your login handler so an attacker can't try thousands of passwords a minute. Extract `ValidRequest<Login>` so you have the client's IP address, count the attempt with `rate_limit::attempt` before you check the password, and [clear the count](rate-limiting.md#clearing-attempts) once the user signs in:
 
 ```rust
 use laravel::auth::Auth;
