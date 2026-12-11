@@ -590,6 +590,67 @@ async fn s3_lookup_and_presigning_are_offline_and_acl_free(_app: laravel::Applic
     assert!(signed.url.contains("X-Amz-Signature="));
     assert!(!signed.headers.contains_key("x-amz-acl"));
     assert!(!signed.url.contains("x-amz-acl"));
+
+    let download = disk
+        .temporary_url_with(
+            "folder/report.pdf",
+            std::time::Duration::from_secs(60),
+            laravel::storage::TemporaryUrlOptions::new()
+                .content_type("application/pdf")
+                .content_disposition("inline; filename=\"report.pdf\"")
+                .cache_control("private, max-age=300")
+                .content_encoding("gzip")
+                .content_language("en-US"),
+        )
+        .await
+        .unwrap();
+    let parsed = url::Url::parse(&download).unwrap();
+    let query = parsed.query_pairs().collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(query["response-content-type"], "application/pdf");
+    assert_eq!(query["response-content-disposition"], "inline; filename=\"report.pdf\"");
+    assert_eq!(query["response-cache-control"], "private, max-age=300");
+    assert_eq!(query["response-content-encoding"], "gzip");
+    assert_eq!(query["response-content-language"], "en-US");
+    assert!(query.contains_key("X-Amz-Signature"));
+
+    let upload_with = disk
+        .temporary_upload_url_with(
+            "folder/report.pdf",
+            std::time::Duration::from_secs(60),
+            laravel::storage::TemporaryUploadOptions::new()
+                .content_type("application/pdf")
+                .cache_control("private, max-age=60")
+                .content_disposition("attachment; filename=\"report.pdf\""),
+        )
+        .await
+        .unwrap();
+    assert_eq!(upload_with.method, http::Method::PUT);
+    assert_eq!(
+        upload_with
+            .headers
+            .get(http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("application/pdf")
+    );
+    assert_eq!(
+        upload_with
+            .headers
+            .get(http::header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("private, max-age=60")
+    );
+    assert_eq!(
+        upload_with
+            .headers
+            .get(http::header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok()),
+        Some("attachment; filename=\"report.pdf\"")
+    );
+    let upload_url = url::Url::parse(&upload_with.url).unwrap();
+    let upload_query = upload_url.query_pairs().collect::<std::collections::BTreeMap<_, _>>();
+    assert!(upload_query["X-Amz-SignedHeaders"].contains("content-type"));
+    assert!(upload_query["X-Amz-SignedHeaders"].contains("cache-control"));
+    assert!(upload_query["X-Amz-SignedHeaders"].contains("content-disposition"));
 }
 
 #[laravel::test(app = crate::storage::application)]
@@ -630,6 +691,97 @@ async fn laravel_cloud_disks_presign_offline_and_only_public_buckets_have_urls(_
         .await
         .unwrap_err();
     assert!(too_long.to_string().contains("seven days"), "{too_long}");
+
+    let download_with = private
+        .temporary_url_with(
+            "folder/a b.txt",
+            std::time::Duration::from_secs(60),
+            laravel::storage::TemporaryUrlOptions::new()
+                .content_type("image/png")
+                .content_disposition("inline; filename=\"logo.png\"")
+                .cache_control("private, max-age=900"),
+        )
+        .await
+        .unwrap();
+    let download_url = url::Url::parse(&download_with).unwrap();
+    let download_query = download_url.query_pairs().collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(download_query["response-content-type"], "image/png");
+    assert_eq!(
+        download_query["response-content-disposition"],
+        "inline; filename=\"logo.png\""
+    );
+    assert_eq!(download_query["response-cache-control"], "private, max-age=900");
+    assert_eq!(download_query["X-Amz-Signature"].len(), 64);
+
+    let upload_with = private
+        .temporary_upload_url_with(
+            "folder/a b.txt",
+            std::time::Duration::from_secs(60),
+            laravel::storage::TemporaryUploadOptions::new()
+                .content_type("application/pdf")
+                .cache_control("no-store"),
+        )
+        .await
+        .unwrap();
+    let upload_url = url::Url::parse(&upload_with.url).unwrap();
+    let upload_query = upload_url.query_pairs().collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(upload_query["X-Amz-SignedHeaders"], "cache-control;content-type;host");
+    assert_eq!(upload_query["X-Amz-Signature"].len(), 64);
+    assert_eq!(
+        upload_with
+            .headers
+            .get(http::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("application/pdf")
+    );
+    assert_eq!(
+        upload_with
+            .headers
+            .get(http::header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+
+    assert!(
+        private
+            .temporary_url_with(
+                "folder/a b.txt",
+                std::time::Duration::from_secs(60),
+                laravel::storage::TemporaryUrlOptions::new().content_type("bad\r\nvalue"),
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        private
+            .temporary_upload_url_with(
+                "folder/a b.txt",
+                std::time::Duration::from_secs(60),
+                laravel::storage::TemporaryUploadOptions::new().content_type("   "),
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        private
+            .temporary_url_with(
+                "folder/a b.txt",
+                std::time::Duration::from_secs(60),
+                laravel::storage::TemporaryUrlOptions::new().content_type(" application/pdf "),
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        private
+            .temporary_upload_url_with(
+                "folder/a b.txt",
+                std::time::Duration::from_secs(60),
+                laravel::storage::TemporaryUploadOptions::new().content_type("\tapplication/pdf"),
+            )
+            .await
+            .is_err()
+    );
     assert!(private.url("avatar.png").await.is_err());
 
     let public = manager

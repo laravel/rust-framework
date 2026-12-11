@@ -17,7 +17,7 @@ pub use self::disk::{ByteStream, Contents, Disk, EntryStream, Metadata, ReadFile
 pub use self::error::{InvalidPath, NotFound, TooLarge};
 use self::local::{Fake, Local};
 pub use self::testing::{FakeDisk, fake};
-pub use self::web::{FileResponse, SignedRequest};
+pub use self::web::{FileResponse, SignedRequest, TemporaryUploadOptions, TemporaryUrlOptions};
 use crate::{
     Result,
     config::filesystems::{DiskConfig, Filesystems},
@@ -279,7 +279,7 @@ pub fn build(config: impl Into<DiskConfig>) -> Result<Disk> {
 }
 
 macro_rules! default_disk_operation {
-    ($( $(#[$meta:meta])* fn $name:ident($($arg:ident: $ty:ty),*) -> $output:ty; )*) => { $(
+    ($( $(#[$meta:meta])* fn $name:ident($($arg:ident: $ty:ty),* $(,)?) -> $output:ty; )*) => { $(
         $(#[$meta])*
         ///
         /// # Errors
@@ -342,9 +342,15 @@ default_disk_operation! {
     fn url(path: &str) -> Result<String>;
     /// A URL that downloads a file from the default disk until `expiration`. See [`Disk::temporary_url`].
     fn temporary_url(path: &str, expiration: impl Into<crate::time::Moment>) -> Result<String>;
+    /// A URL that downloads a file from the default disk until `expiration` with response header
+    /// overrides. See [`Disk::temporary_url_with`].
+    fn temporary_url_with(path: &str, expiration: impl Into<crate::time::Moment>, options: TemporaryUrlOptions) -> Result<String>;
     /// A signed request that uploads a file to the default disk until `expiration`. See
     /// [`Disk::temporary_upload_url`].
     fn temporary_upload_url(path: &str, expiration: impl Into<crate::time::Moment>) -> Result<SignedRequest>;
+    /// A signed request that uploads a file to the default disk until `expiration` with signed
+    /// request headers. See [`Disk::temporary_upload_url_with`].
+    fn temporary_upload_url_with(path: &str, expiration: impl Into<crate::time::Moment>, options: TemporaryUploadOptions) -> Result<SignedRequest>;
 }
 
 /// Writes a stream to `path` on the default disk. See [`Disk::write_stream`].
