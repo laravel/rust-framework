@@ -71,13 +71,13 @@ rule_values!(
 
 impl From<i128> for RuleValue {
     fn from(value: i128) -> Self {
-        Self(InputValue::Number(crate::http::input::InputNumber::from(value)))
+        Self(InputValue::number(crate::http::input::InputNumber::from(value)))
     }
 }
 
 impl From<u128> for RuleValue {
     fn from(value: u128) -> Self {
-        Self(InputValue::Number(crate::http::input::InputNumber::from(value)))
+        Self(InputValue::number(crate::http::input::InputNumber::from(value)))
     }
 }
 
@@ -101,13 +101,13 @@ impl From<&str> for RuleValue {
 
 impl From<Cow<'_, str>> for RuleValue {
     fn from(value: Cow<'_, str>) -> Self {
-        Self(InputValue::String(value.into_owned()))
+        Self(InputValue::from_owned_string(value.into_owned()))
     }
 }
 
 impl<T: Into<RuleValue>> From<Vec<T>> for RuleValue {
     fn from(values: Vec<T>) -> Self {
-        Self(InputValue::Array(
+        Self(InputValue::array(
             values.into_iter().map(|value| value.into().0).collect(),
         ))
     }
@@ -115,7 +115,7 @@ impl<T: Into<RuleValue>> From<Vec<T>> for RuleValue {
 
 impl<T: Into<RuleValue>, const N: usize> From<[T; N]> for RuleValue {
     fn from(values: [T; N]) -> Self {
-        Self(InputValue::Array(
+        Self(InputValue::array(
             values.into_iter().map(|value| value.into().0).collect(),
         ))
     }
@@ -123,7 +123,7 @@ impl<T: Into<RuleValue>, const N: usize> From<[T; N]> for RuleValue {
 
 impl<T: Clone + Into<RuleValue>> From<&[T]> for RuleValue {
     fn from(values: &[T]) -> Self {
-        Self(InputValue::Array(
+        Self(InputValue::array(
             values.iter().map(|value| RuleValue::from(value).0).collect(),
         ))
     }
@@ -131,7 +131,7 @@ impl<T: Clone + Into<RuleValue>> From<&[T]> for RuleValue {
 
 impl<T: Into<RuleValue>> From<Option<T>> for RuleValue {
     fn from(value: Option<T>) -> Self {
-        Self(value.map_or(InputValue::Null, |value| value.into().0))
+        Self(value.map_or_else(InputValue::null, |value| value.into().0))
     }
 }
 
@@ -985,12 +985,6 @@ impl Rule {
         Self::new(Kind::Declined)
     }
 
-    /// A rule that queries the database, such as the `unique` and `exists` rules.
-    #[doc(hidden)]
-    pub fn __database(rule: impl DatabaseRule) -> Self {
-        Self::new(Kind::Database(Arc::new(rule)))
-    }
-
     /// Requires the logged-in user's password, such as on a form that changes it. Guests fail.
     ///
     /// The rule checks the session guard's user, so it reads the request. Validate input with this
@@ -1425,14 +1419,11 @@ impl Rule {
         if let Kind::StrongPassword(rule) = &self.kind {
             let failures = super::passwords::strength(&field, *rule).boxed().await?;
             if field.message_override.is_some() {
-                let mut iter = failures.into_iter();
-                if let Some(mut combined) = iter.next() {
-                    for extra in iter {
-                        combined.extend_replacements(extra);
-                    }
-                    return Ok(vec![field.message(&combined)]);
-                }
-                return Ok(Vec::new());
+                let combined = failures.into_iter().reduce(|mut combined, failure| {
+                    combined.extend_replacements(failure);
+                    combined
+                });
+                return Ok(combined.iter().map(|failure| field.message(failure)).collect());
             }
             return Ok(failures.iter().map(|failure| field.message(failure)).collect());
         }
@@ -1448,7 +1439,19 @@ impl Rule {
     }
 
     pub(super) fn stops_on_failure(&self) -> bool {
-        !matches!(self.kind, Kind::Custom(_)) && ValidationRule::implicit(self)
+        !matches!(self.kind, Kind::Custom(_)) && self.kind.implicit()
+    }
+}
+
+/// Framework-only [`Rule`] operations, unexported by `laravel`.
+pub trait RuleInternals {
+    /// Wraps a database rule, such as `unique` or `exists`.
+    fn database(rule: impl DatabaseRule) -> Self;
+}
+
+impl RuleInternals for Rule {
+    fn database(rule: impl DatabaseRule) -> Self {
+        Self::new(Kind::Database(Arc::new(rule)))
     }
 }
 
@@ -1833,8 +1836,8 @@ impl<T: ValidationRule + 'static> ErasedRule for T {
     }
 }
 
-impl std::fmt::Debug for CustomRule {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for CustomRule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("CustomRule(..)")
     }
 }

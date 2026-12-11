@@ -121,6 +121,13 @@ impl Next {
     }
 
     fn call(self, request: Request) -> BoxFuture<'static, axum::response::Response> {
+        use crate::context::Internals as _;
+        crate::context::Context::with_current(|context| {
+            if let Some(state) = context.request() {
+                state.set_referer(request.header(http::header::REFERER));
+            }
+        });
+
         let Self { chain, index, layer } = self;
         match chain.get(index).map(Arc::clone) {
             Some(middleware) => middleware.call(
@@ -133,6 +140,12 @@ impl Next {
             ),
             None => Box::pin(call_next(layer, request.into_http())),
         }
+    }
+}
+
+impl fmt::Debug for Next {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Next")
     }
 }
 
@@ -304,25 +317,24 @@ impl Chained for BuiltinSync {
 fn try_downcast_builtin<M: Middleware>(middleware: M) -> std::result::Result<BuiltinSync, M> {
     let mut slot = Some(middleware);
     let any: &mut dyn Any = &mut slot;
-    if let Some(m) = any.downcast_mut::<Option<SecurityHeaders>>() {
-        return Ok(BuiltinSync::SecurityHeaders(Arc::new(m.take().unwrap())));
+
+    macro_rules! downcast {
+        ($($builtin:ident),+) => {$(
+            if let Some(builtin) = any.downcast_mut::<Option<$builtin>>().and_then(Option::take) {
+                return Ok(BuiltinSync::$builtin(Arc::new(builtin)));
+            }
+        )+};
     }
-    if let Some(m) = any.downcast_mut::<Option<TrustHosts>>() {
-        return Ok(BuiltinSync::TrustHosts(Arc::new(m.take().unwrap())));
-    }
-    if let Some(m) = any.downcast_mut::<Option<HandleCors>>() {
-        return Ok(BuiltinSync::HandleCors(Arc::new(m.take().unwrap())));
-    }
-    if let Some(m) = any.downcast_mut::<Option<SpoofMethods>>() {
-        return Ok(BuiltinSync::SpoofMethods(Arc::new(m.take().unwrap())));
-    }
-    if let Some(m) = any.downcast_mut::<Option<TrimStrings>>() {
-        return Ok(BuiltinSync::TrimStrings(Arc::new(m.take().unwrap())));
-    }
-    if let Some(m) = any.downcast_mut::<Option<ConvertEmptyStringsToNull>>() {
-        return Ok(BuiltinSync::ConvertEmptyStringsToNull(Arc::new(m.take().unwrap())));
-    }
-    Err(slot.unwrap())
+    downcast!(
+        SecurityHeaders,
+        TrustHosts,
+        HandleCors,
+        SpoofMethods,
+        TrimStrings,
+        ConvertEmptyStringsToNull
+    );
+
+    Err(slot.expect("only a matching downcast takes the middleware"))
 }
 
 /// How an entry wraps a whole router.
@@ -580,12 +592,6 @@ where
     }
 }
 
-impl fmt::Debug for Next {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Next")
-    }
-}
-
 type ApplyToRoute = dyn Fn(MethodRouter) -> MethodRouter + Send + Sync;
 
 #[derive(Clone)]
@@ -723,7 +729,7 @@ impl MiddlewareGroup {
     pub fn apply_to_router(&self, router: axum::Router) -> axum::Router {
         let mut router = axum::Router::new().fallback_service(router);
 
-        // No boundary sits between these middleware, so a run of them shares one layer instead of
+        // No boundary sits between these middleware, so a run of them shares one layer instead of...
         // paying for a layer each...
         let mut run = Vec::new();
         for entry in self.entries.iter().rev() {
@@ -1020,12 +1026,13 @@ pub struct MiddlewareConfig {
 
 impl MiddlewareConfig {
     /// Trust the `X-Forwarded-*` and `Forwarded` headers from the given proxies. Each proxy is an
-    /// IP address, a network such as `10.0.0.0/8`, or `*` for any address.
+    /// IP address, a network such as `10.0.0.0/8`, or `*` for the proxy that calls the
+    /// application, whatever its address.
     ///
     /// The kernel removes those headers from requests that come from any other address. It reads
     /// the client's address from the nearest `X-Forwarded-For` entry that isn't a trusted proxy.
     /// An application that never calls `trust_proxies` trusts no proxies, except on Laravel
-    /// Cloud, where it trusts every proxy.
+    /// Cloud, where it trusts the proxy that calls it, as `*` does.
     ///
     /// # Panics
     ///
@@ -1158,20 +1165,20 @@ mod tests {
     }
 
     #[test]
-    fn replaces_middleware_in_place() {
+    fn replaces_middleware_and_layers_in_place() {
         let mut group = group();
-        group.replace(TrimStrings::except(["secret"]));
+        group
+            .replace(layer(Identity::new()))
+            .replace(TrimStrings::except(["secret"]));
 
-        assert_eq!(group.names().next(), Some(type_name::<TrimStrings>()));
-    }
-
-    #[test]
-    fn replaces_layers() {
-        let mut group = group();
-        group.replace(layer(Identity::new()));
-
-        assert_eq!(group.names().len(), 3);
-        assert!(group.contains::<Identity>());
+        assert_eq!(
+            group.names().collect::<Vec<_>>(),
+            [
+                type_name::<TrimStrings>(),
+                type_name::<Identity>(),
+                type_name::<ConvertEmptyStringsToNull>()
+            ]
+        );
     }
 
     #[test]

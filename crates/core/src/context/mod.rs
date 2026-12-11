@@ -14,7 +14,7 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use serde_json::{Map, Value};
 
 #[doc(hidden)]
-pub use self::body::InContext;
+pub use self::body::{CutOff, InContext};
 use self::locals::Locals;
 use self::once::Memos;
 pub use self::once::{once, once_for};
@@ -87,7 +87,7 @@ pub struct App {
     pub lottery_draws: crate::lottery::Draws,
     /// The kind of process that runs the application, once a server, worker, or command that runs
     /// ticks starts.
-    pub host: std::sync::OnceLock<crate::foundation::Host>,
+    pub host: OnceLock<crate::foundation::Host>,
     /// What the rest of the framework builds for the application, one value per type, such as its
     /// route table and its views. [`Context::part`] reads them.
     pub parts: TypeMap,
@@ -179,21 +179,18 @@ impl LazyOrigin {
 
     #[must_use]
     pub fn into_string(mut self) -> String {
-        if let Some(s) = self.formatted.take() {
-            return s;
-        }
-        format!("{}://{}", self.scheme_str(), self.host_str())
+        self.formatted
+            .take()
+            .unwrap_or_else(|| format!("{}://{}", self.scheme_str(), self.host_str()))
     }
 }
 
 impl From<String> for LazyOrigin {
     fn from(origin: String) -> Self {
-        let formatted = OnceLock::new();
-        let _ = formatted.set(origin);
         Self {
             scheme: OriginScheme::Http,
             host: OriginHost::Static("localhost"),
-            formatted,
+            formatted: OnceLock::from(origin),
         }
     }
 }
@@ -209,7 +206,7 @@ pub struct RequestState {
     current_route: OnceLock<Arc<dyn Any + Send + Sync>>,
     boundary_snapshot: OnceLock<Arc<http::request::Parts>>,
     boundary_snapshot_clean: AtomicBool,
-    referer: Option<String>,
+    referer: Mutex<Option<String>>,
     broadcast_socket: Option<String>,
     cloud_request_id: Option<String>,
     /// Whether the request has the `X-Inertia` header.
@@ -220,8 +217,19 @@ pub struct RequestState {
 
 #[derive(Default)]
 struct ColdRequestState {
-    input: Mutex<Option<Arc<serde_json::Map<String, serde_json::Value>>>>,
+    input: Mutex<Option<Arc<FormInput>>>,
     locals: Locals,
+}
+
+type FormMap = Arc<serde_json::Map<String, serde_json::Value>>;
+
+/// A request's form input, built only once something flashes it, alongside a lightweight lookup
+/// for the submitted `_form` name so error rendering doesn't convert the whole body just to read
+/// one field.
+struct FormInput {
+    submitted_form: Box<dyn Fn() -> Option<String> + Send + Sync>,
+    make: Mutex<Option<Box<dyn FnOnce() -> FormMap + Send>>>,
+    made: OnceLock<FormMap>,
 }
 
 impl std::fmt::Debug for RequestState {
@@ -249,10 +257,12 @@ impl RequestState {
             current_route: OnceLock::new(),
             boundary_snapshot: OnceLock::new(),
             boundary_snapshot_clean: AtomicBool::new(false),
-            referer: headers
-                .get(http::header::REFERER)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_owned),
+            referer: Mutex::new(
+                headers
+                    .get(http::header::REFERER)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned),
+            ),
             broadcast_socket: headers
                 .get(X_SOCKET_ID)
                 .map(|value| value.to_str().unwrap_or_default().to_owned()),
@@ -342,9 +352,10 @@ impl RequestState {
         self.current_route.get()
     }
 
-    /// Record the outer `ResponseBoundary`'s snapshot of the request parts.
-    pub fn set_boundary_snapshot(&self, parts: Arc<http::request::Parts>) {
-        let _ = self.boundary_snapshot.set(parts);
+    /// Record the outer `ResponseBoundary`'s snapshot of the request parts, returning `true` when
+    /// this call recorded the first snapshot.
+    pub fn set_boundary_snapshot(&self, parts: Arc<http::request::Parts>) -> bool {
+        self.boundary_snapshot.set(parts).is_ok()
     }
 
     /// The outer `ResponseBoundary`'s snapshot of the request parts, if recorded.
@@ -365,8 +376,17 @@ impl RequestState {
         self.boundary_snapshot_clean.load(Ordering::Relaxed) && self.boundary_snapshot.get().is_some()
     }
 
-    pub fn referer(&self) -> Option<&str> {
-        self.referer.as_deref()
+    pub fn referer(&self) -> Option<String> {
+        self.referer.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Updates the request's `Referer` as middleware left it, so rewriting or removing the header
+    /// changes where `Redirect::back()` leads.
+    pub fn set_referer(&self, referer: Option<&str>) {
+        let mut current = self.referer.lock().unwrap_or_else(PoisonError::into_inner);
+        if current.as_deref() != referer {
+            *current = referer.map(str::to_owned);
+        }
     }
 
     /// The `X-Socket-ID` header, which names the browser's broadcast connection.
@@ -386,21 +406,50 @@ impl RequestState {
 
     /// The input the request's form was validated from, which a failed validation flashes.
     pub fn form_input(&self) -> Option<Arc<serde_json::Map<String, serde_json::Value>>> {
-        self.cold
+        let input = self
+            .cold
             .get()?
             .input
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+            .clone()?;
+        let made = input.made.get_or_init(|| {
+            let make = input.make.lock().unwrap_or_else(PoisonError::into_inner).take();
+            make.map_or_else(Default::default, |make| make())
+        });
+
+        Some(Arc::clone(made))
     }
 
-    pub fn set_form_input(&self, input: Arc<serde_json::Map<String, serde_json::Value>>) {
+    /// The request's submitted `_form` field, read without converting the whole body to JSON.
+    pub fn submitted_form(&self) -> Option<String> {
+        let input = self
+            .cold
+            .get()?
+            .input
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
+        (input.submitted_form)()
+    }
+
+    /// Register lazy providers for the request's submitted `_form` name and flashable form input.
+    pub fn set_form_input(
+        &self,
+        submitted_form: impl Fn() -> Option<String> + Send + Sync + 'static,
+        input: impl FnOnce() -> Arc<serde_json::Map<String, serde_json::Value>> + Send + 'static,
+    ) {
+        let input = FormInput {
+            submitted_form: Box::new(submitted_form),
+            make: Mutex::new(Some(Box::new(input))),
+            made: OnceLock::new(),
+        };
         *self
             .cold
             .get_or_init(Box::default)
             .input
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(input);
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(input));
     }
 
     /// The request's own `T`, created the first time it's asked for. The session keeps the
@@ -434,6 +483,10 @@ impl Context {
     pub(crate) fn without_factory(mut self) -> Self {
         self.building = None;
         self
+    }
+
+    pub(crate) fn reporter(&self) -> &Reporter {
+        &self.state.app.reporter
     }
 
     /// Returns the context of the current task, or `None` outside the application, such as in a
@@ -820,11 +873,23 @@ impl App {
             shutdown: Shutdown::default(),
             clock: Clock::default(),
             lottery_draws: crate::lottery::Draws::default(),
-            host: std::sync::OnceLock::new(),
+            host: OnceLock::new(),
             parts: TypeMap::default(),
             config,
         })
     }
+}
+
+/// Returns `T` from `extensions`, or reads it from the active [`Context`] when present.
+pub fn from_request_or_context<T: Clone + Send + Sync + 'static>(
+    extensions: &http::Extensions,
+    from_context: impl FnOnce(&Context) -> T,
+) -> Option<T> {
+    if let Some(value) = extensions.get::<T>() {
+        return Some(value.clone());
+    }
+
+    Context::with_current(from_context)
 }
 
 impl fmt::Debug for Context {

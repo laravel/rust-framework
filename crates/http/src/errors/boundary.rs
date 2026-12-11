@@ -234,13 +234,14 @@ where
         } else {
             let (parts, body) = request.into_parts();
             let owned = Arc::new(parts.clone());
-            if !self.reuse_outer {
-                crate::context::Context::with_current(|ctx| {
-                    if let Some(req) = ctx.request() {
-                        req.set_boundary_snapshot(Arc::clone(&owned));
+            crate::context::Context::with_current(|ctx| {
+                if let Some(req) = ctx.request() {
+                    if !self.reuse_outer && req.set_boundary_snapshot(Arc::clone(&owned)) {
+                        return;
                     }
-                });
-            }
+                    req.set_referer(parts.headers.get(header::REFERER).and_then(|value| value.to_str().ok()));
+                }
+            });
             (axum::extract::Request::from_parts(parts, body), Snapshot::Owned(owned))
         };
 
@@ -309,16 +310,16 @@ fn keep_handled(rendered: &Response, response: &mut Response) {
     }
 }
 
-const FRAMING_HEADERS: [HeaderName; 4] = [
+static BODY_HEADERS: [HeaderName; 5] = [
     header::CONTENT_LENGTH,
     header::CONTENT_ENCODING,
     header::CONTENT_RANGE,
     header::TRANSFER_ENCODING,
+    header::CONTENT_TYPE,
 ];
 
-fn keep_headers(placeholder: &HeaderMap, response: &mut HeaderMap) {
-    let mut body_headers = FRAMING_HEADERS.to_vec();
-    body_headers.push(header::CONTENT_TYPE);
+static FRAMING_HEADERS: &[HeaderName] = BODY_HEADERS.split_last().expect("non-empty").1;
 
-    append_missing(placeholder, response, &body_headers);
+fn keep_headers(placeholder: &HeaderMap, response: &mut HeaderMap) {
+    append_missing(placeholder, response, &BODY_HEADERS);
 }

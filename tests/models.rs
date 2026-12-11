@@ -1,8 +1,9 @@
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
+use crate::support::statements;
 use laravel::auth::{Access, Authenticatable, RememberToken, UserProvider, policy};
-use laravel::config::database::ConnectionConfig;
+use laravel::config::database::{ConnectionConfig, Endpoint};
 use laravel::crypt::{Cipher, Encrypted, Encrypter};
 use laravel::db;
 use laravel::hash::{Password, PasswordHash};
@@ -10,7 +11,7 @@ use laravel::http::Request;
 use laravel::model::{
     BelongsTo, BelongsToMany, Draft, Fill, HasMany, Hooks, ModelNotFound, create, model, row, update,
 };
-use laravel::str::Uuid;
+use laravel::str::{Ulid, Uuid};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use laravel::validation::{Valid, Validate};
@@ -322,26 +323,6 @@ async fn create_tables() -> laravel::Result<()> {
         .await?;
 
     Ok(())
-}
-
-/// The SQL of every query that runs while `run` does.
-async fn statements<T>(run: impl AsyncFnOnce() -> laravel::Result<T>) -> laravel::Result<(T, Vec<String>)> {
-    let statements = Arc::new(Mutex::new(Vec::new()));
-    let listening = Arc::new(Mutex::new(true));
-    db::listen({
-        let statements = Arc::clone(&statements);
-        let listening = Arc::clone(&listening);
-        move |query| {
-            if *listening.lock().unwrap() {
-                statements.lock().unwrap().push(query.sql.clone());
-            }
-        }
-    });
-    let result = run().await?;
-    *listening.lock().unwrap() = false;
-    let statements = statements.lock().unwrap().clone();
-
-    Ok((result, statements))
 }
 
 fn at(time: &str) -> Timestamp {
@@ -925,7 +906,7 @@ async fn passwords_fill_optional_password_columns_with_their_hash() -> laravel::
         let stored = Member::find_or_fail(member.id).await?.password.unwrap();
         assert!(laravel::hash::check("plain-filled-form", &stored).await);
 
-        // ...and for a password column that isn't optional.
+        // ...and for a password column that isn't optional...
         let form = SignUp {
             name: "Taylor".into(),
             email: "taylor@laravel.com".into(),
@@ -1734,6 +1715,347 @@ async fn first_or_create_returns_a_row_another_connection_committed_inside_a_pos
 async fn first_or_create_returns_a_row_another_connection_committed_inside_a_mysql_transaction() -> laravel::Result<()>
 {
     first_or_create_race(crate::support::mysql_or_mariadb_url().await?).await
+}
+
+#[tokio::test]
+async fn first_or_create_and_update_or_create_read_from_the_writer() -> laravel::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let base = directory.path().to_owned();
+    let app = Application::configure()
+        .replace_env(laravel::config::Env::default())
+        .with_config(move |config, _| {
+            config.app.base_path = base;
+            config.database.default = "primary".into();
+            let mut primary = ConnectionConfig::new("sqlite://unused/never.sqlite");
+            primary.write = Some(Endpoint::new("sqlite://writer.sqlite?mode=rwc"));
+            primary.read = Some(Endpoint::new("sqlite://reader.sqlite?mode=rwc"));
+            config.database.add_connection("primary", primary);
+            config
+                .database
+                .add_connection("writer", ConnectionConfig::new("sqlite://writer.sqlite?mode=rwc"));
+            config
+                .database
+                .add_connection("reader", ConnectionConfig::new("sqlite://reader.sqlite?mode=rwc"));
+        })
+        .create();
+
+    app.scope(async || {
+        for name in ["writer", "reader"] {
+            db::connection(name)?
+                .schema()
+                .create("contestants", |table| {
+                    table.id();
+                    table.string("name");
+                    table.string("email").unique();
+                })
+                .await?;
+        }
+        db::connection("writer")?
+            .table("contestants")
+            .insert(db::values! { name: "Primary", email: "stale@laravel.com" })
+            .await?;
+        db::connection("reader")?
+            .table("contestants")
+            .insert(db::values! { name: "Replica", email: "stale@laravel.com" })
+            .await?;
+        db::connection("writer")?
+            .table("contestants")
+            .insert(db::values! { name: "WriterOnly", email: "writer-only@laravel.com" })
+            .await?;
+        db::connection("writer")?
+            .table("contestants")
+            .insert(db::values! { name: "UpdateOnly", email: "update-only@laravel.com" })
+            .await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+
+    app.scope(async || {
+        let stale = Contestant::query()
+            .filter(Contestant::email.eq("stale@laravel.com"))
+            .first()
+            .await?
+            .expect("replica row");
+        assert_eq!(stale.name, "Replica");
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+
+    app.scope(async || {
+        let found = Contestant::first_or_create(
+            Contestant::email.eq("stale@laravel.com"),
+            create!(Contestant { name: "Ignored", .. }),
+        )
+        .found_or_created()
+        .await?;
+        assert!(!found.was_created());
+        assert_eq!(found.model().name, "Primary");
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+
+    app.scope(async || {
+        let found = Contestant::first_or_create(
+            Contestant::name.eq("WriterOnly"),
+            create!(Contestant {
+                email: "duplicate@laravel.com",
+                ..
+            }),
+        )
+        .found_or_created()
+        .await?;
+        assert!(!found.was_created());
+        assert_eq!(found.model().email, "writer-only@laravel.com");
+        let count = db::connection("writer")?
+            .table("contestants")
+            .filter(db::col("name").eq("WriterOnly"))
+            .count()
+            .await?;
+        assert_eq!(count, 1);
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+
+    // Loading from the writer ensures dirty checking doesn't skip reverting to the replica's value...
+    app.scope(async || {
+        let updated = Contestant::update_or_create(
+            Contestant::email.eq("stale@laravel.com"),
+            create!(Contestant { name: "Replica", .. }),
+        )
+        .found_or_created()
+        .await?;
+        assert!(!updated.was_created());
+        assert_eq!(updated.model().name, "Replica");
+        let on_writer: Option<String> = db::connection("writer")?
+            .table("contestants")
+            .filter(db::col("email").eq("stale@laravel.com"))
+            .value("name")
+            .await?;
+        assert_eq!(on_writer.as_deref(), Some("Replica"));
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+
+    app.scope(async || {
+        let updated = Contestant::update_or_create(
+            Contestant::name.eq("UpdateOnly"),
+            create!(Contestant {
+                email: "update-only-new@laravel.com",
+                ..
+            }),
+        )
+        .found_or_created()
+        .await?;
+        assert!(!updated.was_created());
+        assert_eq!(updated.model().email, "update-only-new@laravel.com");
+        let count = db::connection("writer")?
+            .table("contestants")
+            .filter(db::col("name").eq("UpdateOnly"))
+            .count()
+            .await?;
+        assert_eq!(count, 1);
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+
+    app.scope(async || {
+        let rollback: laravel::Result<()> = db::transaction(async |_| {
+            let in_tx = create!(Contestant {
+                name: "InTx",
+                email: "in-tx@laravel.com",
+            })
+            .await?;
+            let found = Contestant::first_or_create(
+                Contestant::email.eq("in-tx@laravel.com"),
+                create!(Contestant { name: "Ignored", .. }),
+            )
+            .found_or_created()
+            .await?;
+            assert!(!found.was_created());
+            assert_eq!(found.model().id, in_tx.id);
+            assert_eq!(found.model().name, "InTx");
+
+            let updated = Contestant::update_or_create(
+                Contestant::email.eq("in-tx@laravel.com"),
+                create!(Contestant {
+                    name: "InTxUpdated",
+                    ..
+                }),
+            )
+            .found_or_created()
+            .await?;
+            assert!(!updated.was_created());
+            assert_eq!(updated.model().name, "InTxUpdated");
+
+            let created = Contestant::first_or_create(
+                Contestant::email.eq("tx-created@laravel.com"),
+                create!(Contestant { name: "TxCreated", .. }),
+            )
+            .found_or_created()
+            .await?;
+            assert!(created.was_created());
+
+            Err(laravel::Error::msg("rollback"))
+        })
+        .await;
+        assert!(rollback.is_err());
+
+        for email in ["in-tx@laravel.com", "tx-created@laravel.com"] {
+            let exists = db::connection("writer")?
+                .table("contestants")
+                .filter(db::col("email").eq(email))
+                .exists()
+                .await?;
+            assert!(!exists, "{email} should have rolled back");
+        }
+        Ok::<_, laravel::Error>(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn fresh_refresh_and_update_values_read_from_the_writer() -> laravel::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let base = directory.path().to_owned();
+    let app = Application::configure()
+        .replace_env(laravel::config::Env::default())
+        .with_config(move |config, _| {
+            config.app.base_path = base;
+            config.database.default = "primary".into();
+            let mut primary = ConnectionConfig::new("sqlite://unused/never.sqlite");
+            primary.write = Some(Endpoint::new("sqlite://writer.sqlite?mode=rwc"));
+            primary.read = Some(Endpoint::new("sqlite://reader.sqlite?mode=rwc"));
+            config.database.add_connection("primary", primary);
+            let mut non_sticky = ConnectionConfig::new("sqlite://unused/never.sqlite");
+            non_sticky.write = Some(Endpoint::new("sqlite://writer.sqlite?mode=rwc"));
+            non_sticky.read = Some(Endpoint::new("sqlite://reader.sqlite?mode=rwc"));
+            non_sticky.sticky = false;
+            config.database.add_connection("non_sticky", non_sticky);
+            config
+                .database
+                .add_connection("writer", ConnectionConfig::new("sqlite://writer.sqlite?mode=rwc"));
+            config
+                .database
+                .add_connection("reader", ConnectionConfig::new("sqlite://reader.sqlite?mode=rwc"));
+        })
+        .create();
+
+    app.scope(async || {
+        for (name, contestant, team, project) in [
+            ("writer", "Primary", "Primary Team", "Primary Project"),
+            ("reader", "Replica", "Replica Team", "Replica Project"),
+        ] {
+            let connection = db::connection(name)?;
+            connection
+                .schema()
+                .create("contestants", |table| {
+                    table.id();
+                    table.string("name");
+                    table.string("email").unique();
+                })
+                .await?;
+            connection
+                .schema()
+                .create("teams", |table| {
+                    table.id();
+                    table.string("name");
+                })
+                .await?;
+            connection
+                .schema()
+                .create("projects", |table| {
+                    table.id();
+                    table.integer("team_id");
+                    table.string("name");
+                })
+                .await?;
+            connection
+                .table("contestants")
+                .insert(db::values! { name: contestant, email: "taylor@laravel.com" })
+                .await?;
+            connection.table("teams").insert(db::values! { name: team }).await?;
+            connection
+                .table("projects")
+                .insert(db::values! { team_id: 1, name: project })
+                .await?;
+        }
+        db::connection("writer")?
+            .table("projects")
+            .insert(db::values! { team_id: 1, name: "Writer Only Project" })
+            .await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+
+    // Fresh scope with default `sticky = true`: no write has run in this request yet, so plain
+    // reads hit the lagging replica while `fresh`, `refresh`, and `use_write_connection().with(..)`
+    // must read from the writer.
+    app.scope(async || {
+        let mut contestant = Contestant::query().find_or_fail(1).await?;
+        assert_eq!(contestant.name, "Replica");
+
+        let fresh = contestant.fresh().await?.map(|fresh| fresh.name);
+        assert_eq!(fresh.as_deref(), Some("Primary"), "`fresh` reads the writer's row");
+
+        contestant.name = "Edited".to_owned();
+        contestant.refresh().await?;
+        assert_eq!(contestant.name, "Primary", "`refresh` reads the writer's row");
+
+        let mut team = Team::query().with(Team::projects).find_or_fail(1).await?;
+        assert_eq!(team.name, "Replica Team");
+        assert_eq!(
+            team.projects
+                .iter()
+                .map(|project| project.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Replica Project"]
+        );
+
+        team.refresh().await?;
+        assert_eq!(team.name, "Primary Team", "`refresh` reloads the model from the writer");
+        assert_eq!(
+            team.projects
+                .iter()
+                .map(|project| project.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Primary Project", "Writer Only Project"],
+            "`refresh` reloads loaded relations from the writer"
+        );
+        assert!(!team.open_projects.is_loaded());
+
+        let eager = Team::query()
+            .use_write_connection()
+            .with(Team::projects)
+            .with_count(Team::projects)
+            .find_or_fail(1)
+            .await?;
+        assert_eq!(eager.name, "Primary Team");
+        assert_eq!(
+            eager
+                .projects
+                .iter()
+                .map(|project| project.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Primary Project", "Writer Only Project"],
+            "`use_write_connection` propagates to eager-loaded relations"
+        );
+        assert_eq!(eager.projects.count(), 2);
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+
+    // With `sticky = false`, `update_values` also reloads the row it just wrote from the writer.
+    app.scope(async || {
+        let mut contestant = Contestant::query()
+            .connection("non_sticky")
+            .use_write_connection()
+            .find_or_fail(1)
+            .await?;
+        contestant.update_values(db::values! { name: "Updated" }).await?;
+        assert_eq!(contestant.name, "Updated", "`update_values` reloads the row it wrote");
+        Ok(())
+    })
+    .await
 }
 
 #[derive(Clone, Debug, Authenticatable)]
@@ -2642,8 +2964,7 @@ async fn encrypted_columns_store_ciphertext_as_laravel_classic_does() -> laravel
         .await?;
         let empty = create!(Vault { token: "ghp_other" }).await?;
 
-        // The columns hold ciphertext, which Classic's `encrypted` and `encrypted:array` casts read:
-        // the string's own text, and the list's JSON.
+        // Strings encrypt as raw text; collections and structs encrypt as JSON...
         let (token, codes, hook) = db::table("vaults")
             .filter(db::col("id").eq(vault.id))
             .select(["token", "codes", "hook"])
@@ -2720,7 +3041,7 @@ async fn encrypted_columns_move_to_the_current_key_when_set_again() -> laravel::
         assert_eq!(current.decrypt_string(&codes)?, r#"["7f3a"]"#);
         assert!(!Vault::find_or_fail(vault.id).await?.token.uses_previous_key());
 
-        // ...and once it uses the current key, setting the same value writes nothing.
+        // ...and once it uses the current key, setting the same value writes nothing...
         let (_, unchanged) = statements(async || {
             update!(vault {
                 token: "ghp_old",
@@ -2758,6 +3079,39 @@ async fn encrypted_columns_that_no_key_decrypts_fail_the_query() -> laravel::Res
             error.contains("token") && error.contains("The MAC is invalid."),
             "{error}"
         );
+
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn ulid_model_keys_generate_store_and_serialize_in_lowercase() -> laravel::Result<()> {
+    #[model]
+    pub struct Ticket {
+        pub id: Ulid,
+        pub title: String,
+    }
+
+    let app = app();
+
+    app.scope(async || {
+        db::default_connection()?
+            .schema()
+            .create("tickets", |table| {
+                table.ulid("id").primary();
+                table.string("title");
+            })
+            .await?;
+
+        let ticket = create!(Ticket { title: "first" }).await?;
+        let stored: String = db::table("tickets").value("id").await?.expect("a row");
+
+        assert_eq!(stored, ticket.id.to_string());
+        assert_eq!(stored, stored.to_lowercase());
+        assert_eq!(stored.len(), 26);
+        assert_eq!(Ticket::find(ticket.id).await?.map(|found| found.id), Some(ticket.id));
+        assert_eq!(serde_json::to_value(&ticket)?["id"], json!(stored));
 
         Ok(())
     })
