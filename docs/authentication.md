@@ -197,8 +197,6 @@ pub async fn login(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Res
 }
 ```
 
-The key transliterates and lowercases the email because MySQL and MariaDB compare text case- and accent-insensitively by default, so `tàylor@laravel.com` signs in to the same account as `Taylor@laravel.com` and must count against the same limit.
-
 <a name="remembering-users"></a>
 ### Remembering users
 
