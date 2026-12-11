@@ -227,7 +227,7 @@ pub async fn store(user: Authenticated<User>) -> laravel::Result<Redirect> {
 <a name="counting-only-some-attempts"></a>
 ### Counting only some attempts
 
-Sometimes only failed attempts should count against a limit. On a login form, for example, you want to throttle repeated wrong passwords without counting successful logins. Call `check` to verify remaining capacity without incrementing the counter, call `hit` only when an attempt fails, and call `clear` to reset the counter on success.
+Sometimes only failed attempts should count against a limit. On a login form, for example, you want to throttle repeated wrong passwords without counting successful logins. Call `attempt` before checking the password, and call `clear` to reset the counter on success.
 
 This login handler allows 5 failed attempts per minute per email address and IP address, clearing the counter once the user signs in:
 
@@ -252,12 +252,9 @@ pub async fn login(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Res
 
     let key = format!("login:{}|{}", login.email.to_lowercase(), login.request().ip());
 
-    rate_limit::check(&key, limit).await??;
+    rate_limit::attempt(&key, limit).await??;
 
-    if let Err(error) = auth.attempt(&login.email, &login.password).await {
-        rate_limit::hit(&key, limit).await?;
-        return Err(error);
-    }
+    auth.attempt(&login.email, &login.password).await?;
 
     rate_limit::clear(&key).await?;
 

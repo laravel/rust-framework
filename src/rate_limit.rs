@@ -2,8 +2,8 @@
 //! times someone may guess a password.
 //!
 //! [`attempt`] counts an attempt for a key and returns whether it was within a [`Limit`]. When you
-//! count only some attempts, such as failed logins, [`check`], [`hit`], and [`clear`] do the same
-//! work in separate steps. Counts live in the default cache store. To limit requests to a route,
+//! count only some attempts, [`check`], [`hit`], and [`clear`] do the same work in separate steps.
+//! Counts live in the default cache store. To limit requests to a route,
 //! use the [`Throttle`](crate::http::middleware::Throttle) middleware. To learn more, check out the
 //! [rate limiting guide](https://github.com/laravel/rust-framework/blob/0.x/docs/rate-limiting.md).
 //!
