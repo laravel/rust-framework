@@ -233,14 +233,6 @@ struct Registered {
     at_dispatch: bool,
 }
 
-/// When a registered listener runs.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    AfterCommit,
-    AtDispatch,
-    Queued,
-}
-
 /// The application's event listeners, registered during setup and read-only after boot.
 ///
 /// Service providers register their listeners first. The application then discovers the
@@ -277,8 +269,7 @@ impl Dispatcher {
         E: Send + Sync + 'static,
         H: Listener<E, Args>,
     {
-        let mode = if H::__QUEUED { Mode::Queued } else { Mode::AfterCommit };
-        self.register(listener, type_name::<H>(), mode)
+        self.register(listener, type_name::<H>(), false, H::__QUEUED)
     }
 
     /// Append a listener that runs as soon as the event is dispatched, and return `self` for more
@@ -303,17 +294,17 @@ impl Dispatcher {
         E: Send + Sync + 'static,
         H: Listener<E, Args>,
     {
-        self.register(listener, type_name::<H>(), Mode::AtDispatch)
+        self.register(listener, type_name::<H>(), true, H::__QUEUED)
     }
 
     /// Append a queued listener by its type, as `#[listener(queued)]` discovery does, since a
     /// listener struct may have fields its registration can't fill.
     #[doc(hidden)]
     pub fn __listen_queued<L: QueuedListener>(&mut self) -> &mut Self {
-        self.register(queued::push::<L>, type_name::<L>(), Mode::Queued)
+        self.register(queued::push::<L>, type_name::<L>(), false, true)
     }
 
-    fn register<E, Args, H>(&mut self, listener: H, name: &'static str, mode: Mode) -> &mut Self
+    fn register<E, Args, H>(&mut self, listener: H, name: &'static str, at_dispatch: bool, queued: bool) -> &mut Self
     where
         E: Send + Sync + 'static,
         H: Listener<E, Args>,
@@ -332,8 +323,8 @@ impl Dispatcher {
             call,
             event: type_name::<E>(),
             listener: name,
-            queued: mode == Mode::Queued,
-            at_dispatch: mode == Mode::AtDispatch,
+            queued,
+            at_dispatch,
         });
 
         self
@@ -366,26 +357,6 @@ impl Dispatcher {
         }
 
         self
-    }
-
-    /// Each registered listener, grouped by event in order of the events' names, for `event:list`.
-    #[doc(hidden)]
-    pub fn __listing(&self) -> Vec<__Listed> {
-        let mut listed: Vec<__Listed> = self
-            .listeners
-            .iter()
-            .flat_map(|(id, listeners)| {
-                listeners.iter().map(|listener| __Listed {
-                    event: listener.event,
-                    listener: listener.listener,
-                    at_dispatch: listener.at_dispatch || runs_at_dispatch(*id),
-                    queued: listener.queued,
-                })
-            })
-            .collect();
-        // A stable sort keeps each event's listeners in registration order.
-        listed.sort_by_key(|listed| listed.event);
-        listed
     }
 
     fn of(services: &Services) -> Inject<Self> {
@@ -683,16 +654,43 @@ pub struct __AtDispatch {
 }
 inventory::collect!(__AtDispatch);
 
-/// A registered listener, as [`Dispatcher::__listing`] returns it.
-#[doc(hidden)]
+/// A registered listener, as [`DispatcherInternals::listing`] returns it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct __Listed {
+pub struct Listed {
     pub event: &'static str,
     pub listener: &'static str,
     /// Whether the listener runs inside the dispatching transaction.
     pub at_dispatch: bool,
     /// Whether the listener pushes a queued job.
     pub queued: bool,
+}
+
+/// What Laravel's own crates inspect on a [`Dispatcher`].
+///
+/// The `laravel` crate doesn't export this trait, so applications can't call these methods.
+pub trait DispatcherInternals {
+    /// Each registered listener, grouped by event in order of the events' names, for `event:list`.
+    fn listing(&self) -> Vec<Listed>;
+}
+
+impl DispatcherInternals for Dispatcher {
+    fn listing(&self) -> Vec<Listed> {
+        let mut listed: Vec<Listed> = self
+            .listeners
+            .iter()
+            .flat_map(|(id, listeners)| {
+                listeners.iter().map(|listener| Listed {
+                    event: listener.event,
+                    listener: listener.listener,
+                    at_dispatch: listener.at_dispatch || runs_at_dispatch(*id),
+                    queued: listener.queued,
+                })
+            })
+            .collect();
+        // A stable sort keeps each event's listeners in registration order.
+        listed.sort_by_key(|listed| listed.event);
+        listed
+    }
 }
 
 fn runs_at_dispatch(id: TypeId) -> bool {

@@ -10,6 +10,7 @@ use crate::console::theme::Tone;
 use crate::console::{Console, Verbosity, clap};
 use crate::container::Registrar;
 use crate::crypt::Encrypter;
+use crate::event::DispatcherInternals as _;
 use crate::routing::RouteInfo;
 
 pub(super) struct ConsoleServiceProvider;
@@ -150,7 +151,7 @@ impl EventList {
         console: &mut Console,
     ) -> crate::Result<()> {
         let listeners: Vec<_> = events
-            .__listing()
+            .listing()
             .into_iter()
             .filter(|listed| {
                 self.event
@@ -181,6 +182,7 @@ impl EventList {
         }
 
         let full_paths = console.verbosity() >= Verbosity::VeryVerbose;
+        let event_names: Vec<_> = listeners.iter().map(|listed| listed.event).collect();
         let names: Vec<_> = listeners.iter().map(|listed| listed.listener).collect();
         let mut previous = None;
         let rows: Vec<_> = listeners
@@ -191,7 +193,7 @@ impl EventList {
                 } else if full_paths {
                     listed.event.to_owned()
                 } else {
-                    type_label(listed.event)
+                    event_label(listed.event, &event_names)
                 };
                 previous = Some(listed.event);
                 let mut listener = if full_paths {
@@ -199,10 +201,11 @@ impl EventList {
                 } else {
                     handler_label(listed.listener, &names)
                 };
-                if listed.queued {
-                    listener.push_str(" (queued)");
-                } else if listed.at_dispatch {
-                    listener.push_str(" (at dispatch)");
+                match (listed.at_dispatch, listed.queued) {
+                    (true, true) => listener.push_str(" (at dispatch, queued)"),
+                    (true, false) => listener.push_str(" (at dispatch)"),
+                    (false, true) => listener.push_str(" (queued)"),
+                    (false, false) => {}
                 }
                 vec![Cell::new(event), Cell::new(listener)]
             })
@@ -414,21 +417,55 @@ fn handler_label(handler: &str, handlers: &[&str]) -> String {
     handler.to_owned()
 }
 
-/// A type's name without its module paths, as `Created<User>` for
-/// `laravel_database::model::Created<app::models::User>`.
-fn type_label(name: &str) -> String {
+/// A type's name shortened for display, keeping non-`app` crate prefixes and widening colliding
+/// paths until each event in `events` is distinct, as `OrderPlaced` for
+/// `app::events::OrderPlaced` and `laravel::Created<User>` for
+/// `laravel::model::Created<app::models::User>`.
+fn event_label(event: &str, events: &[&str]) -> String {
+    for depth in 1..=max_path_segments(event) {
+        let label = type_suffix(event, depth);
+        if !events
+            .iter()
+            .any(|other| *other != event && type_suffix(other, depth) == label)
+        {
+            return label;
+        }
+    }
+
+    event.to_owned()
+}
+
+fn max_path_segments(name: &str) -> usize {
+    let mut max = 1;
+    let mut path = String::new();
+    for character in name.chars() {
+        if character.is_alphanumeric() || character == '_' || character == ':' {
+            path.push(character);
+        } else {
+            max = max.max(path.split("::").count());
+            path.clear();
+        }
+    }
+    max.max(path.split("::").count())
+}
+
+fn type_suffix(name: &str, depth: usize) -> String {
     let mut label = String::with_capacity(name.len());
     let mut path = String::new();
     for character in name.chars() {
         if character.is_alphanumeric() || character == '_' || character == ':' {
             path.push(character);
         } else {
-            label.push_str(path.rsplit("::").next().unwrap_or_default());
-            path.clear();
+            if !path.is_empty() {
+                label.push_str(&handler_suffix(&path, depth));
+                path.clear();
+            }
             label.push(character);
         }
     }
-    label.push_str(path.rsplit("::").next().unwrap_or_default());
+    if !path.is_empty() {
+        label.push_str(&handler_suffix(&path, depth));
+    }
     label
 }
 
@@ -534,5 +571,31 @@ mod tests {
 
         assert_eq!(contents, "");
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn event_labels_strip_app_keep_packages_and_disambiguate_collisions() {
+        let events = [
+            "app::events::OrderPlaced",
+            "stripe::events::InvoicePaid",
+            "laravel::model::Created<app::models::User>",
+            "app::billing::RefundIssued",
+            "app::shipping::RefundIssued",
+            "laravel::model::Updated<app::billing::Account>",
+            "laravel::model::Updated<app::shipping::Account>",
+        ];
+        assert_eq!(event_label(events[0], &events), "OrderPlaced");
+        assert_eq!(event_label(events[1], &events), "stripe::InvoicePaid");
+        assert_eq!(event_label(events[2], &events), "laravel::Created<User>");
+        assert_eq!(event_label(events[3], &events), "billing::RefundIssued");
+        assert_eq!(event_label(events[4], &events), "shipping::RefundIssued");
+        assert_eq!(
+            event_label(events[5], &events),
+            "laravel::model::Updated<billing::Account>"
+        );
+        assert_eq!(
+            event_label(events[6], &events),
+            "laravel::model::Updated<shipping::Account>"
+        );
     }
 }

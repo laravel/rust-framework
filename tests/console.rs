@@ -719,6 +719,16 @@ mod listing_listeners {
 
     pub struct OrderShipped;
 
+    pub mod billing {
+        #[derive(laravel::event::Event, laravel::queue::Queueable, serde::Serialize, serde::Deserialize)]
+        #[event(at_dispatch)]
+        pub struct InvoicePaid;
+    }
+
+    pub mod shipping {
+        pub struct InvoicePaid;
+    }
+
     pub async fn send_receipt(_: Event<OrderPlaced>) {}
 
     pub async fn reserve_stock(_: Event<OrderPlaced>) {}
@@ -727,6 +737,11 @@ mod listing_listeners {
     pub async fn reward_points(_: Event<OrderPlaced>) {}
 
     pub async fn notify_customer(_: Event<OrderShipped>) {}
+
+    #[listener(queued)]
+    pub async fn sync_ledger(_: Event<billing::InvoicePaid>) {}
+
+    pub async fn release_shipment(_: Event<shipping::InvoicePaid>) {}
 }
 
 #[tokio::test]
@@ -739,8 +754,11 @@ async fn event_listings_show_each_events_listeners_in_registration_order() {
                 .listen(send_receipt)
                 .listen_at_dispatch(reserve_stock)
                 .listen(reward_points)
+                .listen_at_dispatch(reward_points)
                 .listen(notify_customer)
-                .listen(|_: laravel::event::Event<OrderShipped>| async {});
+                .listen(|_: laravel::event::Event<OrderShipped>| async {})
+                .listen(sync_ledger)
+                .listen(release_shipment);
         })
         .create();
 
@@ -748,22 +766,28 @@ async fn event_listings_show_each_events_listeners_in_registration_order() {
     listing.assert_successful();
     let output = listing.output();
     for expected in [
-        "OrderPlaced",
+        "core::OrderPlaced",
         "send_receipt",
         "reserve_stock (at dispatch)",
         "reward_points (queued)",
-        "OrderShipped",
+        "reward_points (at dispatch, queued)",
+        "core::OrderShipped",
         "notify_customer",
         "Closure",
+        "core::billing::InvoicePaid",
+        "sync_ledger (at dispatch, queued)",
+        "core::shipping::InvoicePaid",
+        "release_shipment",
     ] {
         assert!(output.contains(expected), "missing `{expected}` in:\n{output}");
     }
     assert!(!output.contains("console::listing_listeners"));
     let order = |text: &str| output.find(text).unwrap();
-    assert!(order("OrderPlaced") < order("send_receipt"));
+    assert!(order("core::OrderPlaced") < order("send_receipt"));
     assert!(order("send_receipt") < order("reserve_stock"));
-    assert!(order("reserve_stock") < order("reward_points"));
-    assert!(order("OrderShipped") < order("notify_customer"));
+    assert!(order("reserve_stock") < order("reward_points (queued)"));
+    assert!(order("reward_points (queued)") < order("reward_points (at dispatch, queued)"));
+    assert!(order("core::OrderShipped") < order("notify_customer"));
 
     let full = app.command("event:list -vv").await;
     full.assert_successful()
@@ -783,6 +807,17 @@ async fn event_listings_show_each_events_listeners_in_registration_order() {
             {"event": "core::console::listing_listeners::OrderPlaced", "listener": "core::console::listing_listeners::send_receipt", "at_dispatch": false, "queued": false},
             {"event": "core::console::listing_listeners::OrderPlaced", "listener": "core::console::listing_listeners::reserve_stock", "at_dispatch": true, "queued": false},
             {"event": "core::console::listing_listeners::OrderPlaced", "listener": "core::console::listing_listeners::reward_points", "at_dispatch": false, "queued": true},
+            {"event": "core::console::listing_listeners::OrderPlaced", "listener": "core::console::listing_listeners::reward_points", "at_dispatch": true, "queued": true},
+        ])
+    );
+
+    let at_dispatch_json = app.command("event:list --event=billing::InvoicePaid --json").await;
+    at_dispatch_json.assert_successful();
+    let at_dispatch: serde_json::Value = serde_json::from_str(at_dispatch_json.output()).unwrap();
+    assert_eq!(
+        at_dispatch,
+        serde_json::json!([
+            {"event": "core::console::listing_listeners::billing::InvoicePaid", "listener": "core::console::listing_listeners::sync_ledger", "at_dispatch": true, "queued": true},
         ])
     );
 
