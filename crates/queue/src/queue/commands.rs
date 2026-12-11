@@ -277,16 +277,8 @@ struct Clear {
 impl Clear {
     async fn handle(self, manager: Inject<QueueManager>, console: &mut Console) -> Result<u8> {
         let (connection, queue) = manager.route(self.connection.as_deref(), self.queue.as_deref())?;
-        if !self.force && crate::config().app.env.is_production() {
-            console.warn("The application is in production.");
-            let confirmed = console
-                .confirm("Are you sure you want to run this command?")
-                .default(false)
-                .await?;
-            if !confirmed {
-                console.info("Command cancelled.");
-                return Ok(1);
-            }
+        if !console.confirm_to_proceed(self.force).await? {
+            return Ok(1);
         }
         let deleted = manager.driver(&connection).await?.clear(&queue).await?;
 
