@@ -49,7 +49,7 @@ use laravel::time::Timestamp;
 #[model]
 #[derive(Authenticatable)]
 pub struct User {
-    pub id: i64,
+    pub id: u64,
     pub name: String,
     pub email: String,
     pub email_verified_at: Option<Timestamp>,
@@ -171,7 +171,7 @@ Laravel hashes passwords using Bcrypt. When you raise `BCRYPT_ROUNDS`, `attempt`
 <a name="throttling-login-attempts"></a>
 ### Throttling login attempts
 
-Throttle your login handler so an attacker can't try thousands of passwords a minute. To count only failed attempts and clear the counter once the user signs in, extract `ValidRequest<Login>` so you have the client's IP address, check the [rate limit](rate-limiting.md#counting-only-some-attempts) before calling `attempt`, and call `hit` only on failure:
+Throttle your login handler so an attacker can't try thousands of passwords a minute. Extract `ValidRequest<Login>` so you have the client's IP address, count the attempt with `rate_limit::attempt` before you check the password, and [clear the count](rate-limiting.md#clearing-attempts) once the user signs in:
 
 ```rust
 use laravel::auth::Auth;
@@ -182,14 +182,13 @@ use laravel::validation::ValidRequest;
 pub async fn login(auth: Auth<User>, login: ValidRequest<Login>) -> laravel::Result<Redirect> {
     let limit = Limit::per_minute(5);
 
-    let key = format!("login:{}|{}", login.email.to_lowercase(), login.request().ip());
+    let key = format!("login:{}|{}", login.email.ascii().to_lowercase(), login.request().ip());
 
-    rate_limit::check(&key, limit).await??;
+    rate_limit::attempt(&key, limit).await??;
 
-    if let Err(error) = auth.attempt(&login.email, &login.password).remember(login.remember).await {
-        rate_limit::hit(&key, limit).await?;
-        return Err(error);
-    }
+    auth.attempt(&login.email, &login.password)
+        .remember(login.remember)
+        .await?;
 
     rate_limit::clear(&key).await?;
 
@@ -209,6 +208,20 @@ auth.attempt(&form.email, &form.password)
 ```
 
 A remembered user receives an encrypted cookie that lasts 400 days. After their session expires, the cookie signs them back in automatically on their next visit.
+
+If your application needs remembered logins to expire sooner, set the cookie's lifetime with `remember_for` when you register the session guard in `src/app.rs`:
+
+```rust
+use laravel::time::ToSpan;
+use laravel::{Application, model};
+
+use crate::models::User;
+
+Application::configure()
+    .with_auth(|auth, _| {
+        auth.session::<model::Users<User>>().remember_for(30.days());
+    })
+```
 
 <a name="logging-in-a-user-you-already-have"></a>
 ### Logging in a user you already have
@@ -299,7 +312,7 @@ pub async fn show(user: Authenticated<User>) -> Page {
 
 If a guest hits the route, Laravel redirects them to the login page (or responds with `401` for JSON requests) before the handler runs, matching the [`Authenticate`](#redirecting-guests) middleware.
 
-For routes accessible to both guests and signed-in users, extract `Auth<User>` and call `auth.user().await?`, which returns `Option<User>`:
+For routes accessible to both guests and signed-in users, extract `Option<Authenticated<User>>`, which is `None` for guests, or extract `Auth<User>` and call `auth.user().await?`, which returns `Option<User>`:
 
 ```rust
 use laravel::auth::Auth;

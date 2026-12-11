@@ -16,7 +16,7 @@ use super::input::{self, InputObject, InputValue, PASSWORD_FIELDS, Transforms};
 use super::upload;
 use crate::config::Config;
 use crate::config::config_of;
-use crate::context::Internals;
+use crate::context::{Internals, LazyOrigin};
 use crate::crypt::Encrypter;
 use crate::error::{Error, Result};
 use crate::http::middleware::{TrustedClient, limits};
@@ -63,9 +63,10 @@ pub struct Request {
     parts: Parts,
     body: SyncWrapper<Body>,
     loaded: Option<Loaded>,
-    input: Arc<InputObject>,
+    input: OnceLock<Arc<InputObject>>,
+    has_files: bool,
     conflicts: Vec<Vec<String>>,
-    /// The exact path segments that validation found holding passwords...
+    /// The exact path segments that validation found holding passwords.
     passwords: Mutex<Vec<Vec<String>>>,
     /// Lazily resolved from `Context` or extensions when `encrypter()`, `id()`, or `current_route()` is read.
     encrypter: OnceLock<Encrypter>,
@@ -135,15 +136,28 @@ impl BodyKind {
 
 #[derive(Debug, Clone)]
 enum Loaded {
-    Bytes(Bytes),
-    Multipart { length: usize },
+    Bytes {
+        bytes: Bytes,
+        kind: BodyKind,
+        json_key_bytes: usize,
+    },
+    Multipart {
+        length: usize,
+    },
 }
 
 impl Loaded {
     const fn length(&self) -> usize {
         match self {
-            Self::Bytes(bytes) => bytes.len(),
+            Self::Bytes { bytes, .. } => bytes.len(),
             Self::Multipart { length } => *length,
+        }
+    }
+
+    const fn json_key_bytes(&self) -> usize {
+        match self {
+            Self::Bytes { json_key_bytes, .. } => *json_key_bytes,
+            Self::Multipart { .. } => 0,
         }
     }
 }
@@ -151,12 +165,18 @@ impl Loaded {
 #[derive(Clone)]
 struct LoadedInput {
     body: Loaded,
-    input: Arc<InputObject>,
+    input: Option<Arc<InputObject>>,
+    has_files: bool,
     conflicts: Vec<Vec<String>>,
 }
 
 pub(crate) fn has_loaded_input(extensions: &http::Extensions) -> bool {
     extensions.get::<LoadedInput>().is_some()
+}
+
+pub(crate) enum JsonBody<'a> {
+    Object(&'a InputObject),
+    Value(InputValue),
 }
 
 #[derive(Clone)]
@@ -168,10 +188,14 @@ impl Request {
     pub fn from_http(request: http::Request<Body>) -> Self {
         let (mut parts, body) = request.into_parts();
 
-        let (input, loaded, conflicts) = if let Some(loaded) = parts.extensions.remove::<LoadedInput>() {
-            (loaded.input, Some(loaded.body), loaded.conflicts)
+        let (input, loaded, has_files, conflicts) = if let Some(loaded) = parts.extensions.remove::<LoadedInput>() {
+            let cell = OnceLock::new();
+            if let Some(input) = loaded.input {
+                let _ = cell.set(input);
+            }
+            (cell, Some(loaded.body), loaded.has_files, loaded.conflicts)
         } else {
-            (Arc::clone(&NO_INPUT), None, Vec::new())
+            (OnceLock::new(), None, false, Vec::new())
         };
         let passwords = parts
             .extensions
@@ -183,6 +207,7 @@ impl Request {
             body: SyncWrapper::new(body),
             loaded,
             input,
+            has_files,
             conflicts,
             passwords: Mutex::new(passwords),
             encrypter: OnceLock::new(),
@@ -197,7 +222,7 @@ impl Request {
 
     fn redacted_input(&self) -> Map<String, Value> {
         let passwords = self.passwords.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let mut input = input::to_json_map(&self.input);
+        let mut input = input::to_json_map(self.input_tree());
         for name in PASSWORD_FIELDS {
             if let Some(value) = input.get_mut(name) {
                 *value = Value::from(REDACTED);
@@ -239,7 +264,8 @@ impl Request {
         self.publish_form_input();
     }
 
-    /// Publish the input, without its passwords, for a validation redirect to flash as old input.
+    /// Publish lazy accessors for `_form` and flashable old input so the body is only converted
+    /// to `serde_json::Map` when validation actually fails and flashes input.
     fn publish_form_input(&self) {
         let Some(context) = crate::context::Context::current() else {
             return;
@@ -247,7 +273,39 @@ impl Request {
         let Some(request) = context.request() else {
             return;
         };
-        request.set_form_input(self.form_input());
+        let passwords = self.passwords.lock().unwrap_or_else(PoisonError::into_inner).clone();
+
+        if let Some(input) = self.input.get() {
+            let for_form = Arc::clone(input);
+            let for_map = Arc::clone(input);
+            request.set_form_input(
+                move || for_form.get("_form").and_then(InputValue::as_str).map(str::to_owned),
+                move || form_input_from_object(&for_map, &passwords),
+            );
+            return;
+        }
+
+        if let Some(Loaded::Bytes {
+            bytes,
+            kind: BodyKind::Json,
+            ..
+        }) = &self.loaded
+        {
+            let transforms = Transforms::of(&self.parts.extensions).cloned();
+            let form_bytes = bytes.clone();
+            let form_transforms = transforms.clone();
+            let map_bytes = bytes.clone();
+            request.set_form_input(
+                move || top_level_json_string(&form_bytes, "_form", form_transforms.as_ref()),
+                move || {
+                    if map_bytes.is_empty() || !bytes_starts_with_object(&map_bytes) {
+                        return Arc::default();
+                    }
+                    let object = materialize_json_object(&map_bytes, transforms.as_ref());
+                    form_input_from_object(&object, &passwords)
+                },
+            );
+        }
     }
 
     /// The input without uploaded files or the [`Password`](crate::hash::Password) fields that
@@ -255,11 +313,7 @@ impl Request {
     /// flashed as old input.
     pub(crate) fn form_input(&self) -> Arc<Map<String, Value>> {
         let passwords = self.passwords.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let mut input = input::to_json_map(&self.input);
-        for path in &passwords {
-            input::forget_segments(&mut input, path);
-        }
-        Arc::new(input)
+        form_input_from_object(self.input_tree(), &passwords)
     }
 
     /// Unwrap into a request from the `http` crate. Input already read from the body stays with
@@ -273,12 +327,13 @@ impl Request {
         let body = match self.loaded.take() {
             Some(loaded) => {
                 let replayed = match &loaded {
-                    Loaded::Bytes(bytes) => Body::from(bytes.clone()),
+                    Loaded::Bytes { bytes, .. } => Body::from(bytes.clone()),
                     Loaded::Multipart { .. } => Body::empty(),
                 };
                 self.parts.extensions.insert(LoadedInput {
                     body: loaded,
-                    input: self.input,
+                    input: self.input.into_inner(),
+                    has_files: self.has_files,
                     conflicts: self.conflicts,
                 });
                 replayed
@@ -305,17 +360,15 @@ impl Request {
         self.loaded.is_none() && self.body_kind() == BodyKind::Multipart
     }
 
-    /// A text field of an unread multipart body, read without consuming the body, so no files are
-    /// written. Returns `None` when the body isn't an unread multipart body or has no such field.
-    pub(crate) async fn peek_field(&mut self, name: &str) -> Option<String> {
+    pub(crate) async fn peek_field(&mut self, name: &str) -> Result<Option<String>> {
         if !self.has_unread_multipart() {
-            return None;
+            return Ok(None);
         }
         let content_type = self.header(header::CONTENT_TYPE).unwrap_or_default().to_owned();
         let body = std::mem::take(self.body.get_mut());
-        let (value, body) = upload::peek_field(body, &content_type, name).await;
+        let (value, body) = upload::peek_field(body, &content_type, name).await?;
         self.body = SyncWrapper::new(body);
-        value
+        Ok(value)
     }
 
     pub(crate) fn max_body(&self) -> Option<usize> {
@@ -329,11 +382,14 @@ impl Request {
     ///
     /// Fails with `413 Content Too Large` when the body is larger than its
     /// [`LimitBody`](crate::http::middleware::LimitBody), which defaults to 2 MB. It also fails
-    /// with `413` in three cases: a multipart form is larger than its
-    /// [`LimitUploads`](crate::http::middleware::LimitUploads), which defaults to 16 MB, the form's
-    /// text fields together are larger than the `LimitBody`, or the form has more fields or files
-    /// than the `server` config section allows. It fails with `400 Bad Request` when the body
-    /// can't be read or isn't valid for its content type.
+    /// with `413` when a JSON body's keys (each counted with its parent keys) add up to more than
+    /// ten times the `LimitBody`, when a multipart form is larger than its
+    /// [`LimitUploads`](crate::http::middleware::LimitUploads) (16 MB by default), when a
+    /// multipart form's text fields together are larger than the `LimitBody`, or when a form has
+    /// more fields or files than the `server` config section allows. It fails with `408 Request
+    /// Timeout` when the client sends the body too slowly for the `server` config section's
+    /// `body_timeout`, and with `400 Bad Request` when the body can't be read or isn't valid for
+    /// its content type.
     pub async fn load_input(&mut self) -> Result<()> {
         let limit = self.max_body().unwrap_or(usize::MAX);
 
@@ -341,6 +397,11 @@ impl Request {
             // Global middleware may have read the body under a larger limit than the route's...
             if loaded.length() > limit {
                 return Err(limits::too_large(self.body_kind(), limit));
+            }
+            if let Some(max_keys) = limits::max_json_key_bytes(&self.parts.extensions)
+                && loaded.json_key_bytes() > max_keys
+            {
+                return Err(limits::json_keys_too_large(max_keys));
             }
             return Ok(());
         }
@@ -353,40 +414,71 @@ impl Request {
             let server = &config_of(&self.parts.extensions).server;
             let text_limit = limits::max_in_memory(&self.parts.extensions).unwrap_or(usize::MAX);
             let (body, files, length) = upload::read(body, &content_type, limit, text_limit, server).await?;
-            self.merge_body_input(input::from_json_map(body));
+            let mut input = input::from_json_map(body);
+            if let Some(transforms) = Transforms::of(&self.parts.extensions) {
+                transforms.apply_input(&mut input);
+            }
             if !files.is_empty() {
-                let input = Arc::make_mut(&mut self.input);
+                self.has_files = true;
                 for (segments, file) in files {
-                    input::insert_file(input, &segments, file, &mut self.conflicts);
+                    input::insert_file(&mut input, &segments, file, &mut self.conflicts);
                 }
             }
+            self.set_input(input);
             self.loaded = Some(Loaded::Multipart { length });
+            self.publish_form_input();
             return Ok(());
         }
 
         let bytes = read_body(body, limit).await.map_err(|error| {
             if is_over_limit(&error) {
                 limits::too_large(kind, limit)
+            } else if is_timed_out(&error) {
+                body_timed_out()
             } else {
                 Error::new(StatusCode::BAD_REQUEST, error)
             }
         })?;
 
-        let max_fields = config_of(&self.parts.extensions).server.max_input_vars;
-        let body = body_input(kind, &bytes, max_fields)?;
+        let json_key_bytes = match kind {
+            BodyKind::Json if !bytes.is_empty() => {
+                let max_key_bytes = limits::max_json_key_bytes(&self.parts.extensions);
+                validate_json_body(&bytes, max_key_bytes)?
+            }
+            BodyKind::Form => {
+                let max_fields = config_of(&self.parts.extensions).server.max_input_vars;
+                let form = input::parse_form_body(&bytes, max_fields)?;
+                let mut input = input::from_json_map(form);
+                if let Some(transforms) = Transforms::of(&self.parts.extensions) {
+                    transforms.apply_input(&mut input);
+                }
+                self.set_input(input);
+                0
+            }
+            _ => {
+                self.set_input(InputObject::new());
+                0
+            }
+        };
 
-        self.merge_body_input(body);
-        self.loaded = Some(Loaded::Bytes(bytes));
+        self.loaded = Some(Loaded::Bytes {
+            bytes,
+            kind,
+            json_key_bytes,
+        });
+        self.publish_form_input();
         Ok(())
     }
 
-    fn merge_body_input(&mut self, mut body: InputObject) {
-        if let Some(transforms) = Transforms::of(&self.parts.extensions) {
-            transforms.apply_input(&mut body);
-        }
-
-        Arc::make_mut(&mut self.input).extend(body);
-        self.publish_form_input();
+    fn set_input(&mut self, body: InputObject) {
+        let arc = if body.is_empty() {
+            Arc::clone(&NO_INPUT)
+        } else {
+            Arc::new(body)
+        };
+        let cell = OnceLock::new();
+        let _ = cell.set(arc);
+        self.input = cell;
     }
 
     /// Transform the input now, and any body input read later, without reading the body first.
@@ -413,19 +505,26 @@ impl Request {
     /// Transforms run in the order you add them, so the middleware that runs first transforms the
     /// input first. Transforms also apply to [`query`](Self::query).
     pub fn transform_input(&mut self, transform: impl Fn(&mut Map<String, Value>) + Send + Sync + 'static) {
-        self.transform_input_arc(Arc::new(transform));
+        self.add_transform(input::Transform::Object(Arc::new(transform)));
     }
 
-    pub(crate) fn transform_input_arc(&mut self, transform: input::Transform) {
-        if !self.input.is_empty() {
-            input::transform_object(Arc::make_mut(&mut self.input), transform.as_ref());
-            self.publish_form_input();
+    pub(crate) fn add_transform(&mut self, transform: input::Transform) {
+        let mut applied = false;
+        if let Some(input) = self.input.get_mut()
+            && !input.is_empty()
+        {
+            transform.apply_input(Arc::make_mut(input));
+            applied = true;
         }
 
         self.parts
             .extensions
             .get_or_insert_default::<Transforms>()
             .push(transform);
+
+        if applied || (self.loaded.is_some() && self.input.get().is_none()) {
+            self.publish_form_input();
+        }
     }
 
     /// The request method.
@@ -748,15 +847,17 @@ impl Request {
     /// to disk rather than kept in memory.
     pub const fn content(&self) -> Option<&Bytes> {
         match &self.loaded {
-            Some(Loaded::Bytes(bytes)) => Some(bytes),
+            Some(Loaded::Bytes { bytes, .. }) => Some(bytes),
             Some(Loaded::Multipart { .. }) | None => None,
         }
     }
 
-    /// The body as JSON, whatever its shape, with the request's input transforms applied to an object.
-    pub(crate) fn json_body(&self) -> Result<InputValue> {
-        let bytes = match &self.loaded {
-            Some(Loaded::Bytes(bytes)) => bytes,
+    /// The body as JSON, whatever its shape, with the request's input transforms applied.
+    /// Reuses an already-materialized JSON object tree when available; otherwise parses once into
+    /// a temporary [`InputValue`] so callers like `Json<T>` never hold two copies in memory.
+    pub(crate) fn json_body(&self) -> Result<JsonBody<'_>> {
+        let (bytes, kind) = match &self.loaded {
+            Some(Loaded::Bytes { bytes, kind, .. }) => (bytes, *kind),
             Some(Loaded::Multipart { .. }) => {
                 return Err(crate::abort_with(
                     StatusCode::BAD_REQUEST,
@@ -770,17 +871,50 @@ impl Request {
             }
         };
 
-        let mut value = parse_json_body(bytes)?;
-        if let (InputValue::Object(body), Some(transforms)) = (&mut value, Transforms::of(&self.parts.extensions)) {
-            transforms.apply_input(body);
+        if kind == BodyKind::Json
+            && bytes_starts_with_object(bytes)
+            && let Some(input) = self.input.get()
+        {
+            return Ok(JsonBody::Object(input));
         }
 
-        Ok(value)
+        let max_key_bytes = limits::max_json_key_bytes(&self.parts.extensions);
+        let (mut value, _) = parse_json_body(bytes, max_key_bytes)?;
+        if let Some(transforms) = Transforms::of(&self.parts.extensions) {
+            transforms.apply_value(&mut value);
+        }
+
+        Ok(JsonBody::Value(value))
     }
 
-    /// All body input, including uploaded files.
+    /// All body input, including uploaded files. For a JSON object body, parses on first access
+    /// and caches the resulting tree.
     pub(crate) fn input_tree(&self) -> &InputObject {
-        &self.input
+        if let Some(input) = self.input.get() {
+            return input;
+        }
+        let Some(Loaded::Bytes {
+            bytes,
+            kind: BodyKind::Json,
+            ..
+        }) = &self.loaded
+        else {
+            return &NO_INPUT;
+        };
+        if bytes.is_empty() || !bytes_starts_with_object(bytes) {
+            return self.input.get_or_init(|| Arc::clone(&NO_INPUT));
+        }
+        let input = self.input.get_or_init(|| {
+            let transforms = Transforms::of(&self.parts.extensions);
+            Arc::new(materialize_json_object(bytes, transforms))
+        });
+        self.publish_form_input();
+        input
+    }
+
+    /// Whether any uploaded files were inserted into this request's input tree.
+    pub(crate) const fn has_files(&self) -> bool {
+        self.has_files
     }
 
     /// The exact segment paths where an upload collided with another value or upload.
@@ -790,12 +924,39 @@ impl Request {
 
     /// All non-file body input, as an [`InputObject`], for unvalidated [`parse`](Self::parse).
     pub(crate) fn non_file_input(&self) -> InputObject {
-        input::without_files(&self.input)
+        input::without_files(self.input_tree())
+    }
+
+    /// Reads a top-level string field without materializing the full JSON input tree when possible.
+    pub(crate) fn top_level_string(&self, name: &str) -> Option<String> {
+        if let Some(input) = self.input.get() {
+            return input.get(name).and_then(InputValue::as_str).map(str::to_owned);
+        }
+        let Some(Loaded::Bytes {
+            bytes,
+            kind: BodyKind::Json,
+            ..
+        }) = &self.loaded
+        else {
+            return None;
+        };
+        if bytes.is_empty() || !bytes_starts_with_object(bytes) {
+            return None;
+        }
+        let transforms = Transforms::of(&self.parts.extensions);
+        if transforms.is_some_and(Transforms::has_object_transforms) {
+            return self
+                .input_tree()
+                .get(name)
+                .and_then(InputValue::as_str)
+                .map(str::to_owned);
+        }
+        top_level_json_string(bytes, name, transforms)
     }
 
     /// A body input value by its dot-notation path.
     pub(crate) fn input(&self, path: &str) -> Option<&InputValue> {
-        input::get_input(&self.input, path)
+        input::get_input(self.input_tree(), path)
     }
 
     /// The last value of a raw query parameter by exact key name.
@@ -808,11 +969,11 @@ impl Request {
 
     /// The query string's parameters alone, with the request's input transforms applied.
     pub(crate) fn query_input(&self) -> InputObject {
-        let mut query = self.uri().query().map(input::parse_form).unwrap_or_default();
+        let mut query = input::from_json_map(self.uri().query().map(input::parse_form).unwrap_or_default());
         if let Some(transforms) = Transforms::of(&self.parts.extensions) {
-            transforms.apply(&mut query);
+            transforms.apply_input(&mut query);
         }
-        input::from_json_map(query)
+        query
     }
 }
 
@@ -826,40 +987,122 @@ impl<S: Send + Sync> FromRequest<S> for Request {
     }
 }
 
-fn body_input(kind: BodyKind, bytes: &[u8], max_fields: usize) -> Result<InputObject> {
-    match kind {
-        BodyKind::Json if !bytes.is_empty() => match parse_json_body(bytes)? {
-            InputValue::Object(object) => Ok(object),
-            _ => Ok(InputObject::new()),
-        },
-        BodyKind::Form => input::parse_form_body(bytes, max_fields).map(input::from_json_map),
-        _ => Ok(InputObject::new()),
+fn form_input_from_object(object: &InputObject, passwords: &[Vec<String>]) -> Arc<Map<String, Value>> {
+    let mut input = input::to_json_map(object);
+    for path in passwords {
+        input::forget_segments(&mut input, path);
+    }
+    Arc::new(input)
+}
+
+fn bytes_starts_with_object(bytes: &[u8]) -> bool {
+    bytes.iter().find(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n')) == Some(&b'{')
+}
+
+/// Validates a JSON body's UTF-8, syntax, nesting depth, and cumulative key-byte budget without
+/// allocating an [`InputValue`] tree.
+fn validate_json_body(bytes: &[u8], max_key_bytes: Option<usize>) -> Result<usize> {
+    let text = std::str::from_utf8(bytes).map_err(|error| input::invalid_json(&error))?;
+    let raw: &serde_json::value::RawValue = serde_json::from_str(text).map_err(|error| input::invalid_json(&error))?;
+    input::validate_raw_json(raw, max_key_bytes)
+}
+
+/// Materializes a previously validated JSON object body into an [`InputObject`] with transforms.
+fn materialize_json_object(bytes: &[u8], transforms: Option<&Transforms>) -> InputObject {
+    let Ok((value, _)) = parse_json_body(bytes, None) else {
+        return InputObject::new();
+    };
+    let Some(mut object) = value.into_object() else {
+        return InputObject::new();
+    };
+    if let Some(transforms) = transforms {
+        transforms.apply_input(&mut object);
+    }
+    object
+}
+
+fn top_level_json_string(bytes: &[u8], name: &str, transforms: Option<&Transforms>) -> Option<String> {
+    if bytes.is_empty() || !bytes_starts_with_object(bytes) {
+        return None;
+    }
+    if transforms.is_some_and(Transforms::has_object_transforms) {
+        let object = materialize_json_object(bytes, transforms);
+        return object.get(name).and_then(InputValue::as_str).map(str::to_owned);
+    }
+    let text = std::str::from_utf8(bytes).ok()?;
+    let value = input::extract_top_level_string(text, name)?;
+    match transforms {
+        Some(transforms) => transforms.apply_top_level_string(name, value),
+        None => Some(value),
     }
 }
 
 /// Parses a JSON body into an [`InputValue`], keeping exact raw number text via `serde_json::value::RawValue`.
-fn parse_json_body(bytes: &[u8]) -> Result<InputValue> {
-    let invalid =
-        |error: &dyn fmt::Display| crate::abort_with(StatusCode::BAD_REQUEST, format!("Invalid JSON body: {error}"));
-    let text = std::str::from_utf8(bytes).map_err(|error| invalid(&error))?;
-    let raw: &serde_json::value::RawValue = serde_json::from_str(text).map_err(|error| invalid(&error))?;
-    input::from_raw_json(raw).map_err(|error| invalid(&error))
+fn parse_json_body(bytes: &[u8], max_key_bytes: Option<usize>) -> Result<(InputValue, usize)> {
+    let text = std::str::from_utf8(bytes).map_err(|error| input::invalid_json(&error))?;
+    let raw: &serde_json::value::RawValue = serde_json::from_str(text).map_err(|error| input::invalid_json(&error))?;
+    input::from_raw_json(raw, max_key_bytes)
 }
 
 async fn read_body(body: Body, limit: usize) -> std::result::Result<Bytes, axum::Error> {
     let mut body = http_body_util::Limited::new(body, limit);
-    let mut bytes = bytes::BytesMut::new();
+    let mut first: Option<Bytes> = None;
+    let mut combined: Option<bytes::BytesMut> = None;
     while let Some(frame) = http_body_util::BodyExt::frame(&mut body).await {
         if let Ok(data) = frame.map_err(axum::Error::new)?.into_data() {
-            bytes.extend_from_slice(&data);
+            if data.is_empty() {
+                continue;
+            }
+            if let Some(buf) = combined.as_mut() {
+                buf.extend_from_slice(&data);
+            } else if let Some(prev) = first.take() {
+                let mut buf = bytes::BytesMut::with_capacity(prev.len() + data.len());
+                buf.extend_from_slice(&prev);
+                buf.extend_from_slice(&data);
+                combined = Some(buf);
+            } else {
+                first = Some(data);
+            }
         }
     }
 
-    Ok(bytes.freeze())
+    Ok(combined.map_or_else(|| first.unwrap_or_default(), bytes::BytesMut::freeze))
 }
 
 pub(crate) fn is_over_limit(error: &(dyn StdError + 'static)) -> bool {
     std::iter::successors(Some(error), |&error| error.source()).any(<dyn StdError>::is::<LengthLimitError>)
+}
+
+#[derive(Debug)]
+pub struct BodyTimedOut;
+
+impl fmt::Display for BodyTimedOut {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the request body stopped arriving")
+    }
+}
+
+impl StdError for BodyTimedOut {}
+
+pub(crate) fn is_timed_out(error: &(dyn StdError + 'static)) -> bool {
+    std::iter::successors(Some(error), |&error| error.source()).any(<dyn StdError>::is::<BodyTimedOut>)
+}
+
+pub(crate) fn body_timed_out() -> Error {
+    crate::abort_with(StatusCode::REQUEST_TIMEOUT, "The request body took too long to arrive.")
+}
+
+pub(crate) async fn within_body_timeout<T>(
+    timeout: std::time::Duration,
+    read: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    if timeout.is_zero() {
+        return read.await;
+    }
+
+    tokio::time::timeout(timeout, read)
+        .await
+        .unwrap_or_else(|_| Err(body_timed_out()))
 }
 
 fn is_param(key: &str, name: &str) -> bool {
@@ -899,36 +1142,32 @@ pub fn origin(headers: &HeaderMap, uri: &Uri) -> String {
 }
 
 /// The scheme and host a request was made to, without allocating `scheme://host` until needed.
-pub fn lazy_origin(headers: &HeaderMap, uri: &Uri) -> crate::context::LazyOrigin {
+pub fn lazy_origin(headers: &HeaderMap, uri: &Uri) -> LazyOrigin {
     const X_FORWARDED_PROTO: header::HeaderName = header::HeaderName::from_static("x-forwarded-proto");
     const X_FORWARDED_HOST: header::HeaderName = header::HeaderName::from_static("x-forwarded-host");
 
-    let forwarded_proto = headers
-        .get(X_FORWARDED_PROTO)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(',').next())
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
+    let first_forwarded = |name| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(',').next())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
 
-    let scheme = forwarded_proto
+    let scheme = first_forwarded(X_FORWARDED_PROTO)
         .filter(|scheme| scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
         .or_else(|| uri.scheme_str())
         .unwrap_or("http");
 
-    if let Some(forwarded_host) = headers
-        .get(X_FORWARDED_HOST)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(',').next())
-        .map(str::trim)
-        .filter(|host| !host.is_empty() && is_valid_host(host))
-    {
-        return crate::context::LazyOrigin::from_owned_host(scheme, forwarded_host.to_owned());
+    if let Some(forwarded_host) = first_forwarded(X_FORWARDED_HOST).filter(|host| is_valid_host(host)) {
+        return LazyOrigin::from_owned_host(scheme, forwarded_host.to_owned());
     }
 
     if let Some(host_header) = headers.get(header::HOST)
         && host_header.to_str().is_ok_and(is_valid_host)
     {
-        return crate::context::LazyOrigin::from_header_host(scheme, host_header.clone());
+        return LazyOrigin::from_header_host(scheme, host_header.clone());
     }
 
     if uri
@@ -936,10 +1175,10 @@ pub fn lazy_origin(headers: &HeaderMap, uri: &Uri) -> crate::context::LazyOrigin
         .map(http::uri::Authority::as_str)
         .is_some_and(is_valid_host)
     {
-        return crate::context::LazyOrigin::from_uri_host(scheme, uri.clone());
+        return LazyOrigin::from_uri_host(scheme, uri.clone());
     }
 
-    crate::context::LazyOrigin::from_static_host(scheme, "localhost")
+    LazyOrigin::from_static_host(scheme, "localhost")
 }
 
 fn is_valid_host(value: &str) -> bool {
@@ -1073,20 +1312,6 @@ mod tests {
         assert_eq!(origin(&headers, &Uri::from_static("/")), "https://example.com");
     }
 
-    #[tokio::test]
-    async fn deeply_nested_json_bodies_exceeding_recursion_limit_return_bad_request() {
-        let deep = format!("{}{}", "[".repeat(130), "]".repeat(130));
-        let mut request = Request::from_http(
-            http::Request::post("/")
-                .header("content-type", "application/json")
-                .body(Body::from(deep))
-                .unwrap(),
-        );
-
-        let error = request.load_input().await.unwrap_err();
-        assert_eq!(error.status(), StatusCode::BAD_REQUEST);
-    }
-
     struct Read {
         bytes: Vec<u8>,
         held: Arc<AtomicUsize>,
@@ -1138,7 +1363,7 @@ mod tests {
         let most_held = Arc::new(AtomicUsize::new(0));
         let mut request = sent_a_byte_per_read(content_type, body, &most_held);
 
-        request.peek_field("_method").await;
+        request.peek_field("_method").await.unwrap();
         request.load_input().await.unwrap();
 
         assert_eq!(

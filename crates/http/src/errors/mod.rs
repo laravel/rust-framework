@@ -19,11 +19,14 @@ use self::report::PendingError;
 use crate::error::{Error, ErrorInternals as _};
 use crate::http::{IntoStatusCode, Request, StatusCode};
 use crate::rate_limit::TooManyAttempts;
+use crate::rate_limit::TooManyAttemptsInternals as _;
+use crate::session::TokenMismatch;
 
 #[cfg(feature = "inertia")]
 pub(crate) use self::boundary::RenderRequest;
 #[doc(hidden)]
 pub use self::boundary::ResponseBoundary;
+pub use laravel_core::error::Frame;
 
 /// Give an error type a response status with `#[status(..)]`, or give each variant of an enum its
 /// own status. When `?` converts an error of the type, the error responds with that status, as
@@ -115,6 +118,7 @@ pub struct Errors {
     ignored: Vec<Matches>,
     responders: Vec<Responder>,
     dont_flash: Vec<String>,
+    capture_backtraces: bool,
 }
 
 impl Errors {
@@ -127,10 +131,14 @@ impl Errors {
             ignored: Vec::new(),
             responders: Vec::new(),
             dont_flash: Vec::new(),
+            capture_backtraces: false,
         };
         errors.respond(|mut response, error, _request| {
             if let Some(limited) = error.downcast_ref::<TooManyAttempts>() {
                 append_missing(&limited.headers(), response.headers_mut(), &[]);
+            }
+            if error.is::<TokenMismatch>() && !response.headers().contains_key("x-csrf-error") {
+                response = response.with_header("x-csrf-error", "token-mismatch");
             }
             response
         });
@@ -303,6 +311,23 @@ impl Errors {
         self.responders.push(Arc::new(respond));
         self
     }
+
+    /// Capture unresolved backtraces for server errors (`5xx`) and panics even when `APP_DEBUG` is
+    /// off, so error reporters can inspect structured stack traces with [`Error::frames`].
+    ///
+    /// Expected client errors (`4xx`, such as `abort(404)`) never capture a backtrace, and symbols
+    /// are resolved lazily only when `Error::frames()` is called.
+    ///
+    /// ```
+    /// # use laravel::errors::Errors;
+    /// fn configure(errors: &mut Errors) {
+    ///     errors.capture_backtraces(true);
+    /// }
+    /// ```
+    pub fn capture_backtraces(&mut self, enabled: bool) -> &mut Self {
+        self.capture_backtraces = enabled;
+        self
+    }
 }
 
 impl fmt::Debug for Errors {
@@ -314,6 +339,7 @@ impl fmt::Debug for Errors {
             .field("ignored", &self.ignored.len())
             .field("responders", &self.responders.len())
             .field("dont_flash", &self.dont_flash)
+            .field("capture_backtraces", &self.capture_backtraces)
             .finish_non_exhaustive()
     }
 }
@@ -331,6 +357,7 @@ impl ErrorHandler {
             std::mem::take(&mut errors.statuses),
             std::mem::take(&mut errors.ignored),
             std::mem::take(&mut errors.reporters),
+            errors.capture_backtraces,
         );
 
         Self {
@@ -422,9 +449,8 @@ impl ErrorHandler {
         request: &Request,
     ) -> Response {
         let is_failure = status.is_server_error();
-        // As in Laravel Classic, an error raised for the user shows its message, and any other failure
-        // doesn't. Context is for developers, so a client error shows the message of the error that set
-        // its status...
+        // An error raised for the user shows its message, and any other failure doesn't...
+        // Context is for developers, so a client error shows the message of the error that set its status...
         let message = match (is_failure, cause) {
             (true, _) if !self.debug && error.is_abort() => error.without_context().to_string(),
             (true, _) if !self.debug => "Server Error".to_owned(),
@@ -456,7 +482,7 @@ impl ErrorHandler {
             return (status, Html(page::debug(error, status, request))).into_response();
         }
 
-        // A page shows the status's reason, as Laravel Classic's error views do, and a `403` its message...
+        // A page shows the status's reason, except that a `403` shows its message...
         let message = if status == StatusCode::FORBIDDEN {
             message
         } else {

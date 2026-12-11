@@ -88,7 +88,7 @@ pub(crate) fn session() -> TokenStream {
         tx.schema()
             .create("sessions", |table| {
                 table.string("id").primary();
-                table.big_integer("user_id").nullable().index();
+                table.foreign_id("user_id").nullable().index();
                 table.string("ip_address").length(45).nullable();
                 table.text("user_agent").nullable();
                 table.long_text("payload");
@@ -199,7 +199,7 @@ pub(crate) fn workflow() -> TokenStream {
 
 fn migration(body: TokenStream) -> TokenStream {
     quote! {
-        pub async fn migrate(tx: &mut ::laravel::db::AnyTransaction<'_>) -> ::laravel::Result<()> {
+        pub async fn migrate(tx: &mut ::laravel::db::Transaction<'_>) -> ::laravel::Result<()> {
             #body
         }
     }
