@@ -131,7 +131,15 @@ impl Next {
                     layer,
                 },
             ),
-            None => Box::pin(call_next(layer, request.into_http())),
+            None => {
+                use crate::context::Internals as _;
+                crate::context::Context::with_current(|context| {
+                    if let Some(state) = context.request() {
+                        state.set_referer(request.header(http::header::REFERER));
+                    }
+                });
+                Box::pin(call_next(layer, request.into_http()))
+            }
         }
     }
 }

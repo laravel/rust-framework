@@ -68,6 +68,18 @@ async fn show_user(Params(user): Params<u64>) -> laravel::Result<String> {
     Ok(format!("User {}", name.or_abort(404)?))
 }
 
+struct PreviousPage;
+
+impl Middleware for PreviousPage {
+    async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+        let mut request = request.into_http();
+        request
+            .headers_mut()
+            .insert("referer", laravel::http::HeaderValue::from_static("/users/2"));
+        Ok(next.run(Request::from_http(request)).await)
+    }
+}
+
 struct LowercaseNames;
 
 impl Middleware for LowercaseNames {
@@ -154,6 +166,9 @@ fn app(debug: bool, trace: &Trace) -> Application {
                     route.get("/urls", urls);
                     route.get("/invoices/invoice-{invoice}", show_invoice);
                     route.post("/back", || async { Redirect::back() });
+                    route
+                        .post("/back/previous", || async { Redirect::back() })
+                        .middleware(PreviousPage);
                     route.post("/comments", || async {
                         Redirect::route(show_user, 2).with_fragment("comment-3")
                     });
@@ -479,6 +494,16 @@ async fn redirects_back_home_from_other_sites(#[case] referer: &str) {
         .header("referer", referer)
         .await
         .assert_redirect_to("/");
+}
+
+#[tokio::test]
+async fn redirects_back_to_the_referer_middleware_set() {
+    let app = app(false, &Trace::default());
+
+    app.post("/back/previous")
+        .header("referer", "/users/1")
+        .await
+        .assert_redirect_to("/users/2");
 }
 
 #[tokio::test]
