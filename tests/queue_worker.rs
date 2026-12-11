@@ -765,6 +765,7 @@ mod sqlite {
             .await
             .assert_error_output_contains(" released  ");
         assert_eq!(rows(&app).await, [row("polls", 1, 30)], "the job keeps its row");
+        assert_eq!(seen(&app).await, ["queue::queue_worker::Poll released"]);
         app.travel(30.seconds());
         work(&app, "--queue=polls")
             .await
@@ -817,6 +818,14 @@ mod sqlite {
                      the payment gateway is down";
         assert_eq!(failures[0].error, error);
         assert_eq!(reported(&app).await, [format!("{error} with step None")]);
+        assert_eq!(
+            seen(&app).await,
+            [
+                "queue::queue_worker::ChargeCard retrying: the payment gateway is down".to_owned(),
+                format!("queue::queue_worker::ChargeCard failed for good: {error}"),
+                format!("queue::queue_worker::ChargeCard failed: {error}"),
+            ]
+        );
     }
 
     #[tokio::test]
@@ -839,6 +848,13 @@ mod sqlite {
         assert_eq!(records(&app).await, ["newsletter sent"]);
         assert!(rows(&app).await.is_empty());
         assert!(failed(&app).await.is_empty());
+        assert_eq!(
+            seen(&app).await,
+            [
+                "queue::queue_worker::SendNewsletter released: Too Many Attempts.",
+                "queue::queue_worker::SendNewsletter succeeded",
+            ]
+        );
     }
 
     #[tokio::test]

@@ -51,7 +51,11 @@ pub struct JobProcessed {
     pub outcome: JobOutcome,
     /// How long the attempt took, including its `failed` hook.
     pub duration: ExactDuration,
-    /// Why the attempt failed, if it did.
+    /// The error the attempt ended with, if any.
+    ///
+    /// This is `Some` for [`JobOutcome::Retrying`] and [`JobOutcome::Failed`], and for
+    /// [`JobOutcome::Released`] when a [`TooManyAttempts`](crate::rate_limit::TooManyAttempts)
+    /// error released the job.
     pub error: Option<crate::Error>,
 }
 
