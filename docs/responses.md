@@ -248,30 +248,6 @@ pub async fn show(request: Request) -> Response {
 }
 ```
 
-<a name="replacing-the-response-body"></a>
-#### Replacing the response body
-
-When middleware or an error responder needs to replace a response's body without dropping its status code or headers such as `Retry-After` and `Set-Cookie`, call `with_body`. It strips stale headers about the old body (such as `Content-Length`, `Content-Type`, and `ETag`) and applies the new body's headers instead:
-
-```rust
-use laravel::http::{Next, middleware};
-use laravel::prelude::*;
-use serde_json::json;
-
-#[middleware]
-pub async fn wrap_not_found(request: Request, next: Next) -> Response {
-    let response = next.run(request).await;
-
-    if response.status() != StatusCode::NOT_FOUND {
-        return response;
-    }
-
-    response
-        .with_body(Json(json!({ "error": "Not found" })))
-        .with_header("content-type", "application/problem+json")
-}
-```
-
 <a name="cookies"></a>
 ### Cookies
 
