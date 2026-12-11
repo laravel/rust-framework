@@ -7,6 +7,7 @@
     - [Keyed values](#keyed-values)
     - [Once closures](#once-closures)
 - [Spawned tasks](#spawned-tasks)
+    - [Detached tasks](#detached-tasks)
 
 <a name="introduction"></a>
 ## Introduction
@@ -153,3 +154,28 @@ let url = handle.await?;
 ```
 
 The task shares the context, so `once` still computes each value only once, and the task's log lines carry the values you've [added](#adding-to-the-context). When you're ready to run more work at once, the [concurrency and tasks guide](tasks.md) shows how to run several operations at once, and how to run work in the background without making the user wait.
+
+<a name="detached-tasks"></a>
+### Detached tasks
+
+When a handler starts long-lived work that outlives the request (such as a background consumer loop), use [`laravel::task::spawn_detached`](tasks.md#detached-tasks) instead of `task::spawn`. It runs the task in a fresh application context without retaining the request's state, context values, `once` memos, open database transaction, or tracing span:
+
+```rust
+use laravel::task;
+
+task::spawn_detached(async {
+    // Runs in a fresh application context without retaining request state...
+});
+```
+
+If an external library spawns the future for you (such as an upgraded WebSocket connection), call `detached()` on the current `Context` and wrap the future with `context.scope(...)` instead. Helpers such as `resolve` and `db` keep working inside the future without pinning the request:
+
+```rust
+use laravel::context::Context;
+
+let context = Context::current().expect("handling a request").detached();
+
+ws.on_upgrade(move |socket| context.scope(handle_socket(socket)))
+```
+
+Do not pass `context.scope(...)` to `task::spawn`, because `task::spawn` still captures the caller's request context and tracing span for the life of the task.
