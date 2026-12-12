@@ -325,7 +325,7 @@ let url = storage::temporary_url("invoices/1.pdf", 5.minutes()).await?;
 
 On a local disk, Laravel signs the URL with `APP_KEY` and serves it from the disk's [mount](#the-public-disk). On S3 and Laravel Cloud, the presigned URL directs the browser straight to your bucket.
 
-If you'd like the browser to save the file under a different name, call `temporary_url` on a download response. Laravel includes the filename and content type in the signature:
+To generate a temporary URL that tells the browser to download the file instead of displaying it, call `temporary_url` on a `storage::download` response. You may also use `name` to suggest a filename and `content_type` to set the file's MIME type:
 
 ```rust
 let url = storage::download("invoices/1.pdf")?
