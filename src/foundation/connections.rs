@@ -180,7 +180,7 @@ impl hyper::body::Body for TimedBody {
             if let Some(Ok(frame)) = &frame {
                 this.received += frame.data_ref().map_or(0, Bytes::len);
                 if this.received >= Self::PROGRESS {
-                    this.received -= Self::PROGRESS;
+                    this.received %= Self::PROGRESS;
                     this.waited = Duration::ZERO;
                 }
             }

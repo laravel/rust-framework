@@ -1423,6 +1423,39 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_burst_doesnt_buy_time_for_a_trickle_after_it() {
+            let (address, stop, server) = serving(app(Duration::from_millis(300))).await;
+
+            let stream = connect(
+                address,
+                b"POST /read HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 1048576\r\n\r\n",
+            )
+            .await;
+            let (mut reader, mut writer) = stream.into_split();
+            let trickle = tokio::spawn(async move {
+                if writer.write_all(&vec![b' '; 512 * 1024]).await.is_err() {
+                    return;
+                }
+                for _ in 0..100 {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    if writer.write_all(b" ").await.is_err() {
+                        return;
+                    }
+                }
+            });
+            let mut buffer = [0; 12];
+            tokio::time::timeout(Duration::from_secs(2), reader.read_exact(&mut buffer))
+                .await
+                .expect("the server answers a trickle after a burst")
+                .unwrap();
+
+            assert_eq!(&buffer, b"HTTP/1.1 408");
+            trickle.abort();
+            stop.send(()).unwrap();
+            stopped(server).await.unwrap();
+        }
+
+        #[tokio::test]
         async fn a_slow_body_that_keeps_arriving_is_read() {
             let (address, stop, server) = serving(app(Duration::from_millis(300))).await;
 
