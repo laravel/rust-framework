@@ -272,7 +272,26 @@ impl Error {
             .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
     }
 
-    pub(crate) fn given_status(&self) -> Option<StatusCode> {
+    /// Returns the status that [`abort`] or [`Error::new`] gave the error, or `None` when it wasn't
+    /// given one.
+    ///
+    /// Unlike [`status`](Self::status), this tells an error created with `Error::new(500, ..)`
+    /// apart from one that only falls back to `500`, such as an error converted with `?`. Code
+    /// that turns errors into its own responses can keep a status the application chose and
+    /// still derive one for the rest.
+    ///
+    /// ```
+    /// use laravel::http::StatusCode;
+    ///
+    /// let given = laravel::Error::new(500, std::fmt::Error);
+    /// let converted = laravel::Error::from(std::fmt::Error);
+    ///
+    /// assert_eq!(given.given_status(), Some(StatusCode::INTERNAL_SERVER_ERROR));
+    /// assert_eq!(converted.given_status(), None);
+    /// assert_eq!(converted.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    /// ```
+    #[must_use]
+    pub fn given_status(&self) -> Option<StatusCode> {
         self.0.status
     }
 

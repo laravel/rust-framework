@@ -468,6 +468,32 @@ fn offsets_without_limits_and_pages_compile_for_sqlite() {
     );
 }
 
+#[test]
+fn limits_and_offsets_can_be_removed() {
+    let page = || sqlite().table("users").order_by("id").for_page(3, 15);
+
+    assert_sql(
+        &page().without_limit(),
+        r#"select * from `users` order by `id` asc limit -1 offset 30"#,
+        &[],
+    );
+    assert_sql(
+        &page().without_offset(),
+        r#"select * from `users` order by `id` asc limit 15"#,
+        &[],
+    );
+    assert_sql(
+        &page().without_limit().without_offset(),
+        r#"select * from `users` order by `id` asc"#,
+        &[],
+    );
+    assert_sql(
+        &page().without_limit().limit(5),
+        r#"select * from `users` order by `id` asc limit 5 offset 30"#,
+        &[],
+    );
+}
+
 #[cfg(all(feature = "database-postgres", feature = "database-mysql"))]
 #[test]
 fn offsets_without_limits_follow_each_dialect() {
@@ -1933,6 +1959,28 @@ async fn transactions_and_truncation() -> laravel::Result<()> {
 #[tokio::test]
 async fn query_builder_runs_on_sqlite() -> laravel::Result<()> {
     execution_contract(definition("sqlite::memory:")).await
+}
+
+#[tokio::test]
+async fn sqlite_binds_up_to_the_drivers_parameter_limit() -> laravel::Result<()> {
+    let db = sqlite();
+    db.schema()
+        .create("visits", |table| {
+            table.id();
+        })
+        .await?;
+    let limit = db.driver().max_bind_parameters();
+    let ids = |count: usize| (1..=count).map(|id| id as i64).collect::<Vec<_>>();
+
+    assert_eq!(db.table("visits").filter(col("id").is_in(ids(limit))).count().await?, 0);
+    assert!(
+        db.table("visits")
+            .filter(col("id").is_in(ids(limit + 1)))
+            .count()
+            .await
+            .is_err()
+    );
+    Ok(())
 }
 
 #[tokio::test]

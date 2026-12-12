@@ -115,6 +115,20 @@ impl Driver {
         }
     }
 
+    /// Return the most values that one statement can bind as parameters: 65,535 on PostgreSQL,
+    /// MySQL, and MariaDB, and 32,766 on the bundled SQLite, which is its default. A build that
+    /// sets `SQLITE_MAX_VARIABLE_NUMBER` lower, read by `libsqlite3-sys` when it compiles SQLite,
+    /// fails above that limit instead. A statement that binds more fails when it runs, so split
+    /// large `is_in` lists or multi-row inserts by this limit, less the bindings the query
+    /// already has.
+    #[must_use]
+    pub const fn max_bind_parameters(self) -> usize {
+        match self {
+            Self::Postgres | Self::MySql | Self::MariaDb => 65_535,
+            Self::Sqlite => 32_766,
+        }
+    }
+
     /// Whether an insert can return the row it inserted, with `returning`. MariaDB can from 10.5,
     /// and the bundled SQLite from 3.35.
     pub(crate) const fn returns_inserted_rows(self) -> bool {

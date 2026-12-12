@@ -84,7 +84,7 @@ pub use self::relation::{
     __method_id, AnyRelation, Definition, Hop, Inverse, JoinMorph, JoinTable, OfMany,
 };
 pub use self::relation::{
-    Eager, ForeignKey, IntoAggregate, IntoCount, IntoEager, IntoHas, ModelList, Relation, RelationQuery,
+    Eager, ForeignKey, IntoAggregate, IntoCount, IntoEager, IntoHas, KEYS_PER_QUERY, ModelList, Relation, RelationQuery,
 };
 #[doc(hidden)]
 pub use self::update::save;

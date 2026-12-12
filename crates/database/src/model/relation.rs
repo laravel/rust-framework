@@ -34,7 +34,18 @@ use crate::error::ErrorInternals as _;
 
 /// The most keys that one eager-loading query binds. Larger key lists run as several queries, so
 /// no query exceeds a database's limit on bound parameters.
-pub(super) const CHUNK: usize = 1000;
+///
+/// Packages that load related rows by key can split their own key lists by the same size, so
+/// their queries stay as large as the framework's:
+///
+/// ```
+/// use laravel::model::KEYS_PER_QUERY;
+///
+/// let keys: Vec<i64> = (1..=2500).collect();
+/// let queries = keys.chunks(KEYS_PER_QUERY).count();
+/// assert_eq!(queries, 3);
+/// ```
+pub const KEYS_PER_QUERY: usize = 1000;
 
 const THROUGH: &str = "laravel_through_key";
 const ROW: &str = "laravel_row";
@@ -2237,7 +2248,7 @@ impl Plan<'_> {
     ) -> Result<Vec<(Vec<Row>, RowReader)>> {
         let through = self.through_column();
         let mut batches = Vec::new();
-        for chunk_keys in keys.chunks(CHUNK) {
+        for chunk_keys in keys.chunks(KEYS_PER_QUERY) {
             let chunk = self.apply_pick(
                 rows.clone().filter(through.clone().is_in(chunk_keys.iter().cloned())),
                 Some(chunk_keys),
@@ -2286,7 +2297,7 @@ impl Plan<'_> {
                 owners.select.group_by = vec![self.parent_column()];
             }
             owners.select.columns = vec![self.parent_column().alias(THROUGH), value.alias(AGGREGATE)];
-            for chunk_keys in keys.chunks(CHUNK) {
+            for chunk_keys in keys.chunks(KEYS_PER_QUERY) {
                 let chunk = owners
                     .clone()
                     .filter(self.parent_column().is_in(chunk_keys.iter().cloned()));
@@ -2298,7 +2309,7 @@ impl Plan<'_> {
         let mut grouped = related.called_at(location);
         grouped.select.columns = vec![through.clone().alias(THROUGH), aggregate.select()];
         grouped.select.group_by = vec![through.clone()];
-        for chunk_keys in keys.chunks(CHUNK) {
+        for chunk_keys in keys.chunks(KEYS_PER_QUERY) {
             let chunk = self.apply_pick(
                 grouped
                     .clone()

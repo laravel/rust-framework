@@ -1169,6 +1169,21 @@ fn errors_report_their_types_derived_status_before_they_are_rendered() {
     assert_eq!(statuses.map(|status| status.as_u16()), [409, 422, 400, 500, 422, 418]);
 }
 
+#[test]
+fn errors_tell_a_given_status_from_a_derived_one() {
+    let statuses = [
+        laravel::abort(404).given_status(),
+        laravel::Error::new(500, BookingConflict).given_status(),
+        laravel::Error::from(BookingConflict).given_status(),
+        laravel::Error::from(Ledger::Unreachable).given_status(),
+    ];
+
+    assert_eq!(
+        statuses.map(|status| status.map(|status| status.as_u16())),
+        [Some(404), Some(500), None, None]
+    );
+}
+
 fn bookings() -> Application {
     Application::configure()
         .replace_env(Env::default())

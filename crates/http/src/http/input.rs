@@ -451,7 +451,19 @@ impl InputValue {
 
     /// Converts this value into JSON, leaving out uploaded file entries. Returns `None` for
     /// a file or for a non-empty list or object whose entries are all files.
-    pub(crate) fn to_json(&self) -> Option<Value> {
+    ///
+    /// A validation rule can deserialize a field into its own type through this JSON:
+    ///
+    /// ```
+    /// use laravel::validation::InputValue;
+    /// use serde_json::json;
+    ///
+    /// let value = InputValue::from(json!({ "city": "Paris", "zip": 75001 }));
+    ///
+    /// assert_eq!(value.to_json(), Some(json!({ "city": "Paris", "zip": 75001 })));
+    /// ```
+    #[must_use]
+    pub fn to_json(&self) -> Option<Value> {
         match self.kind() {
             InputKind::Null => Some(Value::Null),
             InputKind::Bool(value) => Some(Value::Bool(value)),

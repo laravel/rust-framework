@@ -603,6 +603,14 @@ You may use `limit` and `offset` to restrict how many rows are returned or skip 
 db::table("users").order_by("id").for_page(3, 15); // limit 15 offset 30
 ```
 
+To remove a limit or offset that a query already has, such as one set by a shared helper, call `without_limit` or `without_offset`:
+
+```rust
+let page = db::table("users").order_by("id").for_page(3, 15);
+
+let every_user = page.without_limit().without_offset();
+```
+
 To read the current page from the request and generate pagination links automatically, use `paginate` instead. To learn more, check out the [Pagination](pagination.md) guide.
 
 <a name="conditional-clauses"></a>

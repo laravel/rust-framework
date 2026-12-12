@@ -399,3 +399,24 @@ async fn custom_rule_execution_and_list_paths_match_classic_fixtures() {
         }
     }
 }
+
+#[test]
+fn custom_rules_can_read_a_field_as_json() {
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct Address {
+        city: String,
+        zip: u32,
+    }
+
+    let value = InputValue::from(json!({ "city": "Paris", "zip": 75001, "lines": [] }));
+    let json = value.to_json().unwrap();
+
+    assert_eq!(json, json!({ "city": "Paris", "zip": 75001, "lines": [] }));
+    assert_eq!(
+        serde_json::from_value::<Address>(json).unwrap(),
+        Address {
+            city: "Paris".into(),
+            zip: 75001
+        }
+    );
+}

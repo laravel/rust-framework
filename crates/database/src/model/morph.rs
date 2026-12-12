@@ -20,7 +20,7 @@ use super::Loader;
 use super::join_row::JoinRow;
 use super::loaded::{Aggregates, RelationKeys, deserialize_entries, not_loaded, serialize_entries};
 use super::query::{__Connection, __query};
-use super::relation::{__RelationMethod, CHUNK, IntoEager, IntoHas, RelatedQuery, add, correlated, load_all};
+use super::relation::{__RelationMethod, IntoEager, IntoHas, KEYS_PER_QUERY, RelatedQuery, add, correlated, load_all};
 use super::{Column, ForeignKey, Model, ModelKey};
 use crate::Result;
 use crate::db::{Builder, Condition, Decode, IntoCondition, IntoExpr, Nullable, Row, Value};
@@ -335,7 +335,7 @@ impl<E: Morph, N: Model<Key = E::Key>> __MorphVariant<E> for __Variant<E, N> {
             let loaders = query.eager.clone();
             let rows = query.model_rows().called_at(location);
             let mut models = Vec::new();
-            for keys in keys.chunks(CHUNK) {
+            for keys in keys.chunks(KEYS_PER_QUERY) {
                 let chunk = rows.clone().filter(N::META.key.expr().is_in(keys.iter().cloned()));
                 models.extend(chunk.get::<N>().await?);
             }
