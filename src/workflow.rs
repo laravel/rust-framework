@@ -54,9 +54,9 @@ pub use laravel_workflow::workflow::{__Registration, __WorkflowResult, TakesResu
 #[doc(inline)]
 pub use laravel_workflow::workflow::{
     CurrentStep, Drivers, Inbox, PendingCancel, PendingList, PendingStart, Resume, ResumeUrl, Resumed, Run, RunId,
-    RunInfo, Sleep, Started, Status, Step, StepFailed, StepInfo, StoreDefinition, TimedWait, Token, Wait, Workflow,
-    WorkflowFake, cancel, current_step, events, fake, fatal, find, list, resume, resume_url, retry_after, store,
-    waiting_for, webhook_url, workflow,
+    RunInfo, RunSummary, Sleep, Started, Status, Step, StepFailed, StepInfo, StoreDefinition, TimedWait, Token, Wait,
+    Workflow, WorkflowFake, cancel, current_step, events, fake, fatal, find, list, resume, resume_url, retry_after,
+    store, waiting_for, webhook_url, workflow,
 };
 
 /// Define a migration's `migrate` function to create the `database` workflow store's tables.

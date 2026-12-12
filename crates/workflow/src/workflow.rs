@@ -1,6 +1,5 @@
 //! `laravel::workflow`, which the `laravel-rust` package documents.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -33,25 +32,25 @@ mod token;
 mod url;
 
 #[doc(hidden)]
-pub use self::advance::{advance, encode_context, now};
+pub use self::advance::advance;
 #[doc(hidden)]
 pub use self::drivers::Factories;
-pub use self::drivers::{Drivers, StoreDefinition};
+pub use self::drivers::{Drivers, DriversInternals, StoreDefinition};
 pub use self::erased_store::ErasedStore;
 #[doc(hidden)]
 pub use self::fake::Fakes;
 pub use self::fake::{WorkflowFake, fake};
 pub use self::id::RunId;
-pub use self::info::{RunInfo, StepInfo};
+pub use self::info::{RunInfo, RunSummary, StepInfo};
 pub use self::registration::Workflow;
 #[doc(hidden)]
 pub use self::registration::{__Registration, __WorkflowResult};
 pub use self::run::{
     CurrentStep, Inbox, Run, Sleep, Step, StepFailed, TimedWait, Wait, current_step, fatal, retry_after,
 };
+#[doc(hidden)]
+pub use self::start::starting_run;
 pub use self::start::{PendingStart, Started};
-#[cfg(feature = "database")]
-pub use self::store::database::DatabaseStore;
 pub use self::token::Token;
 #[doc(hidden)]
 pub use self::url::TakesResume;
@@ -268,6 +267,91 @@ pub enum Resumed {
     Pending,
 }
 
+const DEFAULT_LIMIT: usize = 50;
+
+/// List up to 50 [run summaries](RunSummary) by default, newest first.
+///
+/// ```no_run
+/// use laravel::workflow::{self, RunSummary, Status};
+///
+/// pub async fn failed_charges() -> laravel::Result<Vec<RunSummary>> {
+///     workflow::list()
+///         .workflow("orders.charge")
+///         .status(Status::Failed)
+///         .attribute("tenant", "acme")
+///         .limit(10)
+///         .await
+/// }
+/// ```
+///
+/// # Errors
+///
+/// Awaiting the list returns an error if the store fails.
+///
+/// # Panics
+///
+/// Panics if called outside an application context.
+#[track_caller]
+pub fn list() -> PendingList {
+    PendingList {
+        context: Context::expect("laravel::workflow::list()"),
+        filter: store::Filter {
+            status: None,
+            workflow: None,
+            attributes: Default::default(),
+            limit: DEFAULT_LIMIT,
+        },
+    }
+}
+
+/// Await the query from [`list`] to read the matching runs.
+#[derive(Debug)]
+#[must_use = "await the list to read the runs"]
+pub struct PendingList {
+    context: Context,
+    filter: store::Filter,
+}
+
+impl PendingList {
+    /// Select runs of the workflow registered under this name.
+    pub fn workflow(mut self, name: impl Into<String>) -> Self {
+        self.filter.workflow = Some(name.into());
+        self
+    }
+
+    /// Select runs with this status.
+    pub const fn status(mut self, status: Status) -> Self {
+        self.filter.status = Some(status);
+        self
+    }
+
+    /// Require this attribute. Repeat for each name the run must match.
+    pub fn attribute(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.filter.attributes.insert(name.into(), value.into());
+        self
+    }
+
+    /// Return at most this many matching runs.
+    pub const fn limit(mut self, limit: usize) -> Self {
+        self.filter.limit = limit;
+        self
+    }
+}
+
+impl std::future::IntoFuture for PendingList {
+    type Output = Result<Vec<RunSummary>>;
+    type IntoFuture = futures_util::future::BoxFuture<'static, Self::Output>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            let store = Manager::of(self.context.services()).store()?;
+            let runs = store.list(self.filter).await?;
+
+            Ok(runs.into_iter().map(RunSummary::new).collect())
+        })
+    }
+}
+
 /// Find a run and its steps by the run's ID.
 ///
 /// Returns `None` if no run has the ID. [`RunInfo`] serializes, so a route may return it for a
@@ -402,96 +486,6 @@ impl std::future::IntoFuture for PendingCancel {
     }
 }
 
-/// List runs and their steps, newest first, matching the `workflow:list` command.
-///
-/// Narrow the list by [`status`](PendingList::status), [`workflow`](PendingList::workflow), and
-/// [`attribute`](PendingList::attribute). The list holds at most 50 runs unless you set a
-/// [`limit`](PendingList::limit):
-///
-/// ```no_run
-/// use laravel::workflow::{self, Status};
-///
-/// # async fn example() -> laravel::Result<()> {
-/// let failed = workflow::list()
-///     .status(Status::Failed)
-///     .attribute("tenant", "acme")
-///     .limit(10)
-///     .await?;
-/// # Ok(()) }
-/// ```
-///
-/// # Panics
-///
-/// Panics if called outside an application context.
-#[track_caller]
-pub fn list() -> PendingList {
-    PendingList {
-        context: Context::expect("laravel::workflow::list()"),
-        filter: store::Filter {
-            status: None,
-            workflow: None,
-            attributes: BTreeMap::new(),
-            limit: 50,
-        },
-    }
-}
-
-/// A list of runs that [`list`] builds. Await it to read the runs.
-///
-/// # Errors
-///
-/// Awaiting the list returns an error if the store fails.
-#[derive(Debug)]
-#[must_use = "runs are read only when the list is awaited"]
-pub struct PendingList {
-    context: Context,
-    filter: store::Filter,
-}
-
-impl PendingList {
-    /// Only list runs with this status.
-    pub const fn status(mut self, status: Status) -> Self {
-        self.filter.status = Some(status);
-        self
-    }
-
-    /// Only list runs of the workflow with this registered name.
-    pub fn workflow(mut self, name: impl Into<String>) -> Self {
-        self.filter.workflow = Some(name.into());
-        self
-    }
-
-    /// Only list runs with this attribute. Call it again to require several.
-    pub fn attribute(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.filter.attributes.insert(name.into(), value.into());
-        self
-    }
-
-    /// List at most this many runs.
-    pub const fn limit(mut self, limit: usize) -> Self {
-        self.filter.limit = limit;
-        self
-    }
-}
-
-impl std::future::IntoFuture for PendingList {
-    type Output = Result<Vec<RunInfo>>;
-    type IntoFuture = futures_util::future::BoxFuture<'static, Result<Vec<RunInfo>>>;
-
-    fn into_future(self) -> Self::IntoFuture {
-        Box::pin(async move {
-            let store = Manager::of(self.context.services()).store()?;
-            let mut runs = Vec::new();
-            for run in store.list(self.filter).await? {
-                let entries = store.entries(run.id).await?;
-                runs.push(RunInfo::new(run, entries));
-            }
-
-            Ok(runs)
-        })
-    }
-}
-
 /// The application's workflow store manager, which creates the default store of
 /// `config.workflow` when a run first needs it.
 pub struct Manager {
@@ -544,9 +538,18 @@ impl Manager {
         }
 
         let created = self.create()?;
-        let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        let resolved = {
+            let mut store = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+            match &*store {
+                Some(existing) => Arc::clone(existing),
+                None => {
+                    *store = Some(Arc::clone(&created));
+                    Arc::clone(&created)
+                }
+            }
+        };
 
-        Ok(Arc::clone(store.get_or_insert(created)))
+        Ok(resolved)
     }
 
     fn create(&self) -> Result<Arc<dyn ErasedStore>> {
