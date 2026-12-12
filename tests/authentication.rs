@@ -768,6 +768,31 @@ async fn users_are_guests_once_their_session_and_remember_cookies_expire() {
 }
 
 #[tokio::test]
+async fn remember_cookies_the_guard_cannot_read_are_forgotten() {
+    let (app, _) = with_taylor().await;
+    let remembered = log_in(&app, "secret-password", true).await;
+    let mut value: serde_json::Value =
+        serde_json::from_str(&remembered.cookie("remember_web").expect("a remember cookie")).unwrap();
+    // A cookie from before remember cookies carried their expiry...
+    value.as_object_mut().unwrap().remove("expires");
+    let unreadable = value.to_string();
+
+    app.get("/dashboard")
+        .cookie("remember_web", &unreadable)
+        .await
+        .assert_redirect_to("http://localhost/login")
+        .assert_cookie_expired("remember_web");
+
+    let session = log_in(&app, "secret-password", false).await;
+    app.post("/logout")
+        .with_cookies_from(&session)
+        .cookie("remember_web", &unreadable)
+        .await
+        .assert_redirect_to("/")
+        .assert_cookie_expired("remember_web");
+}
+
+#[tokio::test]
 async fn the_guard_can_remember_users_for_less_than_400_days() {
     let users = Arc::new(Users::default());
     let app = configure(&users)

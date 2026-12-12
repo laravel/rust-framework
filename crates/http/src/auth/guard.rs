@@ -264,6 +264,8 @@ struct Stateful<U: Authenticatable> {
     encrypter: Encrypter,
     cookies: Option<QueuedCookies>,
     remembered: Option<Remembered<U::Id>>,
+    /// Whether the browser sent a remember cookie, even one that `remembered` couldn't read.
+    has_remember_cookie: bool,
     remember_for: Duration,
 }
 
@@ -425,18 +427,24 @@ impl<U: Authenticatable> Auth<U> {
         // An optional request guard without `.or_session()` stays a guest instead of reading the session...
         let session = match (registry.find::<U>(), extensions.get::<Session>()) {
             _ if guest => None,
-            (Some(definition), Some(session)) => Some(Stateful {
-                encrypter: crate::crypt::of_request(extensions)?,
-                provider: (definition.provider)(services).await?,
-                session: session.clone(),
-                cookies: extensions.get::<QueuedCookies>().cloned(),
-                remembered: extensions
+            (Some(definition), Some(session)) => {
+                let cookie = extensions
                     .get::<EncryptCookies>()
                     .filter(|cookies| cookies.encrypts(COOKIE))
-                    .and_then(|_| crate::cookie::parse(headers).find(|cookie| cookie.name() == COOKIE))
-                    .and_then(|cookie| serde_json::from_str(cookie.value()).ok()),
-                remember_for: registry.remember_for,
-            }),
+                    .and_then(|_| crate::cookie::parse(headers).find(|cookie| cookie.name() == COOKIE));
+
+                Some(Stateful {
+                    encrypter: crate::crypt::of_request(extensions)?,
+                    provider: (definition.provider)(services).await?,
+                    session: session.clone(),
+                    cookies: extensions.get::<QueuedCookies>().cloned(),
+                    remembered: cookie
+                        .as_ref()
+                        .and_then(|cookie| serde_json::from_str(cookie.value()).ok()),
+                    has_remember_cookie: cookie.is_some(),
+                    remember_for: registry.remember_for,
+                })
+            }
             _ if preset.is_some() => None,
             (None, _) => return Err(super::no_session_guard::<U>()),
             (Some(_), None) => {
@@ -779,7 +787,9 @@ impl<U: Authenticatable> Auth<U> {
             return Ok(None);
         }
 
+        // A remember cookie that can't be read, such as one written before it carried its expiry, is removed...
         let Some(remembered) = &state.remembered else {
+            self.forget_remember_cookie(state);
             return Ok(None);
         };
 
@@ -857,7 +867,7 @@ impl<U: Authenticatable> Auth<U> {
     }
 
     fn forget_remember_cookie(&self, state: &Stateful<U>) {
-        if (state.remembered.is_some() || self.current().remember_token.is_some())
+        if (state.has_remember_cookie || self.current().remember_token.is_some())
             && let Some(cookies) = &state.cookies
         {
             cookies.queue(Removal::from(COOKIE).into());
