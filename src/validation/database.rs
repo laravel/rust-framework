@@ -183,9 +183,9 @@ impl Unique {
     pub fn __ignore_route_of<P: Model + RouteModel, C>(
         self,
         _column: crate::model::Column<P, C>,
-        parameter: impl Into<String>,
+        parameter: Option<&str>,
     ) -> Self {
-        self.ignore_route::<P>(parameter)
+        self.ignore_route::<P>(parameter.unwrap_or(P::PARAMETER))
     }
 
     /// Finds the skipped row by this column, such as `uuid` or `slug`, instead of `id` or the user
@@ -484,8 +484,8 @@ pub trait DatabaseRules {
     ///
     /// In a derive attribute, `unique(User::email, ignore = user)` calls
     /// [`ignore_user`](Unique::ignore_user), and `unique(Team::name, ignore = route("team"))`
-    /// calls [`ignore_route`](Unique::ignore_route) for the column's model. `ignore = user("uuid")`
-    /// also calls [`ignore_column`](Unique::ignore_column).
+    /// calls [`ignore_route`](Unique::ignore_route) for the column's model. `ignore = route` uses
+    /// the model's default parameter. `ignore = user("uuid")` also calls [`ignore_column`](Unique::ignore_column).
     ///
     /// The constructor returns the [`Unique`] builder, which can skip a row and filter the rows
     /// the rule checks. To list the rule with other rules, pass the rules as a tuple.

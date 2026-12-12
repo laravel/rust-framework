@@ -133,6 +133,27 @@ impl Request {
         })
     }
 
+    /// Finds the record named by the model's default route parameter, just as a handler
+    /// argument does. Use [`model`](Self::model) to name a different parameter.
+    ///
+    /// ```no_run
+    /// # use laravel::{http::Request, routing::RouteModel};
+    /// # async fn example<Post: RouteModel>(request: &Request) -> laravel::Result<()> {
+    /// let post: Post = request.bound_model().await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`model`](Self::model) does for [`RouteModel::PARAMETER`].
+    ///
+    /// # Panics
+    ///
+    /// Panics outside an application context.
+    pub async fn bound_model<T: RouteModel>(&self) -> Result<T> {
+        self.model(T::PARAMETER).await
+    }
+
     /// The record that a route parameter names, found with its
     /// [`RouteModel`](crate::routing::RouteModel) implementation:
     ///
