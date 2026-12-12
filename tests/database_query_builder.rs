@@ -237,6 +237,22 @@ fn conditions_group_with_sql_precedence() {
     );
     assert_sql(
         &users()
+            .filter(a())
+            .filter(db::any_present([None, None::<db::Condition>])),
+        r#"select * from `users` where `a` = ?"#,
+        &[value(1)],
+    );
+    assert_sql(
+        &users().filter(a()).filter(db::any_present([
+            col("b").eq_if_some(Some(0)),
+            col("c").eq_if_some(None::<i32>),
+            col("d").eq_if_some(Some(false)),
+        ])),
+        r#"select * from `users` where `a` = ? and (`b` = ? or `d` = ?)"#,
+        &[value(1), value(0), value(false)],
+    );
+    assert_sql(
+        &users()
             .filter(None::<db::Condition>)
             .filter(db::all([None::<db::Condition>])),
         r#"select * from `users` where 1 = 1"#,
@@ -1152,6 +1168,20 @@ async fn writes_and_retrieval() -> laravel::Result<()> {
         })
     );
     assert_eq!(users().find::<User>(99).await?, None);
+    assert_eq!(users().find_or_fail::<User>(taylor).await?.name, "Taylor");
+    let inactive = users().filter(col("active").eq(false));
+    assert_eq!(inactive.first_or_fail::<User>().await?.name, "James");
+    for missing in [
+        inactive.find_or_fail::<User>(taylor).await.unwrap_err(),
+        users()
+            .filter(col("id").eq(99))
+            .first_or_fail::<User>()
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(missing.status().as_u16(), 404);
+        assert!(missing.is::<db::RecordNotFound>());
+    }
     let first: Option<User> = users().order_by(col("votes").desc()).first().await?;
     assert_eq!(first.map(|user| user.name), Some("Taylor".into()));
     let james: User = users().filter(col("name").eq("James")).sole().await?;
@@ -2429,6 +2459,24 @@ async fn expr_starts_with_ends_with_and_contains_escape_wildcards() -> laravel::
         .pluck("title")
         .await?;
     assert_eq!(contains, vec!["100% pure_rust"]);
+
+    let search = Some(String::from("% pure_"));
+    let posts = conn.table("posts");
+    assert_eq!(
+        posts
+            .clone()
+            .filter(col("title").contains_if_some(&search))
+            .count()
+            .await?,
+        1
+    );
+    assert_eq!(
+        posts
+            .filter(col("title").contains_if_some(None::<String>))
+            .count()
+            .await?,
+        3
+    );
 
     Ok(())
 }

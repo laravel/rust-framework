@@ -47,8 +47,8 @@ pub use laravel_core::db::{AssertSqlSafe, SqlSafeStr, SqlStr};
 pub use self::builder::{
     Builder, Condition, Direction, Expr, InOrderOfColumn, IntoColumn, IntoCondition, IntoExpr, IntoList, IntoRows,
     IntoSelections, IntoUpdates, MultipleRecordsFound, Order, OrderColumn, Raw, RecordNotFound, Search, Selection,
-    Source, Sql, Values, Vector, all, any, col, excluded, exists, expr, random, search, sub, table, union, union_all,
-    vector,
+    Source, Sql, Values, Vector, all, any, any_present, col, excluded, exists, expr, random, search, sub, table, union,
+    union_all, vector,
 };
 /// What the framework's search crate reads from conditions, orders, and queries. `laravel`
 /// doesn't export them.

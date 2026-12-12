@@ -19,8 +19,8 @@ pub(crate) use self::compile::{Fragment, Parameters, render, search_language, sq
 pub use self::execute::{IntoRows, IntoUpdates, MultipleRecordsFound, RecordNotFound};
 pub use self::expr::{
     Condition, Direction, Expr, InOrderOfColumn, IntoColumn, IntoCondition, IntoExpr, IntoList, IntoSelections,
-    Operator, Order, OrderColumn, Raw, Search, Selection, Source, Values, Vector, all, any, col, excluded, exists,
-    expr, random, search, vector,
+    Operator, Order, OrderColumn, Raw, Search, Selection, Source, Values, Vector, all, any, any_present, col, excluded,
+    exists, expr, random, search, vector,
 };
 pub use self::internals::{BuilderInternals, ColumnTest, ConditionInternals, ExprInternals, OrderInternals, Test};
 pub(crate) use self::model::{Creates, Entries, InlineColumn, Loader, Timestamps};
