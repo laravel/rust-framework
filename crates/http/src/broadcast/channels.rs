@@ -72,6 +72,8 @@ struct Route {
     pattern: String,
     segments: Vec<Segment>,
     extractors: Arc<[TypeId]>,
+    #[cfg(feature = "wayfinder")]
+    handler: &'static str,
     authorize: Authorize,
 }
 
@@ -140,7 +142,7 @@ impl Channels {
         H: ChannelHandler<T, bool>,
         T: 'static,
     {
-        self.register(
+        self.register::<H>(
             Kind::Private,
             pattern,
             H::extractors(),
@@ -171,7 +173,7 @@ impl Channels {
         H: ChannelHandler<T, Option<Member>>,
         T: 'static,
     {
-        self.register(
+        self.register::<H>(
             Kind::Presence,
             pattern,
             H::extractors(),
@@ -196,7 +198,7 @@ impl Channels {
     }
 
     #[track_caller]
-    fn register(&mut self, kind: Kind, pattern: &str, extractors: Arc<[TypeId]>, authorize: Authorize) -> &mut Self {
+    fn register<H>(&mut self, kind: Kind, pattern: &str, extractors: Arc<[TypeId]>, authorize: Authorize) -> &mut Self {
         assert!(
             !self
                 .routes
@@ -230,6 +232,8 @@ impl Channels {
             pattern: pattern.to_owned(),
             segments,
             extractors,
+            #[cfg(feature = "wayfinder")]
+            handler: std::any::type_name::<H>(),
             authorize,
         });
         self
@@ -484,11 +488,26 @@ impl crate::routing::Routing {
     /// `teams.{team}.orders.{order}` scope the child model to its parent. The endpoint denies a
     /// channel that no handler's pattern matches with a `403`. To use a custom path, middleware, or
     /// connection, register [`Channels`] as an ordinary `POST` handler instead.
-    pub fn channels(&mut self, register: impl FnOnce(&mut Channels) + 'static) -> &mut Self {
-        self.web(move |routes| {
+    pub fn channels<F: FnOnce(&mut Channels) + 'static>(&mut self, register: F) -> &mut Self {
+        self.web_of::<F>(move |routes| {
             let mut channels = Channels::default();
             register(&mut channels);
-            routes.post("/broadcasting/auth", channels).scope_bindings();
+            #[cfg(feature = "wayfinder")]
+            let info = channels
+                .routes
+                .iter()
+                .map(|route| crate::routing::ChannelInfo {
+                    presence: route.kind == Kind::Presence,
+                    pattern: route.pattern.clone(),
+                    handler: route.handler,
+                    extractors: Arc::clone(&route.extractors),
+                })
+                .collect();
+            let _route = routes.post("/broadcasting/auth", channels).scope_bindings();
+            #[cfg(feature = "wayfinder")]
+            {
+                _route.channels = info;
+            }
         })
     }
 }

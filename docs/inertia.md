@@ -235,6 +235,8 @@ struct ShowProps {
 inertia::render("Users/Show", ShowProps { user, can_edit: true })
 ```
 
+With [Wayfinder](wayfinder.md#page-props-and-other-data), a props struct also gives your page component a TypeScript type for its props.
+
 Every prop is sent to the browser and visible to anyone inspecting the page. Send only what the page needs and mark private model fields with `#[serde(skip)]`. `PasswordHash` and `RememberToken` don't implement `Serialize`, so they can never be exposed in props by accident.
 
 <a name="deferred-props"></a>
@@ -399,6 +401,8 @@ async fn share(&self, request: &Request) -> laravel::Result<Props> {
 ```
 
 Because `share` reads the authenticated user before your handler runs, always redirect after logging a user in or out so the next page receives the updated user.
+
+To give `usePage().props` a TypeScript type in every component, define your shared data in a struct and mark it with [Wayfinder's `#[wayfinder(shared)]` attribute](wayfinder.md#shared-data).
 
 <a name="links-and-prefetching"></a>
 ## Links and prefetching

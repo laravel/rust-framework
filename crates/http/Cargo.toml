@@ -23,6 +23,7 @@ database-postgres = ["database", "laravel_core/database-postgres", "laravel_cach
 database-sqlite = ["database", "laravel_core/database-sqlite", "laravel_cache/database-sqlite"]
 inertia = ["dep:inertia-laravel-rust", "laravel_core/inertia"]
 minijinja = ["dep:minijinja"]
+wayfinder = ["laravel_core/wayfinder"]
 opentelemetry = ["laravel_core/opentelemetry", "laravel_client/opentelemetry"]
 redis = ["dep:redis", "laravel_redis/redis", "laravel_cache/redis"]
 s3 = ["dep:aws-sdk-s3", "dep:aws-config", "dep:aws-smithy-http-client"]
@@ -91,7 +92,7 @@ laravel-vite-rust.workspace = true
 [dev-dependencies]
 # The examples in this crate's docs use the whole framework, as an application does. `scripts/rustdoc` compiles them
 # against the facade.
-laravel_facade = { package = "laravel-rust", path = "../..", features = ["database-sqlite", "database-postgres", "database-mysql", "redis", "s3", "sqs", "ses", "opentelemetry"] }
+laravel_facade = { package = "laravel-rust", path = "../..", features = ["database-sqlite", "database-postgres", "database-mysql", "redis", "s3", "sqs", "ses", "opentelemetry", "wayfinder"] }
 async-trait.workspace = true
 axum = { workspace = true, features = ["multipart"] }
 hex.workspace = true

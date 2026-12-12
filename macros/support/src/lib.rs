@@ -4,6 +4,8 @@
 
 extern crate proc_macro;
 
+pub mod describe;
+
 use std::fmt::Display;
 
 use proc_macro2::{Span, TokenStream};
@@ -126,6 +128,57 @@ pub fn serde_default(attrs: &[Attribute]) -> bool {
         attr.parse_args_with(syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
             .is_ok_and(|metas| metas.iter().any(|meta| meta.path().is_ident("default")))
     })
+}
+
+/// Read `rename` or `rename_all`, including a name specific to serialization or deserialization.
+pub fn serde_name(meta: &syn::meta::ParseNestedMeta<'_>, input: bool) -> syn::Result<Option<LitStr>> {
+    if meta.input.peek(syn::Token![=]) {
+        return meta.value()?.parse().map(Some);
+    }
+
+    let direction = if input { "deserialize" } else { "serialize" };
+    let mut value = None;
+    meta.parse_nested_meta(|inner| {
+        let name = inner.value()?.parse()?;
+        if inner.path.is_ident(direction) {
+            value = Some(name);
+        }
+        Ok(())
+    })?;
+    Ok(value)
+}
+
+/// Apply Serde's `rename_all` rule to a struct field, or return `None` for an unknown rule.
+#[must_use]
+pub fn rename_field(name: &str, rule: &str) -> Option<String> {
+    let pascal = || {
+        let mut value = String::new();
+        for part in name.split('_') {
+            let mut chars = part.chars();
+            if let Some(first) = chars.next() {
+                value.push(first.to_ascii_uppercase());
+                value.push_str(chars.as_str());
+            }
+        }
+        value
+    };
+    Some(match rule {
+        "snake_case" | "lowercase" => name.to_owned(),
+        "UPPERCASE" | "SCREAMING_SNAKE_CASE" => name.to_ascii_uppercase(),
+        "PascalCase" => pascal(),
+        "camelCase" => lower_first(&pascal()),
+        "kebab-case" => name.replace('_', "-"),
+        "SCREAMING-KEBAB-CASE" => name.to_ascii_uppercase().replace('_', "-"),
+        _ => return None,
+    })
+}
+
+fn lower_first(name: &str) -> String {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .map(|first| first.to_ascii_lowercase().to_string() + chars.as_str())
+        .unwrap_or_default()
 }
 
 /// The `T` in `Option<T>`.

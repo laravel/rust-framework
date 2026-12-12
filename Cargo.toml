@@ -74,6 +74,11 @@ path = "tests/model_users.rs"
 required-features = ["database-sqlite"]
 
 [[test]]
+name = "wayfinder"
+path = "tests/wayfinder.rs"
+required-features = ["wayfinder", "database-sqlite"]
+
+[[test]]
 name = "testing_attribute"
 path = "tests/testing_attribute.rs"
 
@@ -107,6 +112,8 @@ sqs = ["dep:aws-sdk-sqs", "dep:aws-smithy-http-client", "laravel_queue/sqs", "la
 ses = ["laravel_queue/ses", "laravel_notifications/ses"]
 ## Full-text search over models: `laravel::search`, with the `database` engine. Enable a database driver feature too.
 search = ["dep:laravel_search", "database", "laravel-rust-model-macros/search"]
+## TypeScript for your routes, models, enums, and request input: `laravel::wayfinder` and the `wayfinder:generate` command.
+wayfinder = ["laravel_core/wayfinder", "laravel_http/wayfinder"]
 ## Export traces to OpenTelemetry over OTLP, configured by the standard `OTEL_*` variables.
 opentelemetry = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry", "laravel_core/opentelemetry", "laravel_client/opentelemetry", "laravel_http/opentelemetry", "laravel_queue/opentelemetry"]
 

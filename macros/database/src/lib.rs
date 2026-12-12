@@ -24,24 +24,42 @@ pub fn from_row(input: TokenStream) -> TokenStream {
     expand(input, from_row::expand)
 }
 
-#[proc_macro_derive(Json)]
+#[proc_macro_derive(Json, attributes(wayfinder))]
 pub fn json(input: TokenStream) -> TokenStream {
-    expand(input, |input| Ok(binding::expand_json(input)))
+    expand(input, |input: syn::DeriveInput| {
+        with_description(&input.clone(), Ok(binding::expand_json(input)))
+    })
 }
 
-#[proc_macro_derive(Enum)]
+#[proc_macro_derive(Enum, attributes(wayfinder))]
 pub fn database_enum(input: TokenStream) -> TokenStream {
-    expand(input, binding::expand_enum)
+    expand(input, |input: syn::DeriveInput| {
+        with_description(&input.clone(), binding::expand_enum(input))
+    })
 }
 
-#[proc_macro_derive(Newtype)]
+#[proc_macro_derive(Newtype, attributes(wayfinder))]
 pub fn newtype(input: TokenStream) -> TokenStream {
-    expand(input, binding::expand_newtype)
+    expand(input, |input: syn::DeriveInput| {
+        with_description(&input.clone(), binding::expand_newtype(input))
+    })
 }
 
-#[proc_macro_derive(Embed)]
+#[proc_macro_derive(Embed, attributes(wayfinder))]
 pub fn embeddable(input: TokenStream) -> TokenStream {
-    expand(input, embeddable::expand)
+    expand(input, |input: syn::DeriveInput| {
+        with_description(&input.clone(), embeddable::expand(input))
+    })
+}
+
+/// Expand the derive and describe the value it writes.
+fn with_description(
+    input: &syn::DeriveInput,
+    expansion: syn::Result<proc_macro2::TokenStream>,
+) -> syn::Result<proc_macro2::TokenStream> {
+    let mut expansion = expansion?;
+    expansion.extend(syntax::describe::expand(input, &syntax::describe::Options::default())?);
+    Ok(expansion)
 }
 
 #[proc_macro]

@@ -48,16 +48,46 @@ pub(crate) fn expand(input: Input, mut item: ItemStruct) -> syn::Result<TokenStr
             }
         }
     }
+    let validate = validate_derive(&item);
+    let arguments = item.generics.params.is_empty().then(|| {
+        let name = &item.ident;
+        quote! {
+            ::laravel::__wayfinder! {
+                ::laravel::__inventory::submit! {
+                    ::laravel::wayfinder::__Argument {
+                        extractors: || {
+                            use ::laravel::wayfinder::__input::Input as _;
+                            (&::laravel::wayfinder::__private::Probe::<#name>::new()).extractors()
+                        },
+                        describe: |types| ::laravel::wayfinder::__Role::Input(
+                            <#name as ::laravel::wayfinder::Describe>::describe(types),
+                        ),
+                    }
+                }
+            }
+        }
+    });
     let fill = input
         .fills
         .map(|model| quote!(#[derive(::laravel::model::Fill)] #[fills(#model)]));
 
     Ok(quote! {
-        #[derive(::laravel::validation::__private::serde::Deserialize, ::laravel::validation::Validate)]
+        #[derive(::laravel::validation::__private::serde::Deserialize, #validate)]
         #[serde(crate = "::laravel::validation::__private::serde")]
         #fill
         #item
+        #arguments
     })
+}
+
+/// Let the validation derive describe form and query fields unless another derive, such as
+/// `db::Json` on a column that requests also fill, already describes this struct.
+pub(crate) fn validate_derive(item: &ItemStruct) -> TokenStream {
+    if crate::syntax::describe::derived(&item.attrs) {
+        quote!(::laravel::validation::Validate)
+    } else {
+        quote!(::laravel::validation::__private::ValidateInput)
+    }
 }
 
 #[cfg(test)]

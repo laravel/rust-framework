@@ -2,6 +2,8 @@
 
 use syn::{Attribute, Expr, LitStr, Token};
 
+use crate::syntax::{rename_field, serde_name};
+
 #[derive(Default)]
 pub(super) struct Names {
     pub(super) rename: Option<String>,
@@ -15,19 +17,7 @@ pub(super) fn names(attrs: &[Attribute]) -> syn::Result<Names> {
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("serde")) {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("rename") || meta.path.is_ident("rename_all") {
-                let mut value = None;
-                if meta.input.peek(Token![=]) {
-                    value = Some(meta.value()?.parse::<LitStr>()?);
-                } else {
-                    meta.parse_nested_meta(|meta| {
-                        let text = meta.value()?.parse::<LitStr>()?;
-                        if meta.path.is_ident("deserialize") {
-                            value = Some(text);
-                        }
-                        Ok(())
-                    })?;
-                }
-                if let Some(value) = value {
+                if let Some(value) = serde_name(&meta, true)? {
                     if meta.path.is_ident("rename") {
                         names.rename = Some(value.value());
                     } else {
@@ -63,33 +53,6 @@ pub(super) fn rename(name: &str, case: Option<&LitStr>) -> syn::Result<String> {
     let Some(case) = case else {
         return Ok(name.to_owned());
     };
-    let pascal = || {
-        name.split('_')
-            .map(|part| {
-                let mut chars = part.chars();
-                chars
-                    .next()
-                    .map(|first| first.to_ascii_uppercase().to_string() + chars.as_str())
-                    .unwrap_or_default()
-            })
-            .collect::<String>()
-    };
-    Ok(match case.value().as_str() {
-        "snake_case" | "lowercase" => name.to_owned(),
-        "UPPERCASE" | "SCREAMING_SNAKE_CASE" => name.to_ascii_uppercase(),
-        "PascalCase" => pascal(),
-        "camelCase" => {
-            let value = pascal();
-            let mut chars = value.chars();
-            chars
-                .next()
-                .map(|first| first.to_ascii_lowercase().to_string() + chars.as_str())
-                .unwrap_or_default()
-        }
-        "kebab-case" => name.replace('_', "-"),
-        "SCREAMING-KEBAB-CASE" => name.to_ascii_uppercase().replace('_', "-"),
-        _ => {
-            return Err(syn::Error::new(case.span(), "unsupported serde rename_all convention"));
-        }
-    })
+    rename_field(name, &case.value())
+        .ok_or_else(|| syn::Error::new(case.span(), "unsupported serde rename_all convention"))
 }

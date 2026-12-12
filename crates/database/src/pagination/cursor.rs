@@ -147,19 +147,29 @@ impl<T> CursorPaginator<T> {
     }
 }
 
+#[derive(Serialize, laravel_core::Wayfinder)]
+struct Page<'a, T> {
+    data: &'a [T],
+    path: &'a str,
+    per_page: u64,
+    next_cursor: Option<String>,
+    next_page_url: Option<String>,
+    prev_cursor: Option<String>,
+    prev_page_url: Option<String>,
+}
+
+crate::__wayfinder! {
+    use crate::wayfinder::{Describe, Type, Types};
+
+    impl<T: Describe> Describe for CursorPaginator<T> {
+        fn describe(types: &mut Types) -> Type {
+            Page::<T>::describe(types)
+        }
+    }
+}
+
 impl<T: Serialize> Serialize for CursorPaginator<T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        #[derive(Serialize)]
-        struct Page<'a, T> {
-            data: &'a [T],
-            path: &'a str,
-            per_page: u64,
-            next_cursor: Option<String>,
-            next_page_url: Option<String>,
-            prev_cursor: Option<String>,
-            prev_page_url: Option<String>,
-        }
-
         Page {
             data: &self.items,
             path: &self.urls.path,

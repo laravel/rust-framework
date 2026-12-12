@@ -178,6 +178,12 @@ pub struct RouteInfo {
     pub handler: String,
     /// The type names of the route's middleware, outermost first.
     pub middleware: Vec<String>,
+    #[cfg(feature = "wayfinder")]
+    #[serde(skip)]
+    pub(super) extractors: Arc<[TypeId]>,
+    #[cfg(feature = "wayfinder")]
+    #[serde(skip)]
+    pub(super) application: Option<&'static str>,
 }
 
 /// The application's routes, including fallbacks, from
@@ -185,6 +191,8 @@ pub struct RouteInfo {
 #[derive(Debug, Default)]
 pub struct RouteTable {
     routes: Vec<RouteInfo>,
+    #[cfg(feature = "wayfinder")]
+    pub(super) channels: Vec<super::ChannelInfo>,
     handlers: HashMap<HandlerId, Vec<usize>>,
     /// For each name that a template's `route("..")` accepts, the handlers it can mean.
     names: HashMap<&'static str, Vec<HandlerId>>,
@@ -232,6 +240,10 @@ impl RouteTable {
             uri: route.uri.clone(),
             domain: route.domain.clone(),
             handler: route.target.to_string(),
+            #[cfg(feature = "wayfinder")]
+            extractors: Arc::clone(&route.extractors),
+            #[cfg(feature = "wayfinder")]
+            application: route.target.handler().and(route.application),
             middleware: group_middleware
                 .names()
                 .chain(route.middleware.names())
@@ -248,6 +260,14 @@ impl RouteTable {
             self.handlers.entry(handler).or_default().push(self.routes.len());
         }
         self.routes.push(info);
+        #[cfg(feature = "wayfinder")]
+        self.channels.extend(
+            route
+                .channels
+                .iter()
+                .filter(|channel| channel.handler.split("::").next() == route.application)
+                .cloned(),
+        );
     }
 
     #[cfg(feature = "minijinja")]

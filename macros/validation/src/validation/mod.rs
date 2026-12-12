@@ -4,7 +4,7 @@ use syn::parse::ParseStream;
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Fields, Type};
 
-use crate::syntax::{option_inner, serde_default, sometimes_inner, type_argument};
+use crate::syntax::{describe, option_inner, serde_default, sometimes_inner, type_argument};
 use builtins::field_method_ident;
 use entries::{Children, Entry, ItemSettings, ParsedRules, Scope, Target};
 use names::{names, rename};
@@ -17,7 +17,11 @@ mod settings;
 #[cfg(test)]
 mod tests;
 
-pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
+pub(crate) fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
+    expand_input(input, false)
+}
+
+pub(crate) fn expand_input(mut input: DeriveInput, describe_input: bool) -> syn::Result<TokenStream> {
     if let Some(attr) = input.attrs.iter().find(|attr| attr.path().is_ident("transform")) {
         return Err(syn::Error::new_spanned(
             attr,
@@ -75,7 +79,11 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
     let mut projections = Vec::new();
     let mut transforms = Vec::new();
     let mut detects_children = false;
-    for (field, names_field, field_name) in parsed_fields {
+    let mut description = describe_input.then(|| describe::Options {
+        input: true,
+        ..Default::default()
+    });
+    for (field, names_field, field_name) in &parsed_fields {
         let field_transform = parse_transform(&field.attrs)?;
         let sometimes_field = sometimes_inner(&field.ty);
         let (nullable, ty) = optional(sometimes_field.unwrap_or(&field.ty));
@@ -119,6 +127,22 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             continue;
         }
         let ident = field.ident.as_ref().expect("named field");
+        if let Some(description) = &mut description {
+            let required = parsed.builtins.contains("required");
+            if required {
+                description.required.push(ident.clone());
+            }
+            if parsed.builtins.contains("confirmed") {
+                let confirmation = format!("{field_name}_confirmation");
+                if let Some((other, ..)) = parsed_fields.iter().find(|(_, _, name)| *name == confirmation) {
+                    if required && sometimes_field.is_none() {
+                        description.required.push(other.ident.clone().expect("named field"));
+                    }
+                } else {
+                    description.confirmed.push(ident.clone());
+                }
+            }
+        }
         if field_name.contains('.') || names_field.aliases.iter().any(|alias| alias.contains('.')) {
             return Err(syn::Error::new_spanned(
                 field,
@@ -135,7 +159,7 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
                 format!("`{lookup}` checks one value; check each entry of a list or map with `each({lookup}(..))`"),
             ));
         }
-        let presentation = parsed.presentation(&field_name);
+        let presentation = parsed.presentation(field_name);
         let rules = parsed.rule_list(ty);
         let nullable_decl = nullable.then(|| quote!(.nullable(#field_name)));
         let sometimes_decl = sometimes_field.is_some().then(|| quote!(.sometimes(#field_name)));
@@ -179,7 +203,7 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
                 !field_generic
             }
             (Some(Children::Each(item_settings)), Some((_, item))) => {
-                let item_presentation = item_settings.presentation(&field_name);
+                let item_presentation = item_settings.presentation(field_name);
                 add_trait_bound(item, &input.ident, &mut input.generics, &validate_trait);
                 if field_generic {
                     add_trait_bound(ty, &input.ident, &mut input.generics, &validate_trait);
@@ -191,7 +215,7 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
             }
             (Some(Children::Values(entries, item_settings)), Some((_, item))) => {
                 let entries = ParsedRules::new(entries)?;
-                let item_presentation = item_settings.presentation(&field_name);
+                let item_presentation = item_settings.presentation(field_name);
                 let item_rules = entries.rule_list(item);
                 let item_generic = depends_on_type_generics(item, &input.generics);
                 let item_schema = if item_generic {
@@ -364,7 +388,12 @@ pub(crate) fn expand(mut input: DeriveInput) -> syn::Result<TokenStream> {
     let has_transform = !transforms.is_empty();
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
     let authorize = authorize.map(|authorize| authorize.implementation(&input, rules));
+    let description = description
+        .map(|options| describe::expand(&input, &options))
+        .transpose()?;
     Ok(quote! {
+        #description
+
         impl #impl_generics ::laravel::validation::Validate for #name #ty_generics #where_clause {
             fn declared_rules() -> ::laravel::validation::Rules {
                 #detection

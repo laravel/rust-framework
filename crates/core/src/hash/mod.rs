@@ -265,6 +265,13 @@ impl From<PasswordHash> for String {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Password(String);
 
+#[cfg(feature = "wayfinder")]
+impl crate::wayfinder::Describe for Password {
+    fn describe(_: &mut crate::wayfinder::Types) -> crate::wayfinder::Type {
+        crate::wayfinder::Type::String
+    }
+}
+
 impl<'de> serde::Deserialize<'de> for Password {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct PasswordVisitor;

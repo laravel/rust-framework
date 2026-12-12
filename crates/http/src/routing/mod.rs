@@ -16,14 +16,19 @@ mod redirect;
 mod request;
 mod resource;
 mod router;
+#[cfg(feature = "wayfinder")]
+mod signature;
 #[doc(hidden)]
 pub mod signed;
 #[doc(hidden)]
 pub mod table;
 #[doc(hidden)]
 pub mod url;
+#[cfg(feature = "wayfinder")]
+#[doc(hidden)]
+pub mod wayfinder;
 
-pub use self::files::Routing;
+pub use self::files::{Routing, configured_by as __configured_by};
 #[doc(hidden)]
 pub use self::handler::HandlerId;
 pub use self::handler::{__debug, Handler, RouteHandler};
@@ -42,6 +47,8 @@ pub use self::params::parse as parse_params;
 #[doc(hidden)]
 pub use self::resource::{__AddAction, __Missing, __Probe, __SkipAction};
 pub use self::resource::{Action, Actions, Resource, ResourceRoutes};
+#[cfg(feature = "wayfinder")]
+pub(crate) use self::router::ChannelInfo;
 pub(crate) use self::router::Target;
 pub use self::router::{Route, RouteGroup, Router};
 #[doc(hidden)]

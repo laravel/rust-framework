@@ -168,7 +168,7 @@ impl Kind {
 
 /// A relation field, such as `#[has_many] pub posts: HasMany<Post>`.
 pub(crate) struct Relation {
-    ident: Ident,
+    pub(crate) ident: Ident,
     vis: TokenStream,
     ty: TokenStream,
     kind: Kind,

@@ -83,15 +83,32 @@ pub(crate) fn expand(_: NoArguments, mut item: ItemStruct) -> syn::Result<TokenS
         }
     });
 
+    // `Query<Self>` gives the route functions' `query` option its type...
+    let extra = item.generics.params.is_empty().then(|| {
+        let name = &item.ident;
+        quote! {
+            ::laravel::__inventory::submit! {
+                ::laravel::wayfinder::__Argument {
+                    extractors: || const { &[::core::any::TypeId::of::<::laravel::http::Query<#name>>()] },
+                    describe: |__types| ::laravel::wayfinder::__Role::Query(
+                        <#name as ::laravel::wayfinder::Describe>::describe(__types),
+                    ),
+                }
+            }
+        }
+    });
+    let validate = crate::input::validate_derive(&item);
+
     Ok(quote! {
         #[derive(
             ::laravel::validation::__private::serde::Deserialize,
-            ::laravel::validation::Validate,
+            #validate,
             ::laravel::validation::__private::QueryInput,
         )]
         #[serde(crate = "::laravel::validation::__private::serde")]
         #item
         #defaults_impl
+        ::laravel::__wayfinder! { #extra }
     })
 }
 

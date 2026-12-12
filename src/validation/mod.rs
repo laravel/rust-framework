@@ -268,7 +268,7 @@ pub mod __private {
         project_confirm_transformed, project_enum, project_json, serde, submitted_field_raw, value,
     };
     pub use laravel_http::validation::{Lenient, Schema};
-    pub use laravel_rust_validation_macros::QueryInput;
+    pub use laravel_rust_validation_macros::{QueryInput, ValidateInput};
 
     #[cfg(feature = "database")]
     pub use super::database::{RouteCondition, route_key};

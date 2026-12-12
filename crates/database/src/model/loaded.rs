@@ -420,6 +420,16 @@ macro_rules! single {
         unsafe impl<T: Model> Send for $name<Option<T>> {}
         unsafe impl<T: Model> Sync for $name<Option<T>> {}
 
+        // A loaded relation serializes as its model, which `wayfinder:generate` writes as an
+        // optional field of the parent...
+        crate::__wayfinder! {
+            impl<T: crate::wayfinder::Describe> crate::wayfinder::Describe for $name<T> {
+                fn describe(types: &mut crate::wayfinder::Types) -> ::laravel::wayfinder::Type {
+                    T::describe(types)
+                }
+            }
+        }
+
         impl<T> $name<T> {
             #[doc(hidden)]
             #[must_use]
@@ -633,6 +643,16 @@ macro_rules! list {
         // SAFETY: a `JoinItem`'s item is `Send + Sync`, and so are the other fields...
         unsafe impl<T: Model $(, $join: JoinItem<T>)?> Send for $name<T $(, $join)?> {}
         unsafe impl<T: Model $(, $join: JoinItem<T>)?> Sync for $name<T $(, $join)?> {}
+
+        crate::__wayfinder! {
+            impl<T: crate::wayfinder::Describe $(, $join: JoinItem<T> + 'static)?> crate::wayfinder::Describe
+                for $name<T $(, $join)?>
+            {
+                fn describe(types: &mut crate::wayfinder::Types) -> ::laravel::wayfinder::Type {
+                    crate::wayfinder::Type::Array(Box::new(T::describe(types)))
+                }
+            }
+        }
 
         impl<T $(, $join: JoinItem<T>)?> $name<T $(, $join)?> {
             #[doc(hidden)]

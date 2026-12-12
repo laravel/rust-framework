@@ -549,25 +549,25 @@ impl Serialize for Link {
     }
 }
 
+#[derive(Serialize, laravel_core::Wayfinder)]
+struct Page<'a, T> {
+    current_page: u64,
+    data: &'a [T],
+    first_page_url: String,
+    from: Option<u64>,
+    last_page: u64,
+    last_page_url: String,
+    links: Vec<Link>,
+    next_page_url: Option<String>,
+    path: &'a str,
+    per_page: u64,
+    prev_page_url: Option<String>,
+    to: Option<u64>,
+    total: u64,
+}
+
 impl<T: Serialize> Serialize for Paginator<T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        #[derive(Serialize)]
-        struct Page<'a, T> {
-            current_page: u64,
-            data: &'a [T],
-            first_page_url: String,
-            from: Option<u64>,
-            last_page: u64,
-            last_page_url: String,
-            links: Vec<Link>,
-            next_page_url: Option<String>,
-            path: &'a str,
-            per_page: u64,
-            prev_page_url: Option<String>,
-            to: Option<u64>,
-            total: u64,
-        }
-
         let (from, to) = self.pages.range(self.items.len());
         Page {
             current_page: self.current_page(),
@@ -588,24 +588,52 @@ impl<T: Serialize> Serialize for Paginator<T> {
     }
 }
 
+#[derive(Serialize, laravel_core::Wayfinder)]
+struct SimplePage<'a, T> {
+    current_page: u64,
+    current_page_url: String,
+    data: &'a [T],
+    first_page_url: String,
+    from: Option<u64>,
+    next_page_url: Option<String>,
+    path: &'a str,
+    per_page: u64,
+    prev_page_url: Option<String>,
+    to: Option<u64>,
+}
+
+crate::__wayfinder! {
+    use crate::wayfinder::{Describe, Field, Type, Types};
+
+    impl<T: Describe> Describe for Paginator<T> {
+        fn describe(types: &mut Types) -> Type {
+            Page::<T>::describe(types)
+        }
+    }
+
+    impl<T: Describe> Describe for SimplePaginator<T> {
+        fn describe(types: &mut Types) -> Type {
+            SimplePage::<T>::describe(types)
+        }
+    }
+
+    impl Describe for Link {
+        fn describe(types: &mut Types) -> Type {
+            Type::Object(vec![
+                Field::required("url", Option::<String>::describe(types)),
+                Field::required("label", Type::String),
+                // A gap omits `page`. A disabled previous or next link sends `null`...
+                Field { optional: true, ..Field::required("page", Option::<u64>::describe(types)) },
+                Field::required("active", Type::Boolean),
+            ])
+        }
+    }
+}
+
 impl<T: Serialize> Serialize for SimplePaginator<T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        #[derive(Serialize)]
-        struct Page<'a, T> {
-            current_page: u64,
-            current_page_url: String,
-            data: &'a [T],
-            first_page_url: String,
-            from: Option<u64>,
-            next_page_url: Option<String>,
-            path: &'a str,
-            per_page: u64,
-            prev_page_url: Option<String>,
-            to: Option<u64>,
-        }
-
         let (from, to) = self.pages.range(self.items.len());
-        Page {
+        SimplePage {
             current_page: self.current_page(),
             current_page_url: self.url(self.current_page()),
             data: &self.items,

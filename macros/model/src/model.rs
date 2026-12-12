@@ -129,6 +129,7 @@ pub(crate) struct Column {
 }
 
 pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<TokenStream> {
+    let description_options = syntax::describe::take(&mut item)?;
     crate::without_generics(&item.generics, "`#[model]` requires a struct")?;
     let Fields::Named(fields) = &mut item.fields else {
         return Err(syn::Error::new_spanned(
@@ -552,10 +553,35 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
     let (embedded_constants, embedded_access): (Vec<_>, Vec<_>) = embedded.unzip();
 
     let derives = derives();
+    // Both a model and Bound<Model> bind the same route parameter...
+    let binding = quote! {
+        ::laravel::__inventory::submit! {
+            ::laravel::wayfinder::__Argument {
+                extractors: || const { &[
+                    ::core::any::TypeId::of::<#name>(),
+                    ::core::any::TypeId::of::<::laravel::routing::Bound<#name>>(),
+                ] },
+                describe: |__types| ::laravel::wayfinder::__Role::Binding {
+                    parameter: #parameter,
+                    key: #route_key_field,
+                    model: <#name as ::laravel::wayfinder::Describe>::describe(__types),
+                },
+            }
+        }
+    };
+    let describe = syntax::describe::expand(
+        &item.clone().into(),
+        &syntax::describe::Options {
+            relations: relations.iter().map(|relation| relation.ident.clone()).collect(),
+            extra: binding,
+            ..description_options
+        },
+    )?;
 
     Ok(quote! {
         #derives
         #item
+        #describe
 
         #(#definitions)*
 
@@ -1452,6 +1478,7 @@ pub(crate) fn derives_deserialize(attrs: &[Attribute], attribute: &str) -> syn::
             if ["Clone", "Debug", "Serialize"]
                 .iter()
                 .any(|derived| segment.ident == derived)
+                || (attribute == "model" && segment.ident == "Wayfinder")
             {
                 return Err(syn::Error::new_spanned(
                     derive,
