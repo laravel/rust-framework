@@ -74,7 +74,6 @@ pub struct Migrations {
 }
 
 impl Migrations {
-    /// Load the initial schema, if any, then run the remaining migrations.
     pub(super) async fn apply(&self, connection: Connection, dump: Option<&schema_dump::SchemaFile>) -> Result<usize> {
         let migrator = Migrator {
             connection,

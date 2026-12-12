@@ -239,21 +239,6 @@ When deploying across multiple servers, run `migrate` from a single server or de
 > [!NOTE]
 > When deploying on [Laravel Cloud](https://laravel.com/cloud), deployment commands automatically run once per deployment, so you do not need to coordinate this yourself.
 
-If a single process owns your database, you may want to run migrations before serving requests. For example, in a custom async entry point for an application that uses SQLite, call `db::migrate` before `serve`:
-
-```rust
-use laravel::{Application, db};
-
-async fn start(app: Application) -> laravel::Result<()> {
-    app.scope(db::migrate).await?;
-    app.serve("0.0.0.0:8000").await?;
-
-    Ok(())
-}
-```
-
-`db::migrate` runs without prompting, even in production. It returns the number of migrations it ran. If a migration fails, `?` returns the error before the server starts.
-
 <a name="registering-migrations"></a>
 ## Registering migrations
 
