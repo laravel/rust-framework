@@ -84,6 +84,16 @@ pub fn console_rendered() -> bool {
 #[derive(Clone, Default)]
 pub struct RecordReports(pub Arc<std::sync::Mutex<Vec<Arc<Error>>>>);
 
+impl RecordReports {
+    /// Keep `error` as one the application reported while serving the request.
+    pub fn record(&self, error: impl Into<Arc<Error>>) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(error.into());
+    }
+}
+
 // Not derived, since formatting the reports under their lock would format application errors...
 impl std::fmt::Debug for RecordReports {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

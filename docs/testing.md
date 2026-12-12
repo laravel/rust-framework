@@ -739,6 +739,20 @@ app.post("/checkout")
 
 `assert_reported::<E>()` verifies that an error of type `E` was [reported](errors.md#failures-and-expected-outcomes) (either because it failed the request or because it was passed to [`laravel::report`](errors.md#reporting-and-carrying-on)). Use `assert_not_reported::<E>()` to verify that no error of type `E` was reported, and `assert_nothing_reported()` to assert that no errors were reported at all.
 
+A test that serves the application itself, such as a browser test that serves `Application::into_router()` on a real port, can collect what the application reports with `ServedReports`: `watch` each request before it's served, and `take` the errors recorded so far once the response's body was read, since a streamed body reports its failure while it's sent:
+
+```rust
+use laravel::testing::ServedReports;
+
+let reports = ServedReports::default();
+
+reports.watch(&mut request);
+let response = router.oneshot(request).await?;
+let body = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
+
+assert!(reports.take().is_empty());
+```
+
 <a name="testing-the-database"></a>
 ## Testing the database
 

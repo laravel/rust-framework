@@ -1966,10 +1966,7 @@ impl TestResponse {
     }
 
     fn reported(&self) -> impl Iterator<Item = &Error> {
-        let handled = self.handled.iter().filter(|handled| handled.reported);
-        handled
-            .map(|handled| &*handled.error)
-            .chain(self.reports.iter().map(|error| &**error))
+        self.reports.iter().map(|error| &**error)
     }
 
     /// Assert that the application reported an error of the given type, which means it logged
@@ -2126,7 +2123,12 @@ impl TestResponse {
             }
         }
 
-        for error in &self.reports {
+        let handled = self.handled.as_ref().map(|handled| &handled.error);
+        for error in self
+            .reports
+            .iter()
+            .filter(|error| !handled.is_some_and(|handled| Arc::ptr_eq(handled, error)))
+        {
             let _ = write!(summary, "\n\nReported: {error} ({})", error.type_name());
         }
 

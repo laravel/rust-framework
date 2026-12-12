@@ -376,6 +376,11 @@ impl RequestState {
         self.boundary_snapshot_clean.load(Ordering::Relaxed) && self.boundary_snapshot.get().is_some()
     }
 
+    /// The recorder the request arrived with, which keeps what the application reports for it.
+    pub const fn reports(&self) -> Option<&RecordReports> {
+        self.reports.as_ref()
+    }
+
     pub fn referer(&self) -> Option<String> {
         self.referer.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
@@ -774,14 +779,8 @@ impl Internals for Context {
     fn report(&self, error: crate::Error) {
         let reported = self.state.app.reporter.report(&error);
 
-        if reported
-            && let Some(RecordReports(reports)) =
-                self.state.request.as_ref().and_then(|request| request.reports.as_ref())
-        {
-            reports
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(Arc::new(error));
+        if reported && let Some(reports) = self.state.request.as_ref().and_then(|request| request.reports.as_ref()) {
+            reports.record(error);
         }
     }
 

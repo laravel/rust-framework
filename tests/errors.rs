@@ -1266,6 +1266,13 @@ async fn a_renderer_that_fails_is_rendered_and_reported_in_its_place() {
         let response = app.get(uri).await;
         response.assert_internal_server_error();
         assert!(!response.text().is_empty(), "{uri} rendered an empty page");
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                response.assert_nothing_reported();
+            }))
+            .is_err(),
+            "{uri}: the renderer's failure is reported to the test"
+        );
     }
     let reported = reported.lock().unwrap();
     assert_eq!(reported.len(), 2, "{reported:?}");
@@ -2239,4 +2246,84 @@ async fn response_with_body_replaces_body_headers_and_propagates_errors() {
         .header("accept", "application/json")
         .await
         .assert_server_error();
+}
+
+struct BrandServerErrors;
+
+impl laravel::http::Middleware for BrandServerErrors {
+    async fn handle(&self, request: Request, next: laravel::http::Next) -> laravel::Result<laravel::http::Response> {
+        let branded = request.uri().path().starts_with("/branded");
+        let response = next.run(request).await;
+        if branded && response.status().is_server_error() {
+            return Ok(
+                laravel::http::Response::new("Something went wrong").with_status(StatusCode::INTERNAL_SERVER_ERROR)
+            );
+        }
+        Ok(response)
+    }
+}
+
+struct ClearExtensions;
+
+impl laravel::http::Middleware for ClearExtensions {
+    async fn handle(
+        &self,
+        mut request: Request,
+        next: laravel::http::Next,
+    ) -> laravel::Result<laravel::http::Response> {
+        request.extensions_mut().clear();
+        Ok(next.run(request).await)
+    }
+}
+
+#[tokio::test]
+async fn a_server_of_its_own_takes_the_errors_the_application_reports() {
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_DEBUG", "false")]))
+        .with_middleware(|middleware, _| {
+            middleware.append(BrandServerErrors);
+        })
+        .with_routing(|routing, _| {
+            routing.routes(|route| {
+                route.get("/checkout", checkout);
+                route.get("/branded-checkout", checkout);
+                route.get("/cleared-checkout", checkout).middleware(ClearExtensions);
+            });
+            routing.routes(no_such_page_routes);
+        })
+        .with_errors(|errors, _| {
+            errors.render(|_: &NoSuchPage, _request, _status| Some(laravel::view("errors.no-such-view", ())));
+        })
+        .create();
+    app.boot().await.unwrap();
+    let reports = laravel::testing::ServedReports::default();
+    let send = async |uri: &str| {
+        let mut request = laravel::axum::http::Request::get(uri)
+            .header("host", "localhost")
+            .body(laravel::axum::body::Body::empty())
+            .unwrap();
+        reports.watch(&mut request);
+        let response = tower::ServiceExt::oneshot(app.clone().into_router(), request)
+            .await
+            .unwrap();
+        let status = response.status();
+        laravel::axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        status
+    };
+
+    for uri in ["/checkout", "/branded-checkout", "/cleared-checkout"] {
+        assert_eq!(send(uri).await, StatusCode::INTERNAL_SERVER_ERROR);
+        let taken = reports.take();
+        assert_eq!(taken.len(), 1, "{uri}: {taken:?}");
+        assert_eq!(taken[0].to_string(), "The card was declined", "{uri}");
+    }
+
+    assert_eq!(send("/missing").await, StatusCode::INTERNAL_SERVER_ERROR);
+    let taken = reports.take();
+    assert_eq!(taken.len(), 1, "{taken:?}");
+    assert!(taken[0].to_string().contains("errors.no-such-view"), "{taken:?}");
+
+    assert!(reports.take().is_empty(), "taking the reports clears them");
 }

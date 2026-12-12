@@ -42,6 +42,7 @@ pub mod prelude;
 mod queue;
 mod request;
 mod response;
+mod served;
 mod workflow;
 
 pub use self::console::{MakesConsoleRequests, TestCommand, TestCommandResult};
@@ -51,6 +52,7 @@ pub use self::json::AssertableJson;
 pub use self::queue::{RunsJobs, TestCallback, TestJob, TestJobResult};
 pub use self::request::{MakesHttpRequests, TestRequest};
 pub use self::response::TestResponse;
+pub use self::served::ServedReports;
 pub use self::workflow::{RunsWorkflows, TestRun, TestWorkflow};
 pub(crate) use laravel_core::testing::fake_stack::{FakeGuard, FakeStack};
 

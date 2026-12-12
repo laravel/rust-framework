@@ -583,10 +583,7 @@ impl TestRequest {
             }
 
             let mut next = self.dispatch().await;
-            let mut reported = std::mem::take(&mut response.reports);
-            if let Some(handled) = response.handled.take().filter(|handled| handled.reported) {
-                reported.insert(0, handled.error);
-            }
+            let reported = std::mem::take(&mut response.reports);
             next.reports.splice(0..0, reported);
             next.earlier_cookies = response.cookies_on_the_way().collect();
             response = next;
