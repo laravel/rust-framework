@@ -345,13 +345,15 @@ let upload = storage::temporary_upload_url("incoming/video.mp4", 5.minutes()).aw
 // Send upload.url, upload.method, and upload.headers to the browser...
 ```
 
-To require the browser to send a particular `Content-Type` header, use `temporary_upload_url_with_type`. The signature checks the header, so you still need to validate the file's contents:
+To require the browser to send a particular `Content-Type` header, use `temporary_upload_url_with_type`:
 
 ```rust
 let upload = storage::temporary_upload_url_with_type(
     "incoming/video.mp4", 5.minutes(), "video/mp4",
 ).await?;
 ```
+
+This URL requires the `Content-Type: video/mp4` header, but a client can send that header even when uploading a text file. If your application only accepts MP4 videos, validate the uploaded file before processing it.
 
 <a name="file-paths"></a>
 ### File paths
