@@ -62,8 +62,6 @@ An HTML form sends the token in a hidden `_token` field. You don't need to write
 
 JavaScript requests usually need no extra work. The `PreventRequestForgery` middleware in the `web` group puts the CSRF token in an `XSRF-TOKEN` cookie. Axios and [Inertia](inertia.md) read that cookie and automatically send its value back in an `X-XSRF-TOKEN` header.
 
-[Precognition](validation.md#precognition) requests still go through CSRF protection, but their responses leave the cookie unchanged. This keeps a late validation response from overwriting a new token after you sign in.
-
 Some clients, such as the browser's built-in `fetch`, don't read the cookie. For those, send the token in an `X-CSRF-TOKEN` header instead. First, render the token in a `<meta>` tag in your layout view with `csrf_token()`:
 
 ```html
