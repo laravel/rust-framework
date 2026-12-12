@@ -432,6 +432,39 @@ async fn run_info(store: &dyn ErasedStore, id: RunId) -> Result<Option<RunInfo>>
     Ok(Some(RunInfo::new(run, store.entries(id).await?)))
 }
 
+/// Queue a failed run again, keeping completed steps and resetting failed steps' attempts.
+///
+/// Returns `false` if the run doesn't exist, hasn't failed, or Laravel has purged its data.
+///
+/// ```no_run
+/// # async fn example(run_id: laravel::workflow::RunId) -> laravel::Result<()> {
+/// if !laravel::workflow::retry(run_id).await? {
+///     return Err(laravel::abort_with(409, "This run can't be retried."));
+/// }
+/// # Ok(()) }
+/// ```
+///
+/// # Errors
+///
+/// Returns an error if the store or queue fails.
+///
+/// # Panics
+///
+/// Panics if called outside an application context.
+#[track_caller]
+pub fn retry(id: RunId) -> impl std::future::Future<Output = Result<bool>> + Send + 'static {
+    let context = Context::expect("laravel::workflow::retry()");
+
+    async move {
+        let store = Manager::of(context.services()).store()?;
+        let Some(run) = store.find(id).await? else {
+            return Ok(false);
+        };
+
+        advance::retry(&*store, &run).await
+    }
+}
+
 /// Cancel a run, so nothing advances it again, and dispatch [`RunCancelled`](events::RunCancelled).
 ///
 /// A step that's already running finishes, but nothing starts after it. Awaiting the cancel returns

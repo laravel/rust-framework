@@ -879,6 +879,29 @@ async fn a_test_may_replace_a_step_with_its_output() {
 }
 
 #[tokio::test]
+async fn retry_reuses_completed_steps_and_only_accepts_failed_runs() {
+    let app = app();
+    let run = app.workflow(BookTrip { trip_id: 4 }).await;
+    run.assert_failed();
+    let id = run.id();
+    let records = app.resolve::<Records>().await;
+    records.clear();
+    records.push("rooms available");
+
+    app.scope(async || {
+        assert!(workflow::retry(id).await.unwrap());
+        let info = workflow::find(id).await.unwrap().unwrap();
+        assert_eq!(info.status(), workflow::Status::Completed);
+        assert_eq!(records.all(), ["rooms available", "book hotel"]);
+
+        assert!(!workflow::retry(id).await.unwrap());
+        let missing = "0198c3a0-7d6e-7c41-9a55-2f1f6f2f7a10".parse().unwrap();
+        assert!(!workflow::retry(missing).await.unwrap());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn commands_list_show_retry_and_prune_runs() {
     let app = app();
     let run = app.workflow(BookTrip { trip_id: 3 }).await;

@@ -901,6 +901,14 @@ Call `workflow::cancel(run_id)` to stop an active run and dispatch `RunCancelled
 workflow::cancel(run_id).reason("the customer closed their account").await?;
 ```
 
+If a run failed during a service outage, you can retry it once the service recovers. `workflow::retry` queues the run again and reuses the results of completed steps. It returns `false` if the run doesn't exist, hasn't failed, or Laravel has purged its data:
+
+```rust
+if !laravel::workflow::retry(run_id).await? {
+    return Err(laravel::abort_with(409, "This run can't be retried."));
+}
+```
+
 `RunId` is a UUID that binds and decodes directly as a `uuid` database column, so you can store it on a model to track or inspect a run later. Add a `table.uuid("onboarding_run_id").nullable()` column in your migration, then add a `RunId` field to your model:
 
 ```rust

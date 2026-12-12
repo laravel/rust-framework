@@ -257,6 +257,15 @@ async fn fail(
     Ok(Advanced::Failed(error))
 }
 
+pub(super) async fn retry(store: &dyn ErasedStore, run: &RunRecord) -> Result<bool> {
+    if !store.retry(run.id, now()).await? {
+        return Ok(false);
+    }
+    schedule(run.id, &run.workflow, &run.connection, &run.queue, None).await?;
+
+    Ok(true)
+}
+
 /// Cancel a run and dispatch [`RunCancelled`], returning whether the run was cancelled.
 pub(super) async fn cancel(context: &Context, id: RunId, reason: Option<String>) -> Result<bool> {
     let store = Manager::of(context.services()).store()?;
