@@ -17,6 +17,7 @@ use laravel::foundation::ApplicationBuilder;
 use laravel::hash::{self, Password, PasswordHash};
 use laravel::http::NoContent;
 use laravel::mail::{self, Address};
+use laravel::rate_limit::Limit;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
@@ -221,6 +222,15 @@ mod login_page {
 async fn login(auth: Auth<User>, Valid(form): Valid<Login>) -> laravel::Result<Redirect> {
     auth.attempt(&form.email, &form.password)
         .remember(form.remember)
+        .await?;
+
+    Ok(Redirect::intended(dashboard, ()))
+}
+
+async fn throttled_login(auth: Auth<User>, form: Valid<Login>) -> laravel::Result<Redirect> {
+    auth.attempt(&form.email, &form.password)
+        .remember(form.remember)
+        .throttle(Limit::per_minute(2))
         .await?;
 
     Ok(Redirect::intended(dashboard, ()))
@@ -466,6 +476,7 @@ fn configure(users: &Arc<Users>) -> ApplicationBuilder {
                     .middleware(RedirectIfAuthenticated)
                     .middleware(login_page::auth);
                 route.post("/login", login);
+                route.post("/throttled-login", throttled_login);
                 route.get("/dashboard", dashboard).middleware(Authenticate);
                 route.get("/billing", billing);
                 route
@@ -617,6 +628,64 @@ async fn failed_attempts_go_back_with_an_error_on_the_email_field() {
         .json(json!({ "email": "nobody@example.com", "password": "secret-password" }))
         .await
         .assert_invalid_messages(&[("email", "These credentials do not match our records.")]);
+}
+
+#[tokio::test]
+async fn login_attempts_are_throttled_per_login_and_ip_until_the_user_signs_in() {
+    let (app, _) = with_taylor().await;
+    app.freeze_time();
+    let credentials = json!({ "email": "taylor@example.com", "password": "secret-password", "remember": true });
+
+    // The provider matches case exactly, even though the limit ignores it...
+    for (email, password) in [
+        ("TAYLOR@example.com", "secret-password"),
+        ("taylor@example.com", "wrong-password"),
+    ] {
+        app.post("/throttled-login")
+            .json(json!({ "email": email, "password": password }))
+            .await
+            .assert_invalid_messages(&[("email", "These credentials do not match our records.")]);
+    }
+
+    app.travel(5_500.milliseconds());
+    app.post("/throttled-login")
+        .header("x-forwarded-for", "203.0.113.9")
+        .json(&credentials)
+        .await
+        .assert_status(422)
+        .assert_invalid_messages(&[("email", "Too many login attempts. Please try again in 25 seconds.")])
+        .assert_guest()
+        .assert_cookie_missing("remember_web");
+
+    app.post("/throttled-login")
+        .json(json!({ "email": "other@example.com", "password": "secret-password" }))
+        .await
+        .assert_invalid_messages(&[("email", "These credentials do not match our records.")]);
+    app.post("/throttled-login")
+        .with_ip([203, 0, 113, 9])
+        .json(&credentials)
+        .await
+        .assert_authenticated();
+    log_in(&app, "secret-password", false).await.assert_authenticated();
+
+    app.travel(24.seconds());
+    app.post("/throttled-login")
+        .header("referer", "http://localhost/login")
+        .form(&credentials)
+        .await
+        .assert_redirect_to("http://localhost/login")
+        .assert_invalid_messages(&[("email", "Too many login attempts. Please try again in 1 second.")]);
+
+    app.travel(500.milliseconds());
+    app.post("/throttled-login")
+        .json(&credentials)
+        .await
+        .assert_authenticated()
+        .assert_cookie_present("remember_web");
+    app.post("/throttled-login")
+        .json(&credentials)
+        .await
+        .assert_authenticated();
 }
 
 #[tokio::test]

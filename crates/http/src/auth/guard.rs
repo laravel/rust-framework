@@ -1,4 +1,5 @@
 use std::fmt;
+use std::net::IpAddr;
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
@@ -16,6 +17,8 @@ use crate::crypt::{Encrypter, hmac};
 use crate::error::{Error, Result};
 use crate::hash::{self, MAX_PASSWORD_BYTES, Password, PasswordHash};
 use crate::http::Request;
+use crate::http::request::client_ip;
+use crate::rate_limit::{self, Limit, TooManyAttemptsInternals as _};
 use crate::session::{Session, SessionInternals as _};
 use crate::str::try_random;
 use crate::type_map::TypeMap;
@@ -261,6 +264,7 @@ struct State<U: Authenticatable> {
 struct Stateful<U: Authenticatable> {
     provider: Arc<dyn Provider<U>>,
     session: Session,
+    ip: IpAddr,
     encrypter: Encrypter,
     cookies: Option<QueuedCookies>,
     remembered: Option<Remembered<U::Id>>,
@@ -426,6 +430,7 @@ impl<U: Authenticatable> Auth<U> {
                 encrypter: crate::crypt::of_request(extensions)?,
                 provider: (definition.provider)(services).await?,
                 session: session.clone(),
+                ip: client_ip(extensions),
                 cookies: extensions.get::<QueuedCookies>().cloned(),
                 remembered: Self::read_remember_cookie(parts),
                 remember_for: registry.remember_for,
@@ -578,8 +583,8 @@ impl<U: Authenticatable> Auth<U> {
     }
 
     /// Checks a login and password as [`validate`](Self::validate) does, logs the matching user
-    /// in, and returns the user. Call [`remember`](PendingAttempt::remember) to also keep the user
-    /// logged in with a cookie.
+    /// in, and returns the user. Call [`remember`](PendingAttempt::remember) to keep the user
+    /// logged in with a cookie or [`throttle`](PendingAttempt::throttle) to limit login attempts.
     ///
     /// ```no_run
     /// # use laravel::auth::{Auth, Authenticatable};
@@ -593,14 +598,15 @@ impl<U: Authenticatable> Auth<U> {
     /// When no user matches, fails with a validation error that puts "These credentials do not
     /// match our records." on the user type's [`LOGIN_FIELD`](Authenticatable::LOGIN_FIELD), such
     /// as `email`. A browser is redirected back to the form with the error and its input, and a
-    /// JSON client gets a `422`. Also fails when [`validate`](Self::validate) or
-    /// [`login`](Self::login) fails.
+    /// JSON client gets a `422`. A throttled attempt reports the wait on the same field. Also
+    /// fails when [`validate`](Self::validate), [`login`](Self::login), or the rate limiter fails.
     pub fn attempt<'a>(&'a self, login: &'a str, password: &'a Password) -> PendingAttempt<'a, U> {
         PendingAttempt {
             auth: self,
             login,
             password,
             remember: false,
+            limit: None,
         }
     }
 
@@ -725,16 +731,6 @@ impl<U: Authenticatable> Auth<U> {
         self.set_user(Loaded::User(Arc::new(user.clone())));
 
         Ok(())
-    }
-
-    async fn attempt_login(&self, login: &str, password: &Password, remember: bool) -> Result<U> {
-        let Some(user) = self.validate(login, password).await? else {
-            return Err(InvalidInput::new().with(U::LOGIN_FIELD, FAILED).into());
-        };
-
-        self.log_in(&user, remember).await?;
-
-        Ok(user)
     }
 
     fn log_out(&self, state: &Stateful<U>) -> Result<()> {
@@ -941,6 +937,7 @@ pub struct PendingAttempt<'a, U: Authenticatable> {
     login: &'a str,
     password: &'a Password,
     remember: bool,
+    limit: Option<Limit>,
 }
 
 impl<U: Authenticatable> fmt::Debug for PendingAttempt<'_, U> {
@@ -948,6 +945,7 @@ impl<U: Authenticatable> fmt::Debug for PendingAttempt<'_, U> {
         f.debug_struct("PendingAttempt")
             .field("login", &self.login)
             .field("remember", &self.remember)
+            .field("limit", &self.limit)
             .finish_non_exhaustive()
     }
 }
@@ -961,6 +959,62 @@ impl<U: Authenticatable> PendingAttempt<'_, U> {
         self.remember = remember;
         self
     }
+
+    /// Limits attempts for this login and client [IP address](Request::ip).
+    ///
+    /// The limit ignores case and surrounding whitespace. The user provider still receives the
+    /// original login. Laravel counts each attempt before checking the password and clears the
+    /// count after a successful login.
+    ///
+    /// ```no_run
+    /// # use laravel::auth::{Auth, Authenticatable};
+    /// use laravel::rate_limit::Limit;
+    ///
+    /// # async fn example<U: Authenticatable>(auth: Auth<U>, password: laravel::hash::Password) -> laravel::Result<()> {
+    /// auth.attempt("taylor@example.com", &password)
+    ///     .throttle(Limit::per_minute(5))
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// When the limit is reached, awaiting the attempt returns a validation error on the user's
+    /// [`LOGIN_FIELD`](Authenticatable::LOGIN_FIELD) with the number of seconds to wait. Cache
+    /// errors propagate to the caller, including errors clearing the count after login.
+    pub fn throttle(mut self, limit: Limit) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
+    async fn run(self) -> Result<U> {
+        let key = if let Some(limit) = self.limit {
+            let ip = self.auth.stateful("attempt")?.ip;
+            let key = format!("login:{}|{ip}", self.login.trim().to_lowercase());
+
+            if let Err(error) = rate_limit::attempt(&key, limit).await? {
+                let seconds = error.retry_after_seconds();
+                let unit = if seconds == 1 { "second" } else { "seconds" };
+                let message = format!("Too many login attempts. Please try again in {seconds} {unit}.");
+
+                return Err(InvalidInput::new().with(U::LOGIN_FIELD, message).into());
+            }
+
+            Some(key)
+        } else {
+            None
+        };
+
+        let Some(user) = self.auth.validate(self.login, self.password).await? else {
+            return Err(InvalidInput::new().with(U::LOGIN_FIELD, FAILED).into());
+        };
+
+        self.auth.log_in(&user, self.remember).await?;
+
+        if let Some(key) = key {
+            rate_limit::clear(&key).await?;
+        }
+
+        Ok(user)
+    }
 }
 
 impl<'a, U: Authenticatable> IntoFuture for PendingAttempt<'a, U> {
@@ -968,7 +1022,7 @@ impl<'a, U: Authenticatable> IntoFuture for PendingAttempt<'a, U> {
     type IntoFuture = BoxFuture<'a, Result<U>>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(self.auth.attempt_login(self.login, self.password, self.remember))
+        Box::pin(self.run())
     }
 }
 

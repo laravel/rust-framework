@@ -16,6 +16,7 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 
 ### Added
 
+* [`auth.attempt(...).throttle(limit)`](docs/authentication.md#throttling-login-attempts) limits login attempts by email address or username and IP address. A successful login clears the count.
 * [`attach_missing`](docs/model-relationships.md#attaching-and-syncing-join-rows) adds missing links to a many-to-many relationship and keeps existing links. If you pass join row values, Laravel writes them on both new and existing links. [#706](https://github.com/laravel/rust-framework/pull/706), [#1118](https://github.com/laravel/rust-framework/pull/1118)
 * [Request guards](docs/authentication.md#fallback-guards) can try another guard with `or`, fall back to the session with `or_session`, or allow guests with `optional`. Handlers can extract `Option<Authenticated<User>>` to accept guests. [#548](https://github.com/laravel/rust-framework/pull/548), [#656](https://github.com/laravel/rust-framework/pull/656)
 * `remember_for` sets how long remembered logins last. `logout_current_device` signs the user out on this device without invalidating remembered logins elsewhere. [#790](https://github.com/laravel/rust-framework/pull/790), [#383](https://github.com/laravel/rust-framework/pull/383)
