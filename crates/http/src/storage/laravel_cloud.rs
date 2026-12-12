@@ -195,43 +195,12 @@ impl LaravelCloud {
         }
     }
 
-    pub fn presign_download(
+    pub(super) fn presign(
         &self,
         path: &str,
         expires: SystemTime,
-        options: &super::web::TemporaryUrlOptions,
+        operation: super::web::Operation<'_>,
     ) -> Result<super::web::SignedRequest> {
-        let (now, seconds) = self.presign_ttl(expires)?;
-        let extra_query = options.response_query_pairs();
-        let url = self.presigned_url(&Method::GET, path, now, seconds, &extra_query, &[])?;
-        Ok(super::web::SignedRequest {
-            url,
-            method: Method::GET,
-            headers: HeaderMap::new(),
-        })
-    }
-
-    pub fn presign_upload(
-        &self,
-        path: &str,
-        expires: SystemTime,
-        options: &super::web::TemporaryUploadOptions,
-    ) -> Result<super::web::SignedRequest> {
-        let (now, seconds) = self.presign_ttl(expires)?;
-        let extra_headers = options.signed_header_pairs();
-        let url = self.presigned_url(&Method::PUT, path, now, seconds, &[], &extra_headers)?;
-        let mut headers = HeaderMap::new();
-        for (name, value) in extra_headers {
-            headers.insert(name, HeaderValue::try_from(value).map_err(backend)?);
-        }
-        Ok(super::web::SignedRequest {
-            url,
-            method: Method::PUT,
-            headers,
-        })
-    }
-
-    fn presign_ttl(&self, expires: SystemTime) -> Result<(SystemTime, u64)> {
         let now = SystemTime::now();
         let seconds = expires
             .duration_since(now)
@@ -243,50 +212,50 @@ impl LaravelCloud {
                 "Laravel Cloud can't sign a URL that lasts more than seven days",
             ));
         }
-        Ok((now, seconds))
-    }
-
-    fn presigned_url(
-        &self,
-        method: &Method,
-        path: &str,
-        now: SystemTime,
-        seconds: u64,
-        extra_query: &[(&str, &str)],
-        extra_headers: &[(header::HeaderName, &str)],
-    ) -> Result<String> {
+        let method = operation.method();
+        let mut url = self.url(&self.path(path), "")?;
+        let mut headers = BTreeMap::from([("host".to_owned(), host(&url))]);
+        let mut required = HeaderMap::new();
+        if let super::web::Operation::Upload(Some(value)) = operation {
+            required.insert(header::CONTENT_TYPE, HeaderValue::try_from(value)?);
+            let canonical = value
+                .split(' ')
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            headers.insert("content-type".into(), canonical);
+        }
+        let names = signed_header_names(&headers);
         let date = amz_date(now)?;
         let scope = scope(&date, &self.config.region);
         let credential = format!("{}/{scope}", self.config.credentials.access_key);
         let expires = seconds.to_string();
-        let base_url = self.url(&self.path(path), "")?;
-        let mut headers = BTreeMap::from([("host".to_owned(), host(&base_url))]);
-        for (name, value) in extra_headers {
-            headers.insert(name.as_str().to_owned(), canonical_header_value(value));
-        }
-        let signed_headers = headers.keys().map(String::as_str).collect::<Vec<_>>().join(";");
         let mut query = vec![
             ("X-Amz-Algorithm", "AWS4-HMAC-SHA256"),
             ("X-Amz-Credential", credential.as_str()),
             ("X-Amz-Date", date.as_str()),
             ("X-Amz-Expires", expires.as_str()),
-            ("X-Amz-SignedHeaders", signed_headers.as_str()),
+            ("X-Amz-SignedHeaders", names.as_str()),
         ];
         if let Some(token) = &self.config.credentials.session_token {
             query.push(("X-Amz-Security-Token", token));
         }
-        query.extend_from_slice(extra_query);
-        let url = self.url(&self.path(path), &canonical_query(&query))?;
+        query.extend(operation.response_parameters());
+        url.set_query(Some(&canonical_query(&query)));
         let (_, signature) = sign(
             &self.config.credentials.secret_key,
             &self.config.region,
             &date,
-            method,
+            &method,
             &url,
             &headers,
             "UNSIGNED-PAYLOAD",
         );
-        Ok(format!("{url}&X-Amz-Signature={signature}"))
+        Ok(super::web::SignedRequest {
+            url: format!("{url}&X-Amz-Signature={signature}"),
+            method,
+            headers: required,
+        })
     }
 }
 
@@ -478,25 +447,6 @@ fn canonical_query(pairs: &[(&str, &str)]) -> String {
         .join("&")
 }
 
-/// Normalizes a header value for SigV4 canonical headers by trimming leading and trailing ASCII
-/// spaces and collapsing sequential ASCII spaces into a single space, matching `aws-sigv4`.
-fn canonical_header_value(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    let mut prev_space = false;
-    for ch in value.trim_matches(' ').chars() {
-        if ch == ' ' {
-            if !prev_space {
-                out.push(' ');
-                prev_space = true;
-            }
-        } else {
-            out.push(ch);
-            prev_space = false;
-        }
-    }
-    out
-}
-
 fn hmac(key: &[u8], data: &str) -> [u8; 32] {
     let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("HMAC accepts keys of any size");
     mac.update(data.as_bytes());
@@ -505,6 +455,10 @@ fn hmac(key: &[u8], data: &str) -> [u8; 32] {
 
 fn scope(date: &str, region: &str) -> String {
     format!("{}/{region}/s3/aws4_request", &date[..8])
+}
+
+fn signed_header_names(headers: &BTreeMap<String, String>) -> String {
+    headers.keys().map(String::as_str).collect::<Vec<_>>().join(";")
 }
 
 /// Signs a request with AWS Signature Version 4. `headers` holds every signed header, including
@@ -519,7 +473,7 @@ fn sign(
     payload: &str,
 ) -> (String, String) {
     let scope = scope(date, region);
-    let names = headers.keys().map(String::as_str).collect::<Vec<_>>().join(";");
+    let names = signed_header_names(headers);
     let mut canonical = format!("{method}\n{}\n{}\n", url.path(), url.query().unwrap_or_default());
     for (name, value) in headers {
         let _ = writeln!(canonical, "{name}:{value}");
@@ -707,79 +661,5 @@ mod tests {
             metadata.last_modified,
             Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_795_539_975))
         );
-    }
-
-    #[test]
-    fn canonical_header_value_matches_sigv4_space_rules() {
-        assert_eq!(
-            canonical_header_value("  inline;\tfilename=\"a   b.pdf\"  "),
-            "inline;\tfilename=\"a b.pdf\""
-        );
-    }
-
-    #[cfg(feature = "s3")]
-    #[tokio::test]
-    async fn presigned_upload_with_tab_header_matches_aws_sdk_signature() {
-        let now = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-        let ttl = 300;
-        let disposition = "inline;\tfilename=\"a  b.pdf\"";
-        let cloud = LaravelCloud::new(LaravelCloudDisk::new(
-            "fls-bucket",
-            "https://s3.us-east-1.amazonaws.com",
-            "AKIAIOSFODNN7EXAMPLE",
-            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-        ));
-        let cloud_url = cloud
-            .presigned_url(
-                &Method::PUT,
-                "folder/report.pdf",
-                now,
-                ttl,
-                &[("x-id", "PutObject")],
-                &[(header::CONTENT_DISPOSITION, disposition)],
-            )
-            .unwrap();
-
-        let credentials = aws_sdk_s3::config::Credentials::new(
-            "AKIAIOSFODNN7EXAMPLE",
-            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-            None,
-            None,
-            "test",
-        );
-        let sdk_config = aws_sdk_s3::Config::builder()
-            .behavior_version_latest()
-            .region(aws_sdk_s3::config::Region::new("auto"))
-            .endpoint_url("https://s3.us-east-1.amazonaws.com")
-            .force_path_style(true)
-            .credentials_provider(credentials)
-            .build();
-        let sdk_client = aws_sdk_s3::Client::from_conf(sdk_config);
-        let presigning = aws_sdk_s3::presigning::PresigningConfig::builder()
-            .start_time(now)
-            .expires_in(std::time::Duration::from_secs(ttl))
-            .build()
-            .unwrap();
-        let sdk_req = sdk_client
-            .put_object()
-            .bucket("fls-bucket")
-            .key("folder/report.pdf")
-            .content_disposition(disposition)
-            .presigned(presigning)
-            .await
-            .unwrap();
-
-        let cloud_query = url::Url::parse(&cloud_url)
-            .unwrap()
-            .query_pairs()
-            .into_owned()
-            .collect::<BTreeMap<_, _>>();
-        let sdk_query = url::Url::parse(sdk_req.uri())
-            .unwrap()
-            .query_pairs()
-            .into_owned()
-            .collect::<BTreeMap<_, _>>();
-        assert_eq!(cloud_query["X-Amz-SignedHeaders"], sdk_query["X-Amz-SignedHeaders"]);
-        assert_eq!(cloud_query["X-Amz-Signature"], sdk_query["X-Amz-Signature"]);
     }
 }

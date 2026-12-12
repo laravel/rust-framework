@@ -118,29 +118,39 @@ impl S3 {
         }
     }
 
-    pub async fn presign_download(
+    pub(super) async fn presign(
         &self,
         path: &str,
         expires: SystemTime,
-        options: &super::web::TemporaryUrlOptions,
+        operation: super::web::Operation<'_>,
     ) -> Result<super::web::SignedRequest> {
         let duration = expires
             .duration_since(SystemTime::now())
             .map_err(|_| error::unsupported("S3 can't sign a URL whose expiration has passed"))?;
         let config = aws_sdk_s3::presigning::PresigningConfig::expires_in(duration).map_err(backend)?;
         let client = self.client().await;
-        let request = client
-            .get_object()
-            .bucket(&self.config.bucket)
-            .key(path)
-            .set_response_content_type(options.content_type.clone())
-            .set_response_content_disposition(options.content_disposition.clone())
-            .set_response_cache_control(options.cache_control.clone())
-            .set_response_content_encoding(options.content_encoding.clone())
-            .set_response_content_language(options.content_language.clone())
-            .presigned(config)
-            .await
-            .map_err(backend)?;
+        let request = match operation {
+            super::web::Operation::Upload(content_type) => client
+                .put_object()
+                .bucket(&self.config.bucket)
+                .key(path)
+                .set_content_type(content_type.map(str::to_owned))
+                .presigned(config)
+                .await
+                .map_err(backend)?,
+            super::web::Operation::Download {
+                disposition,
+                content_type,
+            } => client
+                .get_object()
+                .bucket(&self.config.bucket)
+                .key(path)
+                .set_response_content_disposition(disposition.map(str::to_owned))
+                .set_response_content_type(content_type.map(str::to_owned))
+                .presigned(config)
+                .await
+                .map_err(backend)?,
+        };
         let mut headers = http::HeaderMap::new();
         for (name, value) in request.headers() {
             headers.insert(
@@ -150,42 +160,7 @@ impl S3 {
         }
         Ok(super::web::SignedRequest {
             url: request.uri().to_string(),
-            method: http::Method::GET,
-            headers,
-        })
-    }
-
-    pub async fn presign_upload(
-        &self,
-        path: &str,
-        expires: SystemTime,
-        options: &super::web::TemporaryUploadOptions,
-    ) -> Result<super::web::SignedRequest> {
-        let duration = expires
-            .duration_since(SystemTime::now())
-            .map_err(|_| error::unsupported("S3 can't sign a URL whose expiration has passed"))?;
-        let config = aws_sdk_s3::presigning::PresigningConfig::expires_in(duration).map_err(backend)?;
-        let client = self.client().await;
-        let request = client
-            .put_object()
-            .bucket(&self.config.bucket)
-            .key(path)
-            .set_content_type(options.content_type.clone())
-            .set_cache_control(options.cache_control.clone())
-            .set_content_disposition(options.content_disposition.clone())
-            .presigned(config)
-            .await
-            .map_err(backend)?;
-        let mut headers = http::HeaderMap::new();
-        for (name, value) in request.headers() {
-            headers.insert(
-                http::header::HeaderName::from_bytes(name.as_bytes()).map_err(backend)?,
-                http::HeaderValue::from_str(value).map_err(backend)?,
-            );
-        }
-        Ok(super::web::SignedRequest {
-            url: request.uri().to_string(),
-            method: http::Method::PUT,
+            method: operation.method(),
             headers,
         })
     }

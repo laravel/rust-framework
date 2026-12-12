@@ -12,6 +12,7 @@
     - [Downloading files](#downloading-files)
     - [File URLs](#file-urls)
     - [Temporary URLs](#temporary-urls)
+    - [File paths](#file-paths)
     - [File metadata](#file-metadata)
 - [Storing files](#storing-files)
     - [Streaming large files](#streaming-large-files)
@@ -324,24 +325,17 @@ let url = storage::temporary_url("invoices/1.pdf", 5.minutes()).await?;
 
 On a local disk, Laravel signs the URL with `APP_KEY` and serves it from the disk's [mount](#the-public-disk). On S3 and Laravel Cloud, the presigned URL directs the browser straight to your bucket.
 
-You can override response headers on a temporary download URL (such as forcing a download filename, setting an inline MIME type, or setting `Cache-Control`) with `temporary_url_with` and `TemporaryUrlOptions`:
+If you'd like the browser to save the file under a different name, call `temporary_url` on a download response. Laravel includes the filename and content type in the signature:
 
 ```rust
-use laravel::prelude::*;
-use laravel::storage::{self, TemporaryUrlOptions};
-
-let url = storage::temporary_url_with(
-    "invoices/1.pdf",
-    5.minutes(),
-    TemporaryUrlOptions::new()
-        .content_type("application/pdf")
-        .content_disposition("inline; filename=\"invoice-1.pdf\"")
-        .cache_control("private, no-store"),
-)
-.await?;
+let url = storage::download("invoices/1.pdf")?
+    .name("Invoice.pdf")
+    .content_type("application/pdf")
+    .temporary_url(5.minutes())
+    .await?;
 ```
 
-Note that an explicit `Cache-Control` `max-age` starts when the response is served, not when the signed URL was issued, so prefer `private, no-store` for private files whose access should end at URL expiry.
+For an inline preview, start with `storage::response("invoices/1.pdf")?` instead.
 
 You can also let browsers upload directly to a disk (avoiding routing large files like videos through your application server on S3 or Laravel Cloud) using `temporary_upload_url`, which returns the signed URL, HTTP method, and required headers:
 
@@ -351,19 +345,30 @@ let upload = storage::temporary_upload_url("incoming/video.mp4", 5.minutes()).aw
 // Send upload.url, upload.method, and upload.headers to the browser...
 ```
 
-To sign upload headers such as `Content-Type` or `Cache-Control` into the request, use `temporary_upload_url_with` and `TemporaryUploadOptions`. The returned `upload.headers` includes the signed headers the client must send unchanged:
+To require the browser to send a particular `Content-Type` header, use `temporary_upload_url_with_type`. The signature checks the header, so you still need to validate the file's contents:
 
 ```rust
-use laravel::prelude::*;
-use laravel::storage::{self, TemporaryUploadOptions};
-
-let upload = storage::temporary_upload_url_with(
-    "incoming/invoice.pdf",
-    5.minutes(),
-    TemporaryUploadOptions::new().content_type("application/pdf"),
-)
-.await?;
+let upload = storage::temporary_upload_url_with_type(
+    "incoming/video.mp4", 5.minutes(), "video/mp4",
+).await?;
 ```
+
+<a name="file-paths"></a>
+### File paths
+
+Some tools only work with a real file on disk, like an image library or a command-line program. On a local disk, the `path` method returns where a file lives on the filesystem, and an empty path returns the disk's root. It returns `None` for non-local disks like S3 or Laravel Cloud buckets, where you should read the file's bytes instead:
+
+```rust
+use laravel::storage;
+
+if let Some(path) = storage::disk("local")?.path("imports/orders.csv")? {
+    // Hand `path` to a program that reads files...
+}
+```
+
+The `storage::path` function does the same for the default disk.
+
+A [read-through disk](#read-through-disks) returns its primary disk's path, even for a file that so far exists only on its fallback, and a [fake](#testing) disk returns a path inside its temporary directory. Neither the file nor its parent directories have to exist yet, so make sure the directory exists (for example with `make_directory`) before handing the path to a program that writes to it. Laravel's own reads and writes refuse a symbolic link that leads outside the disk's root, but a program you hand the path to follows it.
 
 <a name="file-metadata"></a>
 ### File metadata

@@ -186,7 +186,7 @@ async fn advance_claimed(
             }
             emit(RunCompleted {
                 run_id: id,
-                workflow: record.workflow.clone(),
+                workflow: record.workflow,
             })
             .await;
 
@@ -255,6 +255,15 @@ async fn fail(
     .await;
 
     Ok(Advanced::Failed(error))
+}
+
+pub(super) async fn retry(store: &dyn ErasedStore, run: &RunRecord) -> Result<bool> {
+    if !store.retry(run.id, now()).await? {
+        return Ok(false);
+    }
+    schedule(run.id, &run.workflow, &run.connection, &run.queue, None).await?;
+
+    Ok(true)
 }
 
 /// Cancel a run and dispatch [`RunCancelled`], returning whether the run was cancelled.

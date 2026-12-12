@@ -193,6 +193,10 @@ async fn mounts_serve_public_files_and_protect_nested_private_files() {
         .await;
     assert_eq!(public, "http://localhost/media/hello%20world.txt");
     app.get(&public).await.assert_ok().assert_see("public contents");
+    app.get(format!("{public}?response-content-disposition=attachment"))
+        .await
+        .assert_ok()
+        .assert_header("content-disposition", "inline; filename=\"hello world.txt\"");
     app.get("/media/private/invoice.txt").await.assert_not_found();
     app.get(&private)
         .await
@@ -237,6 +241,46 @@ async fn parent_mount_cannot_issue_urls_for_a_nested_disk() {
         );
     })
     .await;
+}
+
+#[tokio::test]
+async fn temporary_urls_bind_the_filename_and_content_type() {
+    let root = tempfile::tempdir().unwrap();
+    let app = app(root.path());
+    let (upload, download) = app
+        .scope(async || {
+            let upload = storage::temporary_upload_url_with_type("report", Duration::from_secs(60), "application/json")
+                .await
+                .unwrap();
+            let download = storage::download("report")
+                .unwrap()
+                .name("Q1 & Q2.json")
+                .content_type("application/json")
+                .temporary_url(Duration::from_secs(60))
+                .await
+                .unwrap();
+            (upload, download)
+        })
+        .await;
+    assert_eq!(upload.headers["content-type"], "application/json");
+    app.put(&upload.url).await.assert_forbidden();
+    app.put(&upload.url)
+        .header("content-type", "text/plain")
+        .await
+        .assert_forbidden();
+    app.get(&download).await.assert_not_found();
+    app.put(&upload.url)
+        .json(serde_json::json!([42]))
+        .await
+        .assert_no_content();
+    app.get(&download)
+        .await
+        .assert_ok()
+        .assert_see("42")
+        .assert_header("content-type", "application/json")
+        .assert_header("content-disposition", "attachment; filename=\"Q1 & Q2.json\"")
+        .assert_header("cache-control", "private, no-store");
+    app.get(download.replace("Q1", "Q3")).await.assert_not_found();
 }
 
 #[tokio::test]
@@ -515,116 +559,4 @@ async fn handlers_that_read_a_missing_file_or_an_invalid_path_are_server_errors(
         .unwrap_err();
     let not_found = missing.downcast_ref::<storage::NotFound>().expect("a missing file");
     assert_eq!(not_found.path(), "reports/missing.csv");
-}
-
-#[tokio::test]
-async fn temporary_url_options_apply_signed_response_overrides_and_enforce_upload_headers() {
-    let root = tempfile::tempdir().unwrap();
-    let app = app(root.path());
-
-    let (download_url, upload_req, public_url) = app
-        .scope(async || {
-            let private = storage::disk("local").unwrap();
-            private.put("reports/q4.bin", "pdf-bytes").await.unwrap();
-            let download = private
-                .temporary_url_with(
-                    "reports/q4.bin",
-                    Duration::from_secs(60),
-                    storage::TemporaryUrlOptions::new()
-                        .content_type("application/pdf")
-                        .content_disposition("inline; filename=\"q4.pdf\"")
-                        .cache_control("private, max-age=300")
-                        .content_encoding("gzip")
-                        .content_language("en-US"),
-                )
-                .await
-                .unwrap();
-
-            let upload = private
-                .temporary_upload_url_with(
-                    "incoming/invoice.bin",
-                    Duration::from_secs(60),
-                    storage::TemporaryUploadOptions::new()
-                        .content_type("application/pdf")
-                        .content_disposition("attachment; filename=\"café.pdf\""),
-                )
-                .await
-                .unwrap();
-
-            let public = storage::disk("public").unwrap();
-            public.put("banner.txt", "hello").await.unwrap();
-            let pub_url = public.url("banner.txt").await.unwrap();
-
-            (download, upload, pub_url)
-        })
-        .await;
-
-    let download_path = download_url.strip_prefix("http://localhost").unwrap();
-    let response = app.get(download_path).await;
-    response
-        .assert_ok()
-        .assert_header("content-type", "application/pdf")
-        .assert_header("content-disposition", "inline; filename=\"q4.pdf\"")
-        .assert_header("cache-control", "private, max-age=300")
-        .assert_header("content-encoding", "gzip")
-        .assert_header("content-language", "en-US")
-        .assert_see("pdf-bytes");
-
-    // An unsatisfiable range preserves Content-Range and private cache defaults without applying
-    // file representation overrides such as Content-Encoding.
-    let range_error = app.get(download_path).header("range", "bytes=9999-").await;
-    range_error
-        .assert_status(416)
-        .assert_header("content-range", "bytes */9")
-        .assert_header("cache-control", "private, no-store")
-        .assert_header_missing("content-encoding");
-
-    // Tampering with a signed response override invalidates the URL.
-    let tampered = download_path.replace("application%2Fpdf", "text%2Fhtml");
-    app.get(&tampered).await.assert_not_found();
-
-    // Unsigned response overrides on a public mount are rejected.
-    let public_path = public_url.strip_prefix("http://localhost").unwrap();
-    app.get(format!("{public_path}?response-content-type=text%2Fhtml"))
-        .await
-        .assert_not_found();
-
-    // Signed upload headers (including UTF-8 header bytes) must be sent unchanged on PUT.
-    let upload_path = upload_req.url.strip_prefix("http://localhost").unwrap();
-    assert_eq!(
-        upload_req
-            .headers
-            .get(http::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok()),
-        Some("application/pdf")
-    );
-    assert_eq!(
-        upload_req
-            .headers
-            .get(http::header::CONTENT_DISPOSITION)
-            .map(http::HeaderValue::as_bytes),
-        Some("attachment; filename=\"café.pdf\"".as_bytes())
-    );
-    app.put(upload_path)
-        .body(b"%PDF-1.7".as_slice())
-        .await
-        .assert_status(403);
-    app.put(upload_path)
-        .header("content-type", "text/plain")
-        .header("content-disposition", "attachment; filename=\"café.pdf\"")
-        .body(b"%PDF-1.7".as_slice())
-        .await
-        .assert_status(403);
-    app.put(upload_path)
-        .header("content-type", "application/pdf")
-        .header("content-disposition", "attachment; filename=\"café.pdf\"")
-        .body(b"%PDF-1.7".as_slice())
-        .await
-        .assert_no_content();
-
-    app.scope(async || {
-        let private = storage::disk("local").unwrap();
-        assert_eq!(private.get("incoming/invoice.bin").await.unwrap(), "%PDF-1.7");
-    })
-    .await;
 }
