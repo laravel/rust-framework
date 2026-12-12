@@ -1861,7 +1861,7 @@ async fn join_table_writes_take_pairs_of_related_models_and_join_row_values() ->
 
             let changes = post
                 .tags()
-                .sync_without_detaching([
+                .attach_missing([
                     (2, db::values! { pinned: false }),
                     (3, db::values! { pinned: false }),
                     (2, db::values! { pinned: true }),
@@ -1875,10 +1875,7 @@ async fn join_table_writes_take_pairs_of_related_models_and_join_row_values() ->
                     updated: vec![3],
                 }
             );
-            assert_eq!(
-                post.tags().sync_without_detaching([2, 3]).await?,
-                SyncChanges::default()
-            );
+            assert_eq!(post.tags().attach_missing([2, 3]).await?, SyncChanges::default());
             assert_eq!(pinned().await?, [(1, true), (2, true), (3, false)]);
 
             Ok(())
@@ -2536,7 +2533,7 @@ async fn join_row_values_fill_from_a_form_and_build_in_steps() -> laravel::Resul
         );
         let changes = taylor
             .roles()
-            .sync_without_detaching((2, joined!(Membership { ..&untouched })))
+            .attach_missing((2, joined!(Membership { ..&untouched })))
             .await?;
         assert_eq!(changes, SyncChanges::default());
         assert_eq!(row(2).await?.updated_at, at("2026-11-03T09:00:00Z"));

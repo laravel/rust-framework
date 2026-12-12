@@ -546,7 +546,7 @@ async fn a_filtered_belongs_to_many_reads_and_writes_only_its_join_rows(app: App
         );
         assert_eq!(taylor.admin_roles().count().await?, 2);
 
-        let changes = taylor.admin_roles().sync_without_detaching(&deploys).await?;
+        let changes = taylor.admin_roles().attach_missing(&deploys).await?;
         assert_eq!(changes.attached, [3]);
         assert_eq!(taylor.admin_roles().count().await?, 3);
         assert_eq!(taylor.roles().count().await?, 4);

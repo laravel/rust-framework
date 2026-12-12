@@ -326,7 +326,7 @@ impl<J> fmt::Debug for JoinValues<J> {
 /// Builds the [`JoinValues`] of a join row from `column: value` pairs.
 ///
 /// Use the values in the writes of a `#[belongs_to_many]` relation with that join row: `attach`,
-/// both sync methods, `toggle`, `update_join_row`, and a factory's `has`. The compiler checks each column's
+/// `attach_missing`, `sync`, `toggle`, `update_join_row`, and a factory's `has`. The compiler checks each column's
 /// name and the type of its value, and a relation only accepts the values of its own join row. As
 /// in a struct literal, a variable with the same name as its column may stand alone, as `level`
 /// does here:

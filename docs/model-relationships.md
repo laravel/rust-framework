@@ -1019,10 +1019,10 @@ pub async fn update(post: Post, Valid(input): Valid<PostTags>) -> laravel::Resul
 }
 ```
 
-When you add tags to a post, the post may already have some of them. Use `sync_without_detaching` to attach the missing tags and keep all existing tags:
+If the post may already have some of the tags, use `attach_missing` to add the others without removing any existing tags:
 
 ```rust
-post.tags().sync_without_detaching([2, 3]).await?;
+post.tags().attach_missing([2, 3]).await?;
 ```
 
 If you want to flip the link state for a set of records, detaching any that are currently linked and attaching any that are not, call `toggle`:
@@ -1031,7 +1031,7 @@ If you want to flip the link state for a set of records, detaching any that are 
 post.tags().toggle([&rust, &release]).await?;
 ```
 
-Both sync methods and `toggle` return a `model::SyncChanges` struct listing the `attached`, `detached`, and `updated` keys:
+`attach_missing`, `sync`, and `toggle` return a `model::SyncChanges` struct listing the `attached`, `detached`, and `updated` keys:
 
 ```rust
 let changes = post.tags().sync([2, 3]).await?;
@@ -1041,7 +1041,7 @@ if !changes.attached.is_empty() {
 }
 ```
 
-To set extra columns on join rows as you link them, pair each model or key with `db::values!`. `attach` and `toggle` write those columns on new rows. Both sync methods also update existing rows for the keys you pass:
+To set extra columns on join rows as you link them, pair each model or key with `db::values!`. `attach` and `toggle` write those columns on new rows. `attach_missing` and `sync` also update existing rows for the keys you pass:
 
 ```rust
 use laravel::db;

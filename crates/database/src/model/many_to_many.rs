@@ -64,7 +64,7 @@ pub struct ManyToMany<P: Model, N: Model, J = ()> {
     join: PhantomData<fn() -> J>,
 }
 
-/// The keys that [`ManyToMany::sync`], [`ManyToMany::sync_without_detaching`], or
+/// The keys that [`ManyToMany::sync`], [`ManyToMany::attach_missing`], or
 /// [`ManyToMany::toggle`] attached, detached, or updated.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SyncChanges<K> {
@@ -283,10 +283,11 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
         self.sync_rows(join_rows(related), true)
     }
 
-    /// Attaches missing models and updates join rows like [`sync`](Self::sync), keeping all other links.
+    /// Attaches only the models in `related` that aren't linked yet, keeping all existing links.
     ///
-    /// Returns the attached and updated keys. `detached` is always empty. Concurrent calls can
-    /// both attach the same key.
+    /// Like [`sync`](Self::sync), this method writes any join row values you pass on both new
+    /// and existing links. It returns the attached and updated keys. `detached` is always empty.
+    /// Concurrent calls can both attach the same key.
     ///
     /// ```no_run
     /// # use laravel::model::{BelongsToMany, model};
@@ -294,7 +295,7 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
     /// # #[model] pub struct Tag { pub id: i64 }
     /// # async fn example(post: Post) -> laravel::Result<()> {
     /// post.tags().sync([1, 2]).await?;
-    /// let changes = post.tags().sync_without_detaching([2, 3]).await?;
+    /// let changes = post.tags().attach_missing([2, 3]).await?;
     /// assert_eq!(changes.attached, [3]);
     /// assert!(changes.detached.is_empty());
     /// # Ok(()) }
@@ -304,7 +305,7 @@ impl<P: Model, N: Model, J: JoinItem<N>> ManyToMany<P, N, J> {
     ///
     /// Returns an error when a query fails. Writes made before the error remain in the database.
     #[track_caller]
-    pub fn sync_without_detaching<K: IntoKeys<N, J::Values>>(
+    pub fn attach_missing<K: IntoKeys<N, J::Values>>(
         &self,
         related: K,
     ) -> impl Future<Output = Result<SyncChanges<N::Key>>> + Send + use<P, N, J, K> {
@@ -586,7 +587,7 @@ impl<P: Model, N: Model, J> Deref for ManyToMany<P, N, J> {
 /// The writes accept a model, a key, a reference to either, or an array, `Vec`, or slice of them.
 /// `#[model]` implements this trait for the model, its key, and references to them.
 ///
-/// `attach`, both sync methods, and `toggle` accept pairs of related models or keys and join row
+/// `attach`, `attach_missing`, `sync`, and `toggle` accept pairs of related models or keys and join row
 /// values of type `V`. For a relation without a join row, they're [`Values`] from
 /// `db::values!`. For a relation with a join row, they're the relation's
 /// [`JoinValues`](super::JoinValues) from [`joined!`](super::joined). A list of pairs gives each
