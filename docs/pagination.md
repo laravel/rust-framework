@@ -97,6 +97,7 @@ pub async fn index() -> laravel::Result<Json<Paginator<Post>>> {
     let posts = Post::query()
         .filter(Post::published.eq(true))
         .order_by(Post::created_at.desc())
+        .order_by(Post::id.desc())
         .paginate(15)
         .await?;
 
@@ -119,6 +120,7 @@ pub async fn index() -> laravel::Result<Json<Paginator<PostSummary>>> {
     let posts = Post::query()
         .filter(Post::published.eq(true))
         .order_by(Post::created_at.desc())
+        .order_by(Post::id.desc())
         .paginate(15)
         .await?
         .map(|post| PostSummary { id: post.id, title: post.title });
