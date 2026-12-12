@@ -239,6 +239,52 @@ async fn create_table() -> laravel::Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn instance_update_applies_arithmetic_to_assigned_embedded_columns() -> laravel::Result<()> {
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, db::Embed)]
+    pub struct Dimensions {
+        pub width: i64,
+        pub height: i64,
+    }
+
+    #[model(table = "parcels")]
+    pub struct Parcel {
+        pub id: i64,
+        #[embed]
+        pub size: Dimensions,
+    }
+
+    let app = Application::configure()
+        .replace_env(laravel::config::Env::from_iter([("DATABASE_URL", "sqlite::memory:")]))
+        .create();
+
+    app.scope(async || {
+        db::default_connection()?
+            .schema()
+            .create("parcels", |table| {
+                table.id();
+                table.big_integer("size_width");
+                table.big_integer("size_height");
+            })
+            .await?;
+
+        let mut parcel = create!(Parcel {
+            size: (Dimensions { width: 10, height: 11 })
+        })
+        .await?;
+        parcel
+            .update()
+            .size(Dimensions { width: 20, height: 30 })
+            .increment(Parcel::size.height, 5)
+            .await?;
+
+        assert_eq!(parcel.size, Dimensions { width: 20, height: 35 });
+        assert_eq!(parcel.fresh().await?.expect("the parcel").size, parcel.size);
+        Ok(())
+    })
+    .await
+}
+
 async fn columns_structs_write_each_column(app: Application) -> laravel::Result<()> {
     app.scope(async || {
         create_table().await?;

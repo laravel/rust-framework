@@ -234,9 +234,9 @@ impl<'a, M: Model> IntoFuture for UpdateBuilder<'a, M> {
         let update = async move {
             let key = key_of(model);
             let mut updated = model.clone();
-            let mut set = Vec::new();
+            let mut set = Draft::default();
             for value in values.resolve().await? {
-                set.push(value.column());
+                value.duplicate().put(&mut set);
                 value.apply(&mut updated);
             }
             for parent in parents {
@@ -250,7 +250,8 @@ impl<'a, M: Model> IntoFuture for UpdateBuilder<'a, M> {
                 };
                 applied.push(apply(&mut updated, current));
             }
-            applied.retain(|arithmetic| !set.contains(&arithmetic.column));
+            let set = set.values();
+            applied.retain(|arithmetic| set.get(arithmetic.column).is_none());
 
             let before = model.__without_relations();
             let event = write_changes(&mut updated, key, before, applied, location).await?;
