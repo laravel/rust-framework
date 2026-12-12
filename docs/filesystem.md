@@ -335,7 +335,7 @@ let url = storage::download("invoices/1.pdf")?
     .await?;
 ```
 
-For an inline preview, start with `storage::response("invoices/1.pdf")?` instead.
+For an inline preview, use `storage::response("invoices/1.pdf")?` instead.
 
 You can also let browsers upload directly to a disk (avoiding routing large files like videos through your application server on S3 or Laravel Cloud) using `temporary_upload_url`, which returns the signed URL, HTTP method, and required headers:
 
