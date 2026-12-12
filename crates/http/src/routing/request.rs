@@ -133,8 +133,9 @@ impl Request {
         })
     }
 
-    /// Finds the record named by the model's default route parameter, just as a handler
-    /// argument does. Use [`model`](Self::model) to name a different parameter.
+    /// Finds the record using [`RouteModel::PARAMETER`]. For `#[model]` types, the parameter
+    /// is the struct's name in snake case, such as `{blog_post}` for `BlogPost`.
+    /// Use [`model`](Self::model) to name a different parameter.
     ///
     /// ```no_run
     /// # use laravel::{http::Request, routing::RouteModel};

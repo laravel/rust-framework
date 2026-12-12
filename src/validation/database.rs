@@ -485,7 +485,8 @@ pub trait DatabaseRules {
     /// In a derive attribute, `unique(User::email, ignore = user)` calls
     /// [`ignore_user`](Unique::ignore_user), and `unique(Team::name, ignore = route("team"))`
     /// calls [`ignore_route`](Unique::ignore_route) for the column's model. `ignore = route` uses
-    /// the model's default parameter. `ignore = user("uuid")` also calls [`ignore_column`](Unique::ignore_column).
+    /// the model's name in snake case, such as `{team}` for `Team`.
+    /// `ignore = user("uuid")` also calls [`ignore_column`](Unique::ignore_column).
     ///
     /// The constructor returns the [`Unique`] builder, which can skip a row and filter the rows
     /// the rule checks. To list the rule with other rules, pass the rules as a tuple.

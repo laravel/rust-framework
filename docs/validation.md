@@ -561,7 +561,7 @@ pub struct UpdatePost {
 
 On a route like `PUT /posts/{post}`, Laravel finds the post and checks `PostPolicy::update` for the current user. A denial gets the policy's response, typically a `403` with its message.
 
-Since `{post}` is the default parameter for the `Post` that `PostPolicy::update` expects, you may omit the name:
+You may omit the parameter name when it matches the model's name in snake case. Since `PostPolicy::update` expects a `Post`, Laravel looks for `{post}`:
 
 ```rust
 #[validate(authorize(PostPolicy::update, route))]
@@ -600,7 +600,7 @@ impl StoreOrder {
 
 If no product has the ID in the URL, the request gets a `404`. Laravel finds the product once per request, so your handler may also take a `product: Product` argument without another query.
 
-Since the route uses the default parameter for `Product`, you may also use [`bound`](routing.md#records-in-route-parameters) to find it:
+You may also call [`request.bound()`](routing.md#records-in-route-parameters) here. Laravel takes the model's name in snake case, so asking for a `Product` tells Laravel to look for `{product}`:
 
 ```rust
 let product: Product = request.bound().await?;
@@ -1256,7 +1256,7 @@ pub async fn update(
 }
 ```
 
-The rule finds the team as a `team: Team` handler argument would, so it also works for a team route that uses a slug. Since `Team::name` tells Laravel which model to look up, you may omit the parameter name when the route uses the model's default, `{team}`:
+The rule finds the team as a `team: Team` handler argument would, so it also works for a team route that uses a slug. If you omit the parameter name, Laravel uses the model's name in snake case. Here, `Team::name` tells Laravel to look for `{team}`:
 
 ```rust
 #[validate(required, unique(Team::name, ignore = route))]
@@ -1317,7 +1317,7 @@ pub async fn store(
 
 A label from another project fails with "The selected label_ids.0 is invalid."
 
-When the route uses the default parameter for `Project`, you may shorten `route::<Project>("project")` to `route::<Project>()`:
+Since `{project}` matches `Project` in snake case, you may shorten `route::<Project>("project")` to `route::<Project>()`:
 
 ```rust
 #[validate(each(exists(

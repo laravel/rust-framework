@@ -389,7 +389,7 @@ pub async fn update(post: Post, Valid(input): Valid<UpdatePost>) -> laravel::Res
 
 `Valid<UpdatePost>` checks `PostPolicy::update` for the current user before it validates the input. A user who may not update the post gets the denial's response, not validation errors.
 
-When the parameter has the model's default name, you may write `route` instead of `route("post")`. Laravel uses the type that the policy method expects to find the parameter:
+If the route parameter matches the model's name in snake case, you may write `route` instead of `route("post")`. Here, Laravel looks for `{post}` because `PostPolicy::update` expects a `Post`:
 
 ```rust
 #[validate(authorize(PostPolicy::update, route))]
