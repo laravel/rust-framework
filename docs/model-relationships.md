@@ -647,7 +647,13 @@ let users = User::query()
     .await?;
 ```
 
-To list only users who have published at least one post, use `with_required_where`. Laravel uses the same condition to find the authors and load their posts:
+To list only users who have at least one post, use `with_required`. Laravel loads all of their posts, including drafts:
+
+```rust
+let authors = User::query().with_required(User::posts).get().await?;
+```
+
+If the directory should include only authors with at least one published post, use `with_required_where`. Laravel applies the condition both when finding authors and when loading their posts, so drafts never appear:
 
 ```rust
 let authors = User::query()
@@ -655,8 +661,6 @@ let authors = User::query()
     .get()
     .await?;
 ```
-
-If any post qualifies, `with_required(User::posts)` retrieves users who have at least one post and loads all their posts.
 
 To sort or limit the posts as well, pass a closure to the relationship's `query` method. For example, this loads each user's three most recent published posts:
 
