@@ -11,6 +11,10 @@ When upgrading across multiple versions, apply each version section between your
 
 ### Breaking API changes
 
+#### Models now have a `load_where` method
+
+If a `#[model]` struct defines a field or method named `load_where`, rename it to avoid a conflict with the new [relationship loader](model-relationships.md#loading-into-models-you-already-have). For a database column named `load_where`, add `#[column("load_where")]` to the renamed field. You don't need to rename the column.
+
 #### `laravel::str::Ulid` is a lowercase type of its own
 
 `laravel::str::Ulid` no longer re-exports the `ulid` crate's `Ulid`. It displays, serializes, and is stored in lowercase, as Laravel's ULIDs are, and it parses either case. Besides `timestamp_ms()`, it has no methods of its own:
