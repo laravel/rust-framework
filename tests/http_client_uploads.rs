@@ -8,7 +8,6 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{post, put};
 use laravel::Application;
-use laravel::OrAbort;
 use laravel::config::Env;
 use laravel::http::Request;
 use laravel::http::client::{self, Attachment, Error};
@@ -220,10 +219,17 @@ async fn unreadable_files_line_breaks_in_file_names_and_attachments_on_raw_bodie
     .await;
 }
 
+#[derive(serde::Deserialize, laravel::validation::Validate)]
+#[validate(anyone)]
+struct Photo {
+    #[validate(required)]
+    photo: laravel::http::UploadedFile,
+}
+
 async fn forward(request: Request) -> laravel::Result<&'static str> {
-    let photo = request.file("photo").or_abort(422)?;
+    let form: Photo = request.validate().await?;
     client::post("https://storage.example.com/photos")
-        .attach("photo", photo)
+        .attach("photo", &form.photo)
         .ensure_successful()
         .await?;
 

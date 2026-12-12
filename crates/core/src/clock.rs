@@ -40,7 +40,7 @@ pub fn system_now() -> SystemTime {
     Context::current().map_or_else(SystemTime::now, |context| context.clock().now())
 }
 
-/// [`system_now`] as a [`Timestamp`], for framework stores that write the time to a database.
+/// [`system_now`] as a [`Timestamp`].
 pub fn system_timestamp() -> Timestamp {
     Timestamp::try_from(system_now()).unwrap_or(Timestamp::MAX)
 }

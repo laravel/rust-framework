@@ -101,23 +101,6 @@ impl Ticks {
         })
     }
 
-    #[doc(hidden)]
-    pub fn validate(&self) -> Result<(), String> {
-        for (index, tick) in self.ticks.iter().enumerate() {
-            tick.validate()
-                .map_err(|error| format!("tick `{}`: {error}", tick.label()))?;
-
-            if let Some(name) = &tick.name
-                && self.ticks[..index]
-                    .iter()
-                    .any(|other| other.name.as_ref() == Some(name))
-            {
-                return Err(format!("two ticks are named `{name}`: give each a name of its own"));
-            }
-        }
-        Ok(())
-    }
-
     fn named(&self, name: &str) -> Option<&Tick> {
         self.ticks.iter().find(|tick| tick.name.as_deref() == Some(name))
     }
@@ -221,14 +204,21 @@ impl Tick {
     }
 
     async fn run(&self, app: &Arc<App>) -> Result<()> {
-        Context::new(Arc::clone(app), None)
-            .scope(self.invoke())
-            .instrument(self.span())
-            .await
+        let span = self.span();
+        let outcome = Context::new(Arc::clone(app), None)
+            .scope(panic::catch((self.call)()))
+            .instrument(span.clone())
+            .await;
+        if let Err(error) = &outcome {
+            crate::foundation::telemetry::fail(&span, error);
+        }
+
+        outcome
     }
 
     async fn run_and_report(&self, app: &Arc<App>, host: &Host) {
         let context = Context::new(Arc::clone(app), None);
+        let span = self.span();
 
         context
             .clone()
@@ -241,19 +231,25 @@ impl Tick {
                     }
                 });
                 if let Err(error) = run.await {
+                    crate::foundation::telemetry::fail(&tracing::Span::current(), &error);
                     context.report(error);
                 }
             })
-            .instrument(self.span())
+            .instrument(span)
             .await;
     }
 
-    async fn invoke(&self) -> Result<()> {
-        panic::catch((self.call)()).await
-    }
-
     fn span(&self) -> tracing::Span {
-        tracing::info_span!(target: crate::foundation::telemetry::TICK_TARGET, "tick", tick = self.label())
+        let label = self.label();
+        tracing::info_span!(
+            target: crate::foundation::telemetry::TICK_TARGET,
+            "tick",
+            tick = label,
+            otel.name = label,
+            sentry.name = label,
+            sentry.op = "tick",
+            otel.status_code = tracing::field::Empty,
+        )
     }
 }
 
@@ -276,13 +272,30 @@ impl fmt::Debug for Tick {
     }
 }
 
-pub fn check_dependencies(app: &App) -> Result<(), String> {
-    let ticks = app
-        .services
+fn registered(app: &App) -> Arc<Ticks> {
+    app.services
         .built::<Ticks>()
-        .expect("the application registers its ticks");
+        .expect("the application registers its ticks")
+}
 
-    for tick in &ticks.ticks {
+pub fn validate(ticks: &Ticks) -> Result<(), String> {
+    for (index, tick) in ticks.ticks.iter().enumerate() {
+        tick.validate()
+            .map_err(|error| format!("tick `{}`: {error}", tick.label()))?;
+
+        if let Some(name) = &tick.name
+            && ticks.ticks[..index]
+                .iter()
+                .any(|other| other.name.as_ref() == Some(name))
+        {
+            return Err(format!("two ticks are named `{name}`: give each a name of its own"));
+        }
+    }
+    Ok(())
+}
+
+pub fn check_dependencies(app: &App) -> Result<(), String> {
+    for tick in &registered(app).ticks {
         app.services
             .require(&tick.dependencies, &format!("the tick `{}`", tick.label()))?;
     }
@@ -299,7 +312,8 @@ impl Ticking {
     pub async fn finish(&self, app: &Arc<App>) {
         let running = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
         if let (Some(running), Some(host)) = (running, app.host.get()) {
-            running.finish(app, host).await;
+            let last = running.ticks.ticks.iter().filter(|tick| tick.run_on_shutdown);
+            futures_util::future::join_all(last.map(|tick| tick.run_and_report(app, host))).await;
         }
     }
 }
@@ -320,22 +334,12 @@ pub fn start(context: &Context, host: Host) {
     if app.host.set(host).is_err() {
         return;
     }
-    let ticks = app
-        .services
-        .built::<Ticks>()
-        .expect("the application registers its ticks");
+    let ticks = registered(app);
     let loops = (0..ticks.ticks.len())
         .map(|index| tokio::spawn(repeat(Arc::clone(&ticks), index, Arc::clone(app))))
         .collect();
 
     *app.part::<Ticking>().0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Running { ticks, loops });
-}
-
-impl Running {
-    async fn finish(self, app: &Arc<App>, host: &Host) {
-        let last = self.ticks.ticks.iter().filter(|tick| tick.run_on_shutdown);
-        futures_util::future::join_all(last.map(|tick| tick.run_and_report(app, host))).await;
-    }
 }
 
 impl Drop for Running {
@@ -374,10 +378,7 @@ async fn repeat(ticks: Arc<Ticks>, index: usize, app: Arc<App>) {
 }
 
 pub async fn run_named(app: &Arc<App>, name: &str) -> Option<Result<()>> {
-    let ticks = app
-        .services
-        .built::<Ticks>()
-        .expect("the application registers its ticks");
+    let ticks = registered(app);
     let tick = ticks.named(name)?;
 
     Some(tick.run(app).await)

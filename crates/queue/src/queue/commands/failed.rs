@@ -2,7 +2,6 @@ use crate::console::ConsoleInternals as _;
 use std::time::Duration;
 
 use comfy_table::Cell;
-use jiff::Timestamp;
 use serde_json::Value;
 
 use crate::Result;
@@ -109,7 +108,7 @@ impl Retry {
                     continue;
                 }
             };
-            failing |= !retry_and_report(&manager, &failed, &job, console).await;
+            failing |= !report_retry(job.id, &retry_job(&manager, &failed, &job).await, console);
         }
 
         Ok(u8::from(failing))
@@ -139,52 +138,31 @@ async fn retry_from_cloud(manager: &QueueManager, url: &str, console: &mut Conso
     let events = Events::new(&cloud.events);
     let mut retried = true;
     for job in jobs {
-        match requeue(manager, &job.connection, &job.queue, &job.payload).await {
-            Ok(()) => {
-                events.retried(&job).await;
-                console.success(format!("Failed job `{}` retried.", job.id));
-            }
-            Err(error) => {
-                console.error(format!(
-                    "failed job `{}` couldn't be retried: {}",
-                    job.id,
-                    clean(&error.to_string())
-                ));
-                retried = false;
-            }
+        let requeued = requeue(manager, &job.connection, &job.queue, &job.payload).await;
+        if requeued.is_ok() {
+            events.retried(&job).await;
         }
+        retried &= report_retry(&job.id, &requeued, console);
     }
 
     retried
 }
 
-pub(super) async fn retry_and_report(
-    manager: &QueueManager,
-    failed: &Failed,
-    job: &FailedJob,
-    console: &mut Console,
-) -> bool {
-    match retry(manager, failed, job).await {
-        Ok(()) => {
-            console.success(format!("Failed job `{}` retried.", job.id));
-            true
-        }
-        Err(error) => {
-            console.error(format!(
-                "failed job `{}` couldn't be retried: {}",
-                job.id,
-                clean(&error.to_string())
-            ));
-            false
-        }
-    }
+pub(super) async fn retry_job(manager: &QueueManager, failed: &Failed, job: &FailedJob) -> Result<()> {
+    requeue(manager, &job.connection, &job.queue, &job.payload).await?;
+    failed.forget(job.id).await.map(drop)
 }
 
-async fn retry(manager: &QueueManager, failed: &Failed, job: &FailedJob) -> Result<()> {
-    requeue(manager, &job.connection, &job.queue, &job.payload).await?;
-    failed.forget(job.id).await?;
+fn report_retry(id: impl std::fmt::Display, retried: &Result<()>, console: &mut Console) -> bool {
+    match retried {
+        Ok(()) => console.success(format!("Failed job `{id}` retried.")),
+        Err(error) => console.error(format!(
+            "failed job `{id}` couldn't be retried: {}",
+            clean(&error.to_string())
+        )),
+    }
 
-    Ok(())
+    retried.is_ok()
 }
 
 /// Push a failed job's payload back to its queue as though it were just dispatched.
@@ -240,12 +218,7 @@ impl Flush {
             console.warn(NOT_KEPT);
             return Ok(());
         };
-        let before = self.hours.map(|hours| {
-            crate::clock::system_timestamp()
-                .checked_sub(Duration::from_secs(u64::from(hours) * 3600))
-                .unwrap_or(Timestamp::MIN)
-        });
-        let deleted = failed.flush(before).await?;
+        let deleted = failed.flush(self.hours.map(super::hours_ago)).await?;
 
         match deleted {
             0 => console.info("No failed jobs found."),

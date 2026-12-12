@@ -11,7 +11,7 @@ use laravel::testing::MakesHttpRequests;
 use serde_json::json;
 use tokio::sync::Notify;
 
-use crate::redis::{key, server};
+use crate::support::redis::{key, server};
 
 /// Holds `/slow` requests after they've read the session, until the test releases them.
 #[derive(Default)]
@@ -42,9 +42,14 @@ fn application(prefix: &str) -> Application {
         })
         .with_routing(|routing, _| {
             routing.web(|route| {
+                #[derive(serde::Deserialize, laravel::validation::Validate)]
+                struct Remembered {
+                    #[serde(default)]
+                    name: String,
+                }
                 route.post("/remember", |request: Request| async move {
                     let session = request.session()?;
-                    session.put("name", request.string("name").unwrap_or_default());
+                    session.put("name", request.parse::<Remembered>()?.name);
                     Ok::<_, laravel::Error>(session.id())
                 });
                 route.get("/show", |request: Request| async move {
@@ -128,7 +133,8 @@ async fn sessions_are_kept_on_the_session_connection_for_their_lifetime() -> lar
     app.get("/show")
         .with_cookies_from(&first)
         .await
-        .assert_json(json!({ "id": id, "name": null }));
+        .assert_json_path("name", json!(null))
+        .assert_json_path_where("id", |fresh: String| fresh != id);
 
     Ok(())
 }

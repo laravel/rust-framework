@@ -73,11 +73,6 @@ impl HeadConfig {
         self
     }
 
-    #[doc(hidden)]
-    pub fn inertia_prop_name(&self) -> &str {
-        &self.inertia_prop
-    }
-
     /// An error page's layer. It starts with the status reason as the title, then merges the
     /// metadata for every error, then the metadata for this status.
     pub(crate) fn error_layer(&self, status: StatusCode) -> Head {
@@ -89,5 +84,19 @@ impl HeadConfig {
             Some(head) => layer.overlay(head.clone()),
             None => layer,
         }
+    }
+}
+
+/// What Laravel's own crates read from a [`HeadConfig`].
+///
+/// The `laravel` crate doesn't export this trait, so applications can't call these methods.
+pub trait HeadConfigInternals {
+    /// The name of the Inertia prop that carries the head.
+    fn inertia_prop_name(&self) -> &str;
+}
+
+impl HeadConfigInternals for HeadConfig {
+    fn inertia_prop_name(&self) -> &str {
+        &self.inertia_prop
     }
 }

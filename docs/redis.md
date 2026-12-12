@@ -22,7 +22,7 @@ Redis support is enabled through the `redis` Cargo feature, which is off by defa
 
 ```toml
 [dependencies]
-laravel-rust = { version = "1", features = ["redis"] }
+laravel-rust = { version = "0.1", features = ["redis"] }
 ```
 
 Without the feature, the `laravel::redis` module is not compiled. Enabling it also allows the [cache](cache.md#the-redis-store), [sessions](session.md#redis-sessions), and [queues](queues.md#redis) to store their data in Redis.
@@ -128,16 +128,21 @@ let names = redis.mget(&["user:1:name", "user:2:name"]).await?;
 let token = redis.get_del("invite:42").await?;
 ```
 
-To expire a key automatically, call `set_ex(key, value, seconds)` or `expire(key, seconds)` with a whole number of seconds (such as `300`).
+To expire a key automatically, pass a duration such as `5.minutes()` to `set_ex` or `expire`:
+
+```rust
+redis::expire("name", 5.minutes()).await?;
+```
 
 Because Redis values are stored as strings, serialize structured Rust types yourself when storing them. For example, these handlers store and retrieve a user's preferences as JSON:
 
 ```rust
 use laravel::prelude::*;
 use laravel::redis;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-#[derive(Serialize, Deserialize)]
+#[laravel::input]
+#[derive(Serialize)]
 pub struct Preferences {
     pub theme: String,
 }

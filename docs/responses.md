@@ -50,6 +50,7 @@ When building an API or returning structured data, wrap any `Serialize` value in
 
 ```rust
 use laravel::prelude::*;
+use serde::Serialize;
 
 #[derive(Serialize)]
 pub struct Health {
@@ -109,7 +110,7 @@ pub async fn about() -> View {
 }
 ```
 
-Sometimes you already have HTML that you trust, such as a terms of service page that your build step generates from Markdown. Wrap it in `Html::raw` to send it as HTML without escaping it:
+Sometimes you already have HTML that you trust, like a terms of service page that your build step generates from Markdown. Wrap it in `Html::raw` to send it as HTML without escaping it:
 
 ```rust
 use laravel::view::Html;
@@ -125,12 +126,11 @@ pub async fn terms() -> Html {
 If you'd like to build your frontend in React, Vue, or Svelte without building and maintaining a separate API, you may return an [Inertia](inertia.md) response instead of a server-rendered view. Pass the name of your frontend page component and its props to `inertia::render`:
 
 ```rust
-use laravel::inertia::{self, Response, props};
-use laravel::prelude::*;
+use laravel::inertia::{self, Page, props};
 
 use crate::models::Post;
 
-pub async fn show(post: Post) -> laravel::Result<Response> {
+pub async fn show(post: Post) -> Page {
     inertia::render("Posts/Show", props! { post })
 }
 ```
@@ -154,7 +154,7 @@ use crate::models::{Post, User};
 #[laravel::input(fills = Post)]
 #[validate(authenticated)]
 pub struct NewPost {
-    #[validate(required, max_length = 255)]
+    #[validate(required, max_length(255))]
     pub title: String,
     #[validate(required)]
     pub body: String,
@@ -179,15 +179,13 @@ pub async fn destroy(post: Post) -> laravel::Result<NoContent> {
 If you'd also like to tell the client where the new resource lives, attach a `Location` header with its URL. Calling `with_header` on `Created` turns it into a `Response`, so the handler returns `laravel::Result<Response>`:
 
 ```rust
-use laravel::url;
-
 pub async fn store(
     Authenticated(user): Authenticated<User>,
     Valid(input): Valid<NewPost>,
 ) -> laravel::Result<Response> {
     let post = create!(Post { user: &user, ..input }).await?;
 
-    let location = url::route(posts::show, &post)?;
+    let location = route!(posts::show, &post)?;
 
     Ok(Created(post).with_header("location", location))
 }
@@ -196,7 +194,7 @@ pub async fn store(
 <a name="status-codes-and-headers"></a>
 ### Status codes and headers
 
-Sometimes a handler needs to respond with a status code other than `200 OK`, such as `202 Accepted` after queuing a background export. To set a status code, return it in a tuple with your response body:
+Sometimes a handler needs to respond with a status code other than `200 OK`, like `202 Accepted` after queuing a background export. To set a status code, return it in a tuple with your response body:
 
 ```rust
 use laravel::prelude::*;
@@ -208,15 +206,15 @@ pub async fn export() -> (StatusCode, &'static str) {
 }
 ```
 
-If you already have a `Response`, you may change its status code with `with_status`, passing either a `StatusCode` or a numeric status code:
+You may also change the status code of any response with `with_status`, passing either a `StatusCode` or a numeric status code. On `View` and `Page`, `with_status` keeps the concrete type:
 
 ```rust
 pub async fn readiness() -> Response {
-    Response::new("Database unavailable").with_status(StatusCode::SERVICE_UNAVAILABLE)
+    "Database unavailable".with_status(StatusCode::SERVICE_UNAVAILABLE)
 }
 ```
 
-To attach a header to any response, call `with_header`, or call `with_headers` to attach several headers at once. A header you attach replaces any existing header of the same name, including defaults such as a view's `Content-Type`:
+To attach a header to any response, call `with_header`, or call `with_headers` to attach several headers at once. A header you attach replaces any existing header of the same name, including defaults like a view's `Content-Type`:
 
 ```rust
 use laravel::prelude::*;
@@ -253,7 +251,7 @@ pub async fn show(request: Request) -> Response {
 <a name="cookies"></a>
 ### Cookies
 
-Sometimes a handler needs to store a small value in the user's browser, such as their preferred color theme. You may attach a cookie to any outgoing response with `with_cookie`, and expire a cookie early with `without_cookie`:
+Sometimes a handler needs to store a small value in the user's browser, like their preferred color theme. You may attach a cookie to any outgoing response with `with_cookie`, and expire a cookie early with `without_cookie`:
 
 ```rust
 use laravel::prelude::*;
@@ -272,7 +270,7 @@ To learn more about cookie lifetimes, attributes, and how Laravel encrypts cooki
 <a name="redirects"></a>
 ## Redirects
 
-After saving a form or completing an action, you'll usually send the user to another page rather than render one directly. To redirect to a path or a full URL, such as a payment provider's checkout page, return `Redirect::to`. To send the user back to the page they came from, return `Redirect::back()`:
+After saving a form or completing an action, you'll usually send the user to another page rather than render one directly. To redirect to a path or a full URL (for example, a payment provider's checkout page), return `Redirect::to`. To send the user back to the page they came from, return `Redirect::back()`:
 
 ```rust
 use laravel::prelude::*;
@@ -293,7 +291,7 @@ You don't need to redirect back yourself when a submitted form is invalid. [Vali
 <a name="redirecting-to-routes"></a>
 ### Redirecting to routes
 
-To redirect to one of your application's routes, pass [its handler](routing.md#routes-are-identified-by-their-handlers) to `Redirect::route`. Route parameters work as they do in [`url::route`](urls.md#route-parameters): pass `()` when the route has no parameters, or pass a model to fill an ID parameter automatically. This handler creates a post from the [`NewPost`](#created-and-no-content) form and redirects to the new post's page:
+To redirect to one of your application's routes, pass [its handler](routing.md#routes-are-identified-by-their-handlers) to `redirect!` (available in the [prelude](prelude.md)). Route parameters work as they do in [`route!`](urls.md#route-parameters): pass the handler alone when the route has no parameters, pass positional parameters like a model, or pass named `key = value` pairs. This handler creates a post from the [`NewPost`](#created-and-no-content) form and redirects to the new post's page:
 
 ```rust
 use laravel::model::create;
@@ -307,20 +305,24 @@ pub async fn store(
 ) -> laravel::Result<Redirect> {
     let post = create!(Post { user: &user, ..input }).await?;
 
-    Ok(Redirect::route(posts::show, &post))
+    Ok(redirect!(posts::show, &post))
 }
 ```
 
-To scroll the user to a specific section of the destination page, such as the comments section of a post, chain `with_fragment` onto the redirect. For example, this redirects to `/posts/42#comments`:
+To attach query parameters to a redirect (the active tab or a filter, for example), pass named parameters directly or chain `with_query` with any `Serialize` value (key-value pairs or a struct). To scroll the user to a specific section of the destination page, like the comments section of a post, chain `with_fragment`. For example, this redirects to `/posts/42?tab=comments#reply`:
 
 ```rust
-Redirect::route(posts::show, &post).with_fragment("comments")
+redirect!(posts::show, &post)
+    .with_query([("tab", "comments")])
+    .with_fragment("reply")
 ```
+
+When you need a function rather than a macro, call `Redirect::route(handler, params)` directly.
 
 <a name="redirecting-with-flashed-session-data"></a>
 ### Redirecting with flashed session data
 
-Redirecting to a new page and [flashing data to the session](session.md#flash-data) often go together, such as showing a banner that confirms a form was saved. To flash a value for the next request, chain `with` onto the redirect:
+Redirecting to a new page and [flashing data to the session](session.md#flash-data) often go together, like showing a banner that confirms a form was saved. To flash a value for the next request, chain `with` onto the redirect:
 
 ```rust
 use laravel::prelude::*;
@@ -332,7 +334,9 @@ pub async fn update() -> Redirect {
 }
 ```
 
-The flashed value is available only for the next request. A view may read it with [`session("status")`](templates.md#session-data), and an Inertia page receives it in its [flash data](inertia.md#flash-data). Because flash data is stored in the session, `with` only works on routes in the `web` middleware group.
+The flashed value is available only for the next request. A view may read it with [`session("status")`](templates.md#session-data). Because `with` stores the value in the session, it only works on routes in the `web` middleware group.
+
+When redirecting from an Inertia handler, use [`inertia::flash`](inertia.md#flash-data) so the destination page receives the message in its `flash` field. An Inertia page can read a value from `Redirect::with` only if you pass it as a prop, for example by [sharing a session key](inertia.md#expired-pages).
 
 <a name="redirecting-to-the-intended-page"></a>
 ### Redirecting to the intended page
@@ -382,7 +386,7 @@ pub async fn report() -> File {
 <a name="file-responses"></a>
 ### File responses
 
-To display a file directly in the browser instead of downloading it, such as an image or a PDF, return `File::new`:
+To display a file directly in the browser instead of downloading it (an image or a PDF, for example), return `File::new`:
 
 ```rust
 use laravel::http::File;
@@ -406,7 +410,7 @@ pub async fn avatar(Params(id): Params<u64>) -> File {
 }
 ```
 
-If you generated a temporary file on disk solely for this response, such as a one-off export, call `delete_after_send` so Laravel removes the file once it's sent:
+If you generated a temporary file on disk solely for this response (a one-off export, for example), call `delete_after_send` so Laravel removes the file once it's sent:
 
 ```rust
 pub async fn export() -> File {
@@ -422,7 +426,7 @@ pub async fn export() -> File {
 <a name="downloads-of-generated-content"></a>
 ### Downloads of generated content
 
-Sometimes you want to offer generated content as a download, such as a CSV export, without writing a temporary file to disk first. Return a `Download` with the filename and contents, and Laravel sets the content type from the filename:
+Sometimes you want to offer generated content as a download, like a CSV export, without writing a temporary file to disk first. Return a `Download` with the filename and contents, and Laravel sets the content type from the filename:
 
 ```rust
 use laravel::http::Download;
@@ -442,7 +446,7 @@ pub async fn export() -> laravel::Result<Download> {
 }
 ```
 
-For a large export, holding the entire file in memory isn't practical. Instead, pass a [stream](#streamed-responses) of chunks to `Download::try_stream` when producing chunks can fail, such as reading rows with a model's `cursor`. Laravel sends each chunk as it's produced:
+For a large export, holding the entire file in memory isn't practical. Instead, pass a [stream](#streamed-responses) of chunks to `Download::try_stream` when producing chunks can fail (like reading rows with a model's `cursor`). Laravel sends each chunk as it's produced:
 
 ```rust
 use laravel::http::Download;
@@ -484,7 +488,7 @@ pub async fn deploy() -> Streamed {
 }
 ```
 
-`sender.send` fails once the client disconnects, so `?` stops the closure cleanly. If the closure returns any other error, Laravel [reports](errors.md#reporting-errors) it and closes the response abruptly, so the client can tell the stream was cut short.
+When the client disconnects, Laravel drops the closure at its current `.await` and `sender.send` fails without reporting an error, so `?` stops the closure cleanly. If you need async cleanup to run after a client leaves, move `sender` into `laravel::task::background` and wait on `sender.closed()`. If the closure returns any other error, Laravel [reports](errors.md#reporting-errors) it and closes the response abruptly, so the client can tell the stream was cut short.
 
 Streamed responses use `text/plain` by default. To send another content type, chain `content_type` onto the response:
 
@@ -511,7 +515,7 @@ On the frontend, you may consume a streamed response with the `useStream` hook f
 npm install @laravel/stream-react
 ```
 
-`useStream` sends a `POST` request, so register the route with `route.post` in `src/routes/web.rs`, such as `route.post("/deploy", deploys::deploy)`. The hook reads the CSRF token from the `XSRF-TOKEN` cookie that the `web` group sets. Once you invoke `send`, the hook automatically appends each incoming chunk to `data`:
+`useStream` sends a `POST` request, so register the route with `route.post` in `src/routes/web.rs` (`route.post("/deploy", deploys::deploy)`). The hook reads the CSRF token from the `XSRF-TOKEN` cookie that the `web` group sets. Once you invoke `send`, the hook automatically appends each incoming chunk to `data`:
 
 ```tsx
 import { useStream } from "@laravel/stream-react";
@@ -534,9 +538,9 @@ export default function Deploy() {
 <a name="streamed-json-responses"></a>
 ### Streamed JSON responses
 
-When you need to return a large list as JSON, such as every user in your database, loading the entire list into memory at once can be slow and expensive. Instead, return a `JsonStream`, which serializes and sends each item as it arrives.
+When you need to return a large list as JSON (every user in your database, for example), loading the entire list into memory at once can be slow and expensive. Instead, return a `JsonStream`, which serializes and sends each item as it arrives.
 
-Use `JsonStream::try_new` with a stream that can fail, such as a model query's `cursor`, which reads one row at a time from the database. By default, `JsonStream` sends the items as a JSON array:
+Use `JsonStream::try_new` with a stream that can fail, like a model query's `cursor`, which reads one row at a time from the database. By default, `JsonStream` sends the items as a JSON array:
 
 ```rust
 use laravel::http::JsonStream;
@@ -588,23 +592,20 @@ export default function Users() {
 <a name="event-streams"></a>
 ### Event streams
 
-When you want to push updates to a page as things happen on the server, such as live job progress or new tasks added to a list, return an `EventStream` to send server-sent events (`text/event-stream`). Use the `stream!` macro from `laravel::stream` to write an async loop that yields events as they happen. Each item you yield may be text, `Json`, `Html`, or a view, and Laravel sends it as an `update` event by default:
+When you want to push updates to a page as things happen on the server, such as live job progress or new tasks added to a list, return an `EventStream` to send server-sent events (`text/event-stream`). Pass an async closure to `EventStream::channel`, call `sender.send(...)` for each event, and use `?` for errors. Each value you send may be text, `Json`, `Html`, or a view, and Laravel sends it as an `update` event by default:
 
 ```rust
 use laravel::http::sse::EventStream;
 use laravel::prelude::*;
-use laravel::stream::stream;
 use laravel::task;
 use serde_json::json;
 
 use crate::models::Export;
 
-pub async fn progress(export: Export) -> EventStream {
-    EventStream::new(stream! {
-        let mut export = export;
-
+pub async fn progress(mut export: Export) -> EventStream {
+    EventStream::channel(async move |sender| {
         loop {
-            yield Json(json!({ "percent": export.percent }));
+            sender.send(Json(json!({ "percent": export.percent }))).await?;
 
             if export.percent >= 100 {
                 break;
@@ -612,26 +613,29 @@ pub async fn progress(export: Export) -> EventStream {
 
             task::sleep(1.seconds()).await;
 
-            match Export::find(export.id).await {
-                Ok(Some(updated)) => export = updated,
-                _ => break,
-            }
+            let Some(updated) = Export::find(export.id).await? else {
+                break;
+            };
+
+            export = updated;
         }
+
+        Ok(())
     })
 }
 ```
 
-When the user leaves the page, Laravel drops the stream and stops the loop at its next `.await`.
+When the client disconnects, Laravel drops the closure at its current `.await` and `sender.send` fails without reporting an error, so `?` stops the closure cleanly. If you need async cleanup to run after a client leaves, move `sender` into `laravel::task::background` and wait on `sender.closed()`. If the closure returns any other error, Laravel [reports](errors.md#reporting-errors) it and ends the stream without sending the final `</stream>` event.
 
 If you'd like to give an event a custom name that the browser can listen for separately, wrap its data in an `Event`:
 
 ```rust
 use laravel::http::sse::Event;
 
-yield Event::new("export-progress", Json(json!({ "percent": export.percent })));
+sender.send(Event::new("export-progress", Json(json!({ "percent": export.percent })))).await?;
 ```
 
-`EventStream::new` accepts any `Stream`, so you can also pass an existing stream such as a [Redis subscription](redis.md#pubsub) transformed with `StreamExt::map`.
+If you already have an infallible `Stream`, like a [Redis subscription](redis.md#pubsub) transformed with `StreamExt::map`, pass it directly to `EventStream::new`.
 
 On the frontend, the `useEventStream` hook from `@laravel/stream-react` or `@laravel/stream-vue` listens for `update` events and updates `message` as each one arrives:
 
@@ -678,6 +682,7 @@ If several handlers in your application return the same kind of response, you ma
 
 ```rust
 use laravel::prelude::*;
+use serde::Serialize;
 
 pub struct Accepted<T>(pub T);
 

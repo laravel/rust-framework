@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::{Address, Attachment, Email, Recipients, TransportOption};
 use crate::http::{IntoResponse, Response};
-use crate::view::{Format, Html, View};
+use crate::view::{Format, Html, View, ViewInternals as _};
 use crate::{Error, Result};
 
 /// An email the application sends, defined as a type that builds a [`Message`].
@@ -280,8 +280,19 @@ impl Message {
         let subject = subject.unwrap_or_default();
 
         check_addresses(&from, &reply_to, &to, &cc, &bcc)?;
-        let ascii = |addresses: Vec<Address>| addresses.into_iter().map(Address::into_ascii).collect::<Vec<_>>();
-        let (from, reply_to, to, cc, bcc) = (from.into_ascii(), ascii(reply_to), ascii(to), ascii(cc), ascii(bcc));
+        let ascii = |addresses: Vec<Address>| {
+            addresses
+                .into_iter()
+                .map(crate::mail::address::into_ascii)
+                .collect::<Vec<_>>()
+        };
+        let (from, reply_to, to, cc, bcc) = (
+            crate::mail::address::into_ascii(from),
+            ascii(reply_to),
+            ascii(to),
+            ascii(cc),
+            ascii(bcc),
+        );
         super::check_line(&subject, "the subject")?;
         check_headers(&headers)?;
         check_tags(&tags)?;
@@ -422,7 +433,7 @@ fn check_addresses(
     Ok(())
 }
 
-/// Headers that rendering or the transport sets from the email's own fields...
+/// Headers that rendering or the transport sets from the email's own fields.
 const RESERVED_HEADERS: [&str; 12] = [
     "bcc",
     "cc",

@@ -1,12 +1,12 @@
 use laravel::auth::{Authenticatable, UserProvider};
 use laravel::config::database::ConnectionConfig;
-use laravel::db::{self, col, sqlx::AssertSqlSafe};
+use laravel::db::{self, AssertSqlSafe, col};
 use laravel::hash::PasswordHash;
 use laravel::http::{Json, Request};
 use laravel::model::model;
 use laravel::routing::Params;
 use laravel::testing::prelude::*;
-use laravel::validation::{DatabaseRules, Rule, Rules, Valid, Validate, ValidationError};
+use laravel::validation::{DatabaseRules, Rule, Rules, Valid, Validate, ValidatesRequest, ValidationError};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -105,10 +105,8 @@ struct Registration {
     #[validate(each(exists("tags", "id")))]
     tag_ids: Vec<i64>,
     #[validate(exists("users", "id"))]
-    #[expect(dead_code, reason = "only validated")]
     owner_id: Option<u64>,
     #[validate(exists("teams", "slug"))]
-    #[expect(dead_code, reason = "only validated")]
     team_slug: Option<String>,
 }
 
@@ -134,17 +132,42 @@ struct JoinTeam {
 }
 
 #[derive(Deserialize, Validate)]
-#[validate(anyone)]
 struct Invitation {
     #[validate(required, email)]
     email: String,
 }
 
+impl ValidatesRequest for Invitation {
+    async fn authorize(_: &Request) -> laravel::Result<bool> {
+        Ok(true)
+    }
+
+    async fn rules(&self, request: &Request, rules: Rules) -> laravel::Result<Rules> {
+        let team: i64 = request.route("team").unwrap_or_default().parse().unwrap_or_default();
+
+        Ok(rules.field(
+            "email",
+            [Rule::unique_in::<String>("users", "email").filter(col("team_id").eq(team))],
+        ))
+    }
+}
+
 #[derive(Deserialize, Validate)]
-#[validate(anyone)]
 struct RenameTeam {
-    #[validate(required, max_length = 10)]
+    #[validate(required, max_length(10))]
     name: String,
+}
+
+impl ValidatesRequest for RenameTeam {
+    async fn authorize(_: &Request) -> laravel::Result<bool> {
+        Ok(true)
+    }
+
+    async fn rules(&self, request: &Request, rules: Rules) -> laravel::Result<Rules> {
+        let team: i64 = request.route("team").unwrap_or_default().parse().unwrap_or_default();
+
+        Ok(rules.field("name", [Rule::unique_in::<String>("teams", "name").ignore(team)]))
+    }
 }
 
 async fn register(Valid(registration): Valid<Registration>) -> Json<Value> {
@@ -159,25 +182,12 @@ async fn join_team(Valid(form): Valid<JoinTeam>) -> String {
     form.team_id.to_string()
 }
 
-async fn invite(Params(team): Params<i64>, request: Request) -> laravel::Result<String> {
-    let form: Invitation = request
-        .validate_with(|rules| {
-            rules.field(
-                "email",
-                [Rule::unique_in::<String>("users", "email").filter(col("team_id").eq(team))],
-            )
-        })
-        .await?;
-
-    Ok(format!("{team}: {}", form.email))
+async fn invite(Params(team): Params<i64>, Valid(form): Valid<Invitation>) -> String {
+    format!("{team}: {}", form.email)
 }
 
-async fn rename_team(Params(team): Params<i64>, request: Request) -> laravel::Result<String> {
-    let form: RenameTeam = request
-        .validate_with(|rules| rules.field("name", [Rule::unique_in::<String>("teams", "name").ignore(team)]))
-        .await?;
-
-    Ok(form.name)
+async fn rename_team(Valid(form): Valid<RenameTeam>) -> String {
+    form.name
 }
 
 fn application(connection: ConnectionConfig) -> Application {
@@ -300,13 +310,13 @@ async fn check_database_rules(app: Application) -> laravel::Result<()> {
             db::Driver::Postgres => Ok(false),
             _ => {
                 db::table("teams")
-                    .filter(db::col("slug").eq("laravel\0"))
+                    .filter(db::col("slug").eq("lara\0vel"))
                     .exists()
                     .await
             }
         })
         .await?;
-    let response = app.post("/register").json(register(u64::MAX, "laravel\0")).await;
+    let response = app.post("/register").json(register(u64::MAX, "lara\0vel")).await;
     response.assert_status(422);
     let mut errors = json!({ "owner_id": ["The selected owner id is invalid."] });
     if !nul_matches {
@@ -438,20 +448,29 @@ async fn database_rules_look_up_submitted_values_as_the_fields_type() -> laravel
     check_database_rules(app.clone()).await?;
 
     let input = serde_json::from_value(json!({ "name": "Laravel" }))?;
-    let rules = Rules::new().field(
-        "name",
-        (
-            Rule::required(),
-            Rule::unique_in::<String>("teams", "name").ignore(None::<i64>),
+    for rules in [
+        Rules::new().field(
+            "name",
+            (
+                Rule::required(),
+                Rule::unique_in::<String>("teams", "name").ignore(None::<i64>),
+            ),
         ),
-    );
-    assert!(
-        matches!(
-            app.scope(async || rules.validate(&input).await).await,
-            Err(ValidationError::Invalid(_))
+        Rules::new().field(
+            "name",
+            [Rule::unique_in::<String>("teams", "name")
+                .ignore(None::<String>)
+                .ignore_column("archived_at")],
         ),
-        "a null ID skips no row"
-    );
+    ] {
+        assert!(
+            matches!(
+                app.scope(async || rules.validate(&input).await).await,
+                Err(ValidationError::Invalid(_))
+            ),
+            "a null ID skips no row, including rows whose ignored column is null"
+        );
+    }
 
     let rules = {
         let slug = "laravel".to_owned();
@@ -475,6 +494,33 @@ async fn database_rules_look_up_submitted_values_as_the_fields_type() -> laravel
     };
     let error = app.scope(async || rules.validate(&input).await).await.unwrap_err();
     assert_eq!(error.invalid().errors()["name"], ["The name has already been taken."]);
+
+    // Unparseable values must never silently pass `exists_in::<T>` or `unique_in::<T>`, even without struct decoding...
+    let exists_rules = Rules::new().field("team_id", [Rule::exists_in::<i64>("teams", "id")]);
+    let bad_id = serde_json::from_value(json!({ "team_id": "not-an-int" }))?;
+    let error = app
+        .scope(async || exists_rules.validate(&bad_id).await)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.invalid().errors()["team_id"],
+        ["The team id field must be an integer."]
+    );
+
+    let unique_rules = Rules::new().field("team_id", [Rule::unique_in::<i64>("teams", "id")]);
+    let error = app
+        .scope(async || unique_rules.validate(&bad_id).await)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.invalid().errors()["team_id"],
+        ["The team id field must be an integer."]
+    );
+
+    let good_id = serde_json::from_value(json!({ "team_id": "2" }))?;
+    app.scope(async || exists_rules.validate(&good_id).await).await?;
+    let unused_id = serde_json::from_value(json!({ "team_id": "999" }))?;
+    app.scope(async || unique_rules.validate(&unused_id).await).await?;
 
     Ok(())
 }
@@ -544,9 +590,8 @@ async fn misconfigured_database_rules_fail_validation_instead_of_rejecting_input
     Ok(())
 }
 
-const MISSING_TABLE_RULE: u32 = line!() + 4;
+const MISSING_TABLE_RULE: u32 = line!() + 3;
 #[derive(Deserialize, Validate)]
-#[expect(dead_code, reason = "only validated")]
 struct MissingTable {
     #[validate(exists("missing_table", "email"))]
     email: String,
@@ -558,7 +603,6 @@ struct Region {
 }
 
 #[derive(Deserialize, Validate)]
-#[expect(dead_code, reason = "only validated")]
 struct Office {
     #[validate(required, exists(Region::id))]
     region_id: i64,

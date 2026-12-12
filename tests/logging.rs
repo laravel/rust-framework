@@ -1,5 +1,4 @@
-use std::io;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::Arc;
 
 use laravel::Application;
 use laravel::config::Env;
@@ -8,85 +7,10 @@ use laravel::http::{Request, RequestId};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
 use serde_json::Value;
-use tracing::Dispatch;
-use tracing_subscriber::fmt::MakeWriter;
 
-use crate::support;
+use crate::support::{self, TempDir};
 
-use support::TempDir;
-
-#[derive(Clone, Default)]
-pub(crate) struct Lines(Arc<Mutex<Vec<u8>>>);
-
-impl Lines {
-    pub(crate) fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
-        // With one live thread-local subscriber, tracing decides whether a log line is enabled on whichever thread...
-        // reaches it first, so a test thread without one caches the kernel's request line as disabled...
-        // A second subscriber, registered for the whole run, prevents that caching...
-        static REGISTERED: LazyLock<Dispatch> = LazyLock::new(|| {
-            let dispatch = Dispatch::new(tracing::subscriber::NoSubscriber::default());
-            drop(tracing::dispatcher::set_default(&dispatch));
-            dispatch
-        });
-        LazyLock::force(&REGISTERED);
-
-        let lines = Self::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .json()
-            .with_current_span(true)
-            .with_writer(lines.clone())
-            .finish();
-
-        (lines, tracing::subscriber::set_default(subscriber))
-    }
-
-    pub(crate) fn json(&self) -> Vec<Value> {
-        let bytes = self.0.lock().unwrap();
-        String::from_utf8_lossy(&bytes)
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect()
-    }
-
-    pub(crate) fn find(&self, message: &str) -> Value {
-        self.json()
-            .into_iter()
-            .find(|line| {
-                line["fields"]["message"]
-                    .as_str()
-                    .is_some_and(|line| line.starts_with(message))
-            })
-            .unwrap_or_else(|| panic!("no line says `{message}`: {:#?}", self.json()))
-    }
-
-    /// The line of the first reported error.
-    pub(crate) fn report(&self) -> Value {
-        self.json()
-            .into_iter()
-            .find(|line| line["target"] == "laravel::errors")
-            .unwrap_or_else(|| panic!("no error was reported: {:#?}", self.json()))
-    }
-}
-
-impl io::Write for Lines {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> MakeWriter<'a> for Lines {
-    type Writer = Self;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
-}
+pub(crate) use support::Lines;
 
 fn app(env: Env) -> Application {
     Application::configure()
@@ -169,6 +93,167 @@ async fn every_request_is_logged_with_its_status() {
 }
 
 #[tokio::test]
+async fn requests_are_logged_once_their_response_is_sent_or_the_client_leaves() {
+    use std::time::Duration;
+
+    use laravel::http::sse::EventStream;
+    use laravel::http::{Download, File, Streamed, header};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let (lines, _guard) = Lines::capture();
+    let large = "x".repeat(1024 * 1024);
+    let root = TempDir::with_files(
+        "logged-responses",
+        &[
+            ("public/robots.txt", "User-agent: *\n"),
+            ("public/empty.txt", ""),
+            ("public/large.txt", &large),
+            ("storage/app/export.csv", "id\n1\n"),
+        ],
+    );
+    let base = root.to_path_buf();
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_ENV", "local")]))
+        .with_config(move |config, _| config.app.base_path = base)
+        .with_routing(|routing, _| {
+            routing.routes(|route: &mut Router| {
+                route.get("/export", || async { File::download("storage/app/export.csv") });
+                route.get("/half", || async {
+                    (
+                        [(header::CONTENT_LENGTH, "100")],
+                        Streamed::channel(async |sender| {
+                            sender.send("first\n").await?;
+                            std::future::pending::<()>().await;
+                            Ok(())
+                        }),
+                    )
+                });
+                route.get("/report", || async {
+                    Streamed::channel(async |sender| {
+                        for part in ["one\n", "two\n", "three\n"] {
+                            sender.send(part).await?;
+                            laravel::task::sleep(Duration::from_millis(100)).await;
+                        }
+                        Ok(())
+                    })
+                });
+                route.get("/stream", || async {
+                    Streamed::channel(async |sender| {
+                        loop {
+                            sender.send("line\n").await?;
+                            laravel::task::sleep(Duration::from_millis(10)).await;
+                        }
+                    })
+                });
+                route.get("/events", || async {
+                    EventStream::new(laravel::stream::stream! {
+                        loop {
+                            yield "tick".to_owned();
+                            laravel::task::sleep(Duration::from_millis(10)).await;
+                        }
+                    })
+                });
+                route.get("/download", || async {
+                    Download::stream(
+                        "export.csv",
+                        laravel::stream::iter(std::iter::repeat(vec![b'x'; 64 * 1024])),
+                    )
+                });
+                route.get("/cached", || async {
+                    (laravel::http::StatusCode::NOT_MODIFIED, "unchanged")
+                });
+                route.get("/slow", || async {
+                    std::future::pending::<()>().await;
+                    ""
+                });
+            });
+        })
+        .create();
+    let address = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let server = tokio::spawn(app.serve(address));
+
+    let line = async |request: &str| {
+        let prefix = format!("{request} ");
+        for _ in 0..500 {
+            if let Some(line) = lines.json().into_iter().find(|line| {
+                line["fields"]["message"]
+                    .as_str()
+                    .is_some_and(|message| message.starts_with(&prefix))
+            }) {
+                return line;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no line for {request}: {:#?}", lines.json());
+    };
+    // Read the response's first bytes, if any, and leave...
+    let leave = async |request: &str| {
+        let mut client = loop {
+            match tokio::net::TcpStream::connect(address).await {
+                Ok(client) => break client,
+                Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        };
+        let request = format!("{request} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut buffer = [0; 1024];
+        let _ = tokio::time::timeout(Duration::from_millis(200), client.read(&mut buffer)).await;
+    };
+
+    let started = std::time::Instant::now();
+    let body = request_over_tcp(address, "GET /report").await;
+    assert_eq!(body, "one\ntwo\nthree\n");
+    let report = line("GET /report").await;
+    assert_eq!(report["fields"]["status"], 200);
+    let logged = report["fields"]["duration_ms"].as_f64().unwrap();
+    assert!(
+        (200.0..=started.elapsed().as_secs_f64() * 1000.0).contains(&logged),
+        "the line should time the whole stream: {report}"
+    );
+
+    for (request, status) in [
+        ("GET /cached", 304),
+        ("GET /robots.txt", 200),
+        ("GET /empty.txt", 200),
+        ("GET /large.txt", 200),
+        ("GET /export", 200),
+        ("HEAD /missing", 404),
+    ] {
+        request_over_tcp(address, request).await;
+        assert_eq!(line(request).await["fields"]["status"], status, "{request}");
+    }
+
+    for request in ["GET /stream", "GET /events", "GET /download", "GET /slow", "GET /half"] {
+        leave(request).await;
+        assert_eq!(line(request).await["fields"]["status"], 499, "{request}");
+    }
+    server.abort();
+}
+
+/// The body of the response to `request`, such as `GET /`, sent over HTTP/1.0, which ends the
+/// response by closing the connection.
+async fn request_over_tcp(address: std::net::SocketAddr, request: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut client = loop {
+        match tokio::net::TcpStream::connect(address).await {
+            Ok(client) => break client,
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+        }
+    };
+    client
+        .write_all(format!("{request} HTTP/1.0\r\nHost: localhost\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let mut response = String::new();
+    client.read_to_string(&mut response).await.unwrap();
+    response.split_once("\r\n\r\n").unwrap().1.to_owned()
+}
+
+#[tokio::test]
 async fn requests_are_logged_quietly_outside_local_development() {
     for environment in ["staging", "production"] {
         let (lines, _guard) = Lines::capture();
@@ -229,7 +314,10 @@ async fn the_logger_writes_to_every_channel_and_layer() {
     let writer = layer.clone();
 
     let app = Application::configure()
-        .replace_env(Env::from_iter([("APP_BASE_PATH", root.to_str().unwrap())]))
+        .replace_env(Env::from_iter([
+            ("APP_BASE_PATH", root.to_str().unwrap()),
+            ("WORKFLOW_STORE", "memory"),
+        ]))
         .with_config(|config, _| {
             config.logging.channels = vec![LogChannel::daily().level("warn"), LogChannel::stderr()];
         })
@@ -270,6 +358,9 @@ async fn the_logger_writes_to_every_channel_and_layer() {
         })
         .await;
     }
+    app.scope(async || ShipOrder.start().on_connection("sync").await)
+        .await
+        .unwrap();
     drop(guard);
 
     let file = daily_log(&root);
@@ -278,11 +369,44 @@ async fn the_logger_writes_to_every_channel_and_layer() {
 
     layer.find("an info line");
     layer.find("a warning");
-    for message in ["async task log", "blocking task log", "background task log"] {
+    for message in ["async task log", "blocking task log"] {
         assert_eq!(layer.find(message)["span"]["name"], "task_parent");
         let line = file.lines().find(|line| line.contains(message)).unwrap();
         assert!(line.contains("task_tenant"));
         assert!(line.contains("acme"));
+    }
+    let background = layer.find("background task log");
+    assert_eq!(background["span"]["name"], "background");
+    assert!(
+        background["spans"]
+            .as_array()
+            .is_some_and(|spans| spans.iter().any(|span| span["name"] == "task_parent")),
+        "{background}",
+    );
+    let bg_line = file.lines().find(|line| line.contains("background task log")).unwrap();
+    assert!(bg_line.contains("task_tenant"));
+    assert!(bg_line.contains("acme"));
+
+    let label = layer.find("label printed");
+    let step = &label["span"];
+    assert_eq!(step["workflow.name"], "orders.ship", "{label}");
+    assert_eq!(step["workflow.step"], "print label", "{label}");
+    assert_eq!(step["workflow.attempt"], 1, "{label}");
+    for short in ["run", "workflow", "step", "attempt"] {
+        assert!(
+            step.get(short).is_none(),
+            "the step's span doesn't repeat `{short}`: {label}"
+        );
+    }
+    let run = step["workflow.run"].as_str().expect("the run's ID");
+    let label_line = file.lines().find(|line| line.contains("label printed")).unwrap();
+    for field in [
+        format!("workflow.run={run}"),
+        "workflow.name=\"orders.ship\"".to_owned(),
+        "workflow.step=\"print label\"".to_owned(),
+        "workflow.attempt=1".to_owned(),
+    ] {
+        assert!(label_line.contains(&field), "text lines show `{field}`: {label_line}");
     }
 }
 
@@ -333,8 +457,21 @@ async fn commands_run_in_a_span_that_holds_their_lines_and_failures() {
     app.command("cache:clear missing-store").await.assert_exit_code(1);
 
     let spans = |line: &Value| line["spans"].clone();
-    let command = serde_json::json!([{ "name": "command", "command": "cache:clear", "otel.name": "cache:clear" }]);
-    assert_eq!(spans(&lines.find("Cache flushed")), command);
+    let command = serde_json::json!([{ "name": "command", "command": "cache:clear", "otel.name": "cache:clear", "sentry.name": "cache:clear", "sentry.op": "console.command" }]);
+    assert_eq!(
+        spans(&lines.find("Cache flushed")),
+        serde_json::json!([
+            { "name": "command", "command": "cache:clear", "otel.name": "cache:clear", "sentry.name": "cache:clear", "sentry.op": "console.command" },
+            {
+                "name": "cache",
+                "cache.store": "memory",
+                "otel.kind": "client",
+                "otel.name": "cache.flush",
+                "sentry.name": "cache.flush",
+                "sentry.op": "cache.flush",
+            },
+        ]),
+    );
     assert_eq!(spans(&lines.find("cache store `missing-store` isn't defined")), command);
 
     let finished: Vec<_> = lines
@@ -352,12 +489,26 @@ async fn commands_run_in_a_span_that_holds_their_lines_and_failures() {
             "name": "command",
             "command": "cache:clear",
             "otel.name": "cache:clear",
+            "sentry.name": "cache:clear",
+            "sentry.op": "console.command",
             "otel.status_code": "error",
             "process.exit.code": 1,
         }]),
         "the command span has its exit code once it's finished",
     );
     assert!(finished[0]["fields"]["duration_ms"].as_f64().is_some());
+}
+
+#[tokio::test]
+async fn request_spans_are_named_for_sentry_by_their_route() {
+    let (lines, _guard) = Lines::capture();
+
+    app(Env::default()).get("/users/42").await.assert_ok();
+
+    let request = &lines.find("looking up the user")["spans"][0];
+    assert_eq!(request["name"], "request", "{request}");
+    assert_eq!(request["sentry.name"], "GET /users/{user}", "{request}");
+    assert_eq!(request["sentry.op"], "http.server", "{request}");
 }
 
 #[test]
@@ -910,4 +1061,35 @@ fn laravel_cloud_socket_sends_json_lines_for_requests_and_failed_commands() {
     assert_eq!(command_error["message"], "cache store `missing-store` isn't defined");
     assert_eq!(command_error["command"], serde_json::json!({ "name": "cache:clear" }));
     assert!(command_error["error"]["type"].is_string(), "{command_error}");
+}
+
+#[derive(laravel::queue::Queueable)]
+struct ShipOrder;
+
+#[laravel::workflow::workflow(name = "orders.ship")]
+impl ShipOrder {
+    async fn handle(self, run: &laravel::workflow::Run) -> laravel::Result<()> {
+        run.step("print label", async {
+            tracing::warn!("label printed");
+            Ok(())
+        })
+        .await
+    }
+}
+
+#[tokio::test]
+async fn a_sent_mails_line_is_in_its_send_span() {
+    let (lines, _guard) = Lines::capture();
+    let app = app(Env::default());
+
+    app.scope(async || {
+        laravel::mail::to("taylor@laravel.com")
+            .send(laravel::mail::Message::new().subject("Receipt").text("Paid"))
+            .await
+    })
+    .await
+    .unwrap();
+
+    let sent = lines.find("Mail sent");
+    assert_eq!(sent["span"]["otel.name"], "mail.send", "{sent}");
 }

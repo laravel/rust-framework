@@ -59,45 +59,46 @@ enum Value {
 }
 
 pub(crate) fn expand_create(input: TokenStream) -> syn::Result<TokenStream> {
-    let tokens: Vec<TokenTree> = input.clone().into_iter().collect();
-    if let [TokenTree::Group(group)] = tokens.as_slice()
-        && group.delimiter() == Delimiter::Bracket
-    {
-        let creates = items(group.stream())
-            .into_iter()
-            .map(|item| literal(item, Write::Create).map(|literal| create(&literal, Some(Write::Create))))
-            .collect::<syn::Result<Vec<_>>>()?;
-        if creates.is_empty() {
-            return Err(syn::Error::new(
-                group.span(),
-                "list at least one create, such as `[Post { title: \"One\" }]`",
-            ));
-        }
-        return Ok(quote!(::laravel::model::__create_many([#(#creates),*])));
+    let create = |literal: &Literal| create(literal, Some(Write::Create));
+    match list(&input, Write::Create, create, "list at least one create")? {
+        Some(creates) => Ok(quote!(::laravel::model::__create_many([#(#creates),*]))),
+        None => Ok(create(&literal(input, Write::Create)?)),
     }
-
-    Ok(create(&literal(input, Write::Create)?, Some(Write::Create)))
 }
 
 pub(crate) fn expand_row(input: TokenStream) -> syn::Result<TokenStream> {
+    match list(&input, Write::Row, row, "list at least one row")? {
+        Some(rows) => Ok(quote!([#(#rows),*])),
+        None => Ok(row(&literal(input, Write::Row)?)),
+    }
+}
+
+/// Each literal of a `[..]` list, expanded with `expand`, or `None` when `input` isn't a list.
+fn list(
+    input: &TokenStream,
+    write: Write,
+    expand: impl Fn(&Literal) -> TokenStream,
+    empty: &str,
+) -> syn::Result<Option<Vec<TokenStream>>> {
     let tokens: Vec<TokenTree> = input.clone().into_iter().collect();
-    if let [TokenTree::Group(group)] = tokens.as_slice()
-        && group.delimiter() == Delimiter::Bracket
-    {
-        let rows = items(group.stream())
-            .into_iter()
-            .map(|item| literal(item, Write::Row).map(|literal| row(&literal)))
-            .collect::<syn::Result<Vec<_>>>()?;
-        if rows.is_empty() {
-            return Err(syn::Error::new(
-                group.span(),
-                "list at least one row, such as `[Post { title: \"One\" }]`",
-            ));
-        }
-        return Ok(quote!([#(#rows),*]));
+    let [TokenTree::Group(group)] = tokens.as_slice() else {
+        return Ok(None);
+    };
+    if group.delimiter() != Delimiter::Bracket {
+        return Ok(None);
+    }
+    let expanded = items(group.stream())
+        .into_iter()
+        .map(|item| literal(item, write).map(|literal| expand(&literal)))
+        .collect::<syn::Result<Vec<_>>>()?;
+    if expanded.is_empty() {
+        return Err(syn::Error::new(
+            group.span(),
+            format!("{empty}, such as `[Post {{ title: \"One\" }}]`"),
+        ));
     }
 
-    Ok(row(&literal(input, Write::Row)?))
+    Ok(Some(expanded))
 }
 
 /// The row of a `row!` literal: the create's setters, with the required columns checked for the

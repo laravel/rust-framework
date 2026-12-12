@@ -11,8 +11,8 @@ use crate::Application;
 use crate::context::{Context, Internals};
 use crate::queue::__queueable::ModelRows;
 use crate::queue::{QueueManager, QueueManagerInternals as _};
-use crate::workflow::store::{EntryStatus, Kind, NewRun};
-use crate::workflow::{Manager, RunId, RunInfo, Status, Token, Workflow};
+use crate::workflow::store::{Created, Delivery, EntryStatus, Kind};
+use crate::workflow::{Manager, RunId, RunInfo, Status, StepInfo, Token, Workflow};
 
 /// Runs a workflow in the test's process, without a queue or a worker.
 ///
@@ -59,6 +59,7 @@ impl RunsWorkflows for Application {
             application: self.clone(),
             workflow,
             replacements: HashMap::new(),
+            tokens: Vec::new(),
         }
     }
 }
@@ -72,6 +73,7 @@ pub struct TestWorkflow<W> {
     application: Application,
     workflow: W,
     replacements: HashMap<String, String>,
+    tokens: Vec<String>,
 }
 
 impl<W> fmt::Debug for TestWorkflow<W> {
@@ -96,11 +98,20 @@ impl<W: Workflow> TestWorkflow<W> {
         self
     }
 
+    /// Make the run own `token` from its start, as
+    /// [`PendingStart::claim`](crate::workflow::PendingStart::claim) does, so the test can resume
+    /// the token before the run reaches its wait.
+    pub fn claim(mut self, token: impl AsRef<str>) -> Self {
+        self.tokens.push(token.as_ref().to_owned());
+        self
+    }
+
     async fn start(self) -> TestRun {
         let Self {
             application,
             workflow,
             replacements,
+            tokens,
         } = self;
 
         let id = application
@@ -111,20 +122,22 @@ impl<W: Workflow> TestWorkflow<W> {
                     .unwrap_or_else(|error| panic!("the workflow's queue isn't defined: {error}"));
                 let input = crate::queue::store_queueable("workflow", W::NAME, &workflow, &mut ModelRows::new())
                     .unwrap_or_else(|error| panic!("the workflow doesn't encode: {error}"));
-                let id = RunId::generate();
-                let now = crate::workflow::now();
-                let run = NewRun::__starting(
-                    id,
+                let run = crate::workflow::starting_run(
                     W::NAME.to_owned(),
                     input.to_string(),
-                    crate::workflow::encode_context(&context).unwrap_or_default(),
+                    &context,
                     (connection, queue),
-                    now,
+                    tokens,
                 );
-                store(&context)
-                    .create(run)
-                    .await
-                    .unwrap_or_else(|error| panic!("the run couldn't be saved: {error}"));
+                let id = run.id;
+                match store(&context).create(run).await {
+                    Ok(Created::Saved) => {}
+                    Ok(Created::Taken { token, owner }) => {
+                        panic!("the token `{token}` is owned by the unfinished run {owner}")
+                    }
+                    Ok(other) => panic!("the run couldn't be saved: {other:?}"),
+                    Err(error) => panic!("the run couldn't be saved: {error}"),
+                }
 
                 id
             })
@@ -246,18 +259,30 @@ impl TestRun {
     ///
     /// # Panics
     ///
-    /// Panics when the value doesn't serialize, or the store fails.
+    /// Panics when the value doesn't serialize, when this run doesn't own the token, or when the
+    /// store fails.
     pub async fn resume<T: Serialize>(&self, token: impl Into<Token<T>>, value: T) -> &Self {
         let token = String::from(token.into());
         let value =
             serde_json::to_string(&value).unwrap_or_else(|error| panic!("the value doesn't serialize: {error}"));
+        let id = self.id;
         self.application
             .scope(async move || {
                 let context = Context::expect("laravel::testing::TestRun::resume()");
-                store(&context)
+                let delivery = store(&context)
                     .resume(&token, value)
                     .await
                     .unwrap_or_else(|error| panic!("the token couldn't be resumed: {error:#}"));
+                match delivery {
+                    Delivery::Due(owner) | Delivery::Queued(owner) if owner == id => {}
+                    Delivery::Due(owner) | Delivery::Queued(owner) => {
+                        panic!("the token `{token}` is owned by run {owner}, not run {id}")
+                    }
+                    _ => panic!(
+                        "run {id} doesn't own the token `{token}`: it hasn't reached a wait for the token, \
+                         so claim the token at the start with `app.workflow(..).claim(..)`"
+                    ),
+                }
             })
             .await;
 
@@ -275,6 +300,15 @@ impl TestRun {
 
     fn status(&self) -> Status {
         self.read(RunInfo::status)
+    }
+
+    fn step(&self, name: &str) -> Option<StepInfo> {
+        self.read(|info| {
+            info.steps()
+                .iter()
+                .find(|step| step.kind() == Kind::Step && step.name() == name)
+                .cloned()
+        })
     }
 
     /// Assert that the run completed.
@@ -371,12 +405,10 @@ impl TestRun {
     /// Panics when the step isn't waiting to retry. The message shows the run.
     #[track_caller]
     pub fn assert_retrying(&self, name: &str) -> &Self {
-        let retrying = self.read(|info| {
-            info.status() == Status::Waiting
-                && info.steps().iter().any(|step| {
-                    step.kind() == Kind::Step && step.name() == name && step.status() == EntryStatus::Pending
-                })
-        });
+        let retrying = self.status() == Status::Waiting
+            && self
+                .step(name)
+                .is_some_and(|step| step.status() == EntryStatus::Pending);
         assert!(retrying, "the step `{name}` isn't waiting to try again\n{self:?}");
         self
     }
@@ -388,11 +420,9 @@ impl TestRun {
     /// Panics when the step didn't complete. The message shows the run.
     #[track_caller]
     pub fn assert_step_ran(&self, name: &str) -> &Self {
-        let ran = self.read(|info| {
-            info.steps()
-                .iter()
-                .any(|step| step.kind() == Kind::Step && step.name() == name && step.status() == EntryStatus::Completed)
-        });
+        let ran = self
+            .step(name)
+            .is_some_and(|step| step.status() == EntryStatus::Completed);
         assert!(ran, "the step `{name}` didn't complete\n{self:?}");
         self
     }
@@ -404,12 +434,7 @@ impl TestRun {
     /// Panics when the step was tried. The message shows the run.
     #[track_caller]
     pub fn assert_step_not_ran(&self, name: &str) -> &Self {
-        let tried = self.read(|info| {
-            info.steps()
-                .iter()
-                .any(|step| step.kind() == Kind::Step && step.name() == name)
-        });
-        assert!(!tried, "the step `{name}` was tried\n{self:?}");
+        assert!(self.step(name).is_none(), "the step `{name}` was tried\n{self:?}");
         self
     }
 
@@ -420,15 +445,10 @@ impl TestRun {
     /// Panics when the step was tried another number of times. The message shows the run.
     #[track_caller]
     pub fn assert_step_tries(&self, name: &str, count: u32) -> &Self {
-        let tries = self.read(|info| {
-            info.steps()
-                .iter()
-                .find(|step| step.kind() == Kind::Step && step.name() == name)
-                .map_or(0, crate::workflow::StepInfo::tries)
-        });
+        let tries = self.step(name).map_or(0, |step| step.tries());
         assert_eq!(
             tries, count,
-            "the step `{name}` was tried {tries} times, not {count}: {self:?}"
+            "the step `{name}` was tried {tries} times, not {count}\n{self:?}"
         );
         self
     }

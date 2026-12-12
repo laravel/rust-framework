@@ -3,10 +3,12 @@
 use std::fmt::Write as _;
 
 use http::HeaderValue;
+use jiff::ZonedDateTimeArithmetic;
 
 use crate::error::Result;
 use crate::http::{Middleware, Next};
 use crate::http::{Request, Response};
+use crate::rate_limit::LimitInternals as _;
 use crate::rate_limit::{Bucket, Limit, Quota};
 
 /// Limits how many requests each client may make, such as 60 a minute.
@@ -23,11 +25,11 @@ use crate::rate_limit::{Bucket, Limit, Quota};
 /// use laravel::rate_limit::Limit;
 ///
 /// # fn routes(route: &mut Router) {
-/// route.post("/messages", store).middleware(Throttle::new(Limit::per_minute(60)));
+/// route.post("/messages", store).middleware(Throttle::per_minute(60));
 ///
 /// route
 ///     .post("/exports", store)
-///     .middleware(Throttle::new(Limit::per_minute(10)).and(Limit::per_day(100)));
+///     .middleware(Throttle::per_minute(10).and(Limit::per_day(100)));
 /// # }
 /// ```
 ///
@@ -62,6 +64,61 @@ impl Throttle {
         }
     }
 
+    /// Limit each client to `max` requests a second.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `max` is zero.
+    #[must_use]
+    #[track_caller]
+    pub fn per_second(max: u32) -> Self {
+        Self::new(Limit::per_second(max))
+    }
+
+    /// Limit each client to `max` requests a minute.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `max` is zero.
+    #[must_use]
+    #[track_caller]
+    pub fn per_minute(max: u32) -> Self {
+        Self::new(Limit::per_minute(max))
+    }
+
+    /// Limit each client to `max` requests an hour.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `max` is zero.
+    #[must_use]
+    #[track_caller]
+    pub fn per_hour(max: u32) -> Self {
+        Self::new(Limit::per_hour(max))
+    }
+
+    /// Limit each client to `max` requests a day.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `max` is zero.
+    #[must_use]
+    #[track_caller]
+    pub fn per_day(max: u32) -> Self {
+        Self::new(Limit::per_day(max))
+    }
+
+    /// Limit each client to `max` requests within `span`, such as `5.minutes()`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `max` is zero, or `span` is shorter than a millisecond.
+    #[must_use]
+    #[track_caller]
+    pub fn per(max: u32, span: impl Into<ZonedDateTimeArithmetic>) -> Self {
+        Self::new(Limit::per(max, span))
+    }
+
     /// Also limit requests to `limit`. A request must be within every limit, and a request that one
     /// limit rejects doesn't count toward the other limits.
     #[must_use]
@@ -81,16 +138,15 @@ impl Throttle {
     /// # use laravel::routing::Router;
     /// # async fn store() {}
     /// use laravel::http::middleware::Throttle;
-    /// use laravel::rate_limit::Limit;
     ///
     /// # fn routes(route: &mut Router) {
     /// route
     ///     .post("/uploads", store)
-    ///     .middleware(Throttle::new(Limit::per_minute(3)).bucket("uploads"));
+    ///     .middleware(Throttle::per_minute(3).bucket("uploads"));
     ///
     /// route
     ///     .post("/signups", store)
-    ///     .middleware(Throttle::new(Limit::per_minute(1_000)).bucket("signups").global());
+    ///     .middleware(Throttle::per_minute(1_000).bucket("signups").global());
     /// # }
     /// ```
     #[must_use]
@@ -106,9 +162,8 @@ impl Throttle {
     ///
     /// ```
     /// use laravel::http::middleware::Throttle;
-    /// use laravel::rate_limit::Limit;
     ///
-    /// let throttle = Throttle::new(Limit::per_minute(60)).by("team:42");
+    /// let throttle = Throttle::per_minute(60).by("team:42");
     /// ```
     #[must_use]
     pub fn by(mut self, key: impl Into<String>) -> Self {

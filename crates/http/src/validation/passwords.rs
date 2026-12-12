@@ -1,7 +1,6 @@
 use std::sync::LazyLock;
 
 use regex::Regex;
-use serde_json::Value;
 
 use super::Field;
 use super::messages::Message;
@@ -11,7 +10,7 @@ use crate::hash::Password;
 pub(super) async fn current_password(field: &Field<'_>) -> crate::Result<Option<Message>> {
     let request = field.request("current_password")?;
     let failed = Some(Message::rule("current_password"));
-    let Some(password) = field.value.and_then(Value::as_str) else {
+    let Some(password) = field.decoded.as_str() else {
         return Ok(failed);
     };
 
@@ -36,7 +35,7 @@ pub(super) async fn current_password(field: &Field<'_>) -> crate::Result<Option<
 ///     });
 /// ```
 ///
-/// A password that misses several requirements gets a message for each one, as in Laravel Classic.
+/// A password that misses several requirements gets a message for each one.
 /// To use other requirements for one field, pass them to the rule, as in
 /// `#[validate(password(min = 12, symbols))]`, or convert a `PasswordRule` into a
 /// [`Rule`](super::Rule) with `Rule::from`.
@@ -50,7 +49,7 @@ pub struct PasswordRule {
     symbols: bool,
 }
 
-/// At least 8 characters, Laravel Classic's default.
+/// At least 8 characters.
 impl Default for PasswordRule {
     fn default() -> Self {
         Self::min(8)
@@ -106,17 +105,23 @@ impl PasswordRule {
         self
     }
 
-    /// The message of each requirement the field's value misses, in Laravel Classic's order.
+    /// Replaces the message this rule reports when a password misses any requirement.
+    #[must_use]
+    pub fn message(self, message: impl Into<String>) -> super::Rule {
+        super::Rule::from(self).message(message)
+    }
+
+    /// The message of each requirement the field's value misses.
     pub(super) fn failures(&self, field: &Field<'_>) -> Vec<Message> {
-        // Laravel Classic's patterns, where `.` stops at a line break...
+        // `.` stops at a line break, so both cases must appear on one line...
         static MIXED_CASE: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"(\p{Ll}+.*\p{Lu})|(\p{Lu}+.*\p{Ll})").expect("valid pattern"));
         static LETTERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\pL").expect("valid pattern"));
         static SYMBOLS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Z}|\p{S}|\p{P}").expect("valid pattern"));
         static NUMBERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\pN").expect("valid pattern"));
 
-        let Some(password) = field.value.and_then(Value::as_str) else {
-            return vec![Message::rule("string")];
+        let Some(password) = field.decoded.as_str() else {
+            return vec![Message::rule("string").implied_by_type()];
         };
         let length = password.chars().count();
         let mut failures = Vec::new();

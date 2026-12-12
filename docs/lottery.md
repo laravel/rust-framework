@@ -15,11 +15,10 @@ Sometimes you want code to run on only a fraction of your requests, such as logg
 Define a lottery with `Lottery::odds(wins, out_of)` and call `draw()`, which returns `true` when the draw wins. You may draw anywhere in your application, such as inside a handler or middleware. For example, this dashboard handler shows a survey on 1 visit in 20:
 
 ```rust
-use laravel::inertia::{self, Response, props};
+use laravel::inertia::{self, Page, props};
 use laravel::lottery::Lottery;
-use laravel::prelude::*;
 
-pub async fn show(user: User) -> laravel::Result<Response> {
+pub async fn show(user: User) -> Page {
     let survey = Lottery::odds(1, 20).draw();
 
     inertia::render("Dashboard", props! { user, survey })

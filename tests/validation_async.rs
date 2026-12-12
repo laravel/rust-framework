@@ -6,13 +6,15 @@ use laravel::crypt::{Cipher, Encrypter};
 use laravel::http::{Json, Request};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::validation::{Field, Rule, RuleError, Rules, Valid, Validate, ValidationError, ValidationRule};
+use laravel::validation::{
+    Field, InputValue, Rule, RuleError, Rules, Valid, Validate, ValidationError, ValidationRule,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::support::Invalid;
 
-type Calls = Arc<Mutex<Vec<(String, Option<Value>)>>>;
+type Calls = Arc<Mutex<Vec<(String, Option<InputValue>)>>>;
 
 struct Directory {
     calls: Calls,
@@ -31,8 +33,8 @@ impl Directory {
                 laravel::Error::new(503, std::io::Error::other("directory offline")).with_header("retry-after", "30")
             );
         }
-        Ok(field.value.and_then(Value::as_str) != Some("taken")
-            && field.get("tenant").and_then(Value::as_str) == Some("laravel"))
+        Ok(field.value.and_then(InputValue::as_str) != Some("taken")
+            && field.get("tenant").and_then(InputValue::as_str) == Some("laravel"))
     }
 }
 
@@ -52,7 +54,7 @@ impl ValidationRule for Available {
 struct User {
     tenant: String,
     #[serde(alias = "handle")]
-    #[validate(required, max_length = 5, Available, label = "user name")]
+    #[validate(required, max_length(5), Available, label = "user name")]
     name: String,
     age: u32,
 }
@@ -186,9 +188,9 @@ async fn async_messages_merge_with_decode_errors_and_keep_sparse_alias_paths() {
     assert_eq!(
         *calls.lock().unwrap(),
         vec![
-            ("owner.handle".into(), Some(json!("rust"))),
-            ("people.7.handle".into(), Some(json!("taken"))),
-            ("people.2.name".into(), Some(json!("rust"))),
+            ("owner.handle".into(), Some(InputValue::from("rust"))),
+            ("people.7.handle".into(), Some(InputValue::from("taken"))),
+            ("people.2.name".into(), Some(InputValue::from("rust"))),
         ]
     );
 }
@@ -238,9 +240,9 @@ async fn operational_failure_aborts_validation_and_keeps_the_service_error() {
 #[validate(anyone)]
 struct BailUser {
     tenant: String,
-    #[validate(required, max_length = 5, Available, bail, messages(max_length = "Too long."))]
+    #[validate(required, max_length(5).message("Too long."), Available, bail)]
     name: String,
-    #[validate(max_length = 5, Available, bail)]
+    #[validate(max_length(5), Available, bail)]
     optional: Option<String>,
     #[validate(Available)]
     other: String,
@@ -258,7 +260,10 @@ async fn bail_applies_before_its_position_and_only_stops_its_own_field() {
         .assert_json(json!({"errors": {
             "name": ["Too long."], "other": ["The other is unavailable."]
         }}));
-    assert_eq!(*calls.lock().unwrap(), vec![("other".into(), Some(json!("taken")))]);
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![("other".into(), Some(InputValue::from("taken")))]
+    );
     calls.lock().unwrap().clear();
     app.post("/api/bail")
         .header("accept", "application/json")
@@ -266,18 +271,20 @@ async fn bail_applies_before_its_position_and_only_stops_its_own_field() {
         .await
         .assert_status(422)
         .assert_invalid(&["name"]);
-    assert_eq!(*calls.lock().unwrap(), vec![("other".into(), Some(json!("rust")))]);
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![("other".into(), Some(InputValue::from("rust")))]
+    );
 }
 
 #[derive(Debug, Deserialize, Validate)]
 #[validate(anyone)]
-#[expect(dead_code, reason = "only validation is exercised")]
 struct BailLists {
     tenant: String,
-    #[validate(max_items = 1, bail)]
+    #[validate(max_items(1), bail)]
     #[validate]
     users: Vec<User>,
-    #[validate(each(max_length = 5, Available, bail))]
+    #[validate(each(max_length(5), Available, bail))]
     names: Vec<String>,
 }
 
@@ -301,8 +308,8 @@ async fn collection_bail_suppresses_children_while_entry_bail_keeps_other_entrie
     assert_eq!(
         *calls.lock().unwrap(),
         vec![
-            ("names.1".into(), Some(json!("taken"))),
-            ("names.2".into(), Some(json!("rust")))
+            ("names.1".into(), Some(InputValue::from("taken"))),
+            ("names.2".into(), Some(InputValue::from("rust")))
         ]
     );
 }

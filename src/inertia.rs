@@ -30,15 +30,16 @@
 //! Handlers then render pages with [`render`]:
 //!
 //! ```no_run
-//! use laravel::inertia::{self, Response, props};
+//! use laravel::inertia::{self, Page, props};
 //!
-//! pub async fn show() -> laravel::Result<Response> {
+//! pub async fn show() -> Page {
 //!     inertia::render("Users/Show", props! { name => "Taylor" })
 //! }
 //! ```
 //!
-//! [`flash`] and [`location`] are also functions that handlers call directly. For anything else,
-//! take the request's [`Inertia`] as a handler argument.
+//! [`share`], [`flash`], [`location`], [`clear_history`], [`encrypt_history`], and
+//! [`preserve_fragment`] are also functions that handlers call directly. For anything else, take
+//! the request's [`Inertia`] as a handler argument.
 //!
 //! By default, a first visit renders the [view](mod@crate::view) `app`, at
 //! `resources/views/app.html`, as the root view. Assets come from Vite, and the asset version is
@@ -49,7 +50,8 @@
 #[doc(inline)]
 pub use laravel_http::inertia::{
     Adapter, AssertablePage, ChannelType, Config, HttpResponse, Inertia, IntoProp, IntoProps, LiveChannel,
-    LiveListener, Middleware, Page, Prop, Props, ProvidesScrollMetadata, Response, RootPage, ScrollMetadata,
-    ValidationErrors, always, deep_merge, defer, flash, lazy, live, location, merge, middleware, on, on_channel, once,
-    optional, props, render, scroll, scroll_with, try_lazy,
+    LiveListener, Middleware, Page, PageObject, Prop, Props, ProvidesScrollMetadata, RootPage, ScrollMetadata,
+    ValidationErrors, always, clear_history, deep_merge, defer, encrypt_history, flash, lazy, live, location, merge,
+    middleware, null, on, on_channel, once, optional, preserve_fragment, props, render, scroll, scroll_with, share,
+    try_lazy,
 };

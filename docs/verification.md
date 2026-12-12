@@ -53,18 +53,17 @@ Email verification requires three routes behind `Authenticate`: a notice page pr
 ```rust
 use laravel::auth::Authenticate;
 use laravel::http::middleware::Throttle;
-use laravel::rate_limit::Limit;
 
 route.middleware(Authenticate).group(|route| {
     route.get("/verify-email", verification::notice);
 
     route
         .post("/verify-email", verification::resend)
-        .middleware(Throttle::new(Limit::per_minute(6)).bucket("verification-resend"));
+        .middleware(Throttle::per_minute(6).bucket("verification-resend"));
 
     route
         .get("/verify-email/{id}/{hash}", verification::verify)
-        .middleware(Throttle::new(Limit::per_minute(6)).bucket("verification-verify"));
+        .middleware(Throttle::per_minute(6).bucket("verification-verify"));
 });
 ```
 
@@ -96,9 +95,10 @@ use laravel::prelude::*;
 #[laravel::input]
 #[validate(anyone)]
 pub struct SignUp {
-    #[validate(required, max_length = 255)]
+    #[validate(required, max_length(255))]
     name: String,
-    #[validate(required, email)]
+    #[transform(lowercase)]
+    #[validate(required, email, unique(User::email))]
     email: String,
     #[validate(required, password, confirmed)]
     password: Password,
@@ -120,7 +120,7 @@ pub async fn sign_up(
 
     verification.send_link(&user).await?;
 
-    Ok(Redirect::route(dashboard::show, ()))
+    Ok(redirect!(dashboard::show))
 }
 ```
 
@@ -134,12 +134,12 @@ use laravel::inertia::{self, props};
 use laravel::prelude::*;
 
 #[laravel::auth::page(verification_notice)]
-pub async fn notice(user: Authenticated<User>) -> laravel::Result<Response> {
+pub async fn notice(user: Authenticated<User>) -> Response {
     if user.has_verified_email() {
-        return Ok(Redirect::intended(dashboard::show, ()).into_response());
+        return Redirect::intended(dashboard::show, ()).into_response();
     }
 
-    Ok(inertia::render("auth/VerifyEmail", props! { "email" => &user.email })?.into_response())
+    inertia::render("auth/VerifyEmail", props! { "email" => &user.email }).into_response()
 }
 
 pub async fn resend(
@@ -194,7 +194,7 @@ use laravel::url::InvalidSignature;
 pub async fn verify(verification: EmailVerification<User>) -> laravel::Result<Redirect> {
     if let Err(error) = verification.verify().await {
         if error.is::<InvalidSignature>() || error.is::<InvalidVerificationLink>() {
-            return Ok(Redirect::route(notice, ()).with(
+            return Ok(redirect!(notice).with(
                 "status",
                 "That verification link has expired or is invalid. Please request a new one.",
             ));
@@ -234,6 +234,8 @@ if !user.has_verified_email() {
 }
 ```
 
+When the user type is generic, such as inside a package, call `auth::has_verified_email(&user)`, which also returns `true` for a user whose type doesn't derive `MustVerifyEmail`.
+
 <a name="changing-the-email"></a>
 ## Changing a user's email
 
@@ -247,6 +249,7 @@ use laravel::prelude::*;
 #[laravel::input]
 #[validate(authenticated)]
 pub struct UpdateEmail {
+    #[transform(lowercase)]
     #[validate(required, email)]
     email: String,
 }
@@ -329,7 +332,7 @@ async fn users_can_verify_their_email(app: Application) -> laravel::Result<()> {
     app.get(link)
         .acting_as(&user)
         .await
-        .assert_redirect_to_route(dashboard::show, ());
+        .assert_redirect_to(route!(dashboard::show)?);
 
     Ok(())
 }

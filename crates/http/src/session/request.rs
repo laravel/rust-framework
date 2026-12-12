@@ -68,7 +68,7 @@ mod tests {
 
         assert_eq!(request.old("name"), Some("Previous".to_owned()));
         assert_eq!(request.old("name"), Some("Previous".to_owned()));
-        assert_eq!(request.input("name"), Some(&Value::from("Current")));
+        assert_eq!(request.query_param("name").as_deref(), Some("Current"));
         assert_eq!(request.old("users.7.name"), Some("Sparse".to_owned()));
         assert_eq!(request.old("tags"), Some(vec!["rust".to_owned()]));
         assert_eq!(request.old::<u32>("name"), None);

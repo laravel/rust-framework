@@ -31,12 +31,14 @@ pub(crate) fn queue() -> TokenStream {
         tx.schema()
             .create("jobs", |table| {
                 table.id();
-                table.string("queue").index();
+                table.string("queue");
                 table.long_text("payload");
                 table.integer("attempts").default(0);
                 table.timestamp("reserved_at").nullable();
                 table.timestamp("available_at");
                 table.timestamp("created_at");
+
+                table.index(["queue", "id"]);
             })
             .await?;
 
@@ -86,11 +88,28 @@ pub(crate) fn session() -> TokenStream {
         tx.schema()
             .create("sessions", |table| {
                 table.string("id").primary();
-                table.big_integer("user_id").nullable().index();
+                table.foreign_id("user_id").nullable().index();
                 table.string("ip_address").length(45).nullable();
                 table.text("user_agent").nullable();
                 table.long_text("payload");
                 table.timestamp("last_activity").index();
+            })
+            .await
+    })
+}
+
+/// The table of the `database` feature flag store.
+pub(crate) fn feature() -> TokenStream {
+    migration(quote! {
+        tx.schema()
+            .create("features", |table| {
+                table.id();
+                table.string("name");
+                table.string("scope");
+                table.text("value");
+                table.timestamps();
+
+                table.unique(["name", "scope"]);
             })
             .await
     })
@@ -112,6 +131,7 @@ pub(crate) fn workflow() -> TokenStream {
                 table.text("error").nullable();
                 table.timestamp("wake_at").nullable();
                 table.timestamp("leased_until").nullable();
+                table.string("lease_token").length(36).nullable();
                 table.timestamp("created_at");
                 table.timestamp("finished_at").nullable();
                 table.string("unique_key").nullable().unique();
@@ -143,24 +163,24 @@ pub(crate) fn workflow() -> TokenStream {
 
         tx.schema()
             .create("workflow_waits", |table| {
-                table.string("token");
+                table.string("token").primary();
                 table.string("run_id").length(36);
                 table.integer("number").nullable();
                 table.timestamp("resumed_at").nullable();
 
-                table.primary(["token", "run_id"]);
                 table.index("run_id");
             })
             .await?;
 
         tx.schema()
             .create("workflow_resumes", |table| {
+                table.string("run_id").length(36);
                 table.string("token");
                 table.big_integer("number");
                 table.long_text("value");
                 table.timestamp("created_at");
 
-                table.primary(["token", "number"]);
+                table.primary(["run_id", "token", "number"]);
             })
             .await?;
 
@@ -179,7 +199,7 @@ pub(crate) fn workflow() -> TokenStream {
 
 fn migration(body: TokenStream) -> TokenStream {
     quote! {
-        pub async fn migrate(tx: &mut ::laravel::db::AnyTransaction<'_>) -> ::laravel::Result<()> {
+        pub async fn migrate(tx: &mut ::laravel::db::Transaction<'_>) -> ::laravel::Result<()> {
             #body
         }
     }

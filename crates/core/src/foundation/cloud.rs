@@ -54,16 +54,15 @@ impl Socket {
         } else {
             state.stream = None;
             self.connect().and_then(|mut stream| {
-                let written = stream.write_all(line);
+                stream.write_all(line)?;
                 state.stream = Some(stream);
-                written
+                Ok(())
             })
         };
 
         match written {
             Ok(()) => state.dropping = false,
             Err(ref error) => {
-                state.stream = None;
                 if !std::mem::replace(&mut state.dropping, true) {
                     // Not a `tracing` event, since this socket may be where those go...
                     eprintln!(

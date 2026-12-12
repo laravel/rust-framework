@@ -413,7 +413,7 @@ async fn assertion_failures_name_the_event_and_observed_count() {
         .unwrap_err();
         assert_eq!(
             message(error),
-            "unexpected event `integration::event_fakes::OrderPlaced` matching the predicate: \
+            "unexpected event `queue::event_fakes::OrderPlaced` matching the predicate: \
              1 of 1 recorded event(s) of this type match"
         );
         let error = catch_unwind(AssertUnwindSafe(|| events.assert_nothing_dispatched())).unwrap_err();

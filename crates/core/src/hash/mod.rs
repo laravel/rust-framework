@@ -32,6 +32,10 @@ pub fn valid_rounds(rounds: u32) -> Result<u32, String> {
 /// The most bytes of a password bcrypt uses.
 pub const MAX_PASSWORD_BYTES: usize = 72;
 
+/// Internal marker name used when deserializing [`Password`] so the validation deserializer can
+/// record password paths and enforce [`MAX_PASSWORD_BYTES`].
+pub const PASSWORD_NEWTYPE: &str = "__laravel_password";
+
 /// Hashes a password with the configured rounds and returns the `$2y$` hash to store.
 ///
 /// The hashing runs on Tokio's blocking pool.
@@ -258,9 +262,39 @@ impl From<PasswordHash> for String {
 /// # Ok(())
 /// # }
 /// ```
-#[derive(Clone, PartialEq, Eq, serde::Deserialize)]
-#[serde(transparent)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Password(String);
+
+impl<'de> serde::Deserialize<'de> for Password {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PasswordVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for PasswordVisitor {
+            type Value = Password;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a password string")
+            }
+
+            fn visit_newtype_struct<D: serde::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<Self::Value, D::Error> {
+                <String as serde::Deserialize>::deserialize(deserializer).map(Password)
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(Password(value.to_owned()))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, value: String) -> Result<Self::Value, E> {
+                Ok(Password(value))
+            }
+        }
+
+        deserializer.deserialize_newtype_struct(PASSWORD_NEWTYPE, PasswordVisitor)
+    }
+}
 
 impl Password {
     /// Returns the password as it was submitted.
@@ -293,9 +327,6 @@ impl From<&str> for Password {
         Self(password.to_owned())
     }
 }
-
-#[cfg(feature = "database")]
-crate::__sqlx_text_newtype!(PasswordHash);
 
 #[cfg(test)]
 mod tests;

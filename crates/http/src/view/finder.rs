@@ -238,20 +238,19 @@ impl ViewFinder {
         let mut tried = Vec::new();
         for location in &locations {
             for (relative, extension) in &candidates {
-                let (path, embedded) = match location {
-                    Location::Directory(directory) => (directory.join(relative), None),
-                    Location::Embedded(files) if files.on_disk(self.debug) => (files.path(relative), None),
+                let (path, embedded, found) = match location {
+                    Location::Directory(directory) => {
+                        let path = directory.join(relative);
+                        let found = path.is_file();
+                        (path, None, found)
+                    }
                     Location::Embedded(files) => {
-                        if let Some(contents) = files.get(relative) {
-                            (files.path(relative), Some(contents))
-                        } else {
-                            tried.push(files.path(relative));
-                            continue;
-                        }
+                        let embedded = files.get(relative);
+                        (files.path(relative), embedded, embedded.is_some())
                     }
                 };
 
-                if embedded.is_some() || path.is_file() {
+                if found {
                     return Ok(ViewFile {
                         path,
                         extension: (*extension).to_owned(),
@@ -282,6 +281,8 @@ impl ViewFinder {
         let overrides = Location::Directory(Cow::Owned(self.directory.join("vendor").join(namespace)));
         let source = match source {
             ViewSource::Directory(directory) => Location::Directory(Cow::Borrowed(directory)),
+            // In debug mode, a package's views are read from its source directory when it exists...
+            ViewSource::Embedded(files) if files.on_disk(self.debug) => Location::Directory(Cow::Owned(files.path(""))),
             ViewSource::Embedded(files) => Location::Embedded(files),
         };
         Ok((vec![overrides, source], view))

@@ -59,16 +59,18 @@ async fn numeric_rules_and_messages_match_classic() {
 #[derive(Debug, Deserialize, Serialize, Validate)]
 #[validate(anyone)]
 struct Order {
-    #[validate(required, min_value = 1, max_value = 100, label = "order quantity")]
+    #[validate(required, min_value(1), max_value(100), label = "order quantity")]
     quantity: u32,
     #[validate(between(0.0, 5.0))]
     rating: Option<f64>,
-    #[validate(min_value = -5, max_value = 5)]
+    #[validate(min_value(-5), max_value(5))]
     adjustment: Option<i64>,
-    #[validate(min_value = 9007199254740993, max_value = 18446744073709551615)]
+    #[validate(min_value(9007199254740993), max_value(18446744073709551615))]
     serial: u64,
     #[serde(default)]
-    #[validate(each(bail, between(-0.5, 1.5), label = "measurement", messages(between = "Measurement :position must be between :min and :max.")))]
+    #[validate(
+        each(bail, between(-0.5, 1.5).message("Measurement :position must be between :min and :max.")).label("measurement")
+    )]
     measurements: Vec<Option<f64>>,
 }
 
@@ -77,7 +79,7 @@ struct Order {
 struct Extremes {
     #[validate(between(-170141183460469231731687303715884105728, 170141183460469231731687303715884105727))]
     signed: i128,
-    #[validate(min_value = 340282366920938463463374607431768211455)]
+    #[validate(min_value(340282366920938463463374607431768211455))]
     unsigned: u128,
 }
 
@@ -259,12 +261,10 @@ async fn manual_bounds_reject_nonfinite_limits_and_reversed_intervals_without_pa
 async fn manual_bound_messages_keep_their_rule_keys_and_literal_parameters() {
     let input = json!({"lower": 1, "upper": 1, "shape": "text"});
     let error = Rules::new()
-        .field("lower", [Rule::min_value(1.5)])
-        .message("lower", "min_value", "Minimum :min.")
-        .field("upper", [Rule::max_value(0.5)])
-        .message("upper", "max_value", "Maximum :max.")
+        .field("lower", [Rule::min_value(1.5).message("Minimum :min.")])
+        .field("upper", [Rule::max_value(0.5).message("Maximum :max.")])
         .field("shape", [Rule::between(0, 5)])
-        .message("shape", "numeric", "Please enter a number.")
+        .invalid("shape", "Please enter a number.")
         .validate(input.as_object().unwrap())
         .await
         .unwrap_err();

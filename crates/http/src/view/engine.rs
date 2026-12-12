@@ -89,6 +89,7 @@ pub struct Template<'a> {
     pub(super) request: &'a Map<String, Value>,
     pub(super) data: &'a Map<String, Value>,
     pub(super) markup: &'a [(String, Html)],
+    pub(super) old_input: Option<&'a Map<String, Value>>,
     pub(super) block: Option<&'a str>,
     pub(super) format: Format,
     pub(super) finder: &'a Arc<ViewFinder>,
@@ -187,6 +188,13 @@ impl Template<'_> {
     #[must_use]
     pub const fn session(&self) -> Option<&Session> {
         self.session
+    }
+
+    /// The old input attached directly to this view with [`View::with_input`](super::View::with_input),
+    /// if any, for template helpers such as `old(..)`.
+    #[must_use]
+    pub const fn old_input(&self) -> Option<&Map<String, Value>> {
+        self.old_input
     }
 
     /// Whether the application is in debug mode. In debug mode, engines should read templates

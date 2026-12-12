@@ -61,7 +61,12 @@ async fn domains_take_precedence_and_supply_parameters_to_handlers_and_middlewar
         .assert_ok()
         .assert_json(json!({"account": "acme", "user": 42,
             "domain": "{account}.example.com", "uri": "/users/{user}"}));
-    for host in ["example.com", "other.test", "deep.acme.example.com"] {
+    for host in [
+        "example.com",
+        "other.test",
+        "deep.acme.example.com",
+        "acme.example.com.test",
+    ] {
         app.get("/users/42")
             .header("host", host)
             .await
@@ -511,13 +516,13 @@ async fn domains_and_optional_parameters_work_together_with_links_and_redirects(
         );
         assert_eq!(
             laravel::url::route(page, ()).unwrap_err().to_string(),
-            "missing parameter `account` for `integration::routing::page` ({account}.example.com/posts/{page?})"
+            "missing parameter `account` for `http::routing::page` ({account}.example.com/posts/{page?})"
         );
         assert_eq!(
             laravel::url::route(page, [("account", "evil.com")])
                 .unwrap_err()
                 .to_string(),
-            "parameter `account` for `integration::routing::page` ({account}.example.com/posts/{page?}) can't be \
+            "parameter `account` for `http::routing::page` ({account}.example.com/posts/{page?}) can't be \
              filled: `evil.com` isn't a single host label"
         );
     })
@@ -559,7 +564,7 @@ async fn optional_routes_generate_unambiguous_urls() {
             laravel::url::route(archive, (None::<u16>, Some(10)))
                 .unwrap_err()
                 .to_string(),
-            "parameter `month` for `integration::routing::archive` (/archive/{year?}/{month?}) \
+            "parameter `month` for `http::routing::archive` (/archive/{year?}/{month?}) \
              can't be filled while `year` before it is left out"
         );
     })
@@ -580,11 +585,11 @@ async fn urls_given_more_parameters_than_the_route_has_fail() {
     app.scope(async || {
         assert_eq!(
             laravel::url::route(comment, (1, 2)).unwrap_err().to_string(),
-            "unused parameter `2` for `integration::routing::comment` (/comments/{comment})"
+            "unused parameter `2` for `http::routing::comment` (/comments/{comment})"
         );
         assert_eq!(
             laravel::url::route(page, ("acme", 2, 3)).unwrap_err().to_string(),
-            "unused parameter `3` for `integration::routing::page` ({account}.example.com/posts/{page?})"
+            "unused parameter `3` for `http::routing::page` ({account}.example.com/posts/{page?})"
         );
         assert!(laravel::url::signed_route(comment, (1, 2)).is_err());
     })
@@ -600,7 +605,7 @@ async fn empty_values_dont_fill_required_parameters() {
     app.scope(async || {
         assert_eq!(
             laravel::url::route(comment, "").unwrap_err().to_string(),
-            "missing parameter `comment` for `integration::routing::comment` (/comments/{comment})"
+            "missing parameter `comment` for `http::routing::comment` (/comments/{comment})"
         );
     })
     .await;
@@ -698,7 +703,10 @@ async fn methods_and_limits_survive_domain_dispatch() {
             route.delete("/users", || async { "deleted" });
             route
                 .post("/tiny/{id?}", |request: Request| async move {
-                    request.all().len().to_string()
+                    request
+                        .parse::<serde_json::Map<String, serde_json::Value>>()
+                        .map_or(0, |input| input.len())
+                        .to_string()
                 })
                 .middleware(LimitBody::bytes(10));
         });
@@ -745,7 +753,7 @@ async fn methods_and_limits_survive_domain_dispatch() {
 async fn signed_urls_cover_the_generated_domain() {
     let app = configure(|route| {
         route.domain("{account}.example.com").group(|route| {
-            route.get("/posts/{page?}", page).middleware(ValidateSignature::new());
+            route.get("/posts/{page?}", page).middleware(ValidateSignature);
         });
     })
     .create();
@@ -775,7 +783,7 @@ async fn static_route_text_matches_and_links_in_its_percent_encoded_form() {
     let app = configure(|route| {
         route.get("/café", cafe);
         route.get("/{{hello}}/{id}", literal_braces);
-        route.get("/signé", signed_cafe).middleware(ValidateSignature::new());
+        route.get("/signé", signed_cafe).middleware(ValidateSignature);
         route.get("/@team:a+b", || async { "sub-delimiters" });
     })
     .create();
@@ -986,7 +994,7 @@ async fn fallbacks_take_route_middleware_and_opt_out_of_their_groups() {
         .assert_see("root")
         .assert_header("x-root", "yes")
         .assert_header("x-group", "yes");
-    app.post("/admin/nowhere")
+    app.get("/admin/nowhere")
         .await
         .assert_see("admin")
         .assert_header_missing("x-group")
@@ -1194,6 +1202,12 @@ async fn params_that_dont_fit_the_route_are_server_errors() {
 
 #[tokio::test]
 async fn request_route_helpers_keep_route_parameters_separate_from_input() {
+    #[derive(serde::Deserialize, laravel::validation::Validate)]
+    struct Submitted {
+        account: Option<String>,
+        user: Option<i64>,
+    }
+
     struct BeforeRouting;
     impl Middleware for BeforeRouting {
         async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
@@ -1216,8 +1230,8 @@ async fn request_route_helpers_keep_route_parameters_separate_from_input() {
                         "route_account": request.route("account"),
                         "route_user": request.route("user"),
                         "missing": request.route("missing"),
-                        "input_account": request.string("account"),
-                        "input_user": request.integer("user"),
+                        "input_account": request.parse::<Submitted>().ok().and_then(|input| input.account),
+                        "input_user": request.parse::<Submitted>().ok().and_then(|input| input.user),
                         "uri": route.uri(),
                         "domain": route.domain(),
                     }))
@@ -1260,4 +1274,309 @@ async fn generated_urls_keep_dot_segment_parameters_on_their_route() {
     app.get("/files/a/%2E%2E/%2E%2E/admin")
         .await
         .assert_see("a/../../admin");
+}
+
+#[cfg(feature = "database-sqlite")]
+mod scoped_custom_key_ancestors {
+    use std::sync::{Arc, Mutex};
+
+    use laravel::Application;
+    use laravel::config::Env;
+    use laravel::config::database::ConnectionConfig;
+    use laravel::db;
+    use laravel::model::{BelongsTo, HasMany, create, model};
+    use laravel::testing::MakesHttpRequests;
+
+    #[model]
+    pub struct Org {
+        pub id: i64,
+        pub name: String,
+        #[has_many]
+        pub members: HasMany<Member>,
+    }
+
+    #[model]
+    pub struct Member {
+        pub id: i64,
+        pub org_id: i64,
+        pub name: String,
+        #[belongs_to]
+        pub org: BelongsTo<Org>,
+        #[has_many]
+        pub notes: HasMany<Note>,
+    }
+
+    #[model]
+    pub struct Note {
+        pub id: i64,
+        pub member_id: i64,
+        pub slug: String,
+        #[belongs_to]
+        pub member: BelongsTo<Member>,
+    }
+
+    #[tokio::test]
+    async fn custom_key_scoping_does_not_scope_unscoped_ancestors_or_requery_them() -> laravel::Result<()> {
+        let selects = Arc::new(Mutex::new(Vec::new()));
+        let app = Application::configure()
+            .replace_env(Env::from_iter([("APP_ENV", "testing")]))
+            .with_config(|config, _| {
+                let mut connection = ConnectionConfig::new("sqlite::memory:");
+                connection.max_connections = 1;
+                config.database.default = "sqlite".to_owned();
+                config.database.add_connection("sqlite", connection);
+            })
+            .with_routing(|routing, _| {
+                routing.routes(|route| {
+                    route.get(
+                        "/orgs/{org}/members/{member}/notes/{note:slug}",
+                        |org: Org, member: Member, note: Note| async move {
+                            format!("{}:{}:{}", org.name, member.name, note.slug)
+                        },
+                    );
+                });
+            })
+            .create();
+
+        app.scope(async || -> laravel::Result<()> {
+            db::query!("CREATE TABLE orgs (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
+                .statement()
+                .await?;
+            db::query!("CREATE TABLE members (id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL, name TEXT NOT NULL)")
+                .statement()
+                .await?;
+            db::query!("CREATE TABLE notes (id INTEGER PRIMARY KEY, member_id INTEGER NOT NULL, slug TEXT NOT NULL)")
+                .statement()
+                .await?;
+
+            let acme = create!(Org { name: "Acme" }).await?;
+            let beta = create!(Org { name: "Beta" }).await?;
+            let alice = create!(Member {
+                org_id: acme.id,
+                name: "Alice"
+            })
+            .await?;
+            let bob = create!(Member {
+                org_id: beta.id,
+                name: "Bob"
+            })
+            .await?;
+            let _ = create!(Note {
+                member_id: alice.id,
+                slug: "intro"
+            })
+            .await?;
+            let _ = create!(Note {
+                member_id: bob.id,
+                slug: "hello"
+            })
+            .await?;
+
+            let recorded = Arc::clone(&selects);
+            db::listen(move |query| {
+                if query.sql.starts_with("select") {
+                    recorded.lock().unwrap().push(query.sql.clone());
+                }
+            });
+
+            Ok(())
+        })
+        .await?;
+
+        // `{member}` binds by primary key (not scoped to `{org}`), while `{note:slug}` scopes to `{member}`...
+        app.get("/orgs/1/members/2/notes/hello")
+            .await
+            .assert_ok()
+            .assert_see("Acme:Bob:hello");
+        assert_eq!(
+            selects.lock().unwrap().len(),
+            3,
+            "each model should be queried once: org, member, and note"
+        );
+
+        // `{note:slug}` still belongs to `{member}`: Bob doesn't own Alice's note...
+        app.get("/orgs/1/members/2/notes/intro").await.assert_not_found();
+
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn each_method_matches_its_own_paths() {
+    let app = configure(|route| {
+        route.get("/onboarding/{step}", |Params(step): Params<String>| async move {
+            format!("step:{step}")
+        });
+        route.post("/onboarding/basics", || async { "saved basics" });
+        route.get("/posts/{post}", |Params(post): Params<String>| async move {
+            format!("show:{post}")
+        });
+        route.delete("/posts/{id}", |Params(id): Params<String>| async move {
+            format!("delete:{id}")
+        });
+    })
+    .create();
+
+    app.get("/onboarding/basics")
+        .await
+        .assert_ok()
+        .assert_see("step:basics");
+    app.post("/onboarding/basics")
+        .await
+        .assert_ok()
+        .assert_see("saved basics");
+    app.request(Method::HEAD, "/onboarding/basics").await.assert_ok();
+    app.request(Method::OPTIONS, "/onboarding/basics")
+        .await
+        .assert_ok()
+        .assert_header("allow", "GET, HEAD, POST");
+    app.delete("/onboarding/basics")
+        .await
+        .assert_status(405)
+        .assert_header("allow", "GET, HEAD, POST");
+
+    app.get("/posts/7").await.assert_ok().assert_see("show:7");
+    app.delete("/posts/7").await.assert_ok().assert_see("delete:7");
+}
+
+#[tokio::test]
+async fn head_reaches_the_route_that_get_reaches() {
+    let app = configure(|route| {
+        route.get("/blog/feed", || async { "feed" });
+        route.redirect("/blog/{slug}", "/posts/{slug}");
+        route.get("/hooks/status", || async { "status" });
+        route.any("/hooks/{provider}", || async { laravel::prelude::StatusCode::ACCEPTED });
+        // These `GET` paths clash with the `HEAD` catch-all and parameter beside them...
+        route.get("/files/{id}/download", || async { "download" });
+        route.on(&[Method::HEAD, Method::POST], "/files/{*rest}", || async {
+            laravel::prelude::StatusCode::ACCEPTED
+        });
+        route.get("/archive/{*path}", || async { "archive" });
+        route.on(&[Method::HEAD], "/archive/{year}", || async {
+            laravel::prelude::StatusCode::ACCEPTED
+        });
+        route.get("/reports/doc-{id}", || async { "doc" });
+        route.on(&[Method::HEAD], "/reports/doc-{*rest}", || async {
+            laravel::prelude::StatusCode::ACCEPTED
+        });
+        route.get("/docs/v2-{*rest}", || async { "v2" });
+        route.on(&[Method::HEAD], "/docs/{page}", || async {
+            laravel::prelude::StatusCode::ACCEPTED
+        });
+    })
+    .create();
+
+    app.get("/blog/feed").await.assert_ok().assert_see("feed");
+    app.request(Method::HEAD, "/blog/feed").await.assert_ok();
+    app.request(Method::HEAD, "/blog/hello").await.assert_status(302);
+
+    app.get("/hooks/status").await.assert_ok().assert_see("status");
+    app.request(Method::HEAD, "/hooks/status").await.assert_ok();
+    app.request(Method::HEAD, "/hooks/github").await.assert_status(202);
+
+    // ...so the app still starts, and `HEAD` takes whichever of the two is more specific.
+    app.request(Method::HEAD, "/files/7/download").await.assert_ok();
+    app.request(Method::HEAD, "/files/7/preview").await.assert_status(202);
+    app.request(Method::HEAD, "/archive/2026").await.assert_status(202);
+    app.request(Method::HEAD, "/archive/2026/12").await.assert_ok();
+    app.request(Method::HEAD, "/reports/doc-7").await.assert_ok();
+    app.request(Method::HEAD, "/reports/doc-7/preview")
+        .await
+        .assert_status(202);
+    app.request(Method::HEAD, "/docs/v2-intro").await.assert_ok();
+    app.request(Method::HEAD, "/docs/v1-intro").await.assert_status(202);
+}
+
+#[tokio::test]
+async fn head_follows_domain_registration_order_and_explicit_head_routes() {
+    let app = configure(|route| {
+        route.get("/users", || async { "users" });
+        route.on(&[Method::HEAD], "/users", || async {
+            laravel::prelude::StatusCode::ACCEPTED
+        });
+
+        route.domain("api.example.com").group(|route| {
+            route.get("/blog/feed", || async { "feed" });
+        });
+        route.domain("{account}.example.com").group(|route| {
+            route.redirect("/blog/{slug}", "/posts/{slug}");
+        });
+    })
+    .create();
+
+    app.get("/users").await.assert_ok().assert_see("users");
+    app.request(Method::HEAD, "/users").await.assert_status(202);
+
+    app.get("/blog/feed")
+        .header("host", "api.example.com")
+        .await
+        .assert_ok()
+        .assert_see("feed");
+    app.request(Method::HEAD, "/blog/feed")
+        .header("host", "api.example.com")
+        .await
+        .assert_ok();
+    app.request(Method::HEAD, "/blog/hello")
+        .header("host", "api.example.com")
+        .await
+        .assert_status(302);
+}
+
+#[tokio::test]
+async fn each_method_matches_its_own_paths_across_domains_and_api_routes() {
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_ENV", "testing")]))
+        .with_routing(|routing, _| {
+            routing
+                .api(|route| {
+                    route.get("/items/{item}", |Params(item): Params<String>| async move {
+                        Json(json!({ "item": item }))
+                    });
+                    route.post("/items/special", || async { Json(json!({ "special": true })) });
+                })
+                .routes(|route| {
+                    route.domain("admin.example.com").group(|route| {
+                        route.post("/people/invite", || async { "invited" });
+                    });
+                    route.domain("{account}.example.com").group(|route| {
+                        route.get(
+                            "/people/{person}",
+                            |Params((account, person)): Params<(String, String)>| async move {
+                                format!("{account}:{person}")
+                            },
+                        );
+                    });
+                });
+        })
+        .create();
+
+    app.get("/api/items/special")
+        .await
+        .assert_ok()
+        .assert_json(json!({ "item": "special" }));
+    app.post("/api/items/special")
+        .await
+        .assert_ok()
+        .assert_json(json!({ "special": true }));
+    app.delete("/api/items/special")
+        .await
+        .assert_status(405)
+        .assert_header("allow", "GET, HEAD, POST")
+        .assert_json(json!({ "message": "Method Not Allowed" }));
+
+    app.get("/people/invite")
+        .header("host", "admin.example.com")
+        .await
+        .assert_ok()
+        .assert_see("admin:invite");
+    app.post("/people/invite")
+        .header("host", "admin.example.com")
+        .await
+        .assert_ok()
+        .assert_see("invited");
+    app.delete("/people/invite")
+        .header("host", "admin.example.com")
+        .await
+        .assert_status(405)
+        .assert_header("allow", "GET, HEAD, POST");
 }

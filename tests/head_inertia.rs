@@ -83,7 +83,7 @@ fn configure(root: &TempDir, debug: bool) -> ApplicationBuilder {
                     inertia.render("Table", props! { "head" => ["Name", "<img src=x onerror=alert(1)>"] })
                 });
                 route.get("/columns", || async {
-                    Ok::<_, laravel::Error>(inertia::render("Table", props! {})?.with("head.columns", ["Name"]))
+                    inertia::render("Table", props! {}).with("head.columns", ["Name"])
                 });
                 route.get("/shared-head", || async { inertia::render("Table", props! {}) });
                 route.get("/handler-head", |inertia: Inertia| async move {

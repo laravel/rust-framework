@@ -1,11 +1,11 @@
 use jiff::Timestamp;
 use uuid::Uuid;
 
-use super::{Batch, BatchId, BatchSpec, Created, Ended, Options, Reached};
+use super::{Batch, BatchId, BatchInternals as _, BatchSpec, Created, Ended, Options, Reached};
 use crate::Result;
 use crate::clock::system_timestamp;
-use crate::db::{AnyConnection, Builder, Values, col, values};
-use crate::queue::{JobId, QueueManager};
+use crate::db::{Builder, Connection, Values, col, values};
+use crate::queue::{JobId, QueueManager, database};
 
 /// How many jobs' rows one statement inserts or updates, within every database's limit on
 /// placeholders.
@@ -19,7 +19,7 @@ pub(crate) enum Prune {
 }
 
 pub(crate) struct Store {
-    connection: AnyConnection,
+    connection: Connection,
     table: String,
     jobs_table: String,
 }
@@ -36,14 +36,11 @@ type BatchRow = (
 
 impl Store {
     pub(crate) fn open(manager: &QueueManager) -> Result<Self> {
-        let database = manager.database()?;
+        let database = database::manager(&manager.services)?;
         let config = &manager.config.batches;
 
         Ok(Self {
-            connection: match &config.connection {
-                Some(name) => database.connection(name)?,
-                None => database.default_connection()?,
-            },
+            connection: database::connection(&database, config.connection.as_deref())?,
             table: config.table.clone(),
             jobs_table: config.jobs_table.clone(),
         })
@@ -92,11 +89,11 @@ impl Store {
             })
             .await?;
 
-        if !members.is_empty() {
-            return Ok(Created::Pending);
-        }
-
-        Ok(Created::Empty)
+        Ok(if members.is_empty() {
+            Created::Empty
+        } else {
+            Created::Pending
+        })
     }
 
     pub(crate) async fn add(&self, id: BatchId, members: &[Uuid]) -> Result<Options> {
@@ -166,15 +163,15 @@ impl Store {
                 self.insert_members(&batch, joined).await?;
 
                 let failed_by = match (ended, retried) {
-                    (Ended::Failed, _) => count_u64(changed),
+                    (Ended::Failed, _) => count(changed),
                     (Ended::Succeeded, true) => -1,
                     _ => 0,
                 };
                 let pending_by = match ended {
                     Ended::Failed => 0,
-                    Ended::Succeeded | Ended::Skipped => count_u64(changed),
-                } + count_u64(skipped)
-                    - count_u64(revived)
+                    Ended::Succeeded | Ended::Skipped => count(changed),
+                } + count(skipped)
+                    - count(revived)
                     - count(joined.len());
                 self.batch(&batch)
                     .update(values! {
@@ -324,21 +321,21 @@ impl Store {
             .first()
             .await?;
 
-        Ok(row.map(|row| batch(id, row)))
+        let unsigned = |value: i64| u64::try_from(value).unwrap_or(0);
+
+        Ok(row.map(
+            |(name, total, pending, failed, created_at, cancelled_at, finished_at)| {
+                Batch::new(
+                    id,
+                    name,
+                    (unsigned(total), unsigned(pending), unsigned(failed)),
+                    created_at,
+                    cancelled_at,
+                    finished_at,
+                )
+            },
+        ))
     }
-}
-
-fn batch(id: BatchId, (name, total, pending, failed, created_at, cancelled_at, finished_at): BatchRow) -> Batch {
-    let unsigned = |value: i64| u64::try_from(value).unwrap_or(0);
-
-    Batch::new(
-        id,
-        name,
-        (unsigned(total), unsigned(pending), unsigned(failed)),
-        created_at,
-        cancelled_at,
-        finished_at,
-    )
 }
 
 fn decode_options(options: &str) -> Result<Options> {
@@ -346,10 +343,6 @@ fn decode_options(options: &str) -> Result<Options> {
         .map_err(|error| crate::error::fail(format!("a batch's options couldn't be read: {error}")))
 }
 
-fn count(len: usize) -> i64 {
-    i64::try_from(len).unwrap_or(i64::MAX)
-}
-
-fn count_u64(rows: u64) -> i64 {
-    i64::try_from(rows).unwrap_or(i64::MAX)
+fn count(rows: impl TryInto<i64>) -> i64 {
+    rows.try_into().unwrap_or(i64::MAX)
 }

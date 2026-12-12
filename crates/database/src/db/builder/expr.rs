@@ -7,7 +7,7 @@ use std::sync::Arc;
 use super::{Builder, JoinKind, Select};
 use crate::db::Value;
 use crate::db::identifier::TableName;
-use crate::db::sqlx::{SqlSafeStr, SqlStr};
+use crate::db::{SqlSafeStr, SqlStr};
 
 /// Name a column, such as `col("email")`, `col("users.email")`, or `col("users.*")`, or a path
 /// into a JSON column, such as `col("options->theme")` or `col("options->languages[0]")`.
@@ -84,7 +84,8 @@ pub fn vector(embedding: &[f32]) -> Expr {
 /// }
 /// # Ok(()) }
 /// ```
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct Vector(Vec<f32>);
 
 impl From<Vec<f32>> for Vector {
@@ -110,31 +111,6 @@ impl std::ops::Deref for Vector {
 impl From<Vector> for Expr {
     fn from(vector: Vector) -> Self {
         Self(ExprKind::Vector(vector.0.into()))
-    }
-}
-
-impl IntoExpr for Vector {
-    fn into_expr(self) -> Expr {
-        self.into()
-    }
-}
-
-impl IntoExpr for &Vector {
-    fn into_expr(self) -> Expr {
-        vector(self)
-    }
-}
-
-/// `None` writes SQL `null`, so an optional vector writes either the vector or NULL.
-impl IntoExpr for Option<Vector> {
-    fn into_expr(self) -> Expr {
-        self.map(Expr::from).into_expr()
-    }
-}
-
-impl IntoExpr for &Option<Vector> {
-    fn into_expr(self) -> Expr {
-        self.as_ref().map(IntoExpr::into_expr).into_expr()
     }
 }
 
@@ -425,6 +401,26 @@ impl Target {
     }
 }
 
+impl Expr {
+    /// `column` qualified with `table`, as [`col`] reads `"{table}.{column}"`, without writing and
+    /// parsing that text when neither name holds a `.` or a JSON path.
+    pub(crate) fn qualified(table: &str, column: &str) -> Self {
+        let plain = |name: &str| !name.contains('.') && !name.contains("->");
+        if !(plain(table) && plain(column)) {
+            return col(format!("{table}.{column}"));
+        }
+
+        Self(ExprKind::Column(ColumnRef {
+            qualifiers: vec![table.to_owned()],
+            name: if column == "*" {
+                ColumnName::Star
+            } else {
+                ColumnName::Named(column.to_owned())
+            },
+        }))
+    }
+}
+
 impl From<Target> for Expr {
     fn from(target: Target) -> Self {
         Self(match target {
@@ -456,15 +452,9 @@ impl Requalify<'_> {
         for selection in &mut query.columns {
             self.expr(&mut selection.expr);
         }
-        match &mut query.from.0 {
-            SourceKind::Subquery { query, .. } => self.select(Arc::make_mut(query)),
-            SourceKind::Union { queries, .. } => queries.iter_mut().for_each(|query| self.select(Arc::make_mut(query))),
-            SourceKind::Table { .. } | SourceKind::Raw(_) => {}
-        }
+        self.source(&mut query.from);
         for join in &mut query.joins {
-            if let SourceKind::Subquery { query, .. } = &mut join.source.0 {
-                self.select(Arc::make_mut(query));
-            }
+            self.source(&mut join.source);
             if let JoinKind::Inner(on) | JoinKind::Left(on) | JoinKind::Right(on) = &mut join.kind {
                 self.condition(on);
             }
@@ -473,6 +463,14 @@ impl Requalify<'_> {
         query.group_by.iter_mut().for_each(|expr| self.expr(expr));
         query.having.iter_mut().for_each(|condition| self.condition(condition));
         query.order_by.iter_mut().for_each(|order| self.expr(&mut order.expr));
+    }
+
+    fn source(&self, source: &mut Source) {
+        match &mut source.0 {
+            SourceKind::Subquery { query, .. } => self.select(Arc::make_mut(query)),
+            SourceKind::Union { queries, .. } => queries.iter_mut().for_each(|query| self.select(Arc::make_mut(query))),
+            SourceKind::Table { .. } | SourceKind::Raw(_) => {}
+        }
     }
 
     fn column(&self, column: &mut ColumnRef) {
@@ -619,6 +617,19 @@ pub(crate) enum Function {
     Day,
 }
 
+impl Function {
+    /// The SQL name of the function, and of the date part PostgreSQL extracts or casts to.
+    pub(super) const fn name(self) -> &'static str {
+        match self {
+            Self::Date => "date",
+            Self::Time => "time",
+            Self::Year => "year",
+            Self::Month => "month",
+            Self::Day => "day",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Aggregate {
     Count,
@@ -641,13 +652,20 @@ impl Aggregate {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Comparison {
+/// The operator of a comparison, such as `col("votes").gt(100)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Operator {
+    /// `=`
     Eq,
+    /// `<>`
     Ne,
+    /// `<`
     Lt,
+    /// `<=`
     Le,
+    /// `>`
     Gt,
+    /// `>=`
     Ge,
 }
 
@@ -655,6 +673,11 @@ impl Expr {
     /// Whether this is a plain value, such as `0` or `"draft"`, rather than a column or SQL.
     pub(crate) const fn is_value(&self) -> bool {
         matches!(self.0, ExprKind::Value(_))
+    }
+
+    /// Whether this is SQL NULL, either untyped or as a null `Value`.
+    pub(crate) const fn is_null_value(&self) -> bool {
+        matches!(&self.0, ExprKind::Null) || matches!(&self.0, ExprKind::Value(value) if value.is_null())
     }
 
     /// Whether this runs a subquery.
@@ -685,43 +708,42 @@ impl Expr {
     /// Compare with `=`, which holds when this expression equals `other`. Comparing with a NULL
     /// value, such as `None::<i64>`, matches the rows where this expression is NULL.
     pub fn eq(self, other: impl IntoExpr) -> Condition {
-        self.compare(Comparison::Eq, other)
+        self.compare(Operator::Eq, other)
     }
 
     /// Compare with `<>`, which holds when this expression doesn't equal `other`. Comparing with a
     /// NULL value, such as `None::<i64>`, matches the rows where this expression isn't NULL.
     pub fn ne(self, other: impl IntoExpr) -> Condition {
-        self.compare(Comparison::Ne, other)
+        self.compare(Operator::Ne, other)
     }
 
     /// Compare with `<`, which holds when this expression is less than `other`.
     pub fn lt(self, other: impl IntoExpr) -> Condition {
-        self.compare(Comparison::Lt, other)
+        self.compare(Operator::Lt, other)
     }
 
     /// Compare with `<=`, which holds when this expression is less than or equal to `other`.
     pub fn le(self, other: impl IntoExpr) -> Condition {
-        self.compare(Comparison::Le, other)
+        self.compare(Operator::Le, other)
     }
 
     /// Compare with `>`, which holds when this expression is greater than `other`.
     pub fn gt(self, other: impl IntoExpr) -> Condition {
-        self.compare(Comparison::Gt, other)
+        self.compare(Operator::Gt, other)
     }
 
     /// Compare with `>=`, which holds when this expression is greater than or equal to `other`.
     pub fn ge(self, other: impl IntoExpr) -> Condition {
-        self.compare(Comparison::Ge, other)
+        self.compare(Operator::Ge, other)
     }
 
-    fn compare(self, comparison: Comparison, other: impl IntoExpr) -> Condition {
+    fn compare(self, operator: Operator, other: impl IntoExpr) -> Condition {
         let other = other.into_expr();
-        let is_null =
-            matches!(&other.0, ExprKind::Null) || matches!(&other.0, ExprKind::Value(value) if value.is_null());
-        match comparison {
-            Comparison::Eq if is_null => self.is_null(),
-            Comparison::Ne if is_null => !self.is_null(),
-            comparison => Condition(ConditionKind::Compare(self, comparison, other)),
+        let is_null = other.is_null_value();
+        match operator {
+            Operator::Eq if is_null => self.is_null(),
+            Operator::Ne if is_null => !self.is_null(),
+            operator => Condition(ConditionKind::Compare(self, operator, other)),
         }
     }
 
@@ -739,10 +761,27 @@ impl Expr {
         list.__in(self)
     }
 
-    /// Check with `is null` that this expression is NULL. Negate the condition with `!` for
-    /// `is not null`.
+    /// Check with `not in (...)` that this expression is not in a list of values, such as `[1, 2]`
+    /// or `&ids`, or in the rows of a query. An empty list matches every row.
+    ///
+    /// ```
+    /// use laravel::db::col;
+    ///
+    /// let other = col("id").is_not_in([1, 2, 3]);
+    /// ```
+    pub fn is_not_in(self, list: impl IntoList) -> Condition {
+        !self.is_in(list)
+    }
+
+    /// Check with `is null` that this expression is NULL. Use [`is_not_null`](Self::is_not_null)
+    /// or negate the condition with `!` for `is not null`.
     pub fn is_null(self) -> Condition {
         Condition(ConditionKind::Null(self))
+    }
+
+    /// Check with `is not null` that this expression isn't NULL.
+    pub fn is_not_null(self) -> Condition {
+        !self.is_null()
     }
 
     /// Return a condition that holds when this expression and `other` differ, treating NULL as a
@@ -807,6 +846,48 @@ impl Expr {
             Escape::Driver,
             Case::Sensitive,
         ))
+    }
+
+    /// Match rows where this expression starts with `text`.
+    ///
+    /// The `%`, `_`, and `\` characters in `text` match only themselves. Each database ignores case
+    /// the same way it does for [`Self::like`].
+    ///
+    /// ```
+    /// use laravel::db::{self, col};
+    ///
+    /// let admins = db::table("users").filter(col("name").starts_with("Admin"));
+    /// ```
+    pub fn starts_with(self, text: impl AsRef<str>) -> Condition {
+        self.like_text("", text.as_ref(), "%")
+    }
+
+    /// Match rows where this expression ends with `text`.
+    ///
+    /// As with [`Self::starts_with`], the `%`, `_`, and `\` characters in `text` match only
+    /// themselves.
+    ///
+    /// ```
+    /// use laravel::db::{self, col};
+    ///
+    /// let team = db::table("users").filter(col("email").ends_with("@laravel.com"));
+    /// ```
+    pub fn ends_with(self, text: impl AsRef<str>) -> Condition {
+        self.like_text("%", text.as_ref(), "")
+    }
+
+    /// Match rows where this expression contains `text`.
+    ///
+    /// As with [`Self::starts_with`], the `%`, `_`, and `\` characters in `text` match only
+    /// themselves.
+    ///
+    /// ```
+    /// use laravel::db::{self, col};
+    ///
+    /// let matches = db::table("posts").filter(col("title").contains("100%"));
+    /// ```
+    pub fn contains(self, text: impl AsRef<str>) -> Condition {
+        self.like_text("%", text.as_ref(), "%")
     }
 
     /// A `like` match of `prefix`, `text`, and `suffix`, where `%` and `_` in `text` match only themselves.
@@ -1149,7 +1230,7 @@ pub(crate) enum ConditionKind {
     /// Empty means false.
     Any(Vec<Condition>),
     Not(Box<Condition>),
-    Compare(Expr, Comparison, Expr),
+    Compare(Expr, Operator, Expr),
     In(Expr, List),
     Null(Expr),
     Distinct(Expr, Expr),
@@ -1244,15 +1325,13 @@ impl Condition {
                     ..equality
                 })
                 .collect(),
-            ConditionKind::Compare(
-                Expr(ExprKind::Column(column)),
-                Comparison::Eq,
-                value @ Expr(ExprKind::Value(_)),
-            ) => column
-                .named()
-                .map(|name| Equality::new(column, name, value.clone()))
-                .into_iter()
-                .collect(),
+            ConditionKind::Compare(Expr(ExprKind::Column(column)), Operator::Eq, value @ Expr(ExprKind::Value(_))) => {
+                column
+                    .named()
+                    .map(|name| Equality::new(column, name, value.clone()))
+                    .into_iter()
+                    .collect()
+            }
             ConditionKind::Null(Expr(ExprKind::Column(column))) => column
                 .named()
                 .map(|name| Equality::new(column, name, Expr(ExprKind::Null)))
@@ -2018,11 +2097,17 @@ impl Values {
 
     /// The value set for `column`, a plain column name.
     pub(crate) fn get(&self, column: &str) -> Option<&Expr> {
-        let column = Target::parse(column);
-        self.0
-            .iter()
-            .find(|(existing, _)| *existing == column)
-            .map(|(_, value)| value)
+        self.0.iter().find_map(|(existing, value)| match existing {
+            Target::Column(col) if col.qualifiers.is_empty() && col.named() == Some(column) => Some(value),
+            _ => None,
+        })
+    }
+
+    /// Set a plain `column` using `value` unless it's already set.
+    pub(crate) fn set_if_missing<E: IntoExpr>(&mut self, column: &str, value: impl FnOnce() -> E) {
+        if self.get(column).is_none() {
+            self.0.push((Target::parse(column), value().into_expr()));
+        }
     }
 
     pub(crate) fn conditions(&self) -> impl Iterator<Item = Condition> {

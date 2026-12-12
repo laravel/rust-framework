@@ -1,3 +1,5 @@
+use std::fmt;
+
 /// Escape text for HTML content and quoted attributes.
 pub fn escape(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
@@ -8,6 +10,15 @@ pub fn escape(text: &str) -> String {
 
 /// Escape text onto the end of some markup.
 pub fn escape_into(text: &str, markup: &mut String) {
+    let _ = write_escaped(text, markup);
+}
+
+/// Escape text straight into a writer, such as a template's output, without building a string first.
+///
+/// # Errors
+///
+/// Fails when the writer fails.
+pub fn write_escaped<W: fmt::Write + ?Sized>(text: &str, out: &mut W) -> fmt::Result {
     let mut start = 0;
     for (index, byte) in text.bytes().enumerate() {
         let entity = match byte {
@@ -19,12 +30,12 @@ pub fn escape_into(text: &str, markup: &mut String) {
             _ => continue,
         };
 
-        markup.push_str(&text[start..index]);
-        markup.push_str(entity);
+        out.write_str(&text[start..index])?;
+        out.write_str(entity)?;
         start = index + 1;
     }
 
-    markup.push_str(&text[start..]);
+    out.write_str(&text[start..])
 }
 
 /// An element's start tag. The name and the attributes' names are in lowercase, and the attributes' values are decoded.
@@ -41,71 +52,64 @@ pub fn start_tag(tag: &str) -> (StartTag, &str) {
     let name_end = tag
         .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
         .unwrap_or(tag.len());
-    let name = tag[..name_end].to_ascii_lowercase();
+    let mut start_tag = StartTag {
+        name: tag[..name_end].to_ascii_lowercase(),
+        attributes: Vec::new(),
+        self_closed: false,
+    };
     let mut rest = &tag[name_end..];
-    let mut attributes = Vec::new();
-    let mut self_closed = false;
 
     loop {
         rest = rest.trim_start();
         if let Some(after) = rest.strip_prefix("/>") {
-            self_closed = true;
-            rest = after;
-            break;
+            start_tag.self_closed = true;
+            return (start_tag, after);
         }
         if let Some(after) = rest.strip_prefix('>') {
-            rest = after;
-            break;
+            return (start_tag, after);
+        }
+        if rest.is_empty() {
+            return (start_tag, rest);
         }
         if let Some(after) = rest.strip_prefix('/') {
             rest = after;
             continue;
         }
-        if rest.is_empty() {
-            break;
-        }
 
-        let key_end = rest
-            .find(|c: char| c.is_whitespace() || matches!(c, '=' | '>' | '/'))
-            .unwrap_or(rest.len());
-        let key = rest[..key_end].to_ascii_lowercase();
-        rest = rest[key_end..].trim_start();
-        let mut value = String::new();
-        if let Some(after) = rest.strip_prefix('=') {
-            rest = after.trim_start();
-            let (raw, after) = match rest.chars().next() {
-                Some(quote @ ('"' | '\'')) => {
-                    let inner = &rest[1..];
-                    let end = inner.find(quote).unwrap_or(inner.len());
-                    (&inner[..end], inner.get(end + 1..).unwrap_or(""))
-                }
-                _ => {
-                    let end = rest.find(|c: char| c.is_whitespace() || c == '>').unwrap_or(rest.len());
-                    (&rest[..end], &rest[end..])
-                }
-            };
-            value = decode(raw);
-            rest = after;
+        let (name, value, after) = attribute(rest);
+        if !name.is_empty() {
+            start_tag.attributes.push((name, value));
         }
-        if !key.is_empty() {
-            attributes.push((key, value));
-        }
+        rest = after;
     }
+}
 
-    let tag = StartTag {
-        name,
-        attributes,
-        self_closed,
+/// Read an attribute: its name in lowercase, its decoded value, and what follows it.
+fn attribute(markup: &str) -> (String, String, &str) {
+    let name_end = markup
+        .find(|c: char| c.is_whitespace() || matches!(c, '=' | '>' | '/'))
+        .unwrap_or(markup.len());
+    let name = markup[..name_end].to_ascii_lowercase();
+    let rest = markup[name_end..].trim_start();
+    let Some(rest) = rest.strip_prefix('=') else {
+        return (name, String::new(), rest);
     };
-    (tag, rest)
+
+    let rest = rest.trim_start();
+    let (value, after) = match rest.chars().next() {
+        Some(quote @ ('"' | '\'')) => {
+            let inner = &rest[1..];
+            let end = inner.find(quote).unwrap_or(inner.len());
+            (&inner[..end], inner.get(end + 1..).unwrap_or(""))
+        }
+        _ => rest.split_at(rest.find(|c: char| c.is_whitespace() || c == '>').unwrap_or(rest.len())),
+    };
+
+    (name, decode(value), after)
 }
 
 /// Decode character references: numeric ones, and the named ones email markup uses.
 pub fn decode(text: &str) -> String {
-    if !text.contains('&') {
-        return text.to_owned();
-    }
-
     let mut decoded = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find('&') {
@@ -189,5 +193,14 @@ mod tests {
             escape(r#"<a href="x">Tom & Jerry's</a>"#),
             "&lt;a href=&quot;x&quot;&gt;Tom &amp; Jerry&#039;s&lt;/a&gt;"
         );
+    }
+
+    #[test]
+    fn writes_escaped_text_onto_a_writer() {
+        let mut markup = String::from("<p>");
+        write_escaped("Crème & <brûlée>", &mut markup).unwrap();
+        write_escaped("", &mut markup).unwrap();
+
+        assert_eq!(markup, "<p>Crème &amp; &lt;brûlée&gt;");
     }
 }

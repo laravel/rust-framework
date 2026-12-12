@@ -123,10 +123,6 @@ pub trait Dates: Sized {
 
     /// Returns [`for_humans`](Self::for_humans) with an abbreviated unit, such as
     /// "4m ago" or "in 2h". Keeps "just now" and "today" unchanged.
-    ///
-    /// # Panics
-    ///
-    /// Panics outside the application context.
     #[must_use]
     fn compact_for_humans(&self) -> String;
 
@@ -179,17 +175,17 @@ impl Dates for ZonedDateTime {
 
     #[track_caller]
     fn is_today(&self) -> bool {
-        self.date() == local_today(self)
+        self.date() == local_now(self).date()
     }
 
     #[track_caller]
     fn is_tomorrow(&self) -> bool {
-        self.date().yesterday().is_ok_and(|date| date == local_today(self))
+        self.date().yesterday().is_ok_and(|date| date == local_now(self).date())
     }
 
     #[track_caller]
     fn is_yesterday(&self) -> bool {
-        self.date().tomorrow().is_ok_and(|date| date == local_today(self))
+        self.date().tomorrow().is_ok_and(|date| date == local_now(self).date())
     }
 
     fn is_weekend(&self) -> bool {
@@ -234,12 +230,12 @@ impl Dates for ZonedDateTime {
 
     #[track_caller]
     fn for_humans(&self) -> String {
-        relative(self, &crate::now().with_time_zone(self.time_zone().clone()), false)
+        relative(self, &local_now(self), false)
     }
 
     #[track_caller]
     fn compact_for_humans(&self) -> String {
-        relative(self, &crate::now().with_time_zone(self.time_zone().clone()), true)
+        relative(self, &local_now(self), true)
     }
 
     #[track_caller]
@@ -463,8 +459,8 @@ fn relative(then: &ZonedDateTime, now: &ZonedDateTime, compact: bool) -> String 
 }
 
 #[track_caller]
-fn local_today(zoned: &ZonedDateTime) -> Date {
-    crate::now().with_time_zone(zoned.time_zone().clone()).date()
+fn local_now(zoned: &ZonedDateTime) -> ZonedDateTime {
+    crate::now().with_time_zone(zoned.time_zone().clone())
 }
 
 fn utc(timestamp: &Timestamp) -> ZonedDateTime {

@@ -305,6 +305,61 @@ async fn read_through_attributes_do_not_promote_but_stream_reads_finish_promotio
 }
 
 #[laravel::test(app = crate::storage::application)]
+async fn local_disks_give_file_system_paths_and_buckets_give_none(_app: laravel::Application) {
+    use laravel::config::filesystems::LaravelCloudDisk;
+    let (root, manager) = fixture();
+    let primary = manager.disk("primary").unwrap();
+    primary.put("reports/monthly.csv", "name,total").await.unwrap();
+
+    let path = primary.path("reports/monthly.csv").unwrap().unwrap();
+    assert_eq!(path, root.path().join("primary/reports/monthly.csv"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "name,total");
+    let expected_root = root.path().join("primary");
+    assert_eq!(
+        primary.path("").unwrap().unwrap().as_os_str(),
+        expected_root.as_os_str()
+    );
+    assert_eq!(
+        primary.path(".").unwrap().unwrap().as_os_str(),
+        expected_root.as_os_str()
+    );
+    assert_eq!(
+        primary.path("./reports//missing.csv").unwrap().unwrap(),
+        root.path().join("primary/reports/missing.csv")
+    );
+    assert_eq!(
+        manager.disk("through").unwrap().path("reports/monthly.csv").unwrap(),
+        Some(path)
+    );
+    for invalid in ["../secrets.txt", "/etc/passwd", "reports\\monthly.csv"] {
+        assert!(primary.path(invalid).unwrap_err().is::<InvalidPath>(), "{invalid}");
+    }
+
+    let bucket = manager
+        .build(LaravelCloudDisk::new(
+            "fls-private",
+            "http://127.0.0.1:1",
+            "key",
+            "secret",
+        ))
+        .unwrap();
+    assert_eq!(bucket.path("reports/monthly.csv").unwrap(), None);
+
+    #[cfg(feature = "s3")]
+    {
+        let s3 = manager
+            .build(laravel::config::filesystems::S3Disk::new("reports", "us-east-1"))
+            .unwrap();
+        assert_eq!(s3.path("reports/monthly.csv").unwrap(), None);
+    }
+
+    laravel::storage::fake("local").unwrap();
+    laravel::storage::put("avatar.png", "png").await.unwrap();
+    let avatar = laravel::storage::path("avatar.png").unwrap().unwrap();
+    assert_eq!(std::fs::read_to_string(avatar).unwrap(), "png");
+}
+
+#[laravel::test(app = crate::storage::application)]
 async fn read_through_can_disable_promotion_and_nest(_app: laravel::Application) {
     let (root, manager) = fixture();
     let fallback = manager.disk("fallback").unwrap();
@@ -930,6 +985,41 @@ mod bucket_protocol {
                 .await;
             full.assert_ok();
             assert_eq!(full.text(), "payload");
+
+            server.recording.lock().unwrap().requests.clear();
+            let head = app.request(Method::HEAD, "/file").await;
+            head.assert_ok().assert_header("content-length", "7");
+            assert_eq!(head.text(), "");
+            let requests = server.recording.lock().unwrap();
+            assert_eq!(requests.requests.len(), 1, "{:?}", requests.requests);
+            assert_eq!(requests.requests[0].0, Method::HEAD);
+        }
+    }
+
+    #[laravel::test(app = crate::storage::application)]
+    async fn read_through_primary_hits_use_a_single_request(_app: laravel::Application) {
+        for &driver in DRIVERS {
+            let root = tempfile::tempdir().unwrap();
+            let server = Server::start().await;
+            let mut config = Filesystems::default();
+            config.add_disk("primary", driver.config(&server.url, "primary"));
+            config.add_disk("fallback", LocalDisk::new("fallback"));
+            config.add_disk("through", ReadThroughDisk::new("primary", "fallback"));
+            let manager = StorageManager::new(&config, root.path());
+            let through = manager.disk("through").unwrap();
+
+            assert_eq!(through.metadata("file").await.unwrap().size, 7);
+            {
+                let mut recording = server.recording.lock().unwrap();
+                assert_eq!(recording.requests.len(), 1, "{:?}", recording.requests);
+                assert_eq!(recording.requests[0].0, Method::HEAD);
+                recording.requests.clear();
+            }
+
+            assert_eq!(through.get("file").await.unwrap(), "payload");
+            let recording = server.recording.lock().unwrap();
+            assert_eq!(recording.requests.len(), 1, "{:?}", recording.requests);
+            assert_eq!(recording.requests[0].0, Method::GET);
         }
     }
 
@@ -1068,6 +1158,16 @@ async fn errors_point_to_the_call_that_returned_them(_app: laravel::Application)
 
     let line = line!() + 1;
     let error = disk.download("../outside").unwrap_err();
+    assert_eq!(at(&error), Some((file!(), line)));
+
+    let line = line!() + 1;
+    let error = disk.path("../outside").unwrap_err();
+    assert!(error.is::<InvalidPath>());
+    assert_eq!(at(&error), Some((file!(), line)));
+
+    let line = line!() + 1;
+    let error = laravel::storage::path("../outside").unwrap_err();
+    assert!(error.is::<InvalidPath>());
     assert_eq!(at(&error), Some((file!(), line)));
 
     let line = line!() + 1;

@@ -317,6 +317,24 @@ impl<'a> ResourceRoutes<'a> {
         self
     }
 
+    /// Scope every nested model binding of every action's route to its parent, as
+    /// [`Route::scope_bindings`] does.
+    pub fn scope_bindings(&mut self) -> &mut Self {
+        for (_, route) in &mut self.routes {
+            route.scope_bindings();
+        }
+        self
+    }
+
+    /// Bind each model of every action's route by its own parameter alone, even a parameter with a
+    /// custom key, as [`Route::without_scoped_bindings`] does.
+    pub fn without_scoped_bindings(&mut self) -> &mut Self {
+        for (_, route) in &mut self.routes {
+            route.without_scoped_bindings();
+        }
+        self
+    }
+
     /// Name the resource instead of naming it after its module's path. For example,
     /// `.name("photos.comments")` names the comments on a photo, with URIs such as
     /// `/photos/{photo}/comments`.

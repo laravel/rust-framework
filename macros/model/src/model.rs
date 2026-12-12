@@ -19,6 +19,8 @@ pub(crate) struct Options {
     morph: Option<LitStr>,
     /// The application implements `Hooks` for the model.
     hooks: bool,
+    /// The model is searchable, and the application implements `Searchable` for it.
+    searchable: Option<crate::search::Searchable>,
 }
 
 impl Parse for Options {
@@ -27,6 +29,13 @@ impl Parse for Options {
         for option in Punctuated::<Meta, Token![,]>::parse_terminated(input)? {
             let option = match option {
                 Meta::NameValue(option) => option,
+                option if option.path().is_ident("searchable") => {
+                    if options.searchable.is_some() {
+                        return Err(syn::Error::new_spanned(option, "`searchable` is given twice"));
+                    }
+                    options.searchable = Some(crate::search::Searchable::parse(&option)?);
+                    continue;
+                }
                 Meta::Path(path) if path.is_ident("hooks") => {
                     if options.hooks {
                         return Err(syn::Error::new_spanned(path, "`hooks` is given twice"));
@@ -37,7 +46,7 @@ impl Parse for Options {
                 option => {
                     return Err(syn::Error::new_spanned(
                         option,
-                        "expected an option such as `table = \"people\"`: `table`, `connection`, `route_key`, `morph` or `hooks`",
+                        "expected an option such as `table = \"people\"`: `table`, `connection`, `route_key`, `morph`, `hooks` or `searchable`",
                     ));
                 }
             };
@@ -50,7 +59,7 @@ impl Parse for Options {
                 _ => {
                     return Err(syn::Error::new_spanned(
                         &option.path,
-                        "`#[model]` takes `table`, `connection`, `route_key`, `morph` and `hooks`",
+                        "`#[model]` takes `table`, `connection`, `route_key`, `morph`, `hooks` and `searchable`",
                     ));
                 }
             };
@@ -89,6 +98,7 @@ const GENERATED: &[&str] = &[
     "is",
     "is_not",
     "load",
+    "load_where",
     "load_missing",
     "load_count",
     "load_exists",
@@ -119,12 +129,7 @@ pub(crate) struct Column {
 }
 
 pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<TokenStream> {
-    if !item.generics.params.is_empty() || item.generics.where_clause.is_some() {
-        return Err(syn::Error::new_spanned(
-            &item.generics,
-            "`#[model]` requires a struct without generic parameters",
-        ));
-    }
+    crate::without_generics(&item.generics, "`#[model]` requires a struct")?;
     let Fields::Named(fields) = &mut item.fields else {
         return Err(syn::Error::new_spanned(
             &item.ident,
@@ -137,16 +142,47 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
     let mut relations = Vec::new();
     // The model's columns in field order, as each column field's or `#[embed]` field's index...
     let mut order = Vec::new();
+    let mut marks = Vec::new();
     for field in &mut fields.named {
         check_name(field)?;
+        let mark = crate::search::Mark::take(field)?;
+        if let Some(mark) = &mark {
+            if options.searchable.is_none() {
+                return Err(syn::Error::new(
+                    mark.span(),
+                    "`#[search(..)]` marks a field of a searchable model: add `searchable` to `#[model(..)]`",
+                ));
+            }
+            if field.ident.as_ref().is_some_and(|ident| ident == "search") {
+                return Err(syn::Error::new_spanned(
+                    &field.ident,
+                    "`search` is the name of the method that `#[model(searchable)]` generates; rename the field and \
+                     keep its column with `#[column(\"search\")]`",
+                ));
+            }
+        }
+        let not_a_column = |mark: Option<crate::search::Mark>| match mark {
+            Some(mark) => Err(syn::Error::new(
+                mark.span(),
+                "`#[search(..)]` marks a column, not an embed or a relation",
+            )),
+            None => Ok(()),
+        };
         if let Some(embed) = Embed::of(field, embeds.len())? {
+            not_a_column(mark)?;
             order.push(Part::Embed(embeds.len()));
             embeds.push(embed);
             continue;
         }
         match Relation::of(field, &item.ident, serde)? {
-            Some(relation) => relations.push(relation),
+            Some(relation) => {
+                not_a_column(mark)?;
+                relations.push(relation);
+            }
             None => {
+                if let Some(mark) = mark {
+                    marks.push((columns.len(), mark));
+                }
                 order.push(Part::Column(columns.len()));
                 columns.push(Column::of(field)?);
             }
@@ -180,6 +216,29 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
     };
     let parameter = LitStr::new(&snake, name.span());
     let hooks = (!options.hooks).then(|| quote!(impl ::laravel::model::Hooks for #name {}));
+    let search = match &options.searchable {
+        None => None,
+        Some(_) if !cfg!(feature = "search") => Some(crate::search::disabled(name.span())),
+        Some(searchable) => {
+            let marked: Vec<_> = marks
+                .into_iter()
+                .map(|(index, mark)| {
+                    let column = &columns[index];
+                    crate::search::Marked {
+                        ident: &column.ident,
+                        ty: &column.ty,
+                        name: &column.name,
+                        mark,
+                    }
+                })
+                .collect();
+            // A mark's error leaves the model declared, so the code that uses it reports nothing more...
+            Some(
+                crate::search::expand(name, vis, &table, searchable, &marked, key)
+                    .unwrap_or_else(syn::Error::into_compile_error),
+            )
+        }
+    };
 
     let key_ident = &key.ident;
     let key_ty = &key.ty;
@@ -300,7 +359,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
         });
     }
     let required = required(&columns, &embeds, &relations, key);
-    // A `creating` hook may set the columns that a create leaves out, so `create!` checks none.
+    // A `creating` hook may set the columns that a create leaves out, so `create!` checks none...
     let create_required = if options.hooks {
         quote!(::core::option::Option::None)
     } else {
@@ -353,13 +412,52 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
         }))
         .unzip();
     let unloaded: Vec<TokenStream> = relations.iter().map(|relation| relation.unloaded(name)).collect();
-    let loaded_flags: Vec<Ident> = relation_idents
-        .iter()
-        .map(|ident| format_ident!("__loaded_{}", ident.unraw()))
-        .collect();
     let result = quote!(::laravel::Result);
     let future = quote!(impl ::core::future::Future);
     let send = quote!(::core::marker::Send);
+    let loading =
+        quote!(::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = #result<()>> + #send + '_>>);
+    let aggregates = [
+        (
+            "load_sum",
+            "Add up `column` over this model's related rows, as `with_sum` does.",
+            "Numeric",
+        ),
+        (
+            "load_max",
+            "Find the largest value of `column` among this model's related rows, as `with_max` does.",
+            "Ordered",
+        ),
+        (
+            "load_min",
+            "Find the smallest value of `column` among this model's related rows, as `with_min` does.",
+            "Ordered",
+        ),
+        (
+            "load_avg",
+            "Average `column` over this model's related rows, as `with_avg` does.",
+            "Numeric",
+        ),
+    ]
+    .map(|(method, doc, bound)| {
+        let (method, bound) = (format_ident!("{method}"), format_ident!("{bound}"));
+        quote! {
+            #[doc = #doc]
+            #[track_caller]
+            #vis fn #method<__LaravelRelation, __LaravelTable, __LaravelValue>(
+                &mut self,
+                relation: __LaravelRelation,
+                column: ::laravel::model::Column<__LaravelTable, __LaravelValue>,
+            ) -> #loading
+            where
+                __LaravelRelation: ::laravel::model::IntoAggregate<Self>,
+                __LaravelTable: ::laravel::model::QueryTable<__LaravelRelation::Related>,
+                __LaravelValue: ::laravel::model::#bound,
+            {
+                ::laravel::model::ModelList::#method(::core::slice::from_mut(self), relation, column)
+            }
+        }
+    });
 
     let mut route_scopes = Vec::new();
     for relation in &relations {
@@ -369,6 +467,22 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             route_scopes.push(registration);
         }
     }
+    let clone_key = quote!(::core::clone::Clone::clone(&self.#key_ident));
+    let into_keys = [
+        (quote!(#name), &clone_key),
+        (quote!(&#name), &clone_key),
+        (quote!(#key_ty), &quote!(self)),
+        (quote!(&#key_ty), &quote!(::core::clone::Clone::clone(self))),
+    ]
+    .map(|(ty, key)| {
+        quote! {
+            impl<__LaravelValues> ::laravel::model::IntoKeys<#name, __LaravelValues> for #ty {
+                fn __push_keys(self, __laravel_keys: &mut ::laravel::model::JoinRows<#name>) {
+                    __laravel_keys.push(#key);
+                }
+            }
+        }
+    });
     let route_field = quote!(::laravel::model::__route_field);
     let field_names: Vec<String> = columns.iter().map(|column| column.ident.unraw().to_string()).collect();
     let field_conditions = columns
@@ -503,34 +617,14 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
 
         #hooks
 
+        #search
+
         #(#markers)*
 
-        impl<__LaravelValues> ::laravel::model::IntoKeys<#name, __LaravelValues> for #name {
-            fn __push_keys(self, __laravel_keys: &mut ::laravel::model::JoinRows<#name>) {
-                __laravel_keys.push(::core::clone::Clone::clone(&self.#key_ident));
-            }
-        }
-
-        impl<__LaravelValues> ::laravel::model::IntoKeys<#name, __LaravelValues> for &#name {
-            fn __push_keys(self, __laravel_keys: &mut ::laravel::model::JoinRows<#name>) {
-                __laravel_keys.push(::core::clone::Clone::clone(&self.#key_ident));
-            }
-        }
-
-        impl<__LaravelValues> ::laravel::model::IntoKeys<#name, __LaravelValues> for #key_ty {
-            fn __push_keys(self, __laravel_keys: &mut ::laravel::model::JoinRows<#name>) {
-                __laravel_keys.push(self);
-            }
-        }
-
-        impl<__LaravelValues> ::laravel::model::IntoKeys<#name, __LaravelValues> for &#key_ty {
-            fn __push_keys(self, __laravel_keys: &mut ::laravel::model::JoinRows<#name>) {
-                __laravel_keys.push(::core::clone::Clone::clone(self));
-            }
-        }
+        #(#into_keys)*
 
         impl ::laravel::db::FromRow for #name {
-            fn from_row(__laravel_row: &::laravel::db::AnyRow) -> #result<Self> {
+            fn from_row(__laravel_row: &::laravel::db::Row) -> #result<Self> {
                 ::core::result::Result::Ok(Self { #(#decoded),* })
             }
 
@@ -634,7 +728,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             /// transaction. `found_or_created()` reports whether this call inserted the row.
             #[track_caller]
             #vis fn first_or_create(
-                condition: impl ::laravel::db::IntoCondition,
+                condition: impl ::core::convert::Into<::laravel::db::Condition>,
                 values: impl ::laravel::model::IntoCreate<Self>,
             ) -> ::laravel::model::FindOrCreate<Self> {
                 ::laravel::model::__first_or_create(condition, values)
@@ -650,7 +744,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             /// `found_or_created()` reports whether this call inserted the row.
             #[track_caller]
             #vis fn update_or_create(
-                condition: impl ::laravel::db::IntoCondition,
+                condition: impl ::core::convert::Into<::laravel::db::Condition>,
                 values: impl ::laravel::model::IntoCreate<Self>,
             ) -> ::laravel::model::FindOrCreate<Self> {
                 ::laravel::model::__update_or_create(condition, values)
@@ -687,7 +781,8 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             /// Start updating the model.
             ///
             /// Set the columns on the returned builder, then await the builder to write the columns that
-            /// changed. If the write fails, the model keeps the changes, and `refresh` reloads its row.
+            /// changed. If the `updating` hook or the write fails, the model keeps its previous values.
+            /// After the write succeeds, it holds the new values even if an `Updated` listener fails.
             #[track_caller]
             #vis fn update(&mut self) -> #update_builder<'_> {
                 #update_builder(::laravel::model::UpdateBuilder::new(self))
@@ -738,16 +833,18 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             /// If the row is gone, this fails with `ModelNotFound` and leaves the model as it was.
             #[track_caller]
             #vis fn refresh(&mut self) -> #future<Output = #result<()>> + #send + '_ {
-                let __laravel_fresh = ::laravel::model::__refresh(self);
-                #(let #loaded_flags = self.#relation_idents.is_loaded();)*
-                async move {
-                    let mut __laravel_fresh = __laravel_fresh.await?;
+                let __laravel_fresh = ::laravel::model::__refresh(self, &|__laravel_query| {
                     #(
-                        if #loaded_flags {
-                            __laravel_fresh.load(Self::#relation_idents).await?;
-                        }
+                        let __laravel_query = if self.#relation_idents.is_loaded() {
+                            __laravel_query.with(Self::#relation_idents)
+                        } else {
+                            __laravel_query
+                        };
                     )*
-                    *self = __laravel_fresh;
+                    __laravel_query
+                });
+                async move {
+                    *self = __laravel_fresh.await?;
                     ::core::result::Result::Ok(())
                 }
             }
@@ -806,8 +903,26 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             #vis fn load(
                 &mut self,
                 relations: impl ::laravel::model::IntoEager<Self>,
-            ) -> ::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = #result<()>> + #send + '_>> {
+            ) -> #loading {
                 ::laravel::model::__load(::core::slice::from_mut(self), relations)
+            }
+
+            /// Loads only related rows that meet `condition` into this model.
+            ///
+            /// # Errors
+            ///
+            /// Returns the same errors as `load`, including when no row matches a required relation.
+            ///
+            /// # Panics
+            ///
+            /// Panics when `relation` isn't a relation method that `#[model]` generated.
+            #[track_caller]
+            #vis fn load_where(
+                &mut self,
+                relation: impl ::laravel::model::Relation<Self>,
+                condition: impl ::laravel::db::IntoCondition,
+            ) -> #loading {
+                ::laravel::model::ModelList::load_where(::core::slice::from_mut(self), relation, condition)
             }
 
             /// Load `relations` into this model when it doesn't hold them yet, as
@@ -816,7 +931,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             #vis fn load_missing(
                 &mut self,
                 relations: impl ::laravel::model::IntoEager<Self>,
-            ) -> ::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = #result<()>> + #send + '_>> {
+            ) -> #loading {
                 ::laravel::model::ModelList::load_missing(::core::slice::from_mut(self), relations)
             }
 
@@ -825,7 +940,7 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             #vis fn load_count(
                 &mut self,
                 relations: impl ::laravel::model::IntoCount<Self>,
-            ) -> ::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = #result<()>> + #send + '_>> {
+            ) -> #loading {
                 ::laravel::model::ModelList::load_count(::core::slice::from_mut(self), relations)
             }
 
@@ -834,69 +949,11 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
             #vis fn load_exists(
                 &mut self,
                 relations: impl ::laravel::model::IntoCount<Self>,
-            ) -> ::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = #result<()>> + #send + '_>> {
+            ) -> #loading {
                 ::laravel::model::ModelList::load_exists(::core::slice::from_mut(self), relations)
             }
 
-            /// Add up `column` over this model's related rows, as `with_sum` does.
-            #[track_caller]
-            #vis fn load_sum<__LaravelRelation, __LaravelTable, __LaravelValue>(
-                &mut self,
-                relation: __LaravelRelation,
-                column: ::laravel::model::Column<__LaravelTable, __LaravelValue>,
-            ) -> ::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = #result<()>> + #send + '_>>
-            where
-                __LaravelRelation: ::laravel::model::IntoAggregate<Self>,
-                __LaravelTable: ::laravel::model::QueryTable<__LaravelRelation::Related>,
-                __LaravelValue: ::laravel::model::Numeric,
-            {
-                ::laravel::model::ModelList::load_sum(::core::slice::from_mut(self), relation, column)
-            }
-
-            /// Find the largest value of `column` among this model's related rows, as `with_max` does.
-            #[track_caller]
-            #vis fn load_max<__LaravelRelation, __LaravelTable, __LaravelValue>(
-                &mut self,
-                relation: __LaravelRelation,
-                column: ::laravel::model::Column<__LaravelTable, __LaravelValue>,
-            ) -> ::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = #result<()>> + #send + '_>>
-            where
-                __LaravelRelation: ::laravel::model::IntoAggregate<Self>,
-                __LaravelTable: ::laravel::model::QueryTable<__LaravelRelation::Related>,
-                __LaravelValue: ::laravel::model::Ordered,
-            {
-                ::laravel::model::ModelList::load_max(::core::slice::from_mut(self), relation, column)
-            }
-
-            /// Find the smallest value of `column` among this model's related rows, as `with_min` does.
-            #[track_caller]
-            #vis fn load_min<__LaravelRelation, __LaravelTable, __LaravelValue>(
-                &mut self,
-                relation: __LaravelRelation,
-                column: ::laravel::model::Column<__LaravelTable, __LaravelValue>,
-            ) -> ::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = #result<()>> + #send + '_>>
-            where
-                __LaravelRelation: ::laravel::model::IntoAggregate<Self>,
-                __LaravelTable: ::laravel::model::QueryTable<__LaravelRelation::Related>,
-                __LaravelValue: ::laravel::model::Ordered,
-            {
-                ::laravel::model::ModelList::load_min(::core::slice::from_mut(self), relation, column)
-            }
-
-            /// Average `column` over this model's related rows, as `with_avg` does.
-            #[track_caller]
-            #vis fn load_avg<__LaravelRelation, __LaravelTable, __LaravelValue>(
-                &mut self,
-                relation: __LaravelRelation,
-                column: ::laravel::model::Column<__LaravelTable, __LaravelValue>,
-            ) -> ::core::pin::Pin<::std::boxed::Box<dyn ::core::future::Future<Output = #result<()>> + #send + '_>>
-            where
-                __LaravelRelation: ::laravel::model::IntoAggregate<Self>,
-                __LaravelTable: ::laravel::model::QueryTable<__LaravelRelation::Related>,
-                __LaravelValue: ::laravel::model::Numeric,
-            {
-                ::laravel::model::ModelList::load_avg(::core::slice::from_mut(self), relation, column)
-            }
+            #(#aggregates)*
         }
 
         impl ::laravel::url::RouteParam for #name {
@@ -950,6 +1007,14 @@ pub(crate) fn expand(options: Options, mut item: ItemStruct) -> syn::Result<Toke
         }
 
         #(#route_scopes)*
+
+        ::laravel::__inventory::submit! {
+            ::laravel::model::__RouteBinding {
+                parameter: #parameter,
+                model: ::core::stringify!(#name),
+                matches_extractor: ::laravel::model::__matches_extractor::<#name>,
+            }
+        }
 
         impl<S: #send + ::core::marker::Sync> ::laravel::axum::extract::FromRequestParts<S> for #name {
             type Rejection = ::laravel::Error;
@@ -1079,6 +1144,19 @@ fn builders(
     );
     let model = quote!(::laravel::model);
     let result = quote!(::laravel::Result);
+    let debug = |builder: TokenStream| {
+        quote! {
+            impl ::core::fmt::Debug for #builder {
+                fn fmt(&self, __laravel_formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                    ::core::fmt::Debug::fmt(&self.0, __laravel_formatter)
+                }
+            }
+        }
+    };
+    let debug_create = debug(quote!(#create));
+    let debug_row = debug(quote!(#row));
+    let debug_update = debug(quote!(#update<'_>));
+    let debug_mass_update = debug(quote!(#mass_update));
 
     quote! {
         #[doc = #create_doc]
@@ -1145,11 +1223,7 @@ fn builders(
             }
         }
 
-        impl ::core::fmt::Debug for #create {
-            fn fmt(&self, __laravel_formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                ::core::fmt::Debug::fmt(&self.0, __laravel_formatter)
-            }
-        }
+        #debug_create
 
         impl #model::IntoCreate<#name> for #create {
             fn __into_create(
@@ -1173,11 +1247,7 @@ fn builders(
             }
         }
 
-        impl ::core::fmt::Debug for #row {
-            fn fmt(&self, __laravel_formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                ::core::fmt::Debug::fmt(&self.0, __laravel_formatter)
-            }
-        }
+        #debug_row
 
         impl #model::IntoParent<#name> for #create {
             fn __parent(self) -> #model::Parent<#name> {
@@ -1242,11 +1312,7 @@ fn builders(
             }
         }
 
-        impl ::core::fmt::Debug for #update<'_> {
-            fn fmt(&self, __laravel_formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                ::core::fmt::Debug::fmt(&self.0, __laravel_formatter)
-            }
-        }
+        #debug_update
 
         #[doc = #mass_update_doc]
         #[must_use = "an update does nothing until it's awaited"]
@@ -1293,11 +1359,7 @@ fn builders(
             }
         }
 
-        impl ::core::fmt::Debug for #mass_update {
-            fn fmt(&self, __laravel_formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                ::core::fmt::Debug::fmt(&self.0, __laravel_formatter)
-            }
-        }
+        #debug_mass_update
     }
 }
 
@@ -1578,6 +1640,31 @@ mod tests {
         }
     }
 
+    /// A text mark on the key is an error, and the model still expands with its search, as if the
+    /// key were unmarked, so code that uses the model reports nothing more.
+    #[cfg(feature = "search")]
+    #[test]
+    fn a_text_mark_on_the_key_fails_and_keeps_the_model() {
+        for (input, message) in [
+            (
+                "struct Post { #[search] id: i64, #[search] title: String }",
+                "`id` is `Post`'s key, which a search doesn't match as text: remove its `#[search]`, `prefix`, or \
+                 `full_text` mark, and look a row up by its key in your handler when a query is an ID",
+            ),
+            (
+                "struct Post { #[key] #[search(prefix, filterable)] slug: String, #[search] title: String }",
+                "`slug` is `Post`'s key, which a search doesn't match as text",
+            ),
+        ] {
+            let options = syn::parse_str::<Options>("searchable").unwrap();
+            let output = expand(options, syn::parse_str(input).unwrap()).unwrap().to_string();
+            assert_eq!(output.matches("compile_error").count(), 1, "{input}");
+            assert!(output.contains(message), "{input}");
+            assert!(output.contains("struct Post {"), "{input}");
+            assert!(output.contains("__Declared for Post"), "{input}");
+        }
+    }
+
     #[test]
     fn invalid_models_have_actionable_errors() {
         for (options, input, message) in [
@@ -1630,7 +1717,7 @@ mod tests {
             (
                 "tables = \"users\"",
                 "struct User { id: i64 }",
-                "takes `table`, `connection`, `route_key`, `morph` and `hooks`",
+                "takes `table`, `connection`, `route_key`, `morph`, `hooks` and `searchable`",
             ),
             (
                 "table = \"a\", table = \"b\"",
@@ -1641,7 +1728,7 @@ mod tests {
             (
                 "hooks = true",
                 "struct User { id: i64 }",
-                "takes `table`, `connection`, `route_key`, `morph` and `hooks`",
+                "takes `table`, `connection`, `route_key`, `morph`, `hooks` and `searchable`",
             ),
             (
                 "route_key = \"slug\"",

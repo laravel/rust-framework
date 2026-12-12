@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::http::{IntoResponse, Response};
+use crate::time::MomentInternals as _;
 use axum::body::Body;
 use futures_util::{StreamExt, stream};
 use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -67,52 +68,56 @@ impl FileResponse {
     }
 
     pub(crate) async fn serve(&self, method: &Method, headers: &HeaderMap) -> crate::Result<Response> {
+        // A file response names what the client asked for, so a missing file is the client's 404...
+        let map_not_found = |error: crate::Error| {
+            if error.is::<super::NotFound>() {
+                crate::abort(404)
+            } else {
+                error
+            }
+        };
         // If-Range requests get the complete representation until a strong validator is available...
         let range = if *method == Method::GET && !headers.contains_key(header::IF_RANGE) {
             headers.get(header::RANGE).and_then(|value| value.to_str().ok())
         } else {
             None
         };
-        let (file, positioned) = match &*self.disk.0 {
-            Backend::Store(store) => (store.read_range(&self.path, range).await, true),
-            Backend::ReadThrough { .. } => (self.disk.read_stream(&self.path).await, false),
+        let (metadata, stream, positioned) = if *method == Method::HEAD {
+            (
+                self.disk.metadata(&self.path).await.map_err(map_not_found)?,
+                None,
+                false,
+            )
+        } else {
+            let (file, positioned) = match &*self.disk.0 {
+                Backend::Store(store) => (store.read_range(&self.path, range).await, true),
+                Backend::ReadThrough { .. } => (self.disk.read_stream(&self.path).await, false),
+            };
+            let file = file.map_err(map_not_found)?;
+            (file.metadata, Some(file.stream), positioned)
         };
-        // A file response names what the client asked for, so a missing file is the client's 404...
-        let file = file.map_err(|error| {
-            if error.is::<super::NotFound>() {
-                crate::abort(404)
-            } else {
-                error
-            }
-        })?;
-        let size = file.metadata.size;
+        let size = metadata.size;
         let mut response = Response::new(Body::empty());
         let content_type = self
             .content_type
             .as_deref()
-            .or(file.metadata.content_type.as_deref())
+            .or(metadata.content_type.as_deref())
             .unwrap_or("application/octet-stream");
-        response
-            .headers_mut()
-            .insert(header::CONTENT_TYPE, HeaderValue::try_from(content_type)?);
-        response
-            .headers_mut()
-            .insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-        response.headers_mut().insert(
+        let response_headers = response.headers_mut();
+        response_headers.insert(header::CONTENT_TYPE, HeaderValue::try_from(content_type)?);
+        response_headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+        response_headers.insert(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static("sandbox; default-src 'none'"),
         );
-        response
-            .headers_mut()
-            .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+        response_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
         let disposition = if self.attachment { "attachment" } else { "inline" };
-        response.headers_mut().insert(
+        response_headers.insert(
             header::CONTENT_DISPOSITION,
             content_disposition(disposition, &self.name),
         );
 
-        let selected = range.map(|value| byte_range(value, size)).transpose();
-        let (start, length) = match selected {
+        let (start, length) = match byte_range(range, size) {
             Err(()) => {
                 *response.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
                 response
@@ -120,7 +125,7 @@ impl FileResponse {
                     .insert(header::CONTENT_RANGE, HeaderValue::try_from(format!("bytes */{size}"))?);
                 return Ok(response);
             }
-            Ok(Some(Some((start, length)))) => {
+            Ok(Some((start, length))) => {
                 *response.status_mut() = StatusCode::PARTIAL_CONTENT;
                 response.headers_mut().insert(
                     header::CONTENT_RANGE,
@@ -128,13 +133,13 @@ impl FileResponse {
                 );
                 (start, length)
             }
-            _ => (0, size),
+            Ok(None) => (0, size),
         };
         response
             .headers_mut()
             .insert(header::CONTENT_LENGTH, HeaderValue::from(length));
-        if *method != Method::HEAD {
-            *response.body_mut() = Body::from_stream(slice(file.stream, if positioned { 0 } else { start }, length));
+        if let Some(stream) = stream {
+            *response.body_mut() = Body::from_stream(slice(stream, if positioned { 0 } else { start }, length));
         }
         Ok(response)
     }
@@ -445,11 +450,17 @@ fn upload_error(error: crate::Error) -> crate::Error {
     {
         return crate::abort(413);
     }
+    if error
+        .chain()
+        .any(<dyn std::error::Error>::is::<crate::http::request::BodyTimedOut>)
+    {
+        return crate::http::request::body_timed_out();
+    }
     error
 }
 
-pub(super) fn byte_range(value: &str, size: u64) -> Result<Option<(u64, u64)>, ()> {
-    let Some(value) = value.strip_prefix("bytes=") else {
+pub(super) fn byte_range(range: Option<&str>, size: u64) -> Result<Option<(u64, u64)>, ()> {
+    let Some(value) = range.and_then(|value| value.strip_prefix("bytes=")) else {
         return Ok(None);
     };
     if value.contains(',') {

@@ -40,16 +40,16 @@ mod users;
 pub(crate) use laravel_database::model::*;
 #[doc(hidden)]
 pub use laravel_database::model::{
-    __BelongsTo, __Connection, __Counts, __Embed, __Embedded, __Has, __HasMany, __MorphVariant, __PicksOrOwns,
-    __Reaches, __ReachesRows, __Related, __RelationMethod, __Text, __Variant, __concat_fields, __create_many, __delete,
-    __destroy, __distinct_morphs, __find, __first_or_create, __for_morph, __fresh, __hop, __insert, __is, __key,
-    __load, __method_id, __morph_pair, __prefixed_bytes, __prefixed_len, __prefixed_names, __query, __refresh,
-    __require_columns, __serde, __stamp, __update_or_create, __update_values, __upsert, __value, AnyRelation,
-    Assignments, Children, ColumnsOf, CreateBuilder, Decrement, Definition, Embed, FillRef, FillTarget, Hop, Increment,
-    Inverse, IsMorphQuery, JoinColumn, JoinItem, JoinMorph, JoinMorphField, JoinMorphPath, JoinRows, JoinTable,
-    MassUpdateBuilder, MorphField, MorphPair, MorphParent, MorphShared, MorphSlot, MorphToRelation, Null, OfMany,
-    Parent, ParentQuery, QueryTable, RelationKeys, Scope, SerdeRename, Shared, Slot, UpdateBuilder, Updates, Variant,
-    joined,
+    __BelongsTo, __Connection, __Counts, __Date, __Embed, __Embedded, __Has, __HasMany, __Json, __MorphVariant,
+    __PicksOrOwns, __Reaches, __ReachesRows, __Related, __RelationMethod, __Text, __Time, __Variant, __Vector,
+    __concat_fields, __create_many, __delete, __destroy, __distinct_morphs, __find, __first_or_create, __for_morph,
+    __fresh, __hop, __insert, __is, __key, __load, __method_id, __morph_pair, __prefixed_bytes, __prefixed_len,
+    __prefixed_names, __query, __refresh, __require_columns, __serde, __stamp, __update_or_create, __update_values,
+    __upsert, __value, AnyRelation, Assignments, Children, ColumnsOf, CreateBuilder, Decrement, Definition, Embed,
+    FillRef, FillTarget, Hop, Increment, Inverse, IsMorphQuery, JoinColumn, JoinItem, JoinMorph, JoinMorphField,
+    JoinMorphPath, JoinRows, JoinTable, MassUpdateBuilder, MorphField, MorphPair, MorphParent, MorphShared, MorphSlot,
+    MorphToRelation, Null, OfMany, Parent, ParentQuery, QueryTable, RelationKeys, Scope, SerdeRename, Shared, Slot,
+    UpdateBuilder, Updates, Variant, joined,
 };
 #[doc(inline)]
 pub use laravel_database::model::{
@@ -88,12 +88,12 @@ pub use laravel_database::model::{
 /// # #[model] pub struct User { pub id: i64, pub name: String, pub email: String, #[serde(skip)] pub password: PasswordHash }
 /// #[laravel::input(fills = User)]
 /// pub struct Register {
-///     #[validate(required, max_length = 255)]
+///     #[validate(required, max_length(255))]
 ///     pub name: String,
 ///     #[validate(required, email)]
 ///     #[fill(column = "email")]
 ///     pub address: String,
-///     #[validate(required, min_length = 8)]
+///     #[validate(required, min_length(8))]
 ///     pub password: String,
 ///     #[fill(skip)]
 ///     pub newsletter: bool,
@@ -587,8 +587,11 @@ pub use laravel_rust_model_macros::row;
 /// `views -= 1` add and subtract in the database, as `views = views + 1`, like `increment` and
 /// `decrement`.
 ///
-/// After the update, the model holds the new values. If the write fails, the model keeps them,
-/// and `refresh` reloads its row.
+/// If the `updating` hook or the write returns an error, the model keeps its previous values.
+/// After a constraint violation, you can resolve the conflict and retry on the same instance.
+/// If the connection drops during the write, check the row on the write connection before
+/// retrying because the database may already have applied the update. Once the database confirms
+/// the write, the model holds the new values even if an [`Updated`] listener returns an error.
 ///
 /// When you pass a model query instead of a model, the macro updates every row the query matches
 /// without loading the rows, and returns the number of rows it changed. The fields work the same
@@ -632,7 +635,8 @@ pub use laravel_rust_model_macros::update;
 
 #[doc(hidden)]
 pub use self::route::{
-    __RouteScope, __Side, __bind, __find_by_route_key, __find_in_route, __route_field, __scope_owned, __scope_through,
+    __RouteBinding, __RouteScope, __Side, __bind, __find_by_route_key, __find_in_route, __matches_extractor,
+    __route_field, __scope_owned, __scope_through,
 };
 pub use self::users::Users;
 #[doc(hidden)]

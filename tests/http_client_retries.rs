@@ -33,7 +33,7 @@ async fn server() -> (String, Arc<AtomicUsize>) {
     (serve(router).await, hits)
 }
 
-/// A route that answers its first request with `status` and a `Retry-After` header, and later ones with `done`...
+/// A route that answers its first request with `status` and a `Retry-After` header, and later ones with `done`.
 fn fails_once(status: StatusCode, retry_after: &'static str) -> MethodRouter {
     let failed = Arc::new(AtomicBool::new(false));
     get(move || {
@@ -262,7 +262,7 @@ async fn faked_retry_waits_count_toward_the_total_timeout() {
 
 #[tokio::test]
 async fn the_request_span_counts_its_resends() {
-    let (lines, _guard) = crate::logging::Lines::capture();
+    let (lines, _guard) = crate::support::Lines::capture();
     let app = application();
     app.scope(async || {
         let _http = client::fake().with("example.com/*", client::sequence().push(503).push(503).push("done"));

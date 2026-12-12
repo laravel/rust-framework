@@ -15,24 +15,22 @@ mod commands;
 mod connections;
 mod console;
 mod inspiring;
-pub(crate) use crate::console::signals::shutdown_signal;
 mod kernel;
 pub(crate) mod logging;
 #[cfg(feature = "opentelemetry")]
 pub(crate) mod opentelemetry;
 mod provider;
 mod providers;
-pub(crate) use laravel_core::foundation::{cloud, shutdown, telemetry};
 
-use crate::cache::CacheManagerInternals as _;
-use crate::console::ConsoleInternals as _;
-use crate::schedule::ScheduleInternals as _;
 use std::future::Future;
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use futures_util::FutureExt;
+
+pub(crate) use crate::console::signals::shutdown_signal;
+pub(crate) use laravel_core::foundation::{cloud, shutdown, telemetry};
 
 pub(crate) use self::boot::Boot;
 pub use self::inspiring::Inspiring;
@@ -41,10 +39,10 @@ pub(crate) use self::kernel::RecordRoot;
 pub use self::logging::{LogGuard, LogLayers, LoggingError};
 pub use self::provider::{Providers, ServiceProvider};
 pub(crate) use self::shutdown::Shutdown;
-use crate::cache::CacheManager;
+use crate::cache::{CacheManager, CacheManagerInternals as _};
 use crate::clock::Clock;
-use crate::config::{Config, Env, InvalidEnv};
-use crate::console::{Commands, CommandsInternals as _};
+use crate::config::{Config, ConfigInternals as _, Env, EnvInternals as _, InvalidEnv};
+use crate::console::{Commands, CommandsInternals as _, ConsoleInternals as _};
 use crate::container::{CallbackResult, Container, Inject, Registrar, Services};
 use crate::context::{App, Context, Internals};
 use crate::crypt::{Cipher, Encrypter, KeyError};
@@ -56,11 +54,18 @@ use crate::http::MiddlewareConfig;
 use crate::queue::QueueManagerInternals as _;
 use crate::routing::assets::Assets;
 use crate::routing::{RouteTable, Routing, table};
-use crate::schedule::Schedule;
+use crate::schedule::{Schedule, ScheduleInternals as _};
 use crate::task::Ticks;
-use crate::view::ViewConfig;
+use crate::view::{ViewConfig, ViewConfigInternals as _};
+use laravel_cache::cache::DriversInternals as _;
 #[doc(inline)]
 pub use laravel_core::foundation::Host;
+use laravel_feature::feature::DriversInternals as _;
+use laravel_http::auth::AuthConfigInternals as _;
+use laravel_http::session::DriversInternals as _;
+use laravel_notifications::mail::DriversInternals as _;
+use laravel_queue::queue::DriversInternals as _;
+use laravel_workflow::workflow::DriversInternals as _;
 
 /// Returns the kind of process that runs the application.
 ///
@@ -107,7 +112,8 @@ pub struct Application {
     router: axum::Router,
     shared: Arc<App>,
     providers: Providers,
-    log_layers: Arc<logging::PendingLayers>,
+    /// The layers that [`init_logging`](Self::init_logging) installs, until it takes them.
+    log_layers: Arc<Mutex<Option<LogLayers>>>,
     dotenv: DotEnv,
 }
 
@@ -260,11 +266,13 @@ impl Application {
 
     async fn boot_or_panic(&self) {
         if let Err(error) = self.boot().await {
-            panic!("the application failed to boot: {error:#}");
+            panic!("{error:#}");
         }
     }
 
-    /// The service providers the application registered, in order, without the framework's internal providers.
+    /// The service providers the application registered, in order, excluding the framework's internal providers.
+    ///
+    /// Each provider is followed by any providers it registers through [`ServiceProvider::providers`].
     #[must_use]
     pub const fn providers(&self) -> &Providers {
         &self.providers
@@ -288,6 +296,11 @@ impl Application {
 
     pub(crate) fn clock(&self) -> &Clock {
         &self.shared.clock
+    }
+
+    #[cfg(feature = "database")]
+    pub(crate) fn seed_faker_default(&self, name: &str) {
+        self.shared.part::<crate::model::Factories>().seed_faker_default(name);
     }
 
     #[cfg(feature = "inertia")]
@@ -317,7 +330,8 @@ impl Application {
 
     /// Convert the application into its Axum router, to serve the application yourself.
     ///
-    /// Call [`boot`](Self::boot) before serving the router.
+    /// Call [`boot`](Self::boot) before serving the router. A router you serve yourself has neither
+    /// the connection limit nor the idle timeout.
     pub fn into_router(self) -> axum::Router {
         self.router
     }
@@ -371,10 +385,11 @@ impl ApplicationBuilder {
 
     /// Configure the application for tests.
     ///
-    /// The application reads a fixed environment instead of the process's environment and `.env`.
-    /// That environment has a new `APP_KEY`, turns on debug mode, keeps sessions and the cache in
-    /// memory, and hashes passwords fast. `base_path` is usually the crate's directory, so views and
-    /// other files resolve from it:
+    /// Reads `.env.testing` in `base_path` when present, or `.env` in `base_path` otherwise,
+    /// with process environment variables taking precedence over the file. Sets `APP_ENV` to
+    /// `testing` and `APP_BASE_PATH` to `base_path`, and fills in fast, in-memory fallbacks for
+    /// any of the variables below that aren't already set (including a generated `APP_KEY` when
+    /// `APP_KEY` is unset or empty).
     ///
     /// ```
     /// use laravel::config::app::Environment;
@@ -388,39 +403,54 @@ impl ApplicationBuilder {
     /// assert_eq!(app.config().app.name, "Bookings");
     /// ```
     ///
-    /// | Variable | Value |
+    /// | Variable | Fallback when unset |
     /// | --- | --- |
-    /// | `APP_ENV` | `testing` |
     /// | `APP_DEBUG` | `true` |
     /// | `APP_KEY` | A new key for each application |
-    /// | `APP_BASE_PATH` | `base_path` |
-    /// | `SESSION_DRIVER` | `memory` |
+    /// | `BCRYPT_ROUNDS` | `4` |
+    /// | `BROADCAST_CONNECTION` | `discard` |
     /// | `CACHE_STORE` | `memory` |
     /// | `FEATURE_STORE` | `memory` |
-    /// | `BCRYPT_ROUNDS` | `4` |
+    /// | `INERTIA_SSR` | `false` |
+    /// | `MAIL_MAILER` | `log` |
+    /// | `OTEL_SDK_DISABLED` | `true` |
     /// | `QUEUE_CONNECTION` | `sync` |
+    /// | `SESSION_DRIVER` | `memory` |
+    /// | `SMS_SENDER` | `log` |
     /// | `WORKFLOW_STORE` | `memory` |
+    ///
+    /// Because those entries are fallbacks, values set in `.env` or `.env.testing` take effect
+    /// unless overridden with [`with_env`](Self::with_env) or [`with_envs`](Self::with_envs) (for
+    /// example, in `src/testing.rs`).
     ///
     /// The `testing` environment also sends every queued job to the default connection, even a
     /// job that names its own, so queued work runs during the test.
-    ///
-    /// To set other variables, or replace these values, use [`with_env`](Self::with_env) or
-    /// [`with_envs`](Self::with_envs).
     pub fn for_testing(self, base_path: impl AsRef<Path>) -> Self {
-        let key = Encrypter::generate_key(Cipher::Aes256Cbc);
-
-        self.replace_env(Env::from_iter([
-            ("APP_ENV", "testing"),
+        let base_path = base_path.as_ref();
+        let mut env = Env::from_testing_dir(base_path);
+        env.set(vec![
+            ("APP_ENV".to_owned(), "testing".to_owned()),
+            ("APP_BASE_PATH".to_owned(), base_path.to_string_lossy().into_owned()),
+        ]);
+        if !env.is_set("APP_KEY") {
+            env.set(vec![("APP_KEY".to_owned(), Encrypter::generate_key(Cipher::Aes256Cbc))]);
+        }
+        env.set_fallbacks([
             ("APP_DEBUG", "true"),
-            ("APP_KEY", key.as_str()),
-            ("APP_BASE_PATH", &base_path.as_ref().to_string_lossy()),
-            ("SESSION_DRIVER", "memory"),
+            ("BCRYPT_ROUNDS", "4"),
+            ("BROADCAST_CONNECTION", "discard"),
             ("CACHE_STORE", "memory"),
             ("FEATURE_STORE", "memory"),
-            ("BCRYPT_ROUNDS", "4"),
+            ("INERTIA_SSR", "false"),
+            ("MAIL_MAILER", "log"),
+            ("OTEL_SDK_DISABLED", "true"),
             ("QUEUE_CONNECTION", "sync"),
+            ("SESSION_DRIVER", "memory"),
+            ("SMS_SENDER", "log"),
             ("WORKFLOW_STORE", "memory"),
-        ]))
+        ]);
+
+        self.replace_env(env)
     }
 
     /// Set an environment variable on top of the variables the application reads.
@@ -721,12 +751,35 @@ impl ApplicationBuilder {
     /// The `migrate` commands run these migrations and every package's migrations, in name order.
     ///
     /// ```ignore
-    /// laravel::Application::configure().with_migrations(laravel::db::migrations!("database/migrations"));
+    /// laravel::db::migrations!(fn migrations = "database/migrations");
+    ///
+    /// laravel::Application::configure().with_migrations(migrations());
     /// ```
     #[cfg(feature = "database")]
     pub fn with_migrations(self, migrations: crate::db::Migrations) -> Self {
         self.registration(|app, _| {
             app.migrations().add(migrations);
+        })
+    }
+
+    /// Register the application's schema dumps, which `schema:dump` writes.
+    ///
+    /// When no migration has run on a connection's database, `migrate`, `migrate:fresh`, and
+    /// [`refresh_database`](Self::refresh_database) load the connection's dump first, then run the
+    /// migrations that are still pending. Without an embedded dump, they read the connection's
+    /// dump from `database/schema` on disk.
+    ///
+    /// ```ignore
+    /// laravel::db::migrations!(fn migrations = "database/migrations");
+    ///
+    /// laravel::Application::configure()
+    ///     .with_migrations(migrations())
+    ///     .with_schema(laravel::db::schema!("database/schema"));
+    /// ```
+    #[cfg(feature = "database")]
+    pub fn with_schema(self, dumps: crate::db::SchemaDumps) -> Self {
+        self.registration(|app, _| {
+            app.instance(dumps);
         })
     }
 
@@ -953,6 +1006,7 @@ impl ApplicationBuilder {
             providers: application_providers,
             framework_providers: mut providers,
         } = self;
+        let application_providers = application_providers.expand();
         providers.extend(application_providers.clone());
 
         let mut env = env.unwrap_or_else(Env::from_process);
@@ -979,8 +1033,14 @@ fn read_config(
     }
 
     config.validate_env(&env)?;
-    if let Some(destination) = config.logging.duplicate_destination() {
-        return Err(StartupError::DuplicateLogChannel(destination.name()));
+    let channels = &config.logging.channels;
+    for (index, channel) in channels.iter().enumerate() {
+        if channels[..index]
+            .iter()
+            .any(|earlier| earlier.destination == channel.destination)
+        {
+            return Err(StartupError::DuplicateLogChannel(channel.destination.name()));
+        }
     }
 
     Ok((Arc::new(config), env.take_dotenv().into()))
@@ -997,16 +1057,14 @@ fn register(
         provider.provider.register(&mut registrar);
     }
     registrar.provider(None);
-    registrar.discover_services("app");
-    registrar.events.discover("app");
+    registrar.discover("app");
     registrar.auth.discover("app");
-    registrar.commands.discover("app");
-    registrar.schedule.discover("app", config);
     #[cfg(feature = "database")]
     registrar.seeders.discover("app");
     for register in registrations {
         register(&mut registrar, config);
     }
+    registrar.bind_builders();
     if !registrar.services.conflicts.is_empty() {
         return Err(StartupError::Services(std::mem::take(
             &mut registrar.services.conflicts,
@@ -1032,6 +1090,16 @@ fn register(
     let cache_drivers = std::mem::take(&mut registrar.cache)
         .register(&registrar.services)
         .map_err(|error| StartupError::Cache(error.to_string()))?;
+    #[cfg(feature = "search")]
+    {
+        let settings = config
+            .get::<crate::config::search::Search>()
+            .cloned()
+            .unwrap_or_default();
+        let engines = laravel_search::search::engines(std::mem::take(&mut registrar.search), &settings)
+            .map_err(|error| StartupError::Search(error.to_string()))?;
+        registrar.part(engines);
+    }
     let queue_drivers = std::mem::take(&mut registrar.queue)
         .register(&registrar.services)
         .map_err(StartupError::Queue)?;
@@ -1044,31 +1112,20 @@ fn register(
         .register(config)
         .map_err(StartupError::Mail)?;
     crate::sms::validate(config).map_err(StartupError::Sms)?;
+    let social = std::mem::take(&mut registrar.social).build(config);
+    registrar.part(social);
     crate::hash::valid_rounds(config.hashing.rounds).map_err(StartupError::Hashing)?;
 
     registrar.commands.validate().map_err(StartupError::Commands)?;
     let schedule = std::mem::take(&mut registrar.schedule);
     registrar.instance(schedule);
-    registrar.ticks.validate().map_err(StartupError::Ticks)?;
+    crate::task::ticks::validate(&registrar.ticks).map_err(StartupError::Ticks)?;
     let ticks = std::mem::take(&mut registrar.ticks);
     registrar.instance(ticks);
     #[cfg(feature = "database")]
-    {
-        let migrations = std::mem::take(&mut registrar.migrations);
-        migrations.validate().map_err(StartupError::Migrations)?;
-        registrar.instance(migrations);
-        let refreshes = registrar.is_bound::<crate::db::migrations::refresh::RefreshDatabase>();
-        if refreshes && config.app.env != crate::config::app::Environment::Testing {
-            return Err(StartupError::RefreshDatabase(config.app.env.as_str().to_owned()));
-        }
-        if !refreshes && registrar.is_bound::<crate::db::seeders::SeedOnce>() {
-            return Err(StartupError::SeedOnce);
-        }
-        let seeders = std::mem::take(&mut registrar.seeders);
-        seeders.validate().map_err(StartupError::Seeders)?;
-        registrar.instance(seeders);
-    }
-    registrar.register_events();
+    register_database(&mut registrar, config)?;
+    let events = std::mem::take(&mut registrar.events);
+    registrar.instance(events);
 
     Ok(Registered {
         registrar,
@@ -1079,6 +1136,32 @@ fn register(
         queue: queue_drivers,
         workflow: workflow_drivers,
     })
+}
+
+/// Bind the migrations, schema dumps, and seeders, and check that the test database options fit
+/// the environment.
+#[cfg(feature = "database")]
+fn register_database(registrar: &mut Registrar, config: &Config) -> Result<(), StartupError> {
+    let migrations = std::mem::take(&mut registrar.migrations);
+    migrations.validate().map_err(StartupError::Migrations)?;
+    registrar.instance(migrations);
+    if !registrar.is_bound::<crate::db::SchemaDumps>() {
+        registrar.instance(crate::db::SchemaDumps::default());
+    }
+
+    let refreshes = registrar.is_bound::<crate::db::migrations::refresh::RefreshDatabase>();
+    if refreshes && config.app.env != crate::config::app::Environment::Testing {
+        return Err(StartupError::RefreshDatabase(config.app.env.as_str().to_owned()));
+    }
+    if !refreshes && registrar.is_bound::<crate::db::seeders::SeedOnce>() {
+        return Err(StartupError::SeedOnce);
+    }
+
+    let seeders = std::mem::take(&mut registrar.seeders);
+    seeders.validate().map_err(StartupError::Seeders)?;
+    registrar.instance(seeders);
+
+    Ok(())
 }
 
 fn assemble(
@@ -1123,7 +1206,8 @@ fn assemble(
     routing.routes(crate::workflow::routes);
     let files = routing.collect();
     let serving = table::Serving {
-        boundary: &|route| route.route_layer(boundary.clone()),
+        boundary: boundary.clone(),
+        leaf_boundary: boundary.for_leaf(),
         unmatched: |request| {
             Box::pin(async move {
                 crate::storage::web::serve(request)
@@ -1153,19 +1237,19 @@ fn assemble(
         parts.insert(crate::task::ticks::Ticking::default());
         parts.insert(AuthProblems(auth_problems));
 
+        let reporter = Arc::clone(handler.reporter());
+        parts.insert_shared(handler);
+
         App {
             services: Services::new(Weak::clone(shared), Arc::clone(&config), bindings),
-            reporter: Arc::clone(handler.reporter()),
+            reporter,
             encrypter,
             config,
             shutdown: Shutdown::default(),
             clock: Clock::default(),
             lottery_draws: crate::lottery::Draws::default(),
             host: std::sync::OnceLock::new(),
-            parts: {
-                parts.insert_shared(handler);
-                parts
-            },
+            parts,
         }
     });
     if let Some(factories) = cache {
@@ -1197,19 +1281,29 @@ fn assemble(
         .expect("the application registers its schedule")
         .check(&shared)
         .map_err(StartupError::Schedule)?;
-    let router = middleware.global.apply_to_router(router);
+    let global = middleware.global;
+    #[cfg(feature = "inertia")]
+    let global = if shared.config.app.env.is_local() && shared.config.inertia.devtools {
+        global.with(laravel_http::inertia::DevToolsRecorder::default())
+    } else {
+        global
+    };
+    let (router, global_chain) = match crate::http::MiddlewareGroupInternals::fast_chain(&global) {
+        Some(chain) => (axum::Router::new().fallback_service(router), Some(chain)),
+        None => (global.apply_to_router(router), None),
+    };
     let kernel = Kernel {
         app: Arc::clone(&shared),
         proxies: middleware.proxies.on_laravel_cloud(shared.config.app.laravel_cloud),
         health: health_path,
     };
-    let router = kernel::wrap(router, kernel, boundary);
+    let router = kernel::wrap(router, kernel, boundary, global_chain);
 
     Ok(Application {
         router,
         shared,
         providers: application_providers,
-        log_layers: Arc::new(logging::PendingLayers::new(log_layers)),
+        log_layers: Arc::new(Mutex::new(Some(log_layers))),
         dotenv,
     })
 }
@@ -1255,6 +1349,9 @@ pub enum StartupError {
     /// A cache store uses a driver that isn't registered.
     #[error("the application's cache stores are invalid: {0}")]
     Cache(String),
+    /// The configured search engine names a driver that isn't registered.
+    #[error("the application's search engine is invalid: {0}")]
+    Search(String),
     /// The default queue connection isn't defined, a connection is invalid, or two jobs share a name.
     #[error("the application's queue is invalid: {0}")]
     Queue(String),

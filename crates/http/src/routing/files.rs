@@ -83,10 +83,21 @@ impl Routing {
     #[doc(hidden)]
     pub fn collect(self) -> RouteFiles {
         let api_prefix = self.api_prefix.unwrap_or_else(|| "/api".to_owned());
-        let mut files = RouteFiles {
-            routes: Vec::new(),
-            fallbacks: Vec::new(),
-        };
+        let mut files = RouteFiles::default();
+
+        // A URI under the API prefix that matches no route gets a JSON `404`, like the errors of...
+        // API routes. A fallback in an API route file replaces this one...
+        if self.files.iter().any(|(group, _)| *group == Some(Group::Api)) {
+            let mut router = Router::default();
+            router.prefix(&api_prefix).group(|route| {
+                route.fallback(super::table::not_found);
+            });
+            let in_api = |route| Route {
+                group: Some(Group::Api),
+                ..route
+            };
+            files.fallbacks.extend(router.fallbacks.into_iter().map(in_api));
+        }
 
         for (group, register) in self.files {
             let mut router = Router::default();
@@ -96,13 +107,9 @@ impl Routing {
                 _ => register(&mut router),
             }
 
-            let (routes, fallbacks) = router.into_parts();
-            files
-                .routes
-                .extend(routes.into_iter().map(|route| Route { group, ..route }));
-            files
-                .fallbacks
-                .extend(fallbacks.into_iter().map(|fallback| Route { group, ..fallback }));
+            let in_group = |route| Route { group, ..route };
+            files.routes.extend(router.routes.into_iter().map(in_group));
+            files.fallbacks.extend(router.fallbacks.into_iter().map(in_group));
         }
 
         files

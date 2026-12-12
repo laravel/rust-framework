@@ -43,7 +43,7 @@ pub(super) fn names(attrs: &[Attribute]) -> syn::Result<Names> {
                 .any(|name| meta.path.is_ident(name))
             {
                 return Err(meta.error(
-                    "`Validate` can't infer input rules for this serde transformation; implement `Validate` manually",
+                    "`Validate` doesn't support this serde attribute; declare the fields directly, or give the field its own type that derives `Newtype`",
                 ));
             } else if meta.input.peek(Token![=]) {
                 let _: Expr = meta.value()?.parse()?;
@@ -76,7 +76,7 @@ pub(super) fn rename(name: &str, case: Option<&LitStr>) -> syn::Result<String> {
     };
     Ok(match case.value().as_str() {
         "snake_case" | "lowercase" => name.to_owned(),
-        "UPPERCASE" => name.to_ascii_uppercase(),
+        "UPPERCASE" | "SCREAMING_SNAKE_CASE" => name.to_ascii_uppercase(),
         "PascalCase" => pascal(),
         "camelCase" => {
             let value = pascal();
@@ -86,7 +86,6 @@ pub(super) fn rename(name: &str, case: Option<&LitStr>) -> syn::Result<String> {
                 .map(|first| first.to_ascii_lowercase().to_string() + chars.as_str())
                 .unwrap_or_default()
         }
-        "SCREAMING_SNAKE_CASE" => name.to_ascii_uppercase(),
         "kebab-case" => name.replace('_', "-"),
         "SCREAMING-KEBAB-CASE" => name.to_ascii_uppercase().replace('_', "-"),
         _ => {

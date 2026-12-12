@@ -12,7 +12,7 @@ use laravel::stream::StreamExt;
 use laravel::testing::MakesHttpRequests;
 use laravel::time::ToSpan;
 
-use crate::logging::Lines;
+use crate::support::Lines;
 use crate::support::TempDir;
 
 fn app(base_path: &Path) -> Application {

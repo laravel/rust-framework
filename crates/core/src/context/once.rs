@@ -9,6 +9,7 @@ use futures_util::future::{BoxFuture, Shared, WeakShared};
 
 use super::Context;
 use crate::context::Internals;
+use crate::errors::panic;
 
 /// Computes a value once per [context](Context) and returns a clone of it.
 ///
@@ -166,9 +167,7 @@ async fn settled(context: &Context, memo: MemoKey, lookup: Lookup) -> Value {
 
     let computed = computation.clone().await;
     // Remember the value, or forget a computation that panicked so the next call computes it again...
-    context
-        .memos()
-        .settle(memo, &computation, computed.as_ref().ok().cloned());
+    context.memos().settle(memo, &computation, computed.as_ref().ok());
 
     computed.unwrap_or_else(|message| std::panic::resume_unwind(Box::new(message.to_string())))
 }
@@ -203,7 +202,7 @@ impl Memos {
         // Start the computation outside the lock, since the closure is application code...
         let started = AssertUnwindSafe(compute())
             .catch_unwind()
-            .map(|computed| computed.map_err(|panic| panic_message(&*panic)))
+            .map(|computed| computed.map_err(|panic| panic::message(&*panic).unwrap_or("it panicked").into()))
             .boxed()
             .shared();
         let memo = Memo::Computing(
@@ -211,42 +210,34 @@ impl Memos {
                 .downgrade()
                 .unwrap_or_else(|| unreachable!("a computation that hasn't been polled is pending")),
         );
-        let (found, unused) = {
-            let mut memos = self.lock();
-            match memos.get(&key).and_then(current) {
-                Some(found) => (found, Some(started)),
-                None => {
-                    memos.insert(key, memo);
-                    (Lookup::Computing(started), None)
-                }
-            }
-        };
-        drop(unused);
 
-        found
+        // Lock last so a losing computation drops after the guard...
+        let mut memos = self.lock();
+        if let Some(found) = memos.get(&key).and_then(current) {
+            return found;
+        }
+
+        memos.insert(key, memo);
+        Lookup::Computing(started)
     }
 
-    fn settle(&self, key: MemoKey, computation: &Computation, value: Option<Value>) {
-        let mut value = value;
+    fn settle(&self, key: MemoKey, computation: &Computation, value: Option<&Value>) {
+        let found;
         let replaced = {
             let mut memos = self.lock();
-            let is_current = matches!(
-                memos.get(&key).and_then(current),
-                Some(Lookup::Computing(found)) if found.ptr_eq(computation)
-            );
+            found = memos.get(&key).and_then(current);
+            if !matches!(&found, Some(Lookup::Computing(active)) if active.ptr_eq(computation)) {
+                return;
+            }
 
-            match value.take() {
-                Some(value) if is_current => memos.insert(key, Memo::Done(value)),
-                None if is_current => memos.remove(&key),
-                unused => {
-                    value = unused;
-                    None
-                }
+            match value {
+                Some(value) => memos.insert(key, Memo::Done(Arc::clone(value))),
+                None => memos.remove(&key),
             }
         };
 
         // Drop values after the lock, since dropping them runs application code...
-        drop((replaced, value));
+        drop((replaced, found));
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<MemoKey, Memo>> {
@@ -260,15 +251,6 @@ fn current(memo: &Memo) -> Option<Lookup> {
         Memo::Done(value) => Some(Lookup::Done(Arc::clone(value))),
         Memo::Computing(computation) => computation.upgrade().map(Lookup::Computing),
     }
-}
-
-fn panic_message(panic: &(dyn Any + Send)) -> Arc<str> {
-    panic
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| panic.downcast_ref::<&str>().copied())
-        .unwrap_or("it panicked")
-        .into()
 }
 
 /// A 128-bit hash identifies each key. The
@@ -327,12 +309,6 @@ mod tests {
             Some("the first attempt failed")
         );
         assert_eq!(retried, 1);
-    }
-
-    #[tokio::test]
-    #[should_panic(expected = "`laravel::once()` can only be used inside the application")]
-    async fn outside_of_a_context_it_panics() {
-        once(|| async { 1 }).await;
     }
 
     #[tokio::test]

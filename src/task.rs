@@ -7,7 +7,8 @@
 //! [concurrency guide](https://github.com/laravel/rust-framework/blob/0.x/docs/tasks.md) walks
 //! through each one.
 //!
-//! Use [`join!`] or [`try_join!`] for concurrent work within the calling task, [`select!`] to wait
+//! Use [`join!`] or [`try_join!`] for concurrent work within the calling task, [`map`] to run an
+//! operation across a collection with bounded concurrency, [`select!`] to wait
 //! for whichever of several operations finishes first, [`timeout`] to give an operation a time
 //! limit, and [`sleep`] to pause. Use [`spawn`] for an independently scheduled task,
 //! [`spawn_blocking`] for synchronous work, [`background`] for best-effort work that the
@@ -26,5 +27,5 @@
 pub(crate) use laravel_core::task::*;
 #[doc(inline)]
 pub use laravel_core::task::{
-    Tick, Ticks, TimedOut, background, join, select, sleep, spawn, spawn_blocking, timeout, try_join,
+    Tick, Ticks, TimedOut, background, join, map, select, sleep, spawn, spawn_blocking, timeout, try_join,
 };

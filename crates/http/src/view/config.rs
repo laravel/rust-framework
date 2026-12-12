@@ -33,18 +33,6 @@ pub struct ViewConfig {
 }
 
 impl ViewConfig {
-    #[doc(hidden)]
-    pub fn new(config: &Config) -> Self {
-        Self {
-            engines: Vec::new(),
-            namespaces: BTreeMap::new(),
-            shared: Map::new(),
-            base_path: config.app.base_path.clone(),
-            #[cfg(feature = "minijinja")]
-            minijinja: Vec::new(),
-        }
-    }
-
     /// Renders views with this extension, such as `"twig"`, through `engine`, replacing any
     /// engine for it. A leading dot is ignored. For a view whose name has no extension, the
     /// finder tries the most recently registered engine's extension first.
@@ -125,9 +113,33 @@ impl ViewConfig {
         self.minijinja.push(Arc::new(configure));
         self
     }
+}
 
-    #[doc(hidden)]
-    pub fn build(self, config: &Config) -> Views {
+/// What Laravel's own crates do with a [`ViewConfig`].
+///
+/// The `laravel` crate doesn't export this trait, so applications can't call these methods.
+pub trait ViewConfigInternals {
+    /// An empty configuration, whose relative namespace directories resolve against the
+    /// application's base path.
+    fn new(config: &Config) -> Self;
+
+    /// The application's views, as configured.
+    fn build(self, config: &Config) -> Views;
+}
+
+impl ViewConfigInternals for ViewConfig {
+    fn new(config: &Config) -> Self {
+        Self {
+            engines: Vec::new(),
+            namespaces: BTreeMap::new(),
+            shared: Map::new(),
+            base_path: config.app.base_path.clone(),
+            #[cfg(feature = "minijinja")]
+            minijinja: Vec::new(),
+        }
+    }
+
+    fn build(self, config: &Config) -> Views {
         let extensions = self.engines.iter().map(|(extension, _)| extension.clone()).collect();
         let finder = ViewFinder::new(
             config.app.resource_path("views"),

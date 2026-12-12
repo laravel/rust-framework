@@ -14,6 +14,7 @@ use crate::Result;
 use crate::container::Inject;
 use crate::context::{Context, Internals};
 use crate::time::Moment;
+use crate::time::MomentInternals as _;
 
 /// A job on its way to the queue.
 ///
@@ -142,13 +143,15 @@ impl<J: Job> PendingDispatch<J> {
     }
 }
 
-pub(super) async fn send(
+// Boxed so the drivers it reaches compile once, in this crate, rather than in every crate that dispatches...
+// rustc compiles an awaited `async fn`'s body in each crate that awaits it...
+pub(super) fn send(
     manager: Inject<QueueManager>,
     mut payload: Payload,
     connection: String,
     queue: String,
     delay: Option<Duration>,
-) -> Result<()> {
+) -> BoxFuture<'static, Result<()>> {
     let push = move || async move {
         let (delay, claim) = debounce::claim(&mut payload, delay).await?;
         if manager.fakes.record(&payload, &connection, &queue, delay) {
@@ -167,10 +170,8 @@ pub(super) async fn send(
         }
         pushed
     };
-    #[cfg(feature = "database")]
-    return crate::db::after_commit(push).await;
-    #[cfg(not(feature = "database"))]
-    push().await
+
+    Box::pin(super::after_commit(push))
 }
 
 impl<J: Job> IntoFuture for PendingDispatch<J> {
@@ -180,6 +181,29 @@ impl<J: Job> IntoFuture for PendingDispatch<J> {
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(self.send())
     }
+}
+
+/// Dispatch a borrowed job, used by the scheduler so scheduled jobs don't need `Clone`.
+pub fn dispatch_borrowed<J: Job>(
+    job: &J,
+    connection: Option<&str>,
+    queue: Option<&str>,
+    caller: &'static Location<'static>,
+) -> BoxFuture<'static, Result<JobId>> {
+    let context = Context::expect_for("laravel::schedule::Schedule::job()", caller);
+    let manager = QueueManager::of(context.services());
+    let routed = manager.route(connection, queue.or(J::options().queue));
+    let encoded = EncodedJob::from_ref(job);
+    let values = context.values();
+
+    Box::pin(async move {
+        let (connection, queue) = routed?;
+        let payload = Payload::new(encoded?, &values);
+        let id = payload.id;
+
+        send(manager, payload, connection, queue, None).await?;
+        Ok(id)
+    })
 }
 
 /// Several jobs on their way to the queue together.
@@ -262,11 +286,7 @@ impl PendingBulk {
             payloads.push((payload, connection, queue));
         }
 
-        let push = move || send_bulk(manager, payloads);
-        #[cfg(feature = "database")]
-        crate::db::after_commit(push).await?;
-        #[cfg(not(feature = "database"))]
-        push().await?;
+        super::after_commit(move || send_bulk(manager, payloads)).await?;
 
         Ok(ids)
     }

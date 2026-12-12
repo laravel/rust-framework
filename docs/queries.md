@@ -61,7 +61,7 @@ pub async fn index() -> laravel::Result<Json<Vec<User>>> {
 }
 ```
 
-A query is an ordinary Rust value. You may store it, return it from a function, and clone it. Nothing reaches the database until you await a method such as `get`, `count`, or `update`, and running a query only borrows it, so one query can count rows and then fetch them:
+A query is an ordinary Rust value. You may store it, return it from a function, and clone it. Nothing reaches the database until you await a method like `get`, `count`, or `update`, and running a query only borrows it, so one query can count rows and then fetch them:
 
 ```rust
 let active = db::table("users").filter(col("active").eq(true));
@@ -88,7 +88,7 @@ let users: Vec<User> = active.order_by("id").limit(20).get().await?;
 | `pluck::<T>(column)` | One column of every row, as `Vec<T>` |
 | `exists()` | Whether any row matches |
 
-Specify the row type with a type annotation or turbofish, such as `first::<User>()`:
+Specify the row type with a type annotation or turbofish (`first::<User>()`):
 
 ```rust
 let user: Option<User> = db::table("users").find(42).await?;
@@ -158,7 +158,6 @@ When you need to work through thousands of rows, you don't want them all in memo
 use laravel::db::{self, col, values};
 use laravel::stream::TryStreamExt;
 
-let mut archived = 0;
 let mut pages = db::table("users")
     .filter(col("active").eq(false))
     .chunk_by_id::<User>(100, "id");
@@ -166,7 +165,7 @@ let mut pages = db::table("users")
 while let Some(users) = pages.try_next().await? {
     let ids: Vec<i64> = users.iter().map(|user| user.id).collect();
 
-    archived += db::table("users")
+    db::table("users")
         .filter(col("id").is_in(&ids))
         .update(values! { archived: true })
         .await?;
@@ -225,9 +224,10 @@ db::table("users").filter(col("votes").ge(100));
 | `eq`, `ne` | `=`, `<>` |
 | `lt`, `le`, `gt`, `ge` | `<`, `<=`, `>`, `>=` |
 | `like` | `like`, or `ilike` on PostgreSQL |
+| `starts_with`, `ends_with`, `contains` | `like` with `%` and `_` escaped automatically |
 | `like_case_sensitive` | `like`, or `glob` on SQLite |
-| `is_in` | `in (...)` |
-| `is_null` | `is null` |
+| `is_in`, `is_not_in` | `in (...)`, `not in (...)` |
+| `is_null`, `is_not_null` | `is null`, `is not null` |
 | `between` | `between ... and ...` |
 
 The argument of a comparison is a value, so a string there is a bound parameter. To compare two columns, wrap the other column in `col` too:
@@ -236,20 +236,20 @@ The argument of a comparison is a value, so a string there is a bound parameter.
 db::table("posts").filter(col("updated_at").gt(col("created_at")));
 ```
 
-`like` matches a pattern, ignoring case with each database's default settings.
+`like` matches a pattern, ignoring case with each database's default settings. For literal prefix, suffix, or substring matching against user input, use `starts_with`, `ends_with`, or `contains`, which escape `%`, `_`, and `\` automatically.
 
-When case matters, such as for coupon codes, use `like_case_sensitive`. It distinguishes `SUMMER25` from `summer25` on every database regardless of the column's collation:
+When case matters (for coupon codes, for example), use `like_case_sensitive`. It distinguishes `SUMMER25` from `summer25` on every database regardless of the column's collation:
 
 ```rust
 db::table("coupons").filter(col("code").like_case_sensitive("SUMMER%"));
 ```
 
-On SQLite, its pattern must be a value, such as a string, rather than another column.
+On SQLite, its pattern must be a value (like a string) rather than another column.
 
-`is_null` checks for `NULL`, and negating it with `!` checks for `IS NOT NULL`. Comparing with `None` (such as an `Option` field) also writes `is null`:
+`is_null` and `is_not_null` check for `NULL` and `NOT NULL`. Comparing with `None` (an `Option` field, for example) also writes `is null`:
 
 ```rust
-db::table("users").filter(!col("email_verified_at").is_null());
+db::table("users").filter(col("email_verified_at").is_not_null());
 ```
 
 In SQL, `col("team_id").ne(2)` leaves out rows where `team_id` is `NULL`. When you want those rows included, use `is_distinct_from`, which treats `NULL` as a value of its own:
@@ -306,10 +306,10 @@ pub struct UserSearch {
     email: Option<String>,
 }
 
-pub async fn index(Valid(search): Valid<UserSearch>) -> laravel::Result<Json<Vec<User>>> {
+pub async fn index(search: Valid<UserSearch>) -> laravel::Result<Json<Vec<User>>> {
     let terms: Vec<Condition> = [
-        search.name.as_deref().map(|name| col("name").like(format!("%{name}%"))),
-        search.email.as_deref().map(|email| col("email").like(format!("%{email}%"))),
+        search.name.as_deref().map(|name| col("name").contains(name)),
+        search.email.as_deref().map(|email| col("email").contains(email)),
     ]
     .into_iter()
     .flatten()
@@ -330,13 +330,13 @@ The handler checks for an empty list before it filters, because `db::any` of no 
 <a name="lists-and-ranges"></a>
 ### Lists and ranges
 
-`is_in` takes an array, a `Vec`, a slice, or a reference to one. An empty list matches no rows:
+`is_in` and `is_not_in` take an array, a `Vec`, a slice, or a reference to one. An empty `is_in` list matches no rows, and an empty `is_not_in` list matches every row:
 
 ```rust
 let ids = vec![3, 7, 42];
 
 db::table("users").filter(col("id").is_in(&ids));
-db::table("posts").filter(!col("status").is_in(["draft", "archived"]));
+db::table("posts").filter(col("status").is_not_in(["draft", "archived"]));
 ```
 
 `between` takes an inclusive range. Its bounds may be values or columns:
@@ -430,9 +430,9 @@ db::table("users").filter(!col("options->theme").json_has_key());
 db::table("users").filter(col("options->languages").json_length().gt(1));
 ```
 
-On PostgreSQL, MySQL, and MariaDB, `json_contains` can also match partial JSON objects, such as `col("options").json_contains(json!({ "theme": "dark" }))`. SQLite supports only single values and arrays of values, so passing a JSON object returns an error.
+On PostgreSQL, MySQL, and MariaDB, `json_contains` can also match partial JSON objects, like `col("options").json_contains(json!({ "theme": "dark" }))`. SQLite supports only single values and arrays of values, so passing a JSON object returns an error.
 
-A selected JSON path decodes into a `String` when it holds text. PostgreSQL, MySQL, and MariaDB return extracted JSON numbers and booleans as text, whereas SQLite returns them as numbers (`1` or `0` for booleans), so compare non-text JSON values in a condition rather than selecting them directly.
+A selected JSON path decodes into a `String` when it holds text. PostgreSQL, MySQL, and MariaDB return extracted JSON numbers and booleans as text, whereas SQLite returns them as numbers (`1` or `0` for booleans), so compare non-text JSON values in a condition rather than selecting them directly. A JSON `null` reads as `NULL` on every database, so it decodes into `None` and matches `is_null`, not the text `"null"`. On MySQL and MariaDB, these reads don't use a functional index on `json_unquote(json_extract(..))`, so to index a JSON path, add an indexed generated column and filter on that column.
 
 <a name="dates"></a>
 ### Dates
@@ -448,7 +448,7 @@ db::table("orders").filter(col("created_at").date().eq(halloween));
 db::table("orders").filter(col("created_at").year().eq(2026));
 ```
 
-Many date conditions compare with the current time, such as the invoices that are overdue or the orders placed today. `is_past` and `is_future` compare a column with `laravel::now()`. `is_today`, `is_before_today`, and `is_after_today` compare its date with today's date:
+Many date conditions compare with the current time, like overdue invoices or orders placed today. `is_past` and `is_future` compare a column with `laravel::now()`. `is_today`, `is_before_today`, and `is_after_today` compare its date with today's date:
 
 ```rust
 db::table("invoices").filter(col("due_at").is_past() & col("paid_at").is_null());
@@ -480,7 +480,7 @@ let search = db::search(["title", "body"], "query builder");
 let articles = db::table("articles").filter(search.clone()).order_by(search).limit(10);
 ```
 
-The columns need a full-text index on exactly the searched columns. Create it in a migration with [`table.full_text`](schema.md#creating-indexes), such as `table.full_text(["title", "body"])`.
+The columns need a full-text index on exactly the searched columns. Create it in a migration with [`table.full_text`](schema.md#creating-indexes), for example `table.full_text(["title", "body"])`.
 
 You can customize how the database parses search terms by chaining a variety of methods on `db::search`:
 
@@ -508,12 +508,12 @@ let articles = db::table("articles")
 A query that uses another database's method fails when it runs. PostgreSQL stems words, so "running" finds "run". MySQL doesn't, so search for `run*` with `boolean()` to match word beginnings.
 
 > [!WARNING]
-> MySQL's `boolean()` mode fails with a syntax error on ordinary input such as `taylor@example.com` or `C++`. Use it only for terms your application writes. For text from a search box, use the default mode on MySQL, or `websearch()` on PostgreSQL.
+> MySQL's `boolean()` mode fails with a syntax error on ordinary input like `taylor@example.com` or `C++`. Use it only for terms your application writes. For text from a search box, use the default mode on MySQL, or `websearch()` on PostgreSQL.
 
 <a name="vector-similarity"></a>
 ### Vector similarity
 
-Vector search finds rows by meaning rather than exact word matches. Store a vector embedding for each row, such as an embedding returned by an AI model, and query for the rows closest to a target embedding. Vector queries run on PostgreSQL with the [pgvector](https://github.com/pgvector/pgvector) extension and on MariaDB 11.7 or later.
+Vector search finds rows by meaning rather than exact word matches. Store a vector embedding for each row (for example, an embedding returned by an AI model) and query for the rows closest to a target embedding. Vector queries run on PostgreSQL with the [pgvector](https://github.com/pgvector/pgvector) extension and on MariaDB 11.7 or later.
 
 To store an embedding, wrap it in `db::vector`:
 
@@ -528,7 +528,7 @@ db::table("documents")
     .await?;
 ```
 
-`similar_to(column, embedding, min_similarity)` filters to rows whose similarity to the embedding is at least `min_similarity`, ordering the closest matches first. Similarity scores range from 0 to 1, where 1 represents an exact match:
+`similar_to(column, embedding, min_similarity)` filters to rows whose similarity to the embedding is at least `min_similarity`, ordering the closest matches first. Cosine similarity ranges from -1 to 1. Vectors pointing in the same direction score 1, perpendicular vectors score 0, and vectors pointing in opposite directions score -1:
 
 ```rust
 #[derive(db::FromRow)]
@@ -567,7 +567,7 @@ Like `order_by`, `latest` and `oldest` also accept column expressions and raw SQ
 db::table("threads").latest(db::raw!("coalesce(last_reply_at, created_at)"));
 ```
 
-To sort rows by a list of values in an order you choose, such as ticket statuses in the order your support team works through them, use `in_order_of`. Rows whose value isn't in the list come last. The values may be strings, numbers, or `db::Enum` enums:
+To sort rows by a list of values in an order you choose, such as ticket statuses in the order your support team works through them, use `in_order_of`. Rows whose value isn't in the list come last. The values may be strings, numbers, or enums that derive `Enum`:
 
 ```rust
 db::table("tickets").in_order_of("status", ["escalated", "open", "pending"]).order_by("id");
@@ -608,7 +608,7 @@ To read the current page from the request and generate pagination links automati
 <a name="conditional-clauses"></a>
 ## Conditional clauses
 
-Sometimes you may want query clauses to apply only when a condition is met, such as filtering by an optional parameter from an incoming request. Use `when` to apply clauses when a boolean is true, and `when_some` to apply them when an `Option` contains a value:
+Sometimes you may want query clauses to apply only when a condition is met, like filtering by an optional parameter from an incoming request. Use `when` to apply clauses when a boolean is true, and `when_some` to apply them when an `Option` contains a value:
 
 ```rust
 let only_verified = true;
@@ -670,7 +670,7 @@ You may also pass `db::sub` to `db::table` to query directly from a derived tabl
 <a name="unions"></a>
 ## Unions
 
-You may combine the results of two or more queries using `db::union` (which removes duplicate rows) or `db::union_all` (which keeps all rows). Any clauses you chain onto the union, such as `order_by`, `limit`, or `filter`, apply to the combined result set:
+You may combine the results of two or more queries using `db::union` (which removes duplicate rows) or `db::union_all` (which keeps all rows). Any clauses you chain onto the union (`order_by`, `limit`, or `filter`, for example) apply to the combined result set:
 
 ```rust
 use laravel::db::{self, col};
@@ -690,7 +690,7 @@ let smallest = db::table("orders").order_by("total").limit(3);
 let extremes = db::union_all([largest, smallest]);
 ```
 
-The queries must select the same number of columns. When you combine model queries, such as `db::union([Post::query().filter(..), Post::query().filter(..)])`, the union returns models.
+The queries must select the same number of columns. When you combine model queries (`db::union([Post::query().filter(..), Post::query().filter(..)])`), the union returns models.
 
 <a name="raw-expressions"></a>
 ## Raw expressions
@@ -722,7 +722,7 @@ let popular = db::table("posts").filter(db::raw!("views > {views}") & col("draft
 When you need to construct raw SQL dynamically at runtime, wrap the string in `AssertSqlSafe` after verifying that it contains no untrusted user input. Laravel embeds the string verbatim without parameter bindings:
 
 ```rust
-use laravel::db::sqlx::AssertSqlSafe;
+use laravel::db::AssertSqlSafe;
 
 let latest = true;
 let function = if latest { "max" } else { "min" };
@@ -762,7 +762,7 @@ db::table("users")
     .await?;
 ```
 
-When the rows come from a dynamic collection such as a `Vec`, map each item into `values!` and collect into a `Vec`:
+When the rows come from a dynamic collection like a `Vec`, map each item into `values!` and collect into a `Vec`:
 
 ```rust
 let emails = vec!["taylor@example.com", "abigail@example.com", "jess@example.com"];
@@ -775,7 +775,7 @@ let rows: Vec<_> = emails
 db::table("subscribers").insert(rows).await?;
 ```
 
-Because each value is sent as a bound parameter, very large batch inserts can hit your database's parameter limit (65,535 on PostgreSQL and MySQL, and 32,766 on SQLite). For large imports, iterate in chunks (such as `emails.chunks(1_000)`) and run a separate `insert` for each chunk.
+Because each value is sent as a bound parameter, very large batch inserts can hit your database's parameter limit (65,535 on PostgreSQL and MySQL, and 32,766 on SQLite). For large imports, iterate in chunks (`emails.chunks(1_000)`, for example) and run a separate `insert` for each chunk.
 
 If the table has an auto-incrementing ID, use `insert_get_id` to insert a row and immediately retrieve its generated key, passing the key column name as the second argument (on MySQL, this must be the table's auto-increment column):
 
@@ -783,7 +783,7 @@ If the table has an auto-incrementing ID, use `insert_get_id` to insert a row an
 let id = db::table("users").insert_get_id(values! { name: "Taylor" }, "id").await?;
 ```
 
-To silently skip rows that would violate a unique constraint, use `insert_or_ignore`:
+To skip rows that would violate a unique constraint, use `insert_or_ignore`:
 
 ```rust
 db::table("users")
@@ -793,6 +793,9 @@ db::table("users")
     ])
     .await?;
 ```
+
+> [!WARNING]
+> `insert_or_ignore` may suppress errors other than duplicate keys. For example, MySQL may substitute a default for an invalid value and insert the row. Use `insert` when invalid input must fail the write.
 
 To insert rows directly from the results of another query, use `insert_using`. The target column names are populated in the same order as the subquery's selected columns:
 
@@ -820,7 +823,9 @@ db::table("flights")
     .await?;
 ```
 
-The identifying columns must have a unique index. When you need to compute updated values from the existing row rather than replacing them outright, pass `values!` as the third argument and reference the incoming values with `db::excluded(column)`. Qualify existing columns with the table name so PostgreSQL can distinguish them from incoming values. For example, this upsert increments a page's view count when the path already exists:
+On PostgreSQL and SQLite, the identifying columns must have a unique index. MySQL and MariaDB ignore the list of identifying columns and detect conflicts using every primary or unique index on the table.
+
+When you need to compute updated values from the existing row rather than replacing them outright, pass `values!` as the third argument and reference the incoming values with `db::excluded(column)`. Qualify existing columns with the table name so PostgreSQL can distinguish them from incoming values. For example, this upsert increments a page's view count when the path already exists:
 
 ```rust
 db::table("page_views")
@@ -844,13 +849,13 @@ db::table("users")
     .await?;
 ```
 
-For updating numeric columns such as counters or balances, the query builder provides `increment` and `decrement`:
+For updating numeric columns like counters or balances, the query builder provides `increment` and `decrement`:
 
 ```rust
 db::table("users").filter(col("id").eq(1)).increment("votes", 5).await?;
 ```
 
-To update a single field inside a JSON column without overwriting the rest of the document, use `->` syntax in the column key. The parent key along the path must already exist:
+To update a single field inside a JSON column without overwriting the rest of the document, use `->` syntax in the column key:
 
 ```rust
 db::table("users").filter(col("id").eq(1)).update(values! { "options->theme": "dark" }).await?;
@@ -869,18 +874,22 @@ db::table("users")
 
 Because `update_or_insert` checks for a matching row before writing, two concurrent requests may both insert. Prefer [`upsert`](#upserts) when you need atomic conflict handling.
 
-Table-level updates and deletes cannot include joins, `having`, unions, ordering, or limits. If you need to constrain a write using those clauses, filter by a subquery such as `col("id").is_in(db::table(..))` instead. [Model queries](models.md#deleting-models) wrap the query in a subquery for you automatically, so they support joins, ordering, and limits directly.
+Table-level updates and deletes cannot include joins, `having`, unions, ordering, or limits. If you need to constrain a write using those clauses, filter by a subquery (`col("id").is_in(db::table(..))`) instead. [Model queries](models.md#deleting-models) wrap the query in a subquery for you automatically, so they support joins, ordering, and limits directly.
 
 <a name="deletes"></a>
 ## Deletes
 
-Use `delete` to remove rows matching your query constraints; it returns the number of deleted rows. To remove every row from a table and reset its auto-increment counter to zero, call `truncate`:
+Use `delete` to remove rows matching your query constraints; it returns the number of deleted rows. To remove every row from a table and reset its auto-increment counter, call `truncate`:
 
 ```rust
 db::table("users").filter(col("votes").lt(10)).delete().await?;
 
 db::table("sessions").truncate().await?;
 ```
+
+`truncate` always empties the whole table, so calling it on a query with a filter, join, `having`, order, limit, or offset returns an error instead of running. Use `delete` to remove only the rows a query matches.
+
+On PostgreSQL, `truncate` also truncates tables with foreign keys that reference the target table. On SQLite, Laravel deletes the rows and resets the counter in one transaction, so any guards registered with `before_starting_transaction` apply.
 
 <a name="connections-and-transactions"></a>
 ## Connections and transactions

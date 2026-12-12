@@ -64,7 +64,7 @@ async fn chain_failed(
 #[test]
 fn function_callbacks_preserve_explicit_names_and_default_to_the_function_path() {
     assert_eq!(callbacks::record::NAME, "tests.import.finished");
-    assert_eq!(finished::NAME, "integration::queue_callbacks::finished");
+    assert_eq!(finished::NAME, "queue::queue_callbacks::finished");
 }
 
 #[cfg(feature = "database-sqlite")]

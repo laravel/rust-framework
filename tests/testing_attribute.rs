@@ -114,6 +114,11 @@ async fn request_contexts_do_not_replace_the_test_context(app: Application) {
     assert!(!laravel::context::Context::current().unwrap().is_request());
 }
 
+#[laravel::test(app = crate::application)]
+fn a_named_factory_scopes_a_test_without_the_argument() {
+    assert_eq!(laravel::config().app.name, "Attribute tests");
+}
+
 #[laravel::test]
 #[should_panic(expected = "ordinary panic")]
 async fn should_panic_is_preserved() {

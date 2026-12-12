@@ -30,7 +30,7 @@ mod redis;
 mod sqs;
 mod worker;
 
-#[cfg(any(feature = "database", feature = "redis"))]
+#[cfg(feature = "redis")]
 use crate::container::ContainerInternals as _;
 use std::collections::HashMap;
 use std::fmt;
@@ -45,6 +45,8 @@ use crate::container::{self, Container, Inject, LazyDriver, Services};
 pub use self::attempt::Attempt;
 pub use self::batch::{Batch, BatchId, IntoBatchJob, IntoBatchJobs, PendingBatch, cancel_batch, find_batch};
 #[doc(hidden)]
+pub use self::batch::{BatchIdInternals, BatchInternals};
+#[doc(hidden)]
 pub use self::callback::__CallbackRegistration;
 pub use self::callback::{Callback, Catch, ChainCatch, Finally, Then};
 #[doc(hidden)]
@@ -54,12 +56,17 @@ pub use self::chain::{ChainDispatched, IntoJobs, PendingChain};
 pub use self::chain::{EncodedJob, Link};
 #[doc(hidden)]
 pub use self::delivery::Placement;
+#[doc(hidden)]
+pub use self::dispatch::dispatch_borrowed;
 pub use self::dispatch::{PendingBulk, PendingDispatch};
 pub use self::driver::{
-    ConnectionDefinition, Driver, Drivers, Failed, HEARTBEAT, LEASE, QueueSizes, Reservation, ReservedJob,
+    ConnectionDefinition, Driver, Drivers, DriversInternals, Failed, HEARTBEAT, LEASE, QueueSizes, Reservation,
+    ReservedJob,
 };
 #[doc(hidden)]
 pub use self::driver::{ErasedDriver, ErasedJob, Factories};
+#[doc(hidden)]
+pub use self::fake::JobListInternals;
 pub use self::fake::{CallbackList, JobList, JobTypes, Pushed, PushedBatch, QueueFake, fake};
 #[doc(hidden)]
 pub use self::job::__Registration;
@@ -78,11 +85,9 @@ pub use self::queueable::{restore_error, store as store_queueable};
 pub mod __queueable {
     #[cfg(feature = "database")]
     pub(crate) use super::queueable::Group;
-    #[doc(hidden)]
-    pub use super::queueable::serde_queueable;
     pub use super::queueable::{
         __assemble, __default, __default_with, __restore, __undecodable, Collect, DefaultKind, DefaultWith, Field,
-        Fields, Map, ModelField, ModelKind, ModelRows, Pending, SerdeField, SerdeKind, Value,
+        Fields, Map, ModelField, ModelKind, ModelRows, Pending, SerdeField, SerdeKind, Value, serde_queueable,
     };
 }
 
@@ -527,17 +532,10 @@ impl QueueManager {
     }
 
     #[cfg(feature = "database")]
-    fn database(&self) -> Result<Arc<crate::db::DatabaseManager>> {
-        self.services
-            .built::<crate::db::DatabaseManager>()
-            .ok_or_else(|| crate::error::fail("the database queue needs the database manager"))
-    }
-
-    #[cfg(feature = "database")]
     pub(crate) fn failed(&self) -> Result<Option<database::Failed>> {
         match &self.config.failed {
             FailedJobs::Database(config) => {
-                let database = self.database()?;
+                let database = database::manager(&self.services)?;
                 Ok(Some(database::Failed::new(&database, config)?))
             }
             FailedJobs::Discard => Ok(None),
@@ -566,12 +564,10 @@ impl QueueManager {
 async fn built_in(services: Container, definition: ConnectionDefinition) -> Result<Arc<dyn ErasedDriver>> {
     match definition.config() {
         #[cfg(feature = "database")]
-        ConnectionConfig::Database(config) => {
-            let database = services
-                .built::<crate::db::DatabaseManager>()
-                .ok_or_else(|| crate::error::fail("the database queue needs the database manager"))?;
-            Ok(Arc::new(database::Jobs::new(database, config)))
-        }
+        ConnectionConfig::Database(config) => Ok(Arc::new(driver::BuiltIn(database::Jobs::new(
+            database::manager(&services)?,
+            config,
+        )))),
         #[cfg(not(feature = "database"))]
         ConnectionConfig::Database(_) => Err(crate::error::fail(
             "the database queue needs a database driver feature: `database-sqlite`, `database-postgres` or `database-mysql`",
@@ -581,14 +577,16 @@ async fn built_in(services: Container, definition: ConnectionDefinition) -> Resu
             let redis = services
                 .built::<crate::redis::RedisManager>()
                 .ok_or_else(|| crate::error::fail("the Redis queue needs the Redis manager"))?;
-            Ok(Arc::new(redis::RedisDriver::new(redis, config)))
+            Ok(Arc::new(driver::BuiltIn(redis::RedisDriver::new(redis, config))))
         }
         #[cfg(not(feature = "redis"))]
         ConnectionConfig::Redis(_) => Err(crate::error::fail("the `redis` queue driver needs the `redis` feature")),
         #[cfg(feature = "sqs")]
-        ConnectionConfig::Sqs(config) => Ok(Arc::new(sqs::SqsDriver(Arc::new(sqs::Sqs::connect(config).await)))),
+        ConnectionConfig::Sqs(config) => Ok(Arc::new(driver::BuiltIn(sqs::SqsDriver(Arc::new(
+            sqs::Sqs::connect(config).await,
+        ))))),
         #[cfg(feature = "sqs")]
-        ConnectionConfig::Cloud(config) => Ok(Arc::new(cloud::CloudDriver::connect(config).await?)),
+        ConnectionConfig::Cloud(config) => Ok(Arc::new(driver::BuiltIn(cloud::CloudDriver::connect(config).await?))),
         #[cfg(not(feature = "sqs"))]
         ConnectionConfig::Sqs(_) | ConnectionConfig::Cloud(_) => Err(crate::error::fail(format!(
             "the `{}` queue driver needs the `sqs` feature",
@@ -629,37 +627,43 @@ pub fn validate(config: &QueueConfig) -> Result<(), String> {
     }
 
     #[cfg(feature = "database")]
-    for (name, connection) in &config.connections {
-        if let ConnectionConfig::Database(database) = connection
-            && !database::is_valid_table(&database.table)
-        {
-            return Err(format!(
-                "queue connection `{name}` uses the table `{}`, which must be letters, digits and underscores, \
-                 optionally schema-qualified",
-                database.table
-            ));
-        }
-    }
-    #[cfg(feature = "database")]
-    for table in [&config.batches.table, &config.batches.jobs_table] {
-        if !database::is_valid_table(table) {
-            return Err(format!(
-                "batches use the table `{table}`, which must be letters, digits and underscores, optionally schema-qualified"
-            ));
-        }
-    }
-    #[cfg(feature = "database")]
-    if let FailedJobs::Database(failed) = &config.failed
-        && !database::is_valid_table(&failed.table)
     {
-        return Err(format!(
-            "failed jobs use the table `{}`, which must be letters, digits and underscores, optionally schema-qualified",
-            failed.table
-        ));
+        let mut tables = Vec::new();
+        for (name, connection) in &config.connections {
+            if let ConnectionConfig::Database(database) = connection {
+                tables.push((format!("queue connection `{name}` uses"), &database.table));
+            }
+        }
+        tables.push(("batches use".to_owned(), &config.batches.table));
+        tables.push(("batches use".to_owned(), &config.batches.jobs_table));
+        if let FailedJobs::Database(failed) = &config.failed {
+            tables.push(("failed jobs use".to_owned(), &failed.table));
+        }
+        for (user, table) in tables {
+            if !crate::db::identifier::is_identifier_path(table) {
+                return Err(format!(
+                    "{user} the table `{table}`, which must be letters, digits and underscores, optionally schema-qualified"
+                ));
+            }
+        }
     }
 
     job::check_names()?;
     callback::check_names()
+}
+
+/// Run `work` once the current database transaction commits, or now outside a transaction, so a
+/// worker or a queue fake never sees a job for data that rolled back.
+#[doc(hidden)]
+pub async fn after_commit<F, Fut>(work: F) -> Result<()>
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: Future<Output = Result<()>> + Send + 'static,
+{
+    #[cfg(feature = "database")]
+    return crate::db::after_commit(work).await;
+    #[cfg(not(feature = "database"))]
+    work().await
 }
 
 /// Resolve the application's queue manager from its context.

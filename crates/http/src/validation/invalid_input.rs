@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::fmt;
 use std::sync::{Mutex, PoisonError};
 
@@ -6,16 +5,19 @@ use axum::response::{IntoResponse, Response};
 use http::StatusCode;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::context::Internals;
 use crate::error::Error;
 use crate::errors::Status;
+use crate::http::input::{InputObject, InputValue};
 use crate::http::{Redirect, Request};
 
-// Validation and typed decoding stop at this many failed fields...
-// Otherwise a huge list of bad items makes the errors, and the response, many times larger than the input...
-const MAX_FAILED_FIELDS: usize = 1_000;
+// Validation and typed decoding stop at this many failed fields or bytes of keys and messages...
+// Otherwise a huge list of bad items, or a long key over many bad items, makes the errors and...
+// response many times larger than the input...
+pub(crate) const MAX_FAILED_FIELDS: usize = 1_000;
+pub(crate) const MAX_ERROR_BYTES: usize = 256 * 1024;
 
 /// Field errors for invalid input, with messages keyed by field path, such as `user.email`.
 ///
@@ -43,14 +45,33 @@ const MAX_FAILED_FIELDS: usize = 1_000;
 /// that form. Errors without a form name belong to the `default` form. When a handler returns them
 /// after validating a type with `#[validate(form = "..")]`, such as with [`invalid!`], they belong
 /// to that type's form instead, like the rule errors from the same request.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Status)]
+#[derive(Clone, Default, Serialize, Deserialize, Status)]
 #[serde(transparent)]
 #[status(422)]
 pub struct InvalidInput {
     errors: IndexMap<String, Vec<String>>,
     #[serde(skip)]
     form: Option<String>,
+    #[serde(skip)]
+    bytes: usize,
 }
+
+impl fmt::Debug for InvalidInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InvalidInput")
+            .field("errors", &self.errors)
+            .field("form", &self.form)
+            .finish()
+    }
+}
+
+impl PartialEq for InvalidInput {
+    fn eq(&self, other: &Self) -> bool {
+        self.errors == other.errors && self.form == other.form
+    }
+}
+
+impl Eq for InvalidInput {}
 
 impl InvalidInput {
     /// Returns an empty set of errors without a form name.
@@ -69,7 +90,19 @@ impl InvalidInput {
 
     /// Adds a message for a field, after any messages it already has.
     pub fn add(&mut self, field: impl Into<String>, message: impl Into<String>) -> &mut Self {
-        self.errors.entry(field.into()).or_default().push(message.into());
+        let field = field.into();
+        let message = message.into();
+        let message_len = message.len();
+        match self.errors.entry(field) {
+            indexmap::map::Entry::Occupied(mut entry) => {
+                self.bytes = self.bytes.saturating_add(message_len);
+                entry.get_mut().push(message);
+            }
+            indexmap::map::Entry::Vacant(entry) => {
+                self.bytes = self.bytes.saturating_add(entry.key().len()).saturating_add(message_len);
+                entry.insert(vec![message]);
+            }
+        }
         self
     }
 
@@ -85,15 +118,16 @@ impl InvalidInput {
         self.errors.is_empty()
     }
 
-    /// Whether as many fields have failed as validation and typed decoding report.
+    /// Whether as many fields or error bytes have accumulated as validation and typed decoding report.
     pub(crate) fn is_full(&self) -> bool {
-        self.errors.len() >= MAX_FAILED_FIELDS
+        self.errors.len() >= MAX_FAILED_FIELDS || self.bytes >= MAX_ERROR_BYTES
     }
 
     /// Names the form the errors belong to, for a page with several forms.
     ///
-    /// Views read a named form's errors with `error("email", form="login")`. JSON responses don't
-    /// include the form's name.
+    /// Views read a named form's errors with `error("email", form="login")`. An explicit name
+    /// takes precedence over the request's `_form` field and the validated type's name. JSON
+    /// responses don't include the form's name.
     ///
     /// ```
     /// use laravel::validation::InvalidInput;
@@ -117,10 +151,16 @@ impl InvalidInput {
         self.form.as_deref().unwrap_or("default")
     }
 
-    /// The form the errors belong to on the current request's page: the form they name, or else the
-    /// form of the type the request validated.
-    pub(crate) fn page_form(&self) -> &str {
-        self.form.as_deref().or_else(|| validated_form()).unwrap_or("default")
+    /// The explicit form, the form submitted with the request, or the validated type's form.
+    pub(crate) fn page_form(&self) -> String {
+        if let Some(form) = &self.form {
+            return form.clone();
+        }
+
+        crate::context::Context::current()
+            .and_then(|context| context.request()?.submitted_form())
+            .filter(|form| !form.is_empty())
+            .unwrap_or_else(|| validated_form().unwrap_or("default").to_owned())
     }
 }
 
@@ -154,22 +194,25 @@ pub(crate) fn render(error: &Error, request: &Request, status: StatusCode) -> Op
     }
 
     if request.expects_json() {
-        let body = json!({ "message": error.to_string(), "errors": invalid });
+        let body = json!({ "message": invalid.to_string(), "errors": invalid });
         return Some((status, axum::Json(body)).into_response());
     }
     if status != StatusCode::UNPROCESSABLE_ENTITY || request.session().is_err() {
         return None;
     }
 
-    let input = crate::context::Context::current().and_then(|context| context.request()?.form_input());
-    let input = input.as_deref().unwrap_or_else(|| request.all());
-    let errors = match input.get("_form").and_then(Value::as_str) {
-        Some(form) if !form.is_empty() => Cow::Owned(invalid.clone().for_form(form)),
-        _ => Cow::Borrowed(invalid),
-    };
-
-    let redirect = Redirect::back().with_errors(errors).with_input(input);
+    let input = crate::context::Context::current()
+        .and_then(|context| context.request()?.form_input())
+        .unwrap_or_else(|| request.form_input());
+    let redirect = Redirect::back().with_errors(invalid).with_input_map(input);
     Some(crate::http::IntoResponse::into_response(redirect).into_http())
+}
+
+pub(super) fn submitted_form(input: &InputObject) -> Option<&str> {
+    input
+        .get("_form")
+        .and_then(InputValue::as_str)
+        .filter(|form| !form.is_empty())
 }
 
 /// The form of the type that the current request validated last, such as `plan` for a handler that
@@ -199,25 +242,26 @@ fn validated_form() -> Option<&'static str> {
 /// from `InvalidInput`, as [`laravel::Error`](crate::Error) does. When the handler validated a type
 /// that names its form, such as with `#[validate(form = "plan")]`, the errors belong to that form.
 ///
-/// Write each field as a name, or as a quoted path such as `"items.0.quantity"`. To give a field
-/// several messages, pass a list of messages or repeat the field. The messages keep their order.
+/// Write each field as a name, a quoted path such as `"items.0.quantity"`, or a string expression
+/// such as `format!("items.{index}.quantity")`. To give a field several messages, pass a list of
+/// messages or repeat the field. The messages keep their order.
 ///
 /// ```
 /// use laravel::validation::invalid;
 ///
-/// fn check(taken: bool) -> laravel::Result<()> {
+/// fn check(taken: bool, index: usize) -> laravel::Result<()> {
 ///     if taken {
 ///         invalid!(
 ///             email => "This email address is already taken.",
 ///             password => ["The password is too common.", "The password appeared in a data breach."],
-///             "items.0.quantity" => "Only 3 are left in stock.",
+///             format!("items.{index}.quantity") => "Only 3 are left in stock.",
 ///         );
 ///     }
 ///
 ///     Ok(())
 /// }
 ///
-/// let error = check(true).unwrap_err();
+/// let error = check(true, 0).unwrap_err();
 /// let errors = error
 ///     .downcast_ref::<laravel::validation::InvalidInput>()
 ///     .unwrap()
@@ -241,6 +285,13 @@ macro_rules! __invalid {
         $( $errors.add($field, $message); )+
         $crate::__invalid!(@add $errors; $($($rest)*)?);
     };
+    (@add $errors:ident; $field:expr => [$($message:expr),+ $(,)?] $(, $($rest:tt)*)?) => {
+        {
+            let field: ::std::string::String = ::core::convert::Into::into($field);
+            $( $errors.add(field.as_str(), $message); )+
+        }
+        $crate::__invalid!(@add $errors; $($($rest)*)?);
+    };
     (@add $errors:ident; $field:ident => $message:expr $(, $($rest:tt)*)?) => {
         $errors.add($crate::view::__private::name(::std::stringify!($field)), $message);
         $crate::__invalid!(@add $errors; $($($rest)*)?);
@@ -248,6 +299,15 @@ macro_rules! __invalid {
     (@add $errors:ident; $field:literal => $message:expr $(, $($rest:tt)*)?) => {
         $errors.add($field, $message);
         $crate::__invalid!(@add $errors; $($($rest)*)?);
+    };
+    (@add $errors:ident; $field:expr => $message:expr $(, $($rest:tt)*)?) => {
+        $errors.add($field, $message);
+        $crate::__invalid!(@add $errors; $($($rest)*)?);
+    };
+    (@add $errors:ident; $($unexpected:tt)+) => {
+        ::core::compile_error!(
+            "invalid `invalid!` syntax; expected `field => \"message\"` or `field => [\"message\", ...]`"
+        );
     };
     ($($fields:tt)+) => {{
         let mut errors = $crate::validation::InvalidInput::new();
@@ -270,5 +330,25 @@ mod tests {
         assert_eq!(input.to_string(), "The name field is required. (and 1 more error)");
         input.add("email", "The email must be valid.");
         assert_eq!(input.to_string(), "The name field is required. (and 2 more errors)");
+    }
+
+    #[test]
+    fn invalid_macro_accepts_computed_field_expressions() {
+        fn check(index: usize, key: &str) -> Result<(), InvalidInput> {
+            crate::__invalid!(
+                email => "Taken.",
+                format!("members.{index}.user_id") => "Already a member.",
+                format!("items.{index}.qty") => ["Too few.", "Must be even."],
+                (key) => "Reserved.",
+                "plain.key" => "Invalid.",
+            );
+        }
+
+        let err = check(2, "custom.path").unwrap_err();
+        assert_eq!(err.errors()["email"], ["Taken."]);
+        assert_eq!(err.errors()["members.2.user_id"], ["Already a member."]);
+        assert_eq!(err.errors()["items.2.qty"], ["Too few.", "Must be even."]);
+        assert_eq!(err.errors()["custom.path"], ["Reserved."]);
+        assert_eq!(err.errors()["plain.key"], ["Invalid."]);
     }
 }

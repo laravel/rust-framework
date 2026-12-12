@@ -18,6 +18,7 @@
     - [Changing a workflow with runs in flight](#changing-a-workflow-with-runs-in-flight)
 - [Sleeping](#sleeping)
 - [Waiting and resuming](#waiting-and-resuming)
+    - [Early resumes](#early-resumes)
     - [Typed tokens](#typed-tokens)
     - [Resume URLs](#resume-urls)
     - [Inboxes](#inboxes)
@@ -74,7 +75,7 @@ When execution reaches a sleep, a wait, or a step retry backoff, the run suspend
 <a name="setup"></a>
 ## Setup
 
-Workflows require a [queue worker](queues.md#running-the-worker) backed by a connection that supports delayed jobs, such as `database`, `redis`, or `sqs`.
+Workflows require a [queue worker](queues.md#running-the-worker) backed by a connection that supports delayed jobs (`database`, `redis`, or `sqs`).
 
 <a name="the-workflow-tables"></a>
 ### The workflow tables
@@ -86,13 +87,13 @@ The `database` workflow store persists runs across five tables on your default d
 laravel::workflow::tables!();
 ```
 
-If you'd like to change the tables, such as adding an index, replace the macro with the migration it stands for and edit it:
+If you'd like to change the tables (for example, to add an index), replace the macro with the migration it stands for and edit it:
 
 ```rust
 // database/migrations/2026_01_01_000000_create_workflow_tables.rs
-use laravel::db::AnyTransaction;
+use laravel::db::Transaction;
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("workflow_runs", |table| {
             table.string("id").length(36).primary();
@@ -106,6 +107,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.text("error").nullable();
             table.timestamp("wake_at").nullable();
             table.timestamp("leased_until").nullable();
+            table.string("lease_token").length(36).nullable();
             table.timestamp("created_at");
             table.timestamp("finished_at").nullable();
             table.string("unique_key").nullable().unique();
@@ -137,24 +139,24 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
 
     tx.schema()
         .create("workflow_waits", |table| {
-            table.string("token");
+            table.string("token").primary();
             table.string("run_id").length(36);
             table.integer("number").nullable();
             table.timestamp("resumed_at").nullable();
 
-            table.primary(["token", "run_id"]);
             table.index("run_id");
         })
         .await?;
 
     tx.schema()
         .create("workflow_resumes", |table| {
+            table.string("run_id").length(36);
             table.string("token");
             table.big_integer("number");
             table.long_text("value");
             table.timestamp("created_at");
 
-            table.primary(["token", "number"]);
+            table.primary(["run_id", "token", "number"]);
         })
         .await?;
 
@@ -263,7 +265,7 @@ let run_id = OnboardUser { user_id: user.id }
     .await?;
 ```
 
-Starting a workflow inside `db::transaction` waits until the transaction commits and is discarded on rollback, as [dispatching a job](queues.md#database-transactions) does. Laravel captures the current [context values](context.md), such as the active tenant, and restores them on every advance.
+Starting a workflow inside `db::transaction` waits until the transaction commits and is discarded on rollback, as [dispatching a job](queues.md#database-transactions) does. Laravel captures the current [context values](context.md), like the active tenant, and restores them on every advance.
 
 <a name="starting-a-run-once"></a>
 ### Starting a run once
@@ -293,7 +295,7 @@ A unique start returns `Started::New(run_id)` or `Started::Existing(run_id)`. Ca
 <a name="attributes"></a>
 ### Attributes
 
-Attributes attach searchable metadata to a run, such as its tenant or current stage. You can filter by them with `workflow:list --attribute` and inspect them via `workflow:show` or `RunInfo::attributes()`. Set initial attributes when starting a run:
+Attributes attach searchable metadata to a run, like its tenant or current stage. You can filter by them with `workflow:list --attribute` and inspect them via `workflow:show` or `RunInfo::attributes()`. Set initial attributes when starting a run:
 
 ```rust
 let run_id = OnboardUser { user_id: user.id }
@@ -317,7 +319,7 @@ Keep attribute values short and non-sensitive, since they remain stored for the 
 <a name="deleting-a-runs-data"></a>
 ### Deleting a run's data
 
-Workflow runs retain their input, step outputs, and final output until `workflow:prune` removes them. For workflows that handle sensitive data such as bank details, chain `purge_when_finished` to wipe those payloads as soon as the run completes, fails, or is cancelled:
+Workflow runs retain their input, step outputs, and final output until `workflow:prune` removes them. For workflows that handle sensitive data like bank details, chain `purge_when_finished` to wipe those payloads as soon as the run completes, fails, or is cancelled:
 
 ```rust
 let run_id = VerifyBankAccount { account_id }
@@ -331,7 +333,7 @@ The run still retains its ID, status, attributes, and step names and timestamps,
 <a name="steps"></a>
 ## Steps
 
-`run.step(name, work)` executes `work` once and persists its result under `name`. The work can be any future returning `laravel::Result<T>` where `T` is serializable, such as an async method on the workflow struct or an inline async block:
+`run.step(name, work)` executes `work` once and persists its result under `name`. The work can be any future returning `laravel::Result<T>` where `T` is serializable, including an async method on the workflow struct or an inline async block:
 
 ```rust
 let receipt = run.step("charge card", self.charge_card()).await?;
@@ -416,12 +418,12 @@ async fn charge_card(&self) -> laravel::Result<()> {
 }
 ```
 
-You can also inspect `step.attempt()` to see the 1-based attempt number, such as when adjusting behavior on the final retry.
+You can also inspect `step.attempt()` to see the 1-based attempt number, useful for adjusting behavior on the final retry.
 
 <a name="permanent-step-failures"></a>
 ### Permanent step failures
 
-To fail a step immediately without retrying, such as when a card is declined by the bank, wrap the error with `workflow::fatal`:
+To fail a step immediately without retrying (for example, when a card is declined by the bank), wrap the error with `workflow::fatal`:
 
 ```rust
 use laravel::workflow;
@@ -461,18 +463,24 @@ let (projects, teammates) = task::try_join!(
 )?;
 ```
 
-To fan work out across multiple queue workers and wait for all of it to finish, dispatch a [job batch](queues.md#job-batches) inside a step whose `then` callback calls [`workflow::resume`](#waiting-and-resuming), and pause the workflow with `run.wait_for`:
+To fan work out across multiple queue workers and wait for all of it to finish, [claim](#early-resumes) the completion token when you start the workflow so a fast batch can't finish before `wait_for` runs, dispatch a [job batch](queues.md#job-batches) whose `finally` callback calls [`workflow::resume`](#waiting-and-resuming) with whether the batch succeeded, and pause the workflow with `run.wait_for`:
 
 ```rust
-use laravel::queue::{self, callback};
+use laravel::queue::{self, Batch, callback};
 use laravel::workflow::{self, Run};
 
 #[callback]
-async fn batch_finished(token: String) -> laravel::Result<()> {
-    workflow::resume(token, ()).await?;
+async fn batch_finished(token: String, batch: &Batch) -> laravel::Result<()> {
+    workflow::resume(token, batch.failed_jobs() == 0).await?;
 
     Ok(())
 }
+
+// Claim the token before starting so early completions are buffered:
+// ImportContacts { import_id, chunks }
+//     .start()
+//     .claim(format!("imports.{import_id}.done"))
+//     .await?;
 
 async fn handle(self, run: &Run) -> laravel::Result<()> {
     let token = format!("imports.{}.done", self.import_id);
@@ -480,13 +488,17 @@ async fn handle(self, run: &Run) -> laravel::Result<()> {
     run.step("dispatch batch", async {
         let jobs = self.chunks.iter().cloned().map(|rows| ImportCsv { rows });
 
-        queue::batch(jobs).then(batch_finished(token.clone())).await?;
+        queue::batch(jobs).finally(batch_finished(token.clone())).await?;
 
         Ok(())
     })
     .await?;
 
-    run.wait_for::<()>(&token).await?;
+    let succeeded = run.wait_for::<bool>(&token).await?;
+
+    if !succeeded {
+        return Err(laravel::Error::msg("one or more import jobs failed"));
+    }
 
     run.step("mark import complete", self.mark_complete()).await?;
 
@@ -568,20 +580,40 @@ impl ApproveExpense {
 }
 ```
 
-In this example, the approval email would link to a route whose handler resumes the waiting run:
+When the run reaches `wait_for`, it claims ownership of `expenses.42.decision` until the run completes, fails, or is cancelled. In this example, the approval email links to a route whose handler resumes the waiting run:
 
 ```rust
 use laravel::prelude::*;
-use laravel::workflow;
+use laravel::workflow::{self, Resumed};
 
 pub async fn approve(Params(expense_id): Params<i64>) -> laravel::Result<Redirect> {
-    workflow::resume(format!("expenses.{expense_id}.decision"), Decision::Approved).await?;
+    let resumed =
+        workflow::resume(format!("expenses.{expense_id}.decision"), Decision::Approved).await?;
+
+    if resumed == Resumed::NotFound {
+        return Ok(
+            Redirect::to("/expenses")
+                .with("status", "This expense was already decided."),
+        );
+    }
 
     Ok(Redirect::to("/expenses"))
 }
 ```
 
-A wait token is an identifier, not a secret. Anyone who can reach the route can resume the run, so protect the route using a [policy](authorization.md) or a [signed URL](urls.md#signed-urls).
+`workflow::resume` returns `Resumed::Delivered` when an active run owns the token and receives the value, or `Resumed::NotFound` when no active run owns it (storing nothing, so a duplicate click on an already-decided expense won't accidentally resume a future run). Inside `db::transaction`, `workflow::resume` defers delivery until commit and returns `Resumed::Pending`.
+
+A wait token is an identifier, not a secret. Anyone who can reach the route can resume the run, so protect it with an authorization [policy](authorization.md) (for example, checking that the signed-in user manages the expense) or a [signed URL](urls.md#signed-urls).
+
+Because a per-record token like `expenses.42.decision` always routes to whichever run for that expense is currently active, an approval page left open in an old tab could still decide a newer run. If a page should only resume the specific run that rendered it, include `run.id()` in the token and pass that token in the form or link (or use a [resume URL](#resume-urls), which embeds the token for you):
+
+```rust
+let token = format!("expenses.{}.decision.{}", self.expense_id, run.id());
+
+let decision = run.wait_for::<Decision>(token).await?;
+```
+
+Only one active run may own a given token at a time; if a second run calls `wait_for` on a token already owned by another active run, the second run fails with an error naming the owner. Include the record's ID in your tokens, and use a [unique start](#starting-a-run-once) when a record should only have one active run at a time.
 
 Chaining `.timeout(span)` changes the wait's return type to `Option<T>`, yielding `None` if the duration elapses before a resume arrives:
 
@@ -592,21 +624,49 @@ let decision = run
     .await?;
 ```
 
-To inspect waiting runs before resuming them, such as verifying that the signed-in user manages that expense, call `workflow::waiting_for(token)`. It returns `RunInfo` entries, including their attributes, for runs currently waiting on that token:
+To inspect the waiting run before resuming it (for example, to check its attributes), call `workflow::waiting_for(token)`. It returns `Some(RunInfo)` for the run currently suspended on that token, or `None` if no run is waiting (including a run that has [claimed](#early-resumes) the token but hasn't reached `wait_for` yet):
 
 ```rust
 let waiting = workflow::waiting_for(format!("expenses.{expense_id}.decision")).await?;
 
-for run in waiting {
+if let Some(run) = waiting {
     // Check run.attributes() before resuming...
 }
 ```
 
-Runs that have not yet reached their wait are not included.
+<a name="early-resumes"></a>
+### Early resumes
 
-Sometimes a resume arrives before the workflow reaches `wait_for`. For example, a step might initiate a payment and the payment gateway's webhook might hit your application before that step finishes and the workflow advances to `run.wait_for`. Rather than losing that webhook, Laravel saves the value in the workflow store, and when the workflow reaches `wait_for` it picks up the saved value immediately without suspending.
+Sometimes a resume arrives before the workflow reaches `wait_for`. For example, a step might ask a payment gateway to charge a card, and the gateway's webhook might hit your application before the step finishes and the workflow advances to `run.wait_for`. Because no run owns the token yet, `workflow::resume` returns `Resumed::NotFound`.
 
-`workflow::resume` returns `Resumed::Delivered` when a waiting run receives the value and is queued to continue. When no run is waiting on that token, it saves the value and returns `Resumed::Kept`, which happens both for early resumes and for stale clicks after a run has already moved on. Inside `db::transaction`, `workflow::resume` defers delivery until commit and returns `Resumed::Pending`.
+To buffer early resumes for a run, claim the token when you start it. The run owns the token immediately, and any values sent before it reaches `wait_for` are queued and delivered in order:
+
+```rust
+let run_id = ChargeOrder { order_id }
+    .start()
+    .claim(format!("orders.{order_id}.charged"))
+    .await?;
+```
+
+Starting the run fails if another active run already owns the token. You may chain `claim` for each token the run will wait on.
+
+If you don't know the token at start time, return a non-2xx status from your webhook handler when `workflow::resume` returns `Resumed::NotFound` so the provider retries once the run is waiting. [Webhook URLs](#webhook-urls) do this automatically by responding with `404 Not Found`. In a custom route handler, match on the result:
+
+```rust
+use laravel::prelude::*;
+use laravel::workflow::{self, Resumed};
+
+pub async fn charged(
+    Params(order_id): Params<i64>,
+    Json(charge): Json<Charge>,
+) -> StatusCode {
+    match workflow::resume(format!("orders.{order_id}.charged"), charge).await {
+        Ok(Resumed::NotFound) => StatusCode::NOT_FOUND,
+        Ok(_) => StatusCode::ACCEPTED,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+```
 
 <a name="typed-tokens"></a>
 ### Typed tokens
@@ -638,7 +698,7 @@ Plain strings remain supported wherever a token is accepted. `Token<T>` serializ
 
 When a route exists solely to resume a workflow, like the `approve` handler above, Laravel can generate signed URLs for you in two styles.
 
-`workflow::resume_url(token, value)` returns a `ResumeUrl` representing a signed link that embeds a fixed payload, such as an "Approve" button in an email. `ResumeUrl` implements `Display` and `Serialize`, so you can call `.to_string()` or pass it directly into a mailable, template, or JSON payload:
+`workflow::resume_url(token, value)` returns a `ResumeUrl` representing a signed link that embeds a fixed payload, like an "Approve" button in an email. `ResumeUrl` implements `Display` and `Serialize`, so you can call `.to_string()` or pass it directly into a mailable, template, or JSON payload:
 
 ```rust
 use laravel::mail;
@@ -698,7 +758,7 @@ Webhook requests whose body is not valid JSON receive a `400` response while the
 <a name="customizing-the-resume-response"></a>
 #### Customizing the response
 
-By default, Laravel serves these URLs automatically and responds with `202 Accepted`. To return a custom view, JSON payload, or redirect instead, chain `respond` with one of your route handlers and its parameters, and accept `workflow::Resume<T>` as the handler's final parameter:
+By default, Laravel serves these URLs automatically and responds with `202 Accepted` (or `404 Not Found` when no active run owns the token). To return a custom view, JSON payload, or redirect instead, chain `respond` with one of your route handlers and its parameters, and accept `workflow::Resume<T>` as the handler's final parameter:
 
 ```rust
 use laravel::prelude::*;
@@ -710,7 +770,7 @@ pub async fn decided(
     resume: Resume<Decision>,
 ) -> View {
     let approved = matches!(resume.value, Decision::Approved);
-    let already_decided = resume.outcome == Resumed::Kept;
+    let already_decided = resume.outcome == Resumed::NotFound;
 
     view(
         "expenses.decided",
@@ -729,7 +789,7 @@ let approval_url = workflow::resume_url("expenses.42.decision", Decision::Approv
     .respond(expenses::decided, 42)?;
 ```
 
-Extracting `Resume<T>` verifies the signature, resumes the workflow before your handler runs, and provides the decoded payload. Invalid or expired signatures return `403` without invoking the handler. `resume.outcome` is `Resumed::Kept` if the run had already consumed an earlier resume, such as when a user clicks the link twice. Routes that do not extract `Resume<T>` fail to compile with `respond`. Route middleware runs beforehand, so attaching `Authenticate` ensures only signed-in users can resume the run.
+Extracting `Resume<T>` verifies the signature, resumes the workflow before your handler runs, and provides the decoded payload. Invalid or expired signatures return `403` without invoking the handler. `resume.outcome` is `Resumed::NotFound` if no unfinished run owns the token (for example, when a user clicks the link again after the run has finished). Routes that do not extract `Resume<T>` fail to compile with `respond`. Route middleware runs beforehand, so attaching `Authenticate` ensures only signed-in users can resume the run.
 
 Because the signature only proves that Laravel generated the URL and not who opened it, anyone with the link can trigger it, including automated email link scanners. For sensitive approvals, protect the route with `Authenticate` or link to a confirmation page that calls `workflow::resume` on form submission.
 
@@ -798,7 +858,7 @@ Once a read times out, Laravel records that timeout so execution continues norma
 
 You can also build [resume and webhook URLs](#resume-urls) for an inbox token. Because every request appends another message, clicking a link twice sends two votes, so deduplicate by approver ID as the `HashSet` above does rather than counting raw messages.
 
-An inbox delivers messages that arrived before the run reached it, and every run reading that wait token sees all of its messages. Because messages replay on every advance, a run may read from a single inbox at most 1,000 times before failing.
+The first `next()` claims the token for the run, as `wait_for` does, and the inbox then delivers every message sent to the token, including messages that arrive while the run is busy with a step. To keep messages sent before the first read, [claim the token at the start](#early-resumes). Because messages replay on every advance, a run may read from a single inbox at most 1,000 times before failing.
 
 <a name="inspecting-and-cancelling-runs"></a>
 ## Inspecting and cancelling runs
@@ -857,7 +917,7 @@ if let Some(run_id) = user.onboarding_run_id {
 | `workflow:retry {id}` | Resumes a failed run from the failing step while keeping earlier recorded steps intact and resetting the step's retries |
 | `workflow:cancel {id}` | Cancels active runs. Pass `--reason="..."` to record why |
 | `workflow:recover` | Requeues runs whose sleep, timeout, retry, or resume is due without a pending wake-up job |
-| `workflow:prune` | Removes runs finished more than 24 hours ago. Customize retention with `--hours=72`, and prune unconsumed resumes with `--resumes=720` |
+| `workflow:prune` | Removes runs finished more than 24 hours ago, with their steps and resume values. Customize retention with `--hours=72` |
 
 Pass `--json` to `workflow:list` or `workflow:show {id}` for single-line JSON output suitable for scripts and dashboards.
 
@@ -882,7 +942,7 @@ fn schedule(schedule: &mut Schedule) {
 <a name="events"></a>
 ## Events
 
-Laravel dispatches [events](events.md) from `laravel::workflow::events`: `RunCompleted` when a workflow finishes, `RunFailed` after a permanent failure and its `failed` hook, and `RunCancelled` with its `reason` when a run is cancelled. Failed runs are also reported to your error handler. Any [context values](context.md) captured when the run started, such as the active tenant, are restored before your [listeners](events.md#defining-listeners) execute so log entries include them automatically:
+Laravel dispatches [events](events.md) from `laravel::workflow::events`: `RunCompleted` when a workflow finishes, `RunFailed` after a permanent failure and its `failed` hook, and `RunCancelled` with its `reason` when a run is cancelled. Failed runs are also reported to your error handler. Any [context values](context.md) captured when the run started (like the active tenant) are restored before your [listeners](events.md#defining-listeners) execute so log entries include them automatically:
 
 ```rust
 use laravel::event::{Event, listener};
@@ -894,12 +954,12 @@ pub async fn log_failed_workflow(event: Event<RunFailed>) {
 }
 ```
 
-Each time a run advances, Laravel creates a [tracing](tracing.md) span named after the workflow, such as `workflow users.onboard`. Each step attempt creates a child span, such as `step charge card`, recording the run ID, step name, and attempt number. Both spans are marked failed on error, and starting or resuming a run continues the caller's trace so the triggering HTTP request and the workflow's execution appear in the same trace.
+Each time a run advances, Laravel creates a [tracing](tracing.md) span named after the workflow (`workflow users.onboard`). Each step attempt creates a child span (`step charge card`), recording the run ID, step name, and attempt number. Both spans are marked failed on error, and starting or resuming a run continues the caller's trace so the triggering HTTP request and the workflow's execution appear in the same trace.
 
 <a name="writing-a-store"></a>
 ## Writing a store
 
-To persist workflow runs in another backend, such as DynamoDB, implement `laravel::workflow::store::Store`. Laravel handles replay orchestration, step retries, serialization, and job dispatching, so a custom store only handles persistence and atomic coordination. Three operations must be atomic: claiming a run lease, sequencing resume values for a token, and matching a wait against a resume for a token:
+To persist workflow runs in another backend, such as DynamoDB, implement `laravel::workflow::store::Store`. Laravel handles replay orchestration, step retries, serialization, and job dispatching, so a custom store only handles persistence and atomic coordination. Four operations must be atomic: claiming a run lease with a fresh `Lease` token, assigning token ownership to a single active run, numbering values appended to a token owner's queue, and matching a wait against a pending resume. Each write during an advance (`record`, `wait`, `stop_waiting`, `set_attributes`, `renew`, and `release`) receives that `Lease` and must reject the write without mutating state if the lease is no longer active. When no active run owns a token, `resume` must discard the value rather than storing it:
 
 ```rust
 use std::collections::BTreeMap;
@@ -907,7 +967,9 @@ use std::time::Duration;
 
 use laravel::time::Timestamp;
 use laravel::workflow::RunId;
-use laravel::workflow::store::{Claim, Entry, Filter, NewRun, Outcome, RunRecord, Store};
+use laravel::workflow::store::{
+    Claim, Created, Delivery, Entry, Filter, Lease, NewRun, Outcome, RunRecord, Store, Waited,
+};
 
 #[derive(Debug)]
 pub struct DynamoSettings {
@@ -926,68 +988,85 @@ impl DynamoStore {
 }
 
 impl Store for DynamoStore {
-    async fn create(&self, run: NewRun) -> laravel::Result<Option<RunId>> {
-        // Save `RunRecord::new(run)` unless an active run already holds `run.unique`...
-        Ok(None)
+    async fn create(&self, run: NewRun) -> laravel::Result<Created> {
+        // Save the run and claim `run.tokens` unless unique or token conflicts...
+        Ok(Created::Saved)
     }
 
     async fn claim(&self, id: RunId, lease: Duration) -> laravel::Result<Claim> {
-        // Atomically acquire the lease if unheld or expired, returning the run and its entries...
+        // Acquire the lease with a fresh `Lease` token and return the run...
         Ok(Claim::Ended)
     }
 
-    async fn record(&self, id: RunId, entry: Entry) -> laravel::Result<bool> {
-        // Upsert the step, sleep, or wait entry if the run is still running...
+    async fn record(
+        &self,
+        id: RunId,
+        lease: &Lease,
+        entry: Entry,
+    ) -> laravel::Result<bool> {
+        // Upsert the step, sleep, or wait entry while `lease` is active...
         Ok(true)
     }
 
     async fn wait(
         &self,
         id: RunId,
+        lease: &Lease,
         token: &str,
         number: u32,
-    ) -> laravel::Result<Option<String>> {
-        // Register the run's wait for `token` at sequence `number`, returning
-        // the value if already present...
+    ) -> laravel::Result<Waited> {
+        // Claim `token`, register the wait, or return a value while `lease` is active...
+        Ok(Waited::Waiting)
+    }
+
+    async fn stop_waiting(
+        &self,
+        id: RunId,
+        lease: &Lease,
+        token: &str,
+    ) -> laravel::Result<bool> {
+        // Clear the run's wait on `token` after a timeout while `lease` is active...
+        Ok(true)
+    }
+
+    async fn resume(&self, token: &str, value: String) -> laravel::Result<Delivery> {
+        // Append `value` to the token owner's queue, or discard if unowned...
+        Ok(Delivery::NotFound)
+    }
+
+    async fn waiting(&self, token: &str) -> laravel::Result<Option<RunId>> {
+        // Return the ID of the run currently waiting on `token`...
         Ok(None)
-    }
-
-    async fn stop_waiting(&self, id: RunId, token: &str) -> laravel::Result<()> {
-        // Clear the run's active wait on `token` after a timeout...
-        Ok(())
-    }
-
-    async fn resume(&self, token: &str, value: String) -> laravel::Result<Vec<RunId>> {
-        // Append `value` with the next sequence number and return all runs waiting on it...
-        Ok(Vec::new())
-    }
-
-    async fn waiting(&self, token: &str) -> laravel::Result<Vec<RunId>> {
-        // Return the IDs of runs currently waiting on `token`...
-        Ok(Vec::new())
     }
 
     async fn set_attributes(
         &self,
         id: RunId,
+        lease: &Lease,
         attributes: BTreeMap<String, String>,
-    ) -> laravel::Result<()> {
-        // Replace the run's stored attributes...
-        Ok(())
+    ) -> laravel::Result<bool> {
+        // Replace the run's stored attributes while `lease` is active...
+        Ok(true)
     }
 
-    async fn renew(&self, id: RunId, lease: Duration) -> laravel::Result<bool> {
-        // Extend the run's lease while the advance is still running...
+    async fn renew(
+        &self,
+        id: RunId,
+        lease: &Lease,
+        duration: Duration,
+    ) -> laravel::Result<bool> {
+        // Extend the run's lease while `lease` is active...
         Ok(true)
     }
 
     async fn release(
         &self,
         id: RunId,
+        lease: &Lease,
         outcome: Outcome,
         now: Timestamp,
     ) -> laravel::Result<bool> {
-        // Apply `outcome` via `RunRecord::end` and release the lease...
+        // Apply `outcome`, clear the lease, and free tokens while `lease` is active...
         Ok(true)
     }
 
@@ -997,7 +1076,7 @@ impl Store for DynamoStore {
     }
 
     async fn entries(&self, id: RunId) -> laravel::Result<Vec<Entry>> {
-        // Load all recorded entries for the run in execution order...
+        // Load all recorded entries for the run in order...
         Ok(Vec::new())
     }
 
@@ -1012,27 +1091,22 @@ impl Store for DynamoStore {
         reason: Option<String>,
         now: Timestamp,
     ) -> laravel::Result<bool> {
-        // Mark an unfinished run cancelled via `RunRecord::cancel` and release its unique key...
+        // Cancel the run via `RunRecord::cancel` and release its keys...
         Ok(false)
     }
 
     async fn retry(&self, id: RunId, now: Timestamp) -> laravel::Result<bool> {
-        // Reset a failed run to pending at `now` and remove its failed entries...
+        // Reset a failed run to pending at `now` and clear failed entries...
         Ok(false)
     }
 
     async fn overdue(&self, now: Timestamp) -> laravel::Result<Vec<RunRecord>> {
-        // Return runs whose `wake_at` or lease has expired, or whose wait has been answered...
+        // Return runs with an expired `wake_at`, lease, or ready wait...
         Ok(Vec::new())
     }
 
     async fn prune(&self, before: Timestamp) -> laravel::Result<u64> {
-        // Delete runs finished before `before` along with their entries...
-        Ok(0)
-    }
-
-    async fn prune_resumes(&self, before: Timestamp) -> laravel::Result<u64> {
-        // Delete unreferenced resume values older than `before`...
+        // Delete runs finished before `before` with their entries and values...
         Ok(0)
     }
 }
@@ -1193,6 +1267,15 @@ run.resume(token, Vote { approver_id: 1, approve: true })
 run.resume(token, Vote { approver_id: 2, approve: true })
     .await
     .assert_completed_with(Outcome::Approved);
+```
+
+To test an [early resume](#early-resumes) arriving before the run reaches `wait_for`, claim the token when starting the test run:
+
+```rust
+let run = app
+    .workflow(ChargeOrder { order_id: 42 })
+    .claim("orders.42.charged")
+    .await;
 ```
 
 To test a wait's `.timeout(..)` branch, travel past the timeout and call `run.advance()` without resuming:

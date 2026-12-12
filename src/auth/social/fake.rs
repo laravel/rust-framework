@@ -14,13 +14,17 @@ use crate::testing::{FakeGuard, FakeStack};
 /// use laravel::auth::social::{self, Provider, User};
 ///
 /// let social = social::fake()
-///     .with(Provider::GitHub, User::fake("1234").name("Taylor").verified_email("taylor@example.com"))
-///     .denied(Provider::Google);
+///     .with(Provider::GITHUB, User::fake("1234").name("Taylor").verified_email("taylor@example.com"))
+///     .with("gitlab", User::fake("42"))
+///     .denied(Provider::GOOGLE);
 ///
 /// // Visit the redirect and callback routes...
 ///
-/// social.assert_redirected(Provider::GitHub);
+/// social.assert_redirected(Provider::GITHUB);
 /// ```
+///
+/// The fake replaces only registered providers, so a name that no provider is registered under
+/// still gets a `404`.
 ///
 /// The fake stays active while you hold the handle. Every request and scope in the application
 /// shares it, but other applications don't.
@@ -46,9 +50,10 @@ pub struct SocialFake {
 
 impl SocialFake {
     /// Logs in as this user with the provider. The user's `provider` becomes `provider`.
-    pub fn with(self, provider: Provider, user: impl Into<User>) -> Self {
+    pub fn with(self, provider: impl Into<Provider>, user: impl Into<User>) -> Self {
+        let provider = provider.into();
         let mut user = user.into();
-        user.provider = provider;
+        user.provider = provider.clone();
         self.recording
             .outcomes()
             .insert(provider, Outcome::User(Box::new(user)));
@@ -57,8 +62,8 @@ impl SocialFake {
 
     /// Makes [`user`](super::user) fail with [`Error::Denied`] for the provider, as when the user
     /// cancels the login.
-    pub fn denied(self, provider: Provider) -> Self {
-        self.recording.outcomes().insert(provider, Outcome::Denied);
+    pub fn denied(self, provider: impl Into<Provider>) -> Self {
+        self.recording.outcomes().insert(provider.into(), Outcome::Denied);
         self
     }
 
@@ -68,7 +73,8 @@ impl SocialFake {
     ///
     /// Panics when no redirect went to the provider.
     #[track_caller]
-    pub fn assert_redirected(&self, provider: Provider) {
+    pub fn assert_redirected(&self, provider: impl Into<Provider>) {
+        let provider = provider.into();
         let redirects = self
             .recording
             .redirects
@@ -103,7 +109,7 @@ impl User {
     /// profile is `null` until [`FakeUser::raw`] sets it.
     pub fn fake(id: impl Into<String>) -> FakeUser {
         FakeUser(Self {
-            provider: Provider::Google,
+            provider: Provider::GOOGLE,
             id: id.into(),
             name: None,
             nickname: None,
@@ -197,14 +203,14 @@ impl Recording {
             .push(provider);
     }
 
-    pub(super) fn user(&self, provider: Provider) -> Result<User, Error> {
-        let outcome = self.outcomes().get(&provider).cloned();
+    pub(super) fn user(&self, provider: &Provider) -> Result<User, Error> {
+        let outcome = self.outcomes().get(provider).cloned();
 
         match outcome {
             Some(Outcome::User(user)) => Ok(*user),
             Some(Outcome::Denied) => Err(Error::Denied),
             None => panic!(
-                "`social::fake()` has no user for `{provider}`; add one with `.with(Provider::{provider:?}, User::fake(\"1\"))`"
+                "`social::fake()` has no user for `{provider}`; add one with `.with(\"{provider}\", User::fake(\"1\"))`"
             ),
         }
     }

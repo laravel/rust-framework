@@ -33,4 +33,4 @@ Please review [our security policy](https://github.com/laravel/rust-framework/se
 
 ## License
 
-The Laravel for Rust framework is open-sourced software licensed under the [MIT license](LICENSE.md).
+The Laravel for Rust framework is open-sourced software licensed under the [MIT license](https://github.com/laravel/rust-framework/blob/0.x/LICENSE.md).

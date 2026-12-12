@@ -61,10 +61,24 @@ pub use laravel_feature::feature::{
 };
 #[doc(inline)]
 pub use laravel_feature::feature::{
-    AnyFlag, Drivers, Everyone, Feature, FeatureStore, Features, Global, HasFeatures, RequireFeature, ScopeKey,
-    ShareFeatures, StoredValues, Value, activate, activate_with, active, all, deactivate, defined, everyone, fake,
-    fake_using, find, flag, forget, guest, load, value,
+    AnyFlag, Drivers, Everyone, Feature, FeatureStore, Features, Global, HasFeatures, OptionalFeatures, RequireFeature,
+    ScopeKey, ShareFeatures, StoredValues, Value, activate, activate_with, active, all, deactivate, defined, everyone,
+    fake, fake_using, find, flag, forget, guest, load, value,
 };
+
+/// Define a migration's `migrate` function to create the `database` feature store's table.
+///
+/// Put the macro alone in a migration file, and it creates the `features` table. To change the
+/// table, replace the macro with the migration the
+/// [feature flags guide](https://github.com/laravel/rust-framework/blob/0.x/docs/feature-flags.md#the-features-table)
+/// shows, then edit it.
+///
+/// ```
+/// // database/migrations/0001_01_01_000000_create_features_table.rs
+/// laravel::feature::table!();
+/// ```
+#[cfg(feature = "database")]
+pub use laravel_rust_database_macros::feature_table as table;
 
 mod provider;
 

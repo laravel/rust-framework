@@ -1,21 +1,22 @@
-use crate::session::SessionInternals as _;
 use std::fmt;
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, UNIX_EPOCH};
 
-use axum::extract::FromRequestParts;
+use axum::extract::{FromRequestParts, OptionalFromRequestParts};
 use futures_util::future::BoxFuture;
 use http::request::Parts;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
 use super::{Ability, Authenticatable, ErasedGuard, Provider, Registry, ResolveProvider, SESSION_KEY};
+use crate::context::Internals;
 use crate::cookie::{Cookie, EncryptCookies, QueuedCookies, Removal};
 use crate::crypt::{Encrypter, hmac};
 use crate::error::{Error, Result};
 use crate::hash::{self, MAX_PASSWORD_BYTES, Password, PasswordHash};
 use crate::http::Request;
-use crate::session::Session;
+use crate::session::{Session, SessionInternals as _};
 use crate::str::try_random;
 use crate::type_map::TypeMap;
 use crate::validation::InvalidInput;
@@ -29,36 +30,24 @@ const FAILED: &str = "These credentials do not match our records.";
 /// The session guard's remember cookie.
 const COOKIE: &str = "remember_web";
 
+/// How long a remember cookie lasts by default: 400 days, the longest that browsers allow.
+pub(super) const DEFAULT_REMEMBER_LIFETIME: Duration = Duration::from_secs(400 * 24 * 60 * 60);
+
 /// The session guard's settings for user type `U`: how to resolve its user provider and, when `U`
 /// derives `MustVerifyEmail`, how to tell whether a user has verified their email.
 pub struct Definition<U: Authenticatable> {
-    #[doc(hidden)]
     pub provider: ResolveProvider<U>,
     #[cfg_attr(
         not(feature = "database"),
         expect(dead_code, reason = "only the `unique` rule reads it")
     )]
-    id_column: &'static str,
-    verified: Option<fn(&dyn std::any::Any) -> bool>,
+    pub(super) id_column: &'static str,
+    pub(super) verified: Option<fn(&dyn std::any::Any) -> bool>,
 }
 
-impl<U: Authenticatable> std::fmt::Debug for Definition<U> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<U: Authenticatable> fmt::Debug for Definition<U> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.debug_struct("Definition").finish_non_exhaustive()
-    }
-}
-
-impl<U: Authenticatable> Definition<U> {
-    pub(crate) fn new(
-        provider: ResolveProvider<U>,
-        id_column: &'static str,
-        verified: Option<fn(&dyn std::any::Any) -> bool>,
-    ) -> Self {
-        Self {
-            provider,
-            id_column,
-            verified,
-        }
     }
 }
 
@@ -100,49 +89,26 @@ impl<U: Authenticatable> ErasedGuard for Definition<U> {
     }
 }
 
-/// A user that a source other than the session authenticated for this request, such as a
-/// [`RequestGuard`](super::RequestGuard) that [`Authenticate::via`](super::Authenticate::via) ran,
-/// [`TestRequest::acting_as`](crate::testing::TestRequest::acting_as), or a middleware of your own.
-///
-/// Most applications authenticate requests with a request guard. A middleware that authenticates
-/// requests some other way, such as one from a package, marks the request authenticated with
-/// [`insert`](Self::insert). [`Auth`], [`Authenticated`], and [`Request::user`] then return the
-/// user, and [`Authenticate::via`](super::Authenticate::via) doesn't run its guard for the user's
-/// type:
-///
-/// ```no_run
-/// # use laravel::auth::Authenticatable;
-/// # #[derive(Clone)] struct User;
-/// # impl Authenticatable for User {
-/// #     type Id = u64;
-/// #     fn auth_id(&self) -> u64 { 1 }
-/// #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
-/// #     fn remember_token(&self) -> Option<&str> { None }
-/// # }
-/// # async fn verify(_: &Request) -> laravel::Result<Option<User>> { Ok(None) }
-/// use laravel::auth::RequestUser;
-/// use laravel::http::{Middleware, Next, Request, Response};
-///
-/// struct VerifyTokens;
-///
-/// impl Middleware for VerifyTokens {
-///     async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
-///         if let Some(user) = verify(&request).await? {
-///             RequestUser::insert(request.extensions_mut(), user);
-///         }
-///
-///         Ok(next.run(request).await)
-///     }
-/// }
-/// ```
+/// A user that a source other than the session authenticated for this request. The source is
+/// either a [`RequestGuard`](super::RequestGuard) that [`Authenticate::via`](super::Authenticate::via)
+/// ran, or [`TestRequest::acting_as`](crate::testing::TestRequest::acting_as).
 #[derive(Clone)]
-pub struct RequestUser<U>(pub(crate) U);
+pub struct RequestUser<U> {
+    pub(crate) user: U,
+    pub(crate) acting_as: bool,
+}
 
-impl<U> std::fmt::Debug for RequestUser<U> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<U> fmt::Debug for RequestUser<U> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.debug_struct("RequestUser").finish_non_exhaustive()
     }
 }
+
+/// Marks that an optional [`RequestGuard`](super::RequestGuard) ran for `U` without session
+/// fallback and found no user, so [`Auth<U>`] resolves as a guest instead of reading the session
+/// or failing for lack of one.
+#[derive(Clone)]
+struct GuestUser<U>(std::marker::PhantomData<fn() -> U>);
 
 /// The [`RequestUser`] without its type, for code that doesn't know the user type, such as
 /// [`Throttle`](crate::http::middleware::Throttle) and the `current_password` validation rule.
@@ -153,13 +119,64 @@ pub(crate) struct ErasedRequestUser {
     pub(crate) password: Option<PasswordHash>,
 }
 
+/// The [`GuestUser`] without its type, so stateless validation rules can tell a route protected by
+/// an optional [`RequestGuard`](super::RequestGuard) from one with no guard at all.
+#[derive(Clone, Copy)]
+pub(crate) struct ErasedGuestUser {
+    pub(crate) user_type: &'static str,
+}
+
 impl<U: Authenticatable> RequestUser<U> {
-    /// Marks the request whose extensions these are as authenticated as `user`. It replaces a
-    /// user of the same type that the request found earlier, including a guest.
     pub fn insert(extensions: &mut http::Extensions, user: U) {
-        if let Some(cache) = extensions.get::<AuthCache>() {
-            cache.forget::<U>();
+        Self::store(extensions, user, false);
+    }
+
+    /// Stores a user that request guards leave in place, for
+    /// [`TestRequest::acting_as`](crate::testing::TestRequest::acting_as).
+    pub fn acting_as(extensions: &mut http::Extensions, user: U) {
+        Self::store(extensions, user, true);
+    }
+
+    /// Clears a request guard's user or guest mark for `U`, returning whether either was present.
+    pub(crate) fn clear(extensions: &mut http::Extensions) -> bool {
+        let removed_user = extensions.remove::<Self>().is_some();
+        if removed_user
+            && extensions
+                .get::<ErasedRequestUser>()
+                .is_some_and(|user| user.user_type == std::any::type_name::<U>())
+        {
+            extensions.remove::<ErasedRequestUser>();
         }
+
+        let removed_guest = Self::clear_guest(extensions);
+
+        removed_user || removed_guest
+    }
+
+    /// Marks `U` as a guest from an optional request guard, replacing any earlier request-guard
+    /// user for `U`.
+    pub(crate) fn mark_guest(extensions: &mut http::Extensions) {
+        Self::clear(extensions);
+        extensions.insert(GuestUser::<U>(std::marker::PhantomData));
+        extensions.insert(ErasedGuestUser {
+            user_type: std::any::type_name::<U>(),
+        });
+    }
+
+    fn clear_guest(extensions: &mut http::Extensions) -> bool {
+        let removed = extensions.remove::<GuestUser<U>>().is_some();
+        if removed
+            && extensions
+                .get::<ErasedGuestUser>()
+                .is_some_and(|guest| guest.user_type == std::any::type_name::<U>())
+        {
+            extensions.remove::<ErasedGuestUser>();
+        }
+        removed
+    }
+
+    fn store(extensions: &mut http::Extensions, user: U, acting_as: bool) {
+        Self::clear_guest(extensions);
         if let Ok(id) = serde_json::to_value(user.auth_id()) {
             extensions.insert(ErasedRequestUser {
                 user_type: std::any::type_name::<U>(),
@@ -167,7 +184,7 @@ impl<U: Authenticatable> RequestUser<U> {
                 password: user.auth_password().cloned(),
             });
         }
-        extensions.insert(Self(user));
+        extensions.insert(Self { user, acting_as });
     }
 }
 
@@ -177,6 +194,11 @@ impl<U: Authenticatable> RequestUser<U> {
 pub struct AuthCache(Arc<Mutex<TypeMap>>);
 
 impl AuthCache {
+    /// The request's cache, from its extensions or else the active context.
+    pub(crate) fn of(extensions: &http::Extensions) -> Option<Self> {
+        crate::context::from_request_or_context(extensions, |context| Self::clone(&context.local::<Self>()))
+    }
+
     fn lock(&self) -> MutexGuard<'_, TypeMap> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -226,6 +248,7 @@ impl AuthCache {
 /// that the route's [`RequestGuard`](super::RequestGuard) authenticated. On such a route, when `U`
 /// isn't the session guard's user type, the methods that use the session, such as `login` and
 /// `logout`, fail.
+#[derive(Clone)]
 pub struct Auth<U: Authenticatable>(Arc<State<U>>);
 
 struct State<U: Authenticatable> {
@@ -241,6 +264,7 @@ struct Stateful<U: Authenticatable> {
     encrypter: Encrypter,
     cookies: Option<QueuedCookies>,
     remembered: Option<Remembered<U::Id>>,
+    remember_for: Duration,
 }
 
 /// What a request knows about its user. Once the request learns the user's remember token, it
@@ -278,11 +302,12 @@ struct Remembered<Id> {
     id: Id,
     token: String,
     fingerprint: String,
+    expires: u64,
 }
 
-impl<U: Authenticatable> Clone for Auth<U> {
-    fn clone(&self) -> Self {
-        Self(Arc::clone(&self.0))
+impl<Id> Remembered<Id> {
+    fn is_expired(&self) -> bool {
+        self.expires <= now()
     }
 }
 
@@ -310,6 +335,8 @@ impl<U: Authenticatable, S: Send + Sync> FromRequestParts<S> for Auth<U> {
 ///
 /// The extractor rejects a guest with a [`laravel::Error`](Error) that renders as that response,
 /// so your own extractors can build on it with `?`.
+///
+/// Extract `Option<Authenticated<U>>` instead to get `None` for a guest.
 ///
 /// ```no_run
 /// # mod app {
@@ -353,13 +380,20 @@ impl<U: Authenticatable, S: Send + Sync> FromRequestParts<S> for Authenticated<U
     }
 }
 
+impl<U: Authenticatable, S: Send + Sync> OptionalFromRequestParts<S> for Authenticated<U> {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Option<Self>> {
+        Ok(Auth::<U>::of(parts).await?.user().await?.map(Self))
+    }
+}
+
 impl<U: Authenticatable> Auth<U> {
     /// Returns the request's `Auth`. The first extractor, middleware, or [`Request::user`] call
     /// that needs it creates it.
-    #[doc(hidden)]
-    pub async fn of(parts: &Parts) -> Result<Self> {
-        let cache = parts.extensions.get::<AuthCache>();
-        if let Some(auth) = cache.and_then(|cache| cache.lock().get::<Self>().cloned()) {
+    pub(crate) async fn of(parts: &Parts) -> Result<Self> {
+        let cache = AuthCache::of(&parts.extensions);
+        if let Some(auth) = cache.as_ref().and_then(|cache| cache.lock().get::<Self>().cloned()) {
             return Ok(auth);
         }
 
@@ -378,46 +412,44 @@ impl<U: Authenticatable> Auth<U> {
     }
 
     async fn create(parts: &Parts) -> Result<Self> {
-        let Parts {
-            extensions, headers, ..
-        } = parts;
-
-        let services = super::services(extensions)?.clone();
+        let extensions = &parts.extensions;
+        let services = super::services(extensions)?;
         let registry = services.resolve::<Registry>().await?;
-        let preset = extensions.get::<RequestUser<U>>().map(|user| user.0.clone());
+        let preset = extensions.get::<RequestUser<U>>().map(|user| user.user.clone());
+        let guest = preset.is_none() && extensions.get::<GuestUser<U>>().is_some();
 
-        let session = match (&preset, registry.find::<U>(), extensions.get::<Session>()) {
-            (Some(_), None, _) | (Some(_), _, None) => None,
-            (_, definition, session) => {
-                let definition = definition.map_or_else(|| registry.definition::<U>(), Ok)?;
-                let session = session.cloned().ok_or_else(|| {
-                    crate::error::fail(
-                        "can't authenticate the user: this route has no request guard and no session; add \
-                         `Authenticate::via::<G>()` to the route, or move it to the `web` group",
-                    )
-                })?;
-                let encrypter = crate::crypt::of_request(extensions)?.clone();
-                let provider = (definition.provider)(services).await?;
-                let remembered = extensions
-                    .get::<EncryptCookies>()
-                    .filter(|cookies| cookies.encrypts(COOKIE))
-                    .and_then(|_| crate::cookie::parse(headers).find(|cookie| cookie.name() == COOKIE))
-                    .and_then(|cookie| serde_json::from_str(cookie.value()).ok());
-
-                Some(Stateful {
-                    provider,
-                    session,
-                    encrypter,
-                    cookies: extensions.get::<QueuedCookies>().cloned(),
-                    remembered,
-                })
+        // A request guard's user needs neither the session guard nor a session...
+        // An optional request guard without `.or_session()` stays a guest instead of reading the session...
+        let session = match (registry.find::<U>(), extensions.get::<Session>()) {
+            _ if guest => None,
+            (Some(definition), Some(session)) => Some(Stateful {
+                encrypter: crate::crypt::of_request(extensions)?,
+                provider: (definition.provider)(services).await?,
+                session: session.clone(),
+                cookies: extensions.get::<QueuedCookies>().cloned(),
+                remembered: Self::read_remember_cookie(parts),
+                remember_for: registry.remember_for,
+            }),
+            _ if preset.is_some() => None,
+            (None, _) => return Err(super::no_session_guard::<U>()),
+            (Some(_), None) => {
+                return Err(crate::error::fail(
+                    "can't authenticate the user: this route has no request guard and no session; add \
+                     `Authenticate::via::<G>()` to the route, or move it to the `web` group",
+                ));
             }
+        };
+
+        let user = match preset {
+            Some(user) => Loaded::User(Arc::new(user)),
+            None if guest => Loaded::Guest,
+            None => Loaded::NotYet,
         };
 
         Ok(Self(Arc::new(State {
             session,
             current: Mutex::new(Current {
-                user: preset.map_or(Loaded::NotYet, |user| Loaded::User(Arc::new(user))),
+                user,
                 remember_token: None,
             }),
         })))
@@ -576,6 +608,9 @@ impl<U: Authenticatable> Auth<U> {
     /// token, which also invalidates their remember cookies on other devices. It then removes the
     /// session's data and gives the session a new ID and CSRF token.
     ///
+    /// To keep the user logged in on their other devices, use
+    /// [`logout_current_device`](Self::logout_current_device).
+    ///
     /// # Errors
     ///
     /// Fails when the provider can't store the new remember token, or the session can't be
@@ -591,19 +626,22 @@ impl<U: Authenticatable> Auth<U> {
                 .await?;
         }
 
-        self.forget_remember_cookie(state);
-        state.session.invalidate()?;
-        let replaced = std::mem::replace(
-            &mut *self.current(),
-            Current {
-                user: Loaded::Guest,
-                remember_token: None,
-            },
-        );
-        // Drop the logged-out user after the lock, since the user type's `Drop` is application code...
-        drop(replaced);
+        self.log_out(state)
+    }
 
-        Ok(())
+    /// Logs the user out of the current device only. Like [`logout`](Self::logout), it removes the
+    /// remember cookie and the session's data and gives the session a new ID and CSRF token, but
+    /// it keeps the user's remember token, so their remember cookies on other devices keep working.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the session can't be invalidated. Fails with a `500` when the request has no
+    /// session guard for `U`, as [`validate`](Self::validate) does.
+    #[expect(clippy::unused_async, reason = "the same signature as `logout`")]
+    pub async fn logout_current_device(&self) -> Result<()> {
+        let state = self.stateful("logout_current_device")?;
+
+        self.log_out(state)
     }
 
     /// Whether the password matches the logged-in user's password, such as the value of a
@@ -699,6 +737,22 @@ impl<U: Authenticatable> Auth<U> {
         Ok(user)
     }
 
+    fn log_out(&self, state: &Stateful<U>) -> Result<()> {
+        self.forget_remember_cookie(state);
+        state.session.invalidate()?;
+        let replaced = std::mem::replace(
+            &mut *self.current(),
+            Current {
+                user: Loaded::Guest,
+                remember_token: None,
+            },
+        );
+        // Drop the logged-out user after the lock, since the user type's `Drop` is application code...
+        drop(replaced);
+
+        Ok(())
+    }
+
     /// Loads the user from the session or, failing that, from the remember cookie. A session or
     /// cookie with a stale password fingerprint logs nobody in, and `load` removes it.
     async fn load(&self) -> Result<Option<U>> {
@@ -721,6 +775,11 @@ impl<U: Authenticatable> Auth<U> {
         let Some(remembered) = &state.remembered else {
             return Ok(None);
         };
+
+        if remembered.is_expired() {
+            self.forget_remember_cookie(state);
+            return Ok(None);
+        }
 
         let user = state.provider.find(&remembered.id).await?.filter(|user| {
             user.remember_token()
@@ -754,6 +813,24 @@ impl<U: Authenticatable> Auth<U> {
         Ok(())
     }
 
+    fn read_remember_cookie(parts: &Parts) -> Option<Remembered<U::Id>> {
+        if !parts.extensions.get::<EncryptCookies>()?.encrypts(COOKIE) {
+            return None;
+        }
+
+        let cookie = crate::cookie::parse(&parts.headers).find(|cookie| cookie.name() == COOKIE)?;
+        match serde_json::from_str(cookie.value()) {
+            Ok(remembered) => Some(remembered),
+            Err(_) => {
+                parts
+                    .extensions
+                    .get::<QueuedCookies>()?
+                    .queue(Removal::from(COOKIE).into());
+                None
+            }
+        }
+    }
+
     /// The remember token to reuse for a new remember cookie. It is the token that this request
     /// set or logged in with, or else the token in a remember cookie that the browser sent for
     /// this user.
@@ -765,7 +842,11 @@ impl<U: Authenticatable> Auth<U> {
         state
             .remembered
             .as_ref()
-            .filter(|remembered| remembered.id == user.auth_id() && user.remember_token() == Some(&remembered.token))
+            .filter(|remembered| {
+                !remembered.is_expired()
+                    && remembered.id == user.auth_id()
+                    && user.remember_token() == Some(&remembered.token)
+            })
             .map(|remembered| remembered.token.clone())
     }
 
@@ -778,8 +859,9 @@ impl<U: Authenticatable> Auth<U> {
             id: user.auth_id(),
             token: token.clone(),
             fingerprint: fingerprint(user, state.encrypter.key()),
+            expires: now().saturating_add(state.remember_for.as_secs()),
         })?;
-        cookies.queue(Cookie::new(COOKIE, value).forever());
+        cookies.queue(Cookie::new(COOKIE, value).max_age(state.remember_for));
         self.current().remember_token = Some(token);
 
         Ok(())
@@ -797,10 +879,10 @@ impl<U: Authenticatable> Auth<U> {
     fn stateful(&self, method: &str) -> Result<&Stateful<U>> {
         self.0.session.as_ref().ok_or_else(|| {
             crate::error::fail(format!(
-                    "`Auth::{method}` needs a session guard for `{}` and a session, but this request's user came from a request guard",
-                    std::any::type_name::<U>()
-                ),
-            )
+                "`Auth::{method}` needs a session guard for `{}` and a session, but this request uses a request guard \
+                 instead of the session guard",
+                std::any::type_name::<U>()
+            ))
         })
     }
 
@@ -833,8 +915,9 @@ impl<U: Authenticatable> fmt::Debug for PendingLogin<'_, U> {
 
 impl<U: Authenticatable> PendingLogin<'_, U> {
     /// Sets whether to also remember the user with a cookie, so they stay logged in after the
-    /// session ends. With `true`, the encrypted `remember_web` cookie lasts 400 days and holds the
-    /// user's remember token. `false` is the default.
+    /// session ends. With `true`, the encrypted `remember_web` cookie lasts 400 days, or as long as
+    /// [`AuthConfig::remember_for`](super::AuthConfig::remember_for) sets, and holds the user's
+    /// remember token. `false` is the default.
     pub fn remember(mut self, remember: bool) -> Self {
         self.remember = remember;
         self
@@ -856,7 +939,7 @@ impl<'a, U: Authenticatable> IntoFuture for PendingLogin<'a, U> {
 pub struct PendingAttempt<'a, U: Authenticatable> {
     auth: &'a Auth<U>,
     login: &'a str,
-    password: &'a crate::hash::Password,
+    password: &'a Password,
     remember: bool,
 }
 
@@ -871,8 +954,9 @@ impl<U: Authenticatable> fmt::Debug for PendingAttempt<'_, U> {
 
 impl<U: Authenticatable> PendingAttempt<'_, U> {
     /// Sets whether to also remember the user with a cookie, so they stay logged in after the
-    /// session ends. With `true`, the encrypted `remember_web` cookie lasts 400 days and holds the
-    /// user's remember token. `false` is the default.
+    /// session ends. With `true`, the encrypted `remember_web` cookie lasts 400 days, or as long as
+    /// [`AuthConfig::remember_for`](super::AuthConfig::remember_for) sets, and holds the user's
+    /// remember token. `false` is the default.
     pub fn remember(mut self, remember: bool) -> Self {
         self.remember = remember;
         self
@@ -899,6 +983,13 @@ fn fingerprint_matches<U: Authenticatable>(state: &Stateful<U>, user: &U, finger
 
 fn password_hash<U: Authenticatable>(user: &U) -> &[u8] {
     user.auth_password().map_or("", |hash| hash.as_str()).as_bytes()
+}
+
+fn now() -> u64 {
+    crate::clock::system_now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 /// Converts an [`Authenticated`] user into mail recipients through the user type's own

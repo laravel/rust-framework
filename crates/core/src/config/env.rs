@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -64,36 +64,34 @@ impl Env {
     /// variables.
     #[must_use]
     pub fn from_process() -> Self {
-        Self::from_process_and(Path::new(".env"))
+        Self::from_process_and_files(&[(".env", PathBuf::from(".env"))], true)
     }
 
-    fn from_process_and(dotenv: &Path) -> Self {
+    fn from_process_and_files(files: &[(&str, PathBuf)], keep_dotenv: bool) -> Self {
         let mut env: Self = std::env::vars_os()
             .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
             .collect();
 
-        match super::dotenv::read(dotenv) {
-            Ok(Some(dotenv)) => {
-                for (key, value) in &dotenv {
-                    env.vars.entry(key.clone()).or_insert_with(|| value.clone());
+        for (label, path) in files {
+            match super::dotenv::read(path) {
+                Ok(Some(dotenv)) => {
+                    for (key, value) in &dotenv {
+                        env.vars.entry(key.clone()).or_insert_with(|| value.clone());
+                    }
+                    if keep_dotenv {
+                        env.dotenv = dotenv;
+                    }
+                    break;
                 }
-                env.dotenv = dotenv;
+                Ok(None) => {}
+                Err(message) => {
+                    env.record(label, message);
+                    break;
+                }
             }
-            Ok(None) => {}
-            Err(message) => env.record(".env", message),
         }
 
         env
-    }
-
-    #[doc(hidden)]
-    pub fn set(&mut self, vars: Vec<(String, String)>) {
-        self.vars.extend(vars);
-    }
-
-    #[doc(hidden)]
-    pub fn take_dotenv(&mut self) -> Vec<(String, String)> {
-        std::mem::take(&mut self.dotenv)
     }
 
     /// Returns a variable parsed into `T`, or `None` when the variable is missing, empty, or
@@ -191,6 +189,11 @@ impl Env {
         }
     }
 
+    /// The names of the variables that are set.
+    pub(super) fn keys(&self) -> impl Iterator<Item = &str> {
+        self.vars.keys().map(String::as_str)
+    }
+
     fn value(&self, key: &str) -> Option<&str> {
         Some(unquote(self.vars.get(key)?)).filter(|value| !is_blank(value))
     }
@@ -208,6 +211,62 @@ impl Env {
 
     fn problems(&self) -> MutexGuard<'_, Vec<Problem>> {
         self.problems.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Framework-only helpers on [`Env`], used to assemble test environments and to record problems.
+pub trait EnvInternals {
+    /// Returns the process's environment plus `.env.testing` in `dir` when it exists, or `.env`
+    /// in `dir` otherwise. Process variables take precedence over the file.
+    fn from_testing_dir(dir: &Path) -> Self;
+
+    /// Returns whether `key` is set to a non-blank value.
+    fn is_set(&self, key: &str) -> bool;
+
+    /// Inserts each `(key, value)` whose `key` is currently unset or blank.
+    fn set_fallbacks<'a>(&mut self, vars: impl IntoIterator<Item = (&'a str, &'a str)>);
+
+    /// Inserts or replaces variables from `vars`.
+    fn set(&mut self, vars: Vec<(String, String)>);
+
+    /// Records a problem with `key`, such as a combination of variables a section can't use, for
+    /// [`Env::validate`].
+    fn record_problem(&self, key: &str, message: String);
+
+    /// Takes the `.env` file's variables, which `Application::run` exports to the process.
+    fn take_dotenv(&mut self) -> Vec<(String, String)>;
+}
+
+impl EnvInternals for Env {
+    fn from_testing_dir(dir: &Path) -> Self {
+        Self::from_process_and_files(
+            &[(".env.testing", dir.join(".env.testing")), (".env", dir.join(".env"))],
+            false,
+        )
+    }
+
+    fn is_set(&self, key: &str) -> bool {
+        self.value(key).is_some()
+    }
+
+    fn set_fallbacks<'a>(&mut self, vars: impl IntoIterator<Item = (&'a str, &'a str)>) {
+        for (key, value) in vars {
+            if self.value(key).is_none() {
+                self.vars.insert(key.to_owned(), value.to_owned());
+            }
+        }
+    }
+
+    fn set(&mut self, vars: Vec<(String, String)>) {
+        self.vars.extend(vars);
+    }
+
+    fn record_problem(&self, key: &str, message: String) {
+        self.record(key, message);
+    }
+
+    fn take_dotenv(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.dotenv)
     }
 }
 
@@ -399,7 +458,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("laravel-env-{}", std::process::id()));
         std::fs::write(&path, "LARAVEL_ENV_TEST_NAME=Laravel\nPATH=/from/dotenv\n").unwrap();
 
-        let mut env = Env::from_process_and(&path);
+        let mut env = Env::from_process_and_files(&[(".env", path.clone())], true);
         let _ = std::fs::remove_file(&path);
 
         assert_eq!(env.get::<String>("LARAVEL_ENV_TEST_NAME").as_deref(), Some("Laravel"));
@@ -413,5 +472,45 @@ mod tests {
             env.take_dotenv()
                 .contains(&("LARAVEL_ENV_TEST_NAME".to_owned(), "Laravel".to_owned()))
         );
+    }
+
+    #[test]
+    fn testing_dir_prefers_env_testing_over_dotenv_and_keeps_set_values_over_fallbacks() {
+        let dir = std::env::temp_dir().join(format!("laravel-env-testing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(".env"),
+            "LARAVEL_FROM_DOTENV=yes\nLARAVEL_SHARED=dotenv\nLARAVEL_BLANK=\n",
+        )
+        .unwrap();
+
+        let mut from_dotenv = Env::from_testing_dir(&dir);
+        from_dotenv.set_fallbacks([("LARAVEL_SHARED", "fallback"), ("LARAVEL_BLANK", "filled")]);
+        assert_eq!(from_dotenv.get::<String>("LARAVEL_FROM_DOTENV").as_deref(), Some("yes"));
+        assert_eq!(from_dotenv.get::<String>("LARAVEL_SHARED").as_deref(), Some("dotenv"));
+        assert_eq!(from_dotenv.get::<String>("LARAVEL_BLANK").as_deref(), Some("filled"));
+        assert!(from_dotenv.take_dotenv().is_empty());
+
+        std::fs::write(dir.join(".env.testing"), "LARAVEL_SHARED=testing\n").unwrap();
+        let from_testing = Env::from_testing_dir(&dir);
+        assert_eq!(from_testing.get::<String>("LARAVEL_SHARED").as_deref(), Some("testing"));
+        assert_eq!(
+            from_testing.get::<String>("LARAVEL_FROM_DOTENV"),
+            None,
+            ".env.testing replaces .env instead of merging with it"
+        );
+
+        std::fs::write(dir.join(".env.testing"), "BROKEN LINE WITHOUT EQUALS\n").unwrap();
+        let broken = Env::from_testing_dir(&dir);
+        let error = broken.validate().expect_err("malformed .env.testing fails validation");
+        assert!(error.to_string().contains(".env.testing"), "{error}");
+        assert_eq!(
+            broken.get::<String>("LARAVEL_FROM_DOTENV"),
+            None,
+            "malformed .env.testing doesn't fall back to .env"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

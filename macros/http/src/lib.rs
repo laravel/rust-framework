@@ -3,7 +3,7 @@
 //! Use these macros through the `laravel` crate, which re-exports and documents them:
 //!
 //! - `#[laravel::auth::page]` and `laravel::auth::{Authenticatable, MustVerifyEmail, policy}`
-//! - `#[laravel::input]`
+//! - `#[laravel::input]` and `#[laravel::query]`
 //! - `#[laravel::http::middleware]`
 //! - `laravel::routing::{resource!, debug_handler}`
 
@@ -13,6 +13,7 @@ mod debug_handler;
 mod input;
 mod middleware;
 mod policy;
+mod query;
 mod resource;
 
 use laravel_rust_macro_support::{self as syntax, NoArguments, attribute, expand};
@@ -45,6 +46,16 @@ pub fn input(args: TokenStream, input: TokenStream) -> TokenStream {
         input,
         "`#[laravel::input]` goes on a struct with named fields",
         input::expand,
+    )
+}
+
+#[proc_macro_attribute]
+pub fn query(args: TokenStream, input: TokenStream) -> TokenStream {
+    attribute(
+        args,
+        input,
+        "`#[laravel::query]` goes on a struct with named fields",
+        query::expand,
     )
 }
 

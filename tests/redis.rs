@@ -11,12 +11,10 @@ use laravel::redis::client::{self, aio::ConnectionLike};
 use laravel::redis::{self, Commands, Message, RedisManager, Subscription};
 use laravel::stream::StreamExt;
 use laravel::testing::MakesHttpRequests;
+use laravel::time::ToSpan;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
-/// The server for tests marked `#[ignore]`, such as `redis://127.0.0.1:6379`. They use databases 13 to 15.
-pub(crate) fn server() -> String {
-    std::env::var("LARAVEL_TEST_REDIS_URL").expect("LARAVEL_TEST_REDIS_URL points to a disposable Redis server")
-}
+pub(crate) use crate::support::redis::{key, server};
 
 fn manager(connections: impl IntoIterator<Item = (&'static str, ConnectionConfig)>) -> RedisManager {
     let mut config = Redis::default();
@@ -26,13 +24,6 @@ fn manager(connections: impl IntoIterator<Item = (&'static str, ConnectionConfig
     }
 
     RedisManager::new(&config)
-}
-
-pub(crate) fn key(name: &str) -> String {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let nanos = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_nanos();
-
-    format!("laravel-test:{name}:{nanos}:{}", NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
 #[test]
@@ -439,11 +430,12 @@ async fn top_level_helpers_run_everyday_commands_on_the_default_connection() {
                 route.get("/commands", || async {
                     assert_eq!(redis::get("name").await?, Some("Taylor".to_owned()));
                     redis::set("name", "Taylor").await?;
-                    redis::set_ex("token", "abc", 60).await?;
+                    redis::set_ex("token", "abc", 1.minute()).await?;
+                    redis::set_ex("short", "xyz", 250.milliseconds()).await?;
                     assert!(redis::set_nx("lock", "1").await?);
                     assert_eq!(redis::del(&["a", "b"]).await?, 2);
                     assert!(redis::exists("name").await?);
-                    assert!(redis::expire("name", 300).await?);
+                    assert!(redis::expire("name", 5.minutes()).await?);
                     assert_eq!(redis::ttl("name").await?, client::IntegerReplyOrNoOp::IntegerReply(299));
                     assert_eq!(redis::incr("views", 2).await?, 5);
                     assert_eq!(redis::decr("views", 1).await?, 4);
@@ -491,6 +483,7 @@ async fn top_level_helpers_run_everyday_commands_on_the_default_connection() {
             vec!["GET", "name"],
             vec!["SET", "name", "Taylor"],
             vec!["SETEX", "token", "60", "abc"],
+            vec!["SETEX", "short", "1", "xyz"],
             vec!["SETNX", "lock", "1"],
             vec!["DEL", "a", "b"],
             vec!["EXISTS", "name"],

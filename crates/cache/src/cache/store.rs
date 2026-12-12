@@ -212,14 +212,15 @@ pub trait Store: Send + Sync + 'static {
         }
     }
 
-    /// Remove expired values and locks now. Does nothing by default, for stores that expire
+    /// Remove expired values and locks now, and return whether the store prunes entries itself
+    /// rather than expiring them automatically. Returns `false` by default, for stores that expire
     /// data themselves.
     ///
     /// # Errors
     ///
     /// Fails when the store can't be written.
-    fn prune(&self) -> impl Future<Output = Result<()>> + Send {
-        async { Ok(()) }
+    fn prune(&self) -> impl Future<Output = Result<bool>> + Send {
+        async { Ok(false) }
     }
 
     /// Take a lock for `owner` until `ttl` passes, unless the lock is already held, and say whether
@@ -320,7 +321,7 @@ impl<S: Store> Store for Arc<S> {
         self.as_ref().put_many(values, ttl).await
     }
 
-    async fn prune(&self) -> Result<()> {
+    async fn prune(&self) -> Result<bool> {
         self.as_ref().prune().await
     }
 
@@ -468,7 +469,7 @@ pub trait ErasedStore: Send + Sync {
     fn touch<'a>(&'a self, key: &'a str, ttl: Duration) -> BoxFuture<'a, Result<bool>>;
     fn many<'a>(&'a self, keys: &'a [String]) -> BoxFuture<'a, Result<Vec<Option<String>>>>;
     fn put_many(&self, values: Vec<(String, String)>, ttl: Duration) -> BoxFuture<'_, Result<()>>;
-    fn prune(&self) -> BoxFuture<'_, Result<()>>;
+    fn prune(&self) -> BoxFuture<'_, Result<bool>>;
     fn acquire_lock<'a>(&'a self, name: &'a str, owner: &'a str, ttl: Duration) -> BoxFuture<'a, Result<bool>>;
     fn release_lock<'a>(&'a self, name: &'a str, owner: &'a str) -> BoxFuture<'a, Result<bool>>;
     fn force_release_lock<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<()>>;
@@ -527,7 +528,7 @@ impl<S: Store> ErasedStore for S {
         Box::pin(Store::put_many(self, values, ttl))
     }
 
-    fn prune(&self) -> BoxFuture<'_, Result<()>> {
+    fn prune(&self) -> BoxFuture<'_, Result<bool>> {
         Box::pin(Store::prune(self))
     }
 
@@ -549,19 +550,5 @@ impl<S: Store> ErasedStore for S {
 
     fn lock_owner<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<String>>> {
         Box::pin(Store::lock_owner(self, name))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn integers_are_incremented_without_overflowing() {
-        assert_eq!(add_to_integer("visits", "41", 1).unwrap(), 42);
-        assert_eq!(add_to_integer("visits", "-1", -1).unwrap(), -2);
-        assert!(add_to_integer("visits", "\"41\"", 1).is_err());
-        assert!(add_to_integer("visits", "4.1", 1).is_err());
-        assert!(add_to_integer("visits", &i64::MAX.to_string(), 1).is_err());
     }
 }

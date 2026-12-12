@@ -6,7 +6,9 @@ use laravel::crypt::{Cipher, Encrypter};
 use laravel::http::{Json, Request};
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::validation::{Field, Rule, RuleError, Rules, Valid, Validate, ValidationError, ValidationRule};
+use laravel::validation::{
+    Field, InputValue, Rule, RuleError, Rules, Valid, Validate, ValidationError, ValidationRule,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -19,7 +21,7 @@ mod package {
 
     impl ValidationRule for Slug {
         async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
-            match field.value.and_then(Value::as_str) {
+            match field.value.and_then(InputValue::as_str) {
                 Some(value) if value.chars().all(|c| c.is_ascii_lowercase() || c == '-') => Ok(()),
                 _ => Err(RuleError::invalid(format!("The {} field must be a slug.", field.name))),
             }
@@ -43,7 +45,7 @@ mod package {
         async fn validate(&self, field: &Field<'_>) -> Result<(), RuleError> {
             if field
                 .value
-                .and_then(Value::as_str)
+                .and_then(InputValue::as_str)
                 .is_some_and(|value| value.starts_with(self.0))
             {
                 Ok(())
@@ -60,7 +62,7 @@ mod package {
 #[derive(Debug, Deserialize, Serialize, Validate)]
 struct Item {
     #[serde(alias = "title")]
-    #[validate(required, max_length = 5, package::Slug)]
+    #[validate(required, max_length(5), package::Slug)]
     name: String,
     quantity: u32,
 }
@@ -71,7 +73,7 @@ struct Order {
     #[serde(alias = "products")]
     #[validate(required, each)]
     items: Vec<Item>,
-    #[validate(each(required, max_length = 5, package::Slug))]
+    #[validate(each(required, max_length(5), package::Slug))]
     tags: Vec<String>,
     #[validate(package::StartsWith::new().prefix("order-"))]
     reference: String,
@@ -116,7 +118,7 @@ async fn list_rules_collect_custom_builtin_and_decoding_errors() {
             "items.2.quantity": ["The items.2.quantity field is required."],
             "tags.1": ["The tags.1 field must be a slug."],
             "tags.2": ["The tags.2 field is required."],
-            "tags.3": ["The tags.3 field must be a string.", "The tags.3 field must be a slug."],
+            "tags.3": ["The tags.3 field must be a string."],
             "reference": ["The reference field must start with order-."]
         }}));
 }
@@ -175,9 +177,9 @@ async fn lists_accept_json_and_sparse_form_keys_with_aliases() {
 struct Optional {
     #[validate(each)]
     items: Option<Vec<Option<Item>>>,
-    #[validate(each(required, max_length = 2))]
+    #[validate(each(required, max_length(2)))]
     required_tags: Option<Vec<Option<String>>>,
-    #[validate(each(max_length = 2, package::Slug))]
+    #[validate(each(max_length(2), package::Slug))]
     tags: Option<Vec<Option<String>>>,
 }
 
@@ -213,9 +215,8 @@ async fn nullable_lists_and_entries_preserve_required_semantics() {
 }
 
 #[derive(Debug, Deserialize, Validate)]
-#[expect(dead_code, reason = "only validation is exercised")]
 struct Node {
-    #[validate(required, max_length = 2)]
+    #[validate(required, max_length(2))]
     name: String,
     #[serde(default)]
     #[validate]
@@ -223,7 +224,6 @@ struct Node {
 }
 
 #[derive(Debug, Deserialize, Validate)]
-#[expect(dead_code, reason = "only validation is exercised")]
 struct Batch<T> {
     #[validate]
     entries: Vec<T>,
@@ -267,7 +267,7 @@ async fn malformed_lists_and_items_report_shapes_without_descendant_errors() {
     );
 }
 
-type RecordedValues = Arc<Mutex<Vec<(String, Option<Value>)>>>;
+type RecordedValues = Arc<Mutex<Vec<(String, Option<InputValue>)>>>;
 
 struct Recording {
     seen: RecordedValues,
@@ -309,7 +309,6 @@ impl ValidationRule for MatchesRoot {
 }
 
 #[derive(Debug, Deserialize, Validate)]
-#[expect(dead_code, reason = "only validation is exercised")]
 struct MatchingItem {
     #[serde(rename = "display", alias = "label")]
     #[validate(MatchesRoot)]
@@ -318,7 +317,6 @@ struct MatchingItem {
 
 #[derive(Debug, Deserialize, Validate)]
 #[validate(anyone)]
-#[expect(dead_code, reason = "only validation is exercised")]
 struct MatchingBatch {
     #[validate(each)]
     items: Vec<MatchingItem>,
@@ -384,7 +382,12 @@ async fn custom_rule_execution_and_list_paths_match_classic_fixtures() {
         );
         if fixture["kind"] == "custom" {
             for (name, value) in seen.lock().unwrap().iter() {
-                assert_eq!(value.as_ref(), fixture["input"].get(name), "{}", fixture["name"]);
+                assert_eq!(
+                    value,
+                    &fixture["input"].get(name).cloned().map(InputValue::from),
+                    "{}",
+                    fixture["name"]
+                );
             }
             let calls: Vec<_> = seen.lock().unwrap().iter().map(|(name, _)| name.clone()).collect();
             assert_eq!(

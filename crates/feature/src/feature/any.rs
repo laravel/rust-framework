@@ -36,7 +36,8 @@ use crate::error::Result;
 /// - JSON that doesn't fit the value type returns a `422` error that names the flag, and the store
 ///   keeps nothing.
 /// - A flag of another scope type, such as a team flag on `user.features()`, returns a `500` error.
-/// - `activate` on a rich flag, or `activate_with` on a `bool` flag, returns a `500` error.
+/// - `activate` on a rich flag returns a `500` error. `activate_with` on a `bool` flag takes `true`,
+///   and any other value returns a `422` error.
 ///
 /// An external flag, which a [store](super::FeatureStore::defined_for) defines and
 /// [`Features::find`](super::Features::find) returns, has no function or value type. Its value is
@@ -73,8 +74,8 @@ impl AnyFlag {
 
     /// Whether the flag has a rich value, `Option<T>`, which `activate_with` stores.
     ///
-    /// A flag that isn't rich is a `bool`, which `activate` stores. An external flag isn't rich,
-    /// and takes either method.
+    /// A flag that isn't rich is a `bool`, which `activate` stores, or `activate_with` with `true`.
+    /// An external flag isn't rich, and takes either method.
     #[must_use]
     pub const fn is_rich(&self) -> bool {
         match &self.0 {
@@ -151,14 +152,11 @@ pub fn similar(name: &str) -> Option<&'static str> {
     let unify = |name: &str| name.replace('-', "_");
     let wanted = unify(name);
 
-    let mut names: Vec<&'static str> = inventory::iter::<__Registration>
+    inventory::iter::<__Registration>
         .into_iter()
         .map(|flag| flag.name)
-        .collect();
-    names.sort_unstable();
-    names
-        .into_iter()
-        .find(|defined| *defined != name && unify(defined) == wanted)
+        .filter(|defined| *defined != name && unify(defined) == wanted)
+        .min()
 }
 
 /// Every flag the application defines, sorted by stored name.
@@ -173,11 +171,11 @@ impl __Flag for AnyFlag {
     type Value = Json;
 
     fn __is_active(value: &Json) -> bool {
-        *value != Json::Bool(false)
+        <&Self as __Flag>::__is_active(value)
     }
 
     fn __inactive() -> Json {
-        Json::Bool(false)
+        <&Self as __Flag>::__inactive()
     }
 
     async fn __write_everyone(self, value: Option<Json>) -> Result<()> {
@@ -199,7 +197,7 @@ impl __Flag for &AnyFlag {
     async fn __write_everyone(self, value: Option<Json>) -> Result<()> {
         match &self.0 {
             Kind::Defined(flag) => (flag.write_everyone)(value).await,
-            Kind::External(name) => check::external_write_everyone(name, value).await,
+            Kind::External(name) => check::write_everyone_json(name, value).await,
         }
     }
 }
@@ -216,13 +214,18 @@ impl<S: HasFeatures> __For<S> for AnyFlag {
 
 impl<S: HasFeatures> __For<S> for &AnyFlag {
     async fn __value(self, scope: Option<&S>) -> Result<Json> {
-        match &self.0 {
+        let (features, externals) = match &self.0 {
             Kind::Defined(flag) => {
                 AnyFlag::expect_scope::<S>(flag)?;
-                (flag.value)(erase(scope)).await
+                (vec![(*flag, erase(scope))], Vec::new())
             }
-            Kind::External(name) => check::external_value(name, check::key_of(scope)).await,
-        }
+            Kind::External(name) => (Vec::new(), vec![(name.to_string(), check::key_of(scope))]),
+        };
+
+        let mut values = check::values(features, externals).await?;
+        Ok(values
+            .remove(self.name())
+            .expect("`values` returns a value for every flag"))
     }
 
     async fn __write(self, scope: Option<&S>, value: Option<Json>) -> Result<()> {
@@ -231,7 +234,7 @@ impl<S: HasFeatures> __For<S> for &AnyFlag {
                 AnyFlag::expect_scope::<S>(flag)?;
                 (flag.write)(erase(scope), value).await
             }
-            Kind::External(name) => check::external_write(name, check::key_of(scope), value).await,
+            Kind::External(name) => check::write_json(name, check::key_of(scope), value).await,
         }
     }
 }
@@ -259,12 +262,6 @@ impl<I: Into<Input<Json>>> __ActivateWith<I> for AnyFlag {
     fn __with(&self, value: I) -> Result<Json> {
         let value = value.into().0;
 
-        if !self.is_rich() && !self.is_external() {
-            return Err(crate::error::fail(format!(
-                "the `{}` flag is a `bool`, so it activates with `activate`",
-                self.name()
-            )));
-        }
         if value == Json::Bool(false) {
             return Err(crate::abort_with(
                 422,

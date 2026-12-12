@@ -1,4 +1,4 @@
-//! The struct's own `#[validate(..)]` settings: its form name, who may submit it, and whether it's lenient.
+//! The struct's own `#[validate(..)]` settings: its form name and who may submit it.
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -9,7 +9,7 @@ use syn::{Attribute, DeriveInput, LitStr, Token};
 use super::builtins::BUILTINS;
 use super::entries::{FIELD_SETTINGS, closest};
 
-pub(super) const STRUCT_SETTINGS: [&str; 5] = ["form", "anyone", "authenticated", "authorize", "lenient"];
+pub(super) const STRUCT_SETTINGS: [&str; 4] = ["form", "anyone", "authenticated", "authorize"];
 
 /// The struct's own `#[validate(...)]` settings.
 pub(super) struct Settings {
@@ -17,8 +17,6 @@ pub(super) struct Settings {
     pub(super) form: Option<TokenStream>,
     /// Who may submit the input, so the derive implements `ValidatesRequest`.
     pub(super) authorize: Option<Authorize>,
-    /// Whether the input leaves out each field that fails, from `lenient`.
-    pub(super) lenient: bool,
 }
 
 /// Who may submit the input.
@@ -102,7 +100,6 @@ impl Authorize {
 pub(super) fn settings(attrs: &[Attribute]) -> syn::Result<Settings> {
     let mut form = None;
     let mut authorize = None;
-    let mut lenient = false;
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("validate")) {
         let rules_error = || syn::Error::new_spanned(attr, "validation rules belong on input fields");
         let syn::Meta::List(list) = &attr.meta else {
@@ -127,13 +124,6 @@ pub(super) fn settings(attrs: &[Attribute]) -> syn::Result<Settings> {
                 authorize = Some(who);
                 return Ok(());
             }
-            if meta.path.is_ident("lenient") {
-                if lenient {
-                    return Err(meta.error("the input is already lenient"));
-                }
-                lenient = true;
-                return Ok(());
-            }
             if !meta.path.is_ident("form") {
                 return Err(unknown_setting(&meta.path).unwrap_or_else(rules_error));
             }
@@ -155,11 +145,7 @@ pub(super) fn settings(attrs: &[Attribute]) -> syn::Result<Settings> {
             }
         }
     });
-    Ok(Settings {
-        form,
-        authorize,
-        lenient,
-    })
+    Ok(Settings { form, authorize })
 }
 
 /// The error for a lowercase name that is neither a struct setting nor a field's rule or setting.
@@ -175,9 +161,7 @@ fn unknown_setting(path: &syn::Path) -> Option<syn::Error> {
     }
     let help = match closest(&name, STRUCT_SETTINGS.into_iter()) {
         Some(setting) => format!("did you mean `{setting}`?"),
-        None => {
-            "the struct takes `form = \"...\"`, `anyone`, `authenticated`, `authorize(...)`, or `lenient`".to_owned()
-        }
+        None => "the struct takes `form = \"...\"`, `anyone`, `authenticated`, or `authorize(...)`".to_owned(),
     };
     Some(syn::Error::new_spanned(
         path,

@@ -50,7 +50,7 @@ fn coordinated(store: laravel::cache::MemoryStore) -> ApplicationBuilder {
 
 #[tokio::test]
 async fn each_task_runs_in_a_span_inside_the_commands() {
-    let (lines, _guard) = crate::logging::Lines::capture();
+    let (lines, _guard) = crate::support::Lines::capture();
     let app = configure()
         .with_schedule(|schedule, _| {
             schedule
@@ -65,8 +65,20 @@ async fn each_task_runs_in_a_span_inside_the_commands() {
     assert_eq!(
         lines.find("heartbeat")["spans"],
         serde_json::json!([
-            { "name": "command", "command": "schedule:run", "otel.name": "schedule:run" },
-            { "name": "scheduled_task", "task": "heartbeat", "otel.name": "heartbeat" },
+            {
+                "name": "command",
+                "command": "schedule:run",
+                "otel.name": "schedule:run",
+                "sentry.name": "schedule:run",
+                "sentry.op": "console.command",
+            },
+            {
+                "name": "scheduled_task",
+                "task": "heartbeat",
+                "otel.name": "heartbeat",
+                "sentry.name": "heartbeat",
+                "sentry.op": "schedule.task",
+            },
         ])
     );
 }
@@ -1252,7 +1264,7 @@ async fn closures_are_listed_by_where_theyre_scheduled_and_functions_by_their_pa
     let listing = app.command("schedule:list --json").await;
     let listing: serde_json::Value = serde_json::from_str(listing.output()).unwrap();
 
-    assert_eq!(listing[0]["command"], "integration::schedule::prune");
+    assert_eq!(listing[0]["command"], "queue::schedule::prune");
     assert_eq!(listing[1]["command"], format!("Closure at: tests/schedule.rs:{line}"));
 }
 
@@ -1862,7 +1874,7 @@ fn invalid_cron_definitions_fail_startup_with_the_task_name(#[case] expression: 
 
 #[test]
 fn invalid_times_and_process_options_fail_at_startup() {
-    let schedules: [fn(&mut laravel::schedule::Schedule); 8] = [
+    let schedules: [fn(&mut laravel::schedule::Schedule); 9] = [
         |schedule| {
             schedule.call(|| async {}).daily_at("25:00");
         },
@@ -1889,6 +1901,9 @@ fn invalid_times_and_process_options_fail_at_startup() {
         },
         |schedule| {
             schedule.command("schedule:clear-cache");
+        },
+        |schedule| {
+            schedule.command("schedule:interrupt");
         },
     ];
     for schedule in schedules {
@@ -1970,4 +1985,62 @@ async fn command_lines_split_into_the_command_and_its_arguments() {
     app.command("schedule:list")
         .await
         .assert_output_contains("greet 'Taylor Otwell' --no-interaction");
+}
+
+#[derive(laravel::queue::Queueable)]
+struct ScheduledDigest {
+    edition: String,
+}
+
+#[laravel::queue::job]
+impl ScheduledDigest {
+    async fn handle(self, records: Inject<Records>) {
+        records.push(format!("digest:{}", self.edition));
+    }
+}
+
+#[tokio::test]
+async fn scheduled_jobs_dispatch_with_queue_and_connection_overrides() {
+    let app = configure()
+        .with_config(|config, _| {
+            config
+                .queue
+                .add_connection("secondary", laravel::config::queue::ConnectionConfig::Sync);
+        })
+        .with_schedule(|schedule, _| {
+            schedule
+                .job(ScheduledDigest {
+                    edition: "morning".to_owned(),
+                })
+                .on_connection("secondary")
+                .on_queue("emails")
+                .weekly_on(Weekday::Monday, "08:00")
+                .on_one_runner();
+        })
+        .create();
+
+    at(&app, "2026-10-05T08:00:00Z");
+
+    let queue = app.scope(async || laravel::queue::fake()).await;
+    app.command("schedule:run").await.assert_successful();
+
+    queue.assert_pushed_where::<ScheduledDigest>(|job| {
+        job.edition == "morning" && job.connection() == "secondary" && job.queue() == "emails"
+    });
+    // Running again dispatches a fresh copy without needing `Clone` on the job...
+    at(&app, "2026-10-12T08:00:00Z");
+    app.command("schedule:run").await.assert_successful();
+    queue.assert_pushed_times::<ScheduledDigest>(2);
+}
+
+#[test]
+fn misplaced_job_options_stop_startup() {
+    let bad_queue = configure()
+        .with_schedule(|schedule, _| {
+            schedule.call(|| async {}).on_queue("emails").daily();
+        })
+        .try_create()
+        .unwrap_err()
+        .to_string();
+    assert!(bad_queue.contains("only supported for scheduled jobs"), "{bad_queue}");
 }

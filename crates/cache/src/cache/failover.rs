@@ -62,13 +62,15 @@ impl FailoverStore {
                 }
                 Err(error) => {
                     if member.started_failing() {
-                        tracing::warn!(
-                            target: "laravel::cache",
-                            store = %self.name,
-                            failed_store = %member.name,
-                            %error,
-                            "The cache failed over to its next store",
-                        );
+                        crate::foundation::telemetry::logging(&error, || {
+                            tracing::warn!(
+                                target: crate::foundation::telemetry::CACHE_TARGET,
+                                store = %self.name,
+                                failed_store = %member.name,
+                                %error,
+                                "The cache failed over to its next store",
+                            )
+                        });
                     }
                     last_error = Some(error);
                 }
@@ -90,7 +92,7 @@ impl FailoverStore {
 impl Member {
     /// Whether to skip the store, because it failed less than [`COOLDOWN`] ago. Once the cooldown
     /// passes, the first operation to ask tries the store again, and the others skip it for another
-    /// cooldown...
+    /// cooldown.
     fn should_skip(&self) -> bool {
         let now = crate::clock::system_now();
         let mut retry_at = self.retry_at();
@@ -164,7 +166,7 @@ impl Store for FailoverStore {
         self.attempt(|store| store.put_many(values.clone(), ttl)).await
     }
 
-    async fn prune(&self) -> Result<()> {
+    async fn prune(&self) -> Result<bool> {
         self.attempt(|store| store.prune()).await
     }
 

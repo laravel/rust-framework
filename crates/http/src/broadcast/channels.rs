@@ -1,3 +1,4 @@
+use std::any::TypeId;
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
@@ -12,7 +13,6 @@ use serde_json::{Value, json};
 use crate::Result;
 use crate::config::broadcasting::ConnectionConfig;
 use crate::http::Request;
-use crate::routing::CurrentRoute;
 
 /// A presence channel subscriber's identity: an ID, plus information that the channel's other
 /// subscribers see. A [`Channels::presence`] handler returns it.
@@ -71,16 +71,18 @@ struct Route {
     kind: Kind,
     pattern: String,
     segments: Vec<Segment>,
+    extractors: Arc<[TypeId]>,
     authorize: Authorize,
 }
 
 /// The handlers that decide who may subscribe to private and presence channels.
 ///
 /// Register them with [`Routing::channels`](crate::routing::Routing::channels), which adds
-/// `POST /broadcasting/auth` to the `web` group, where sessions and CSRF protection apply. Your
-/// handlers check the user and decide whether they may subscribe. To use another path, other
-/// middleware, or another broadcast connection, route a `Channels` as an ordinary `POST` handler
-/// instead.
+/// `POST /broadcasting/auth` to the `web` group with scoped model bindings, where sessions and CSRF
+/// protection apply. Your handlers check the user and decide whether they may subscribe. To use
+/// another path, other middleware, or another broadcast connection, route a `Channels` as an
+/// ordinary `POST` handler instead (chain [`scope_bindings`](crate::routing::Route::scope_bindings)
+/// on that route if your channels use nested model bindings).
 ///
 /// Patterns leave out the `private-` or `presence-` prefix. A pattern must match the whole channel
 /// name, and matching is case-sensitive. A `{parameter}` matches one nonempty segment between
@@ -141,6 +143,7 @@ impl Channels {
         self.register(
             Kind::Private,
             pattern,
+            H::extractors(),
             Arc::new(move |request| {
                 let handler = handler.clone();
                 Box::pin(async move {
@@ -171,6 +174,7 @@ impl Channels {
         self.register(
             Kind::Presence,
             pattern,
+            H::extractors(),
             Arc::new(move |request| {
                 let handler = handler.clone();
                 Box::pin(async move {
@@ -192,7 +196,7 @@ impl Channels {
     }
 
     #[track_caller]
-    fn register(&mut self, kind: Kind, pattern: &str, authorize: Authorize) -> &mut Self {
+    fn register(&mut self, kind: Kind, pattern: &str, extractors: Arc<[TypeId]>, authorize: Authorize) -> &mut Self {
         assert!(
             !self
                 .routes
@@ -225,6 +229,7 @@ impl Channels {
             kind,
             pattern: pattern.to_owned(),
             segments,
+            extractors,
             authorize,
         });
         self
@@ -237,24 +242,14 @@ impl Channels {
         }
         let socket = request
             .input("socket_id")
-            .and_then(Value::as_str)
+            .and_then(crate::http::input::InputValue::as_str)
             .ok_or_else(|| crate::abort_with(400, "Broadcast authorization requires a `socket_id` string."))?;
         super::validate_socket(socket)?;
         let wire = request
             .input("channel_name")
-            .and_then(Value::as_str)
+            .and_then(crate::http::input::InputValue::as_str)
             .ok_or_else(|| crate::abort_with(400, "Broadcast authorization requires a `channel_name` string."))?;
-        let (kind, logical) = if wire.starts_with("private-encrypted-") {
-            return Err(crate::abort(403));
-        } else if let Some(name) = wire.strip_prefix("private-") {
-            super::Channel::private(name).map_err(|_| crate::abort_with(400, "Invalid broadcast channel name."))?;
-            (Kind::Private, name)
-        } else if let Some(name) = wire.strip_prefix("presence-") {
-            super::Channel::presence(name).map_err(|_| crate::abort_with(400, "Invalid broadcast channel name."))?;
-            (Kind::Presence, name)
-        } else {
-            return Err(crate::abort(403));
-        };
+        let (kind, logical) = requested_channel(wire)?;
         let (route, captures) = self
             .routes
             .iter()
@@ -263,22 +258,22 @@ impl Channels {
             .ok_or_else(|| crate::abort(403))?;
         let config = crate::config();
         let connection = self.connection.as_ref().unwrap_or(&config.broadcasting.default);
-        let settings = match config
-            .broadcasting
-            .connection(connection)
-            .map_err(|error| crate::error::fail(error))?
-        {
-            ConnectionConfig::Reverb(settings) => settings,
-            ConnectionConfig::Log | ConnectionConfig::Discard => return Err(crate::abort(403)),
-            _ => unreachable!("every broadcast connection the configuration defines is handled above"),
-        };
+        let settings =
+            match super::connection(&config.broadcasting, connection).map_err(|error| crate::error::fail(error))? {
+                ConnectionConfig::Reverb(settings) => settings,
+                ConnectionConfig::Log | ConnectionConfig::Discard => return Err(crate::abort(403)),
+                _ => unreachable!("every broadcast connection the configuration defines is handled above"),
+            };
         let socket = socket.to_owned();
         let wire = wire.to_owned();
-        let mut raw = request.into_http();
-        raw.extensions_mut()
-            .get_mut::<CurrentRoute>()
+        let mut current = request
+            .current_route()
             .expect("channels run as a route's handler")
-            .params = captures;
+            .clone();
+        current.params = captures;
+        current.extractors = Some(Arc::clone(&route.extractors));
+        let mut raw = request.into_http();
+        raw.extensions_mut().insert(current);
         let member = match (route.authorize)(raw).await {
             Ok(member) => member,
             Err(response) => return Ok(response),
@@ -294,6 +289,23 @@ impl Channels {
         let response = super::grant(settings, &socket, &wire, channel_data);
         Ok(axum::Json(response).into_response())
     }
+}
+
+/// The kind and name of the channel a subscription asks to join. Only private and presence
+/// channels need authorization, and encrypted channels aren't supported, so others are forbidden.
+fn requested_channel(wire: &str) -> Result<(Kind, &str)> {
+    let (kind, name, channel) = if wire.starts_with("private-encrypted-") {
+        return Err(crate::abort(403));
+    } else if let Some(name) = wire.strip_prefix("private-") {
+        (Kind::Private, name, super::Channel::private(name))
+    } else if let Some(name) = wire.strip_prefix("presence-") {
+        (Kind::Presence, name, super::Channel::presence(name))
+    } else {
+        return Err(crate::abort(403));
+    };
+    channel.map_err(|_| crate::abort_with(400, "Invalid broadcast channel name."))?;
+
+    Ok((kind, name))
 }
 
 impl Route {
@@ -313,8 +325,8 @@ impl Route {
 }
 
 impl crate::routing::Handler<(Channels,)> for Channels {
-    fn into_method_router(self, filter: axum::routing::MethodFilter) -> axum::routing::MethodRouter {
-        axum::routing::on(filter, self)
+    fn into_method_router(self, filter: axum::routing::MethodFilter) -> (axum::routing::MethodRouter, Arc<[TypeId]>) {
+        (axum::routing::on(filter, self), Arc::from([]))
     }
 }
 
@@ -336,6 +348,10 @@ impl Handler<(Channels,), ()> for Channels {
 #[doc(hidden)]
 pub trait ChannelHandler<T, D>: Clone + Send + Sync + 'static {
     fn call(self, request: axum::extract::Request) -> BoxFuture<'static, std::result::Result<D, Response>>;
+
+    fn extractors() -> Arc<[TypeId]> {
+        Arc::from([])
+    }
 }
 
 trait IntoDecision<D> {
@@ -377,12 +393,16 @@ where
     }
 }
 
-/// Turns an extractor's `404` rejection into a `403`, so that a channel name whose model is
-/// missing, or whose parameter doesn't parse, denies the subscription. Other rejections pass
+/// Turns an extractor's `404` or unauthenticated rejection into a `403`, so that a guest, a
+/// missing model, or a parameter that doesn't parse denies the subscription. Other rejections pass
 /// through unchanged.
 fn rejected(rejection: impl IntoResponse) -> Response {
     let response = rejection.into_response();
-    if response.status() == http::StatusCode::NOT_FOUND {
+    if matches!(
+        response.status(),
+        http::StatusCode::NOT_FOUND | http::StatusCode::UNAUTHORIZED
+    ) || response.extensions().get::<crate::auth::GuestRejected>().is_some()
+    {
         return crate::abort(403).into_response();
     }
 
@@ -396,8 +416,8 @@ macro_rules! channel_handler {
             F: FnOnce($($part,)* $last) -> Fut + Clone + Send + Sync + 'static,
             Fut: Future + Send + 'static,
             Fut::Output: IntoDecision<D>,
-            $($part: FromRequestParts<()> + Send,)*
-            $last: FromRequest<(), M> + Send,
+            $($part: FromRequestParts<()> + Send + 'static,)*
+            $last: FromRequest<(), M> + Send + 'static,
             M: 'static,
         {
             fn call(self, request: axum::extract::Request) -> BoxFuture<'static, std::result::Result<D, Response>> {
@@ -409,6 +429,10 @@ macro_rules! channel_handler {
                     self($($value,)* $last_value).await.into_decision().map_err(IntoResponse::into_response)
                 })
             }
+
+            fn extractors() -> Arc<[TypeId]> {
+                Arc::from([$(TypeId::of::<$part>(),)* TypeId::of::<$last>()])
+            }
         }
     };
 }
@@ -418,7 +442,7 @@ where
     F: FnOnce(A) -> Fut + Clone + Send + Sync + 'static,
     Fut: Future + Send + 'static,
     Fut::Output: IntoDecision<D>,
-    A: FromRequest<(), M> + Send,
+    A: FromRequest<(), M> + Send + 'static,
     M: 'static,
 {
     fn call(self, request: axum::extract::Request) -> BoxFuture<'static, std::result::Result<D, Response>> {
@@ -429,6 +453,10 @@ where
                 .into_decision()
                 .map_err(IntoResponse::into_response)
         })
+    }
+
+    fn extractors() -> Arc<[TypeId]> {
+        Arc::from([TypeId::of::<A>()])
     }
 }
 
@@ -449,16 +477,18 @@ channel_handler!(A1:a1, A2:a2, A3:a3, A4:a4, A5:a5, A6:a6, A7:a7, A8:a8, A9:a9, 
 channel_handler!(A1:a1, A2:a2, A3:a3, A4:a4, A5:a5, A6:a6, A7:a7, A8:a8, A9:a9, A10:a10, A11:a11, A12:a12, A13:a13, A14:a14, A15:a15, ; A16:a16);
 
 impl crate::routing::Routing {
-    /// Registers broadcast channel authorization at `POST /broadcasting/auth`, in the `web` group.
+    /// Registers broadcast channel authorization at `POST /broadcasting/auth`, in the `web` group
+    /// with scoped model bindings.
     ///
-    /// Each channel's handler decides who may join the channel. The endpoint denies a channel that
-    /// no handler's pattern matches with a `403`. To use a custom path, middleware, or connection,
-    /// register [`Channels`] as an ordinary `POST` handler instead.
+    /// Each channel's handler decides who may join the channel. Nested model captures such as
+    /// `teams.{team}.orders.{order}` scope the child model to its parent. The endpoint denies a
+    /// channel that no handler's pattern matches with a `403`. To use a custom path, middleware, or
+    /// connection, register [`Channels`] as an ordinary `POST` handler instead.
     pub fn channels(&mut self, register: impl FnOnce(&mut Channels) + 'static) -> &mut Self {
         self.web(move |routes| {
             let mut channels = Channels::default();
             register(&mut channels);
-            routes.post("/broadcasting/auth", channels);
+            routes.post("/broadcasting/auth", channels).scope_bindings();
         })
     }
 }

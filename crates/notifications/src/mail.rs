@@ -6,8 +6,7 @@ pub mod attachment;
 mod drivers;
 mod email;
 mod fake;
-#[doc(hidden)]
-pub mod message;
+mod message;
 #[doc(hidden)]
 pub mod pending;
 mod recipients;
@@ -15,8 +14,7 @@ pub mod resend;
 #[cfg(feature = "ses")]
 mod ses;
 mod text;
-#[doc(hidden)]
-pub mod transport;
+mod transport;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -31,7 +29,7 @@ pub use self::address::{Address, Recipients};
 pub use self::attachment::Attachment;
 #[doc(hidden)]
 pub use self::drivers::Factories;
-pub use self::drivers::{Drivers, MailerDefinition};
+pub use self::drivers::{Drivers, DriversInternals, MailerDefinition};
 pub use self::email::{Email, SentMessage, TransportOption};
 pub use self::fake::{MailFake, QueuedEmail, SentEmail, fake};
 pub use self::message::{Body, Mailable, Message};
@@ -192,7 +190,7 @@ pub fn render<M: Mailable>(mailable: M) -> Result<Email> {
     pending::render(&context, &mailable, message::Envelope::default())
 }
 
-/// Reject text that would break a header onto another line...
+/// Reject text that would break a header onto another line.
 fn check_line(value: &str, what: &str) -> Result<()> {
     if value.chars().any(|c| c.is_control() && c != '\t') {
         return Err(crate::error::fail(format!(
@@ -204,7 +202,7 @@ fn check_line(value: &str, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// Accept only the characters that both Resend and SES allow in tag names and values...
+/// Accept only the characters that both Resend and SES allow in tag names and values.
 fn check_token(value: &str, what: &str) -> Result<()> {
     let valid = !value.is_empty()
         && value.len() <= 256

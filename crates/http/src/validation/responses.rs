@@ -13,19 +13,20 @@ impl Redirect {
     /// read them as `errors`. Like [`with`](Self::with), it requires a session.
     ///
     /// The messages are stored under the name of their [form](InvalidInput::for_form). Errors without
-    /// a form name belong to the form of the type the request validated, such as `login` for a
-    /// handler that took a `Valid<Login>` with `#[validate(form = "login")]`. Calling
+    /// an explicit name use the request's `_form` field or the validated type's form, such as `login`
+    /// for a handler that took a `Valid<Login>` with `#[validate(form = "login")]`. Calling
     /// this for two different forms flashes both sets of errors. Calling it again for the same form
     /// replaces that form's earlier errors.
     pub fn with_errors(mut self, errors: impl Borrow<InvalidInput>) -> Self {
         let errors = errors.borrow();
+        let form = errors.page_form();
         let messages = serde_json::json!(errors.errors());
 
         if let Some((_, Value::Object(forms))) = self.flash.0.iter_mut().find(|(key, _)| key == "errors") {
-            forms.insert(errors.page_form().to_owned(), messages);
+            forms.insert(form, messages);
             return self;
         }
-        self.with("errors", serde_json::json!({ errors.page_form(): messages }))
+        self.with("errors", serde_json::json!({ form: messages }))
     }
 }
 

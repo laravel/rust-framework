@@ -14,7 +14,7 @@ use laravel::testing::{MakesConsoleRequests, TestCommandResult};
 use laravel::time::{Timestamp, ToSpan};
 
 use crate::queue::Records;
-use crate::redis::{key, server};
+use crate::support::redis::{key, server};
 
 #[derive(Queueable)]
 struct Flaky {
@@ -357,7 +357,7 @@ async fn released_jobs_go_to_the_back_of_the_queue_and_delayed_jobs_wait() {
     app.scope(async || Note("cleared later".into()).dispatch().delay(1.minutes()).await)
         .await
         .unwrap();
-    app.command("queue:clear")
+    app.command("queue:clear --force")
         .await
         .assert_successful()
         .assert_error_output_contains("2 jobs cleared from `redis:");
@@ -502,6 +502,39 @@ async fn a_waiting_worker_takes_a_job_once_it_is_pushed_and_stopping_it_loses_no
     result.assert_successful();
     let after = state(&app, &queue).await;
     assert_eq!((after.available.len(), after.notify), (1, 1), "{after:?}");
+}
+
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_REDIS_URL pointing to a disposable Redis server"]
+async fn a_waiting_worker_whose_job_was_taken_leaves_no_stale_notify_token() {
+    let (app, queue) = application(Some(Duration::from_secs(10)));
+    let mut redis = app.resolve::<RedisManager>().await.default_connection().unwrap();
+
+    // Wake a blocked worker on an empty queue, as when another worker stole the job...
+    let worker = app.command("queue:work --stop-when-empty");
+    let wake = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let () = client::cmd("RPUSH")
+            .arg(format!("queues:{{{queue}}}:notify"))
+            .arg(1)
+            .query_async(&mut redis)
+            .await
+            .unwrap();
+    };
+    let (result, ()) = tokio::join!(worker, wake);
+    result.assert_successful();
+    assert_eq!(state(&app, &queue).await, empty());
+
+    // A stale token already on `notify` is cleared on the next reserve, so waiting still blocks...
+    let () = client::cmd("RPUSH")
+        .arg(format!("queues:{{{queue}}}:notify"))
+        .arg(1)
+        .query_async(&mut redis)
+        .await
+        .unwrap();
+    let waiting = tokio::time::timeout(Duration::from_millis(500), app.command("queue:work --stop-when-empty")).await;
+    assert!(waiting.is_err(), "the worker should keep blocking in BLPOP");
+    assert_eq!(state(&app, &queue).await, empty());
 }
 
 async fn sizes(app: &Application, queue: &str) -> QueueSizes {
@@ -660,7 +693,7 @@ async fn each_queue_keeps_its_jobs_on_one_node_of_a_cluster() {
         .collect();
     let expected: Vec<_> = queues.iter().map(|queue| format!("{queue} as attempt 1")).collect();
     assert_eq!(notes, expected, "each queue's job ran, in the queues' order");
-    app.command(&format!("queue:clear --queue={}", queues[0]))
+    app.command(&format!("queue:clear --force --queue={}", queues[0]))
         .await
         .assert_successful()
         .assert_error_output_contains("1 job cleared from `redis:");

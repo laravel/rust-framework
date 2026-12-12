@@ -20,7 +20,7 @@ use laravel::view::{data, view};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::support::TempDir;
+use crate::support::{Lines, TempDir};
 
 struct OrderShipped {
     order_id: u64,
@@ -714,7 +714,7 @@ async fn a_missing_resend_key_fails_the_send_not_the_startup() {
             .await
             .unwrap_err();
 
-        assert!(error.to_string().contains("set `RESEND_KEY`"));
+        assert!(error.to_string().contains("set `RESEND_API_KEY`"));
         http.assert_sent_count(0);
     })
     .await;
@@ -964,9 +964,15 @@ async fn uploads_attach_their_detected_content_type_and_client_name() {
     let app = configure(&root)
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {
+                #[derive(serde::Deserialize, laravel::validation::Validate)]
+                #[validate(anyone)]
+                struct Feedback {
+                    #[validate(required)]
+                    screenshot: laravel::http::UploadedFile,
+                }
                 route.post("/feedback", |request: laravel::http::Request| async move {
-                    let upload = request.file("screenshot").expect("the upload");
-                    let screenshot = Attachment::from_upload(upload).await?;
+                    let feedback: Feedback = request.validate().await?;
+                    let screenshot = Attachment::from_upload(&feedback.screenshot).await?;
                     mail::to("support@acme.test")
                         .send(Message::new().text("New feedback").attach(screenshot))
                         .await?;
@@ -1257,7 +1263,8 @@ async fn ses_sends_raw_mime_with_every_recipient_in_the_envelope() {
     assert_eq!(sent.id(), Some("ses-message-1"));
     let (path, body) = received.lock().unwrap()[0].clone();
     assert_eq!(path, "/v2/email/outbound-emails");
-    assert_eq!(body["FromEmailAddress"], "orders@acme.test");
+    // SES would put a `FromEmailAddress` over the raw `From` header and drop the display name...
+    assert_eq!(body.get("FromEmailAddress"), None);
     assert_eq!(
         body["Destination"],
         json!({
@@ -1275,6 +1282,11 @@ async fn ses_sends_raw_mime_with_every_recipient_in_the_envelope() {
     )
     .unwrap();
     assert!(raw.contains("Subject: Hi") && raw.contains("Hello"), "{raw}");
+    // "Café Zoë", encoded...
+    assert!(
+        raw.contains("From: =?utf-8?B?Q2Fmw6kgWm/Dqw==?= <orders@acme.test>"),
+        "{raw}"
+    );
     assert!(!raw.contains("audit@acme.test"), "{raw}");
     assert!(raw.contains("xn--bcher-kva.de") && !raw.contains("bücher"), "{raw}");
 }
@@ -1283,10 +1295,10 @@ async fn ses_sends_raw_mime_with_every_recipient_in_the_envelope() {
 #[tokio::test]
 async fn queued_and_background_email_waits_for_the_commit_and_rollbacks_discard_it() {
     use laravel::config::database::ConnectionConfig;
-    use laravel::db::{self, sqlx::Sqlite};
+    use laravel::db;
 
     async fn transaction(work: impl AsyncFnOnce() -> laravel::Result<()>, commit: bool) {
-        let result = db::default_connection_for::<Sqlite>()
+        let result = db::default_connection()
             .unwrap()
             .transaction(async |_| {
                 work().await?;
@@ -1578,4 +1590,36 @@ async fn loaded_relationships_work_directly_as_mail_recipients() -> laravel::Res
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+async fn log_mailer_logs_text_body_at_info() -> laravel::Result<()> {
+    let app = Application::configure().create();
+    let (lines, _guard) = Lines::capture();
+
+    app.scope(async || {
+        mail::to("taylor@laravel.com")
+            .send(
+                Message::new()
+                    .subject("Reset password")
+                    .html("<p>Click https://example.test/reset</p>")
+                    .text("Visit https://example.test/reset to reset your password."),
+            )
+            .await
+    })
+    .await?;
+
+    let info_line = lines.find("Mail logged");
+    assert_eq!(info_line["level"], "INFO");
+    assert_eq!(
+        info_line["fields"]["text"],
+        "Visit https://example.test/reset to reset your password."
+    );
+    assert!(info_line["fields"].get("html").is_none());
+
+    let html_line = lines.find("Mail logged HTML");
+    assert_eq!(html_line["level"], "DEBUG");
+    assert_eq!(html_line["fields"]["html"], "<p>Click https://example.test/reset</p>");
+
+    Ok(())
 }

@@ -26,9 +26,9 @@ use serde::de::{self, Deserialize, Deserializer, Visitor};
 /// #[derive(Deserialize, Validate)]
 /// #[validate(anyone)]
 /// pub struct EditProfile {
-///     #[validate(required, max_length = 255)]
+///     #[validate(required, max_length(255))]
 ///     pub name: Sometimes<String>,
-///     #[validate(max_length = 1000)]
+///     #[validate(max_length(1000))]
 ///     pub bio: Sometimes<Option<String>>,
 /// }
 ///

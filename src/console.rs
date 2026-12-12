@@ -66,8 +66,8 @@ pub(crate) use laravel_console::console::*;
 #[doc(inline)]
 pub use laravel_console::console::{
     Choice, ChoicePrompt, Command, CommandResult, Commands, Console, MultiselectPrompt, PasswordPrompt, Progress,
-    ProgressGroup, ProgressUpdate, Prompt, PromptError, Signal, Signals, Suggest, Verbosity, clap, command, commands,
-    escape_markup,
+    ProgressGroup, ProgressUpdate, Prompt, PromptError, Shutdown, Signal, Signals, Suggest, Verbosity, clap, command,
+    commands, escape_markup,
 };
 #[cfg(test)]
 mod tests {

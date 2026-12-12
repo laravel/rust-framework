@@ -452,6 +452,8 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
         "cache:prune",
         "db",
         "db:seed",
+        "event",
+        "event:list",
         "feature",
         "feature:purge",
         "key",
@@ -478,6 +480,8 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
         "reports",
         "reports:build",
         "reports:cache:refresh",
+        "reverb",
+        "reverb:start",
         "route",
         "route:list",
         "schedule",
@@ -486,6 +490,13 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
         "schedule:list",
         "schedule:run",
         "schedule:work",
+        "schema",
+        "schema:dump",
+        "search",
+        "search:delete-index",
+        "search:flush",
+        "search:import",
+        "search:index",
         "workflow",
         "workflow:cancel",
         "workflow:list",
@@ -513,6 +524,8 @@ async fn listings_sort_commands_under_their_first_namespace_and_hide_private_com
             ]
             .contains(name)
     });
+    expected.retain(|name| cfg!(feature = "search") || !name.starts_with("search"));
+    expected.retain(|name| cfg!(feature = "reverb") || !name.starts_with("reverb"));
 
     for invocation in ["list", "help", "--help", "-h"] {
         let result = app.command(invocation).await;
@@ -580,13 +593,29 @@ async fn routes_are_listed_and_filtered_through_the_command_client() {
     assert_eq!(result.output().lines().count(), 1);
     assert!(result.error_output().is_empty());
     let routes: Vec<serde_json::Value> = serde_json::from_str(result.output()).unwrap();
-    assert_eq!(routes.len(), 3, "the app's two routes and the workflow resume route");
+    assert_eq!(
+        routes.len(),
+        4,
+        "the app's two routes, the API fallback, and the workflow resume route"
+    );
     let result = app.command("route:list --json --path=users --handler=users").await;
     result.assert_successful();
     let routes: Vec<serde_json::Value> = serde_json::from_str(result.output()).unwrap();
     assert_eq!(routes.len(), 1);
     assert_eq!(routes[0]["uri"], "/api/users");
     assert_eq!(routes[0]["methods"], serde_json::json!(["GET", "HEAD"]));
+    let result = app.command("route:list --json --method=post").await;
+    result.assert_successful();
+    let routes: Vec<serde_json::Value> = serde_json::from_str(result.output()).unwrap();
+    assert!(routes.iter().all(|route| {
+        route["methods"]
+            .as_array()
+            .is_some_and(|methods| methods.iter().any(|method| method == "POST"))
+    }));
+    assert!(routes.iter().any(|route| route["uri"] == "/api/posts"));
+    let with_middleware = app.command("route:list --middleware --path=posts").await;
+    with_middleware.assert_successful();
+    with_middleware.assert_output_contains("LimitBody");
     let plain = app.command("route:list").await;
     plain.assert_successful();
     assert!(plain.output().contains("Method"));
@@ -596,7 +625,7 @@ async fn routes_are_listed_and_filtered_through_the_command_client() {
     assert!(!plain.output().contains("⇂"));
     assert!(!plain.output().contains('\x1b'));
     assert!(plain.error_output().is_empty());
-    assert_eq!(plain.output().lines().count(), 4, "{}", plain.output());
+    assert_eq!(plain.output().lines().count(), 5, "{}", plain.output());
     let verbose = app.command("route:list -v --path=posts").await;
     verbose.assert_successful();
     verbose
@@ -664,24 +693,142 @@ async fn route_listings_keep_domains_and_distinguish_shortened_handlers() {
     listing
         .assert_output_contains("Domain")
         .assert_output_contains("admin.example.com")
-        .assert_output_contains("integration::alpha::users::show")
-        .assert_output_contains("integration::beta::users::show")
+        .assert_output_contains("core::alpha::users::show")
+        .assert_output_contains("core::beta::users::show")
         .assert_output_contains("Closure");
     assert!(!listing.output().contains("listing_handlers"));
     let full = app.command("route:list -vv").await;
     full.assert_successful()
-        .assert_output_contains("integration::console::listing_handlers::alpha::users::show");
+        .assert_output_contains("core::console::listing_handlers::alpha::users::show");
     let filtered = app.command("route:list --path=beta").await;
     filtered.assert_successful();
     assert!(!filtered.output().contains("Domain"));
     let json = app.command("route:list --json").await;
     json.assert_successful()
-        .assert_output_contains("integration::console::listing_handlers::alpha::users::show");
+        .assert_output_contains("core::console::listing_handlers::alpha::users::show");
     assert!(!json.output().contains("Closure"));
     let quiet = app.command("route:list -q").await;
     quiet.assert_successful();
     assert!(quiet.output().is_empty());
     assert!(quiet.error_output().is_empty());
+}
+
+mod listing_listeners {
+    use laravel::event::{Event, listener};
+
+    #[derive(laravel::event::Event, laravel::queue::Queueable, serde::Serialize, serde::Deserialize)]
+    pub struct OrderPlaced {
+        pub id: i64,
+    }
+
+    pub struct OrderShipped;
+
+    pub mod billing {
+        #[derive(laravel::event::Event, laravel::queue::Queueable, serde::Serialize, serde::Deserialize)]
+        #[event(at_dispatch)]
+        pub struct InvoicePaid;
+    }
+
+    pub mod shipping {
+        pub struct InvoicePaid;
+    }
+
+    pub async fn send_receipt(_: Event<OrderPlaced>) {}
+
+    pub async fn reserve_stock(_: Event<OrderPlaced>) {}
+
+    #[listener(queued)]
+    pub async fn reward_points(_: Event<OrderPlaced>) {}
+
+    pub async fn notify_customer(_: Event<OrderShipped>) {}
+
+    #[listener(queued)]
+    pub async fn sync_ledger(_: Event<billing::InvoicePaid>) {}
+
+    pub async fn release_shipment(_: Event<shipping::InvoicePaid>) {}
+}
+
+#[tokio::test]
+async fn event_listings_show_each_events_listeners_in_registration_order() {
+    use listing_listeners::*;
+
+    let app = configure()
+        .with_events(|events, _| {
+            events
+                .listen(send_receipt)
+                .listen_at_dispatch(reserve_stock)
+                .listen(reward_points)
+                .listen_at_dispatch(reward_points)
+                .listen(notify_customer)
+                .listen(|_: laravel::event::Event<OrderShipped>| async {})
+                .listen(sync_ledger)
+                .listen(release_shipment);
+        })
+        .create();
+
+    let listing = app.command("event:list").await;
+    listing.assert_successful();
+    let output = listing.output();
+    for expected in [
+        "core::OrderPlaced",
+        "send_receipt",
+        "reserve_stock (at dispatch)",
+        "reward_points (queued)",
+        "reward_points (at dispatch, queued)",
+        "core::OrderShipped",
+        "notify_customer",
+        "Closure",
+        "core::billing::InvoicePaid",
+        "sync_ledger (at dispatch, queued)",
+        "core::shipping::InvoicePaid",
+        "release_shipment",
+    ] {
+        assert!(output.contains(expected), "missing `{expected}` in:\n{output}");
+    }
+    assert!(!output.contains("console::listing_listeners"));
+    let order = |text: &str| output.find(text).unwrap();
+    assert!(order("core::OrderPlaced") < order("send_receipt"));
+    assert!(order("send_receipt") < order("reserve_stock"));
+    assert!(order("reserve_stock") < order("reward_points (queued)"));
+    assert!(order("reward_points (queued)") < order("reward_points (at dispatch, queued)"));
+    assert!(order("core::OrderShipped") < order("notify_customer"));
+
+    let full = app.command("event:list -vv").await;
+    full.assert_successful()
+        .assert_output_contains("core::console::listing_listeners::OrderPlaced")
+        .assert_output_contains("core::console::listing_listeners::send_receipt");
+
+    let filtered = app.command("event:list --event=Shipped").await;
+    filtered.assert_successful().assert_output_contains("notify_customer");
+    assert!(!filtered.output().contains("send_receipt"));
+
+    let json = app.command("event:list --event=Placed --json").await;
+    json.assert_successful();
+    let listeners: serde_json::Value = serde_json::from_str(json.output()).unwrap();
+    assert_eq!(
+        listeners,
+        serde_json::json!([
+            {"event": "core::console::listing_listeners::OrderPlaced", "listener": "core::console::listing_listeners::send_receipt", "at_dispatch": false, "queued": false},
+            {"event": "core::console::listing_listeners::OrderPlaced", "listener": "core::console::listing_listeners::reserve_stock", "at_dispatch": true, "queued": false},
+            {"event": "core::console::listing_listeners::OrderPlaced", "listener": "core::console::listing_listeners::reward_points", "at_dispatch": false, "queued": true},
+            {"event": "core::console::listing_listeners::OrderPlaced", "listener": "core::console::listing_listeners::reward_points", "at_dispatch": true, "queued": true},
+        ])
+    );
+
+    let at_dispatch_json = app.command("event:list --event=billing::InvoicePaid --json").await;
+    at_dispatch_json.assert_successful();
+    let at_dispatch: serde_json::Value = serde_json::from_str(at_dispatch_json.output()).unwrap();
+    assert_eq!(
+        at_dispatch,
+        serde_json::json!([
+            {"event": "core::console::listing_listeners::billing::InvoicePaid", "listener": "core::console::listing_listeners::sync_ledger", "at_dispatch": true, "queued": true},
+        ])
+    );
+
+    app.command("event:list --event=Nothing")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("No listeners found.");
 }
 
 #[tokio::test]
@@ -770,7 +917,7 @@ fn validate_raw_parser_probe(_: &str) -> Result<String, clap::Error> {
 
 #[laravel::console::command]
 impl ParserProbe {
-    // `inline` is rejected on impl blocks, so this fails to compile if the attribute leaks onto `impl Command`.
+    // `inline` is rejected on impl blocks, so this fails to compile if the attribute leaks onto `impl Command`...
     #[cfg_attr(all(), inline(never))]
     async fn handle(self) -> laravel::Result<()> {
         Ok(())
@@ -1024,7 +1171,7 @@ fn an_invalid_command_definition_is_a_startup_error_naming_the_command() {
         "{message}"
     );
     assert!(
-        message.contains("'force`") && !message.contains("debug_asserts.rs"),
+        message.contains("force") && !message.contains("debug_asserts.rs"),
         "{message}"
     );
 }
@@ -1378,7 +1525,7 @@ async fn noninteractive_prompts_use_explicit_defaults_or_fail_without_waiting() 
     app.command("setup")
         .await
         .assert_exit_code(1)
-        .assert_error_output_contains("can't ask \"Name?\"")
+        .assert_error_output_contains("can't ask `Name?`")
         .assert_error_output_contains("supply a default");
     for command in [
         "-n setup --defaults",

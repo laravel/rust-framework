@@ -42,20 +42,31 @@ pub(crate) fn log(error: &Error, console_rendered: bool) {
         .map(|cause| crate::error::message(cause).into())
         .collect();
     // A panic has no caller location of its own, so its location is where it panicked...
-    let location = error.location().map(ToString::to_string).or_else(|| {
+    let location = error.location().map(crate::error::display_location).or_else(|| {
         error
             .downcast_ref::<panic::Panic>()?
             .location()
             .map(ToString::to_string)
     });
-    CONSOLE_RENDERED.set(console_rendered);
-    tracing::error!(
-        target: "laravel::errors",
-        r#type = error.type_name(),
-        location = location.map(tracing::field::display),
-        causes = (!causes.is_empty()).then(|| tracing::field::display(serde_json::Value::Array(causes))),
-        "{error}"
-    );
+    let log = || {
+        crate::foundation::telemetry::logging(error, || {
+            tracing::error!(
+                target: "laravel::errors",
+                r#type = error.type_name(),
+                location = location.map(tracing::field::display),
+                causes = (!causes.is_empty()).then(|| tracing::field::display(serde_json::Value::Array(causes))),
+                "{error}"
+            )
+        });
+    };
+    if console_rendered { log_rendered(log) } else { log() }
+}
+
+/// Logs the lines that `log` writes as lines the console printed already, so the stderr and stdout
+/// log channels that write text leave them out.
+pub fn log_rendered(log: impl FnOnce()) {
+    CONSOLE_RENDERED.set(true);
+    log();
     CONSOLE_RENDERED.set(false);
 }
 
@@ -63,32 +74,58 @@ thread_local! {
     static CONSOLE_RENDERED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Whether the reported error that this thread is logging is one the console printed already, so
+/// Whether the line that this thread is logging is one the console printed already, so
 /// the stderr and stdout log channels that write text leave its line out. Log formatters run on the thread that
 /// logs the event, so the line needs no field of its own to say so.
 pub fn console_rendered() -> bool {
     CONSOLE_RENDERED.get()
 }
 
-// Not `Debug`, since formatting the reports under their lock would format application errors...
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct RecordReports(pub Arc<std::sync::Mutex<Vec<Arc<Error>>>>);
+
+// Not derived, since formatting the reports under their lock would format application errors...
+impl std::fmt::Debug for RecordReports {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecordReports").finish_non_exhaustive()
+    }
+}
 
 /// Reports errors: decides whether an error is a failure, passes it to the application's
 /// reporters, and logs it.
+#[derive(Default)]
 pub struct Reporter {
     statuses: Vec<(Find, StatusCode)>,
     ignored: Vec<Matches>,
     reporters: Vec<Report>,
+    capture_backtraces: bool,
 }
 
 impl Reporter {
-    pub const fn new(statuses: Vec<(Find, StatusCode)>, ignored: Vec<Matches>, reporters: Vec<Report>) -> Self {
+    pub const fn new(
+        statuses: Vec<(Find, StatusCode)>,
+        ignored: Vec<Matches>,
+        reporters: Vec<Report>,
+        capture_backtraces: bool,
+    ) -> Self {
         Self {
             statuses,
             ignored,
             reporters,
+            capture_backtraces,
         }
+    }
+
+    /// Whether new server errors and panics capture an unresolved backtrace outside debug mode.
+    #[must_use]
+    pub const fn capture_backtraces(&self) -> bool {
+        self.capture_backtraces
+    }
+
+    /// Whether `error`'s type was registered with `dont_report`.
+    #[must_use]
+    pub(crate) fn is_ignored(&self, error: &Error) -> bool {
+        self.ignored.iter().any(|ignored| ignored(error))
     }
 
     /// The status the error responds with, and the error whose type gave it, when its type did.
@@ -107,8 +144,38 @@ impl Reporter {
             })
     }
 
+    /// The client-facing message for `error`, using `debug` to decide whether server failures
+    /// expose their message.
+    #[must_use]
+    pub fn public_message(&self, error: &Error, debug: bool) -> String {
+        let (status, cause) = self.status_of(error);
+        Self::public_message_for(error, status, cause, debug)
+    }
+
+    /// The client-facing message for `error`, given the `(status, cause)` already resolved by
+    /// [`status_of`](Self::status_of).
+    #[must_use]
+    pub fn public_message_for(
+        error: &Error,
+        status: StatusCode,
+        cause: Option<&(dyn StdError + 'static)>,
+        debug: bool,
+    ) -> String {
+        use crate::error::ErrorInternals as _;
+
+        // An error raised for the user shows its message, and any other failure doesn't...
+        // Context is for developers, so a client error shows the message of the error that set its status...
+        match (status.is_server_error(), cause) {
+            (true, _) if !debug && error.is_abort() => error.without_context().to_string(),
+            (true, _) if !debug => "Server Error".to_owned(),
+            (true, _) => error.to_string(),
+            (false, Some(cause)) => cause.to_string(),
+            (false, None) => error.without_context().to_string(),
+        }
+    }
+
     pub fn report_with(&self, error: &Error, status: StatusCode, console_rendered: bool) -> bool {
-        if !status.is_server_error() || self.ignored.iter().any(|ignored| ignored(error)) {
+        if !status.is_server_error() || self.is_ignored(error) {
             return false;
         }
 
@@ -132,18 +199,13 @@ impl Reporter {
     }
 }
 
-impl Default for Reporter {
-    fn default() -> Self {
-        Self::new(Vec::new(), Vec::new(), Vec::new())
-    }
-}
-
 impl std::fmt::Debug for Reporter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Reporter")
             .field("statuses", &self.statuses.len())
             .field("ignored", &self.ignored.len())
             .field("reporters", &self.reporters.len())
+            .field("capture_backtraces", &self.capture_backtraces)
             .finish()
     }
 }

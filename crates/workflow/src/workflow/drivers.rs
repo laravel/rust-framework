@@ -17,9 +17,9 @@ pub(super) type Factory =
 
 pub struct Factories(pub(super) HashMap<String, Factory>);
 
-impl std::fmt::Debug for Factories {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_struct("Factories").finish_non_exhaustive()
+impl fmt::Debug for Factories {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Factories").finish_non_exhaustive()
     }
 }
 
@@ -35,20 +35,20 @@ impl std::fmt::Debug for Factories {
 /// # use std::time::Duration;
 /// # use laravel::time::Timestamp;
 /// # use laravel::workflow::RunId;
-/// # use laravel::workflow::store::{Claim, Entry, Filter, NewRun, Outcome, RunRecord, Store};
+/// # use laravel::workflow::store::{Claim, Created, Delivery, Entry, Filter, Lease, NewRun, Outcome, RunRecord, Store, Waited};
 /// # #[derive(Default)]
 /// # struct DynamoStore;
 /// # impl Store for DynamoStore {
-/// #     async fn create(&self, _: NewRun) -> laravel::Result<Option<RunId>> { Ok(None) }
+/// #     async fn create(&self, _: NewRun) -> laravel::Result<Created> { Ok(Created::Saved) }
 /// #     async fn claim(&self, _: RunId, _: Duration) -> laravel::Result<Claim> { Ok(Claim::Ended) }
-/// #     async fn record(&self, _: RunId, _: Entry) -> laravel::Result<bool> { Ok(true) }
-/// #     async fn wait(&self, _: RunId, _: &str, _: u32) -> laravel::Result<Option<String>> { Ok(None) }
-/// #     async fn stop_waiting(&self, _: RunId, _: &str) -> laravel::Result<()> { Ok(()) }
-/// #     async fn resume(&self, _: &str, _: String) -> laravel::Result<Vec<RunId>> { Ok(Vec::new()) }
-/// #     async fn waiting(&self, _: &str) -> laravel::Result<Vec<RunId>> { Ok(Vec::new()) }
-/// #     async fn set_attributes(&self, _: RunId, _: std::collections::BTreeMap<String, String>) -> laravel::Result<()> { Ok(()) }
-/// #     async fn renew(&self, _: RunId, _: Duration) -> laravel::Result<bool> { Ok(true) }
-/// #     async fn release(&self, _: RunId, _: Outcome, _: Timestamp) -> laravel::Result<bool> { Ok(true) }
+/// #     async fn record(&self, _: RunId, _: &Lease, _: Entry) -> laravel::Result<bool> { Ok(true) }
+/// #     async fn wait(&self, _: RunId, _: &Lease, _: &str, _: u32) -> laravel::Result<Waited> { Ok(Waited::Waiting) }
+/// #     async fn stop_waiting(&self, _: RunId, _: &Lease, _: &str) -> laravel::Result<bool> { Ok(true) }
+/// #     async fn resume(&self, _: &str, _: String) -> laravel::Result<Delivery> { Ok(Delivery::NotFound) }
+/// #     async fn waiting(&self, _: &str) -> laravel::Result<Option<RunId>> { Ok(None) }
+/// #     async fn set_attributes(&self, _: RunId, _: &Lease, _: std::collections::BTreeMap<String, String>) -> laravel::Result<bool> { Ok(true) }
+/// #     async fn renew(&self, _: RunId, _: &Lease, _: Duration) -> laravel::Result<bool> { Ok(true) }
+/// #     async fn release(&self, _: RunId, _: &Lease, _: Outcome, _: Timestamp) -> laravel::Result<bool> { Ok(true) }
 /// #     async fn find(&self, _: RunId) -> laravel::Result<Option<RunRecord>> { Ok(None) }
 /// #     async fn entries(&self, _: RunId) -> laravel::Result<Vec<Entry>> { Ok(Vec::new()) }
 /// #     async fn list(&self, _: Filter) -> laravel::Result<Vec<RunRecord>> { Ok(Vec::new()) }
@@ -56,7 +56,6 @@ impl std::fmt::Debug for Factories {
 /// #     async fn retry(&self, _: RunId, _: Timestamp) -> laravel::Result<bool> { Ok(false) }
 /// #     async fn overdue(&self, _: Timestamp) -> laravel::Result<Vec<RunRecord>> { Ok(Vec::new()) }
 /// #     async fn prune(&self, _: Timestamp) -> laravel::Result<u64> { Ok(0) }
-/// #     async fn prune_resumes(&self, _: Timestamp) -> laravel::Result<u64> { Ok(0) }
 /// # }
 ///
 /// Application::configure()
@@ -108,9 +107,20 @@ impl Drivers {
         );
         self
     }
+}
 
-    #[doc(hidden)]
-    pub fn register(self, config: &Config) -> Result<Factories, String> {
+/// Framework-only helpers on [`Drivers`].
+pub trait DriversInternals {
+    /// Validates configured custom workflow drivers and returns their factories.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the default store is missing, a custom driver isn't registered, or workflow names conflict.
+    fn register(self, config: &Config) -> Result<Factories, String>;
+}
+
+impl DriversInternals for Drivers {
+    fn register(self, config: &Config) -> Result<Factories, String> {
         let workflow = &config.workflow;
         if !workflow.stores.contains_key(&workflow.default) {
             return Err(format!("default workflow store `{}` isn't defined", workflow.default));

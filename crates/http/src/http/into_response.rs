@@ -7,6 +7,7 @@ use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use serde::Serialize;
 
 use super::Response;
+use super::status::IntoStatusCode;
 
 /// A value that a handler can return, such as a string, `Json`, a tuple with a status code or
 /// headers, a view, a redirect, or a `laravel::Result` of any of these. `into_response` turns the
@@ -59,6 +60,24 @@ pub trait IntoResponse: Sized {
     /// assert_eq!(response.status(), StatusCode::ACCEPTED);
     /// ```
     fn into_response(self) -> Response;
+
+    /// Respond with another status, such as `201` or `StatusCode::CREATED`.
+    ///
+    /// ```
+    /// use laravel::http::{IntoResponse, StatusCode};
+    ///
+    /// let response = "Database unavailable".with_status(503);
+    ///
+    /// assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when the number isn't a valid status code.
+    #[track_caller]
+    fn with_status(self, status: impl IntoStatusCode) -> Response {
+        self.into_response().with_status(status)
+    }
 
     /// Send a cookie with this response, replacing any cookie the response already sends with the
     /// same name, path, and domain.

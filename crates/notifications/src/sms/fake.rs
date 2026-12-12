@@ -35,7 +35,7 @@ use crate::time::ExactDuration;
 #[track_caller]
 pub fn fake() -> SmsFake {
     let context = Context::expect("laravel::sms::fake()");
-    let fakes = Fakes::of(&context);
+    let fakes = context.part::<Fakes>();
 
     SmsFake {
         recording: fakes.push(),
@@ -239,22 +239,7 @@ pub(crate) enum Delivery {
 }
 
 /// The application's active fakes.
-#[derive(Debug, Default)]
-pub struct Fakes(FakeStack<Recording>);
-
-impl std::ops::Deref for Fakes {
-    type Target = FakeStack<Recording>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl Fakes {
-    pub(super) fn of(context: &Context) -> &Self {
-        context.part()
-    }
-}
+pub type Fakes = FakeStack<Recording>;
 
 #[derive(Debug, Default)]
 pub struct Recording(Mutex<Vec<Record>>);

@@ -1,5 +1,6 @@
-use super::failed::{not_kept, retry_and_report};
+use super::failed::{not_kept, retry_job};
 use crate::Result;
+use crate::console::markup::clean;
 use crate::console::{Commands, Console, clap};
 use crate::container::Inject;
 use crate::queue::QueueManager;
@@ -51,14 +52,29 @@ impl RetryBatch {
                 console.info(format!("Batch `{id}` has no failed jobs."));
                 continue;
             }
+            let mut retried = 0usize;
             for job_id in jobs {
                 match failed.find(job_id).await? {
-                    Some(job) => failing |= !retry_and_report(&manager, &failed, &job, console).await,
+                    Some(job) => match retry_job(&manager, &failed, &job).await {
+                        Ok(()) => retried += 1,
+                        Err(error) => {
+                            console.error(format!(
+                                "failed job `{job_id}` couldn't be retried: {}",
+                                clean(&error.to_string())
+                            ));
+                            failing = true;
+                        }
+                    },
                     None => {
                         console.error(format!("no failed job has the ID `{job_id}`"));
                         failing = true;
                     }
                 }
+            }
+            match retried {
+                0 => {}
+                1 => console.success(format!("1 failed job of batch `{id}` retried.")),
+                count => console.success(format!("{count} failed jobs of batch `{id}` retried.")),
             }
         }
 
@@ -95,10 +111,7 @@ impl PruneBatches {
             let Some(hours) = hours else {
                 continue;
             };
-            let before = crate::clock::system_timestamp()
-                .checked_sub(std::time::Duration::from_secs(u64::from(hours) * 3600))
-                .unwrap_or(jiff::Timestamp::MIN);
-            let deleted = store.prune(prune, before).await?;
+            let deleted = store.prune(prune, super::hours_ago(hours)).await?;
             match deleted {
                 0 => console.info(format!("No {kind} batches found.")),
                 1 => console.success(format!("1 {kind} batch deleted.")),

@@ -54,7 +54,13 @@ struct Prune {
 impl Prune {
     async fn handle(self, cache: Inject<CacheManager>, console: &mut Console) -> Result<()> {
         let store = cache.store(self.store.as_deref().unwrap_or(cache.default_store_name()))?;
-        store.prune().await?;
+        if !store.prune().await? {
+            console.info(format!(
+                "Cache store `{}` expires its entries itself, so there's nothing to prune.",
+                store.name()
+            ));
+            return Ok(());
+        }
 
         console.success(format!("Expired entries pruned from cache store `{}`.", store.name()));
         Ok(())

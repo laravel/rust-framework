@@ -21,3 +21,5 @@ pub use laravel_core::*;
 pub use laravel_events::broadcast;
 #[doc(hidden)]
 pub use laravel_events::event;
+#[doc(hidden)]
+pub use laravel_queue::queue;

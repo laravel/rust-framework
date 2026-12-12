@@ -357,11 +357,11 @@ mod database {
         assert_eq!(
             app.resolve::<Seen>().await.0.all(),
             [
-                "integration::queue_debounce::RebuildSitemap succeeded",
-                "integration::queue_debounce::Reindex debounced",
-                "integration::queue_debounce::Reindex succeeded",
-                "integration::queue_debounce::Reindex succeeded",
-                "integration::queue_debounce::RebuildSitemap debounced",
+                "queue::queue_debounce::RebuildSitemap succeeded",
+                "queue::queue_debounce::Reindex debounced",
+                "queue::queue_debounce::Reindex succeeded",
+                "queue::queue_debounce::Reindex succeeded",
+                "queue::queue_debounce::RebuildSitemap debounced",
             ]
         );
         assert!(available_at(&app).await.is_empty());
