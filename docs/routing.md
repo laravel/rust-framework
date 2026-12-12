@@ -303,10 +303,10 @@ To find a model outside a handler's arguments (for example, in middleware), call
 let post: Post = request.model("post").await?;
 ```
 
-If the route uses the model's default parameter, you may call `bound_model` instead. For example, on `/posts/{post}`, Laravel looks for `{post}` because you asked for a `Post`:
+If the route uses the model's default parameter, you may call `bound` instead. For example, on `/posts/{post}`, Laravel looks for `{post}` because you asked for a `Post`:
 
 ```rust
-let post: Post = request.bound_model().await?;
+let post: Post = request.bound().await?;
 ```
 
 On a route like `/posts/{post}/compare/{other}`, name the second parameter explicitly to retrieve the other post:

@@ -139,7 +139,7 @@ impl Request {
     /// ```no_run
     /// # use laravel::{http::Request, routing::RouteModel};
     /// # async fn example<Post: RouteModel>(request: &Request) -> laravel::Result<()> {
-    /// let post: Post = request.bound_model().await?;
+    /// let post: Post = request.bound().await?;
     /// # Ok(()) }
     /// ```
     ///
@@ -150,7 +150,7 @@ impl Request {
     /// # Panics
     ///
     /// Panics outside an application context.
-    pub async fn bound_model<T: RouteModel>(&self) -> Result<T> {
+    pub async fn bound<T: RouteModel>(&self) -> Result<T> {
         self.model(T::PARAMETER).await
     }
 

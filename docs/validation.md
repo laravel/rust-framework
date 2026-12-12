@@ -600,10 +600,10 @@ impl StoreOrder {
 
 If no product has the ID in the URL, the request gets a `404`. Laravel finds the product once per request, so your handler may also take a `product: Product` argument without another query.
 
-Since the route uses the default parameter for `Product`, you may also use [`bound_model`](routing.md#records-in-route-parameters) to find it:
+Since the route uses the default parameter for `Product`, you may also use [`bound`](routing.md#records-in-route-parameters) to find it:
 
 ```rust
-let product: Product = request.bound_model().await?;
+let product: Product = request.bound().await?;
 ```
 
 Because Laravel decodes the input into your struct before calling `rules`, you may also inspect fields on `self` when choosing which rules to add. For example, a webhook form might require an HTTPS URL for HTTP webhooks and an identifier for queue webhooks:

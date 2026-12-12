@@ -85,7 +85,7 @@ impl Authorize {
                 };
                 let lookups = models.iter().map(|model| match model {
                     Some(name) => quote!(__laravel_request.model(#name)),
-                    None => quote!(__laravel_request.bound_model()),
+                    None => quote!(__laravel_request.bound()),
                 });
                 quote! {
                     async move {

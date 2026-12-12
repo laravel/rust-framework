@@ -845,6 +845,14 @@ async fn shipping_an_order_emails_the_customer(app: Application) -> laravel::Res
 mail.assert_sent_to::<OrderShipped>("taylor@laravel.com");
 ```
 
+If the customer has several orders, you may want to check which order the email was about. Use `assert_queued_where` to check the recipient and the order on the same email. The assertion passes if at least one queued email matches both conditions:
+
+```rust
+mail.assert_queued_where::<OrderShipped>(|queued| {
+    queued.has_to(&user.email) && queued.mailable().order.id == order.id
+});
+```
+
 `send` and `send_background` count as sent, and `queue` counts as queued:
 
 | Method | Asserts or returns |
