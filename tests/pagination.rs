@@ -686,6 +686,47 @@ async fn cursor_contract(app: Application) -> laravel::Result<()> {
 }
 
 #[tokio::test]
+async fn cursor_pages_do_not_repeat_rows_ordered_by_a_double() -> laravel::Result<()> {
+    let mut connection = ConnectionConfig::new("sqlite::memory:");
+    connection.max_connections = 1;
+    cursor_app(connection)
+        .scope(async || {
+            db::default_connection()?
+                .schema()
+                .create("scores", |table| {
+                    table.id();
+                    table.double("score");
+                })
+                .await?;
+
+            // Rounding this value down by one ULP makes the first row match the next page again.
+            let score = 632.0_f64 / 7.0;
+            db::table("scores")
+                .insert([values! { score: score }, values! { score: score }])
+                .await?;
+
+            let query = db::table("scores").order_by("score").order_by("id");
+            let first = query.cursor_paginate::<(i64, f64)>(1).await?;
+            let second = query
+                .cursor_paginate::<(i64, f64)>(1)
+                .cursor(first.next_cursor().unwrap())
+                .await?;
+
+            assert_eq!(first.items(), &[(1, score)]);
+            assert_eq!(second.items(), &[(2, score)]);
+            assert!(second.next_cursor().is_none());
+
+            let previous = query
+                .cursor_paginate::<(i64, f64)>(1)
+                .cursor(second.previous_cursor().unwrap())
+                .await?;
+            assert_eq!(previous.items(), first.items());
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn borrowed_cursor_inputs_fetch_the_same_page() -> laravel::Result<()> {
     let mut connection = ConnectionConfig::new("sqlite::memory:");
     connection.max_connections = 1;
