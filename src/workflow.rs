@@ -53,9 +53,9 @@ pub(crate) use laravel_workflow::workflow::*;
 pub use laravel_workflow::workflow::{__Registration, __WorkflowResult, TakesResume};
 #[doc(inline)]
 pub use laravel_workflow::workflow::{
-    CurrentStep, Drivers, Inbox, PendingCancel, PendingList, PendingStart, Resume, ResumeUrl, Resumed, Run, RunId,
+    CurrentStep, Drivers, Inbox, PendingCancel, PendingRuns, PendingStart, Resume, ResumeUrl, Resumed, Run, RunId,
     RunInfo, RunSummary, Sleep, Started, Status, Step, StepFailed, StepInfo, StoreDefinition, TimedWait, Token, Wait,
-    Workflow, WorkflowFake, cancel, current_step, events, fake, fatal, find, list, resume, resume_url, retry_after,
+    Workflow, WorkflowFake, cancel, current_step, events, fake, fatal, find, resume, resume_url, retry_after, runs,
     store, waiting_for, webhook_url, workflow,
 };
 

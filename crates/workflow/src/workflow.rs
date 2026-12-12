@@ -275,7 +275,7 @@ const DEFAULT_LIMIT: usize = 50;
 /// use laravel::workflow::{self, RunSummary, Status};
 ///
 /// pub async fn failed_charges() -> laravel::Result<Vec<RunSummary>> {
-///     workflow::list()
+///     workflow::runs()
 ///         .workflow("orders.charge")
 ///         .status(Status::Failed)
 ///         .attribute("tenant", "acme")
@@ -292,9 +292,9 @@ const DEFAULT_LIMIT: usize = 50;
 ///
 /// Panics if called outside an application context.
 #[track_caller]
-pub fn list() -> PendingList {
-    PendingList {
-        context: Context::expect("laravel::workflow::list()"),
+pub fn runs() -> PendingRuns {
+    PendingRuns {
+        context: Context::expect("laravel::workflow::runs()"),
         filter: store::Filter {
             status: None,
             workflow: None,
@@ -304,15 +304,15 @@ pub fn list() -> PendingList {
     }
 }
 
-/// Await the query from [`list`] to read the matching runs.
+/// Await the query from [`runs`] to read the matching runs.
 #[derive(Debug)]
 #[must_use = "await the list to read the runs"]
-pub struct PendingList {
+pub struct PendingRuns {
     context: Context,
     filter: store::Filter,
 }
 
-impl PendingList {
+impl PendingRuns {
     /// Select runs of the workflow registered under this name.
     pub fn workflow(mut self, name: impl Into<String>) -> Self {
         self.filter.workflow = Some(name.into());
@@ -338,7 +338,7 @@ impl PendingList {
     }
 }
 
-impl std::future::IntoFuture for PendingList {
+impl std::future::IntoFuture for PendingRuns {
     type Output = Result<Vec<RunSummary>>;
     type IntoFuture = futures_util::future::BoxFuture<'static, Self::Output>;
 

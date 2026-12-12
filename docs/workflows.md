@@ -878,13 +878,13 @@ pub async fn show(Params(run_id): Params<RunId>) -> laravel::Result<Json<RunInfo
 
 `RunInfo` provides `status()`, `steps()` with attempt counts and timing, `output::<T>()`, `error()`, `attributes()`, and `waiting_for()`. On a wait record, `timed_out()` distinguishes timed-out waits from resumed ones.
 
-For a dashboard, use `workflow::list()` to read the 50 most recent runs. For example, you may want to show only the last ten failed charges for a tenant:
+For a dashboard, use `workflow::runs()` to read recent runs, newest first. By default, Laravel returns up to 50 matches. Use `limit` to request more or fewer runs. For example, you may want to show only the last ten failed charges for a tenant:
 
 ```rust
 use laravel::workflow::{self, RunSummary, Status};
 
 pub async fn failed_charges() -> laravel::Result<Vec<RunSummary>> {
-    workflow::list()
+    workflow::runs()
         .workflow("orders.charge")
         .status(Status::Failed)
         .attribute("tenant", "acme")

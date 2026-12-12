@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use super::store::{Entry, EntryStatus, Kind, RunRecord};
 use super::{RunId, Status};
 
-/// A run as [`list`](super::list) and `workflow:list --json` return it.
+/// A run as [`runs`](super::runs) and `workflow:list --json` return it.
 /// Use [`find`](super::find) with its ID to read the steps, output, or error.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
