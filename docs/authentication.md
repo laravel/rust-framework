@@ -22,6 +22,7 @@
 - [Stateless authentication](#request-guards)
     - [Fallback guards](#fallback-guards)
     - [Optional authentication](#optional-authentication)
+- [Events](#events)
 - [Testing](#testing)
 
 <a name="introduction"></a>
@@ -586,6 +587,55 @@ route
     .get("/feed", feed::index)
     .middleware(Authenticate::via::<ApiTokens>().or_session().optional());
 ```
+
+<a name="events"></a>
+## Events
+
+The session guard dispatches [events](events.md) in `laravel::auth::events` as users log in and out. The events that carry a user are generic over your user type, so a listener names it, such as `Event<Login<User>>`:
+
+| Event | Dispatched when |
+| --- | --- |
+| `Attempting` | `attempt` starts, before it checks the credentials. |
+| `Validated<U>` | `attempt` or `validate` finds the credentials valid, before the user is logged in. |
+| `Failed<U>` | `attempt` fails because the credentials are wrong. |
+| `Login<U>` | `login` or `attempt` logs a user in, or a "remember me" cookie logs them back in. |
+| `Authenticated<U>` | A request loads its user from the session, and after `login` or `attempt` logs a user in. |
+| `Logout<U>` | `logout` logs a user out. |
+| `CurrentDeviceLogout<U>` | `logout_current_device` logs a user out, or a session stops logging its user in because they changed their password elsewhere. |
+| `OtherDeviceLogout<U>` | `update_password` logs a user out of their other devices. |
+
+Define a [listener](events.md#defining-listeners) in `src/listeners/` to react to logins and logouts. For example, this listener records when each user last logged in:
+
+```rust
+use laravel::auth::events::Login;
+use laravel::event::{Event, listener};
+use laravel::model::update;
+
+use crate::models::User;
+
+#[listener]
+pub async fn record_last_login(event: Event<Login<User>>) -> laravel::Result<()> {
+    let mut user = event.user.clone();
+
+    update!(user { last_login_at: laravel::now() }).await?;
+
+    Ok(())
+}
+```
+
+`Login` includes `event.remember`, which is `true` when a "remember me" cookie logged the user back in.
+
+`Attempting` and `Failed` include `event.login`, the email address or other login the user entered, but never the password. `Failed` also includes `event.user`, the user the login belongs to, or `None` when no user has that login.
+
+> [!WARNING]
+> A `Failed` listener that does slow work only when `event.user` is `Some` makes failed logins for real accounts take longer, which tells an attacker which email addresses have accounts.
+
+> [!NOTE]
+> The prelude's `Authenticated` extractor shares its name with the `Authenticated` event, so import the module and refer to the event as `events::Authenticated<User>`.
+
+Listeners run before the request continues. If a listener fails, Laravel [reports](errors.md#reporting-errors) the error and the login or logout still completes. Inside a [database transaction](database.md#transactions), the listeners wait until the transaction commits, as with every [event](events.md#database-transactions).
+
+Users that a [request guard](#request-guards) authenticates don't dispatch these events. Neither do users that `acting_as` sets in a test.
 
 <a name="testing"></a>
 ## Testing
