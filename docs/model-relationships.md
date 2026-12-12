@@ -568,6 +568,17 @@ let popular = User::query()
     .await?;
 ```
 
+When the related rows come from a query built elsewhere, such as a package's scope, pass the whole query to `count_using`. Its filters and joins apply inside the count, and its order, limit, and offset are dropped. As with `count`, each row a join returns counts, so make the query `distinct()` to count each related model once. A query that groups its rows, uses `having`, or locks rows panics, and so does one with a join that reads under the parent's table name, in any letter case: join the parent's table under an alias, such as `users as authors`. This finds users with at least three published posts:
+
+```rust
+let published = Post::query().filter(Post::published_at.is_not_null());
+
+let authors = User::query()
+    .filter(User::posts.count_using(published).ge(3))
+    .get()
+    .await?;
+```
+
 Because count comparisons return a standard `db::Condition`, you can combine them with `|` or nest them inside `has_where`. These queries find users who have either exactly one post or a `@laravel.com` address, and users who have a post with at least five comments:
 
 ```rust

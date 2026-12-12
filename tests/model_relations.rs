@@ -516,6 +516,81 @@ async fn a_relations_count_filters_and_orders_as_a_condition() -> laravel::Resul
         .await
 }
 
+#[test]
+#[should_panic(expected = "`count_using` can't count the related rows of a query with group by")]
+fn a_relations_count_using_a_grouped_query_panics() {
+    let _ = User::posts.count_using(Post::query().group_by([Post::votes]));
+}
+
+#[tokio::test]
+async fn a_relations_count_using_a_query_keeps_its_clauses_inside_the_count() -> laravel::Result<()> {
+    app()
+        .scope(async || {
+            seed().await?;
+            let popular = Post::query().filter(Post::votes.gt(15));
+            let users = User::query()
+                .filter(User::posts.count_using(popular).ge(2))
+                .pluck(User::name)
+                .await?;
+            assert_eq!(users, ["Taylor"], "Taylor's posts with 30 and 20 votes");
+            let popular = Post::query().filter(Post::votes.gt(15));
+            let exactly_two = User::query()
+                .filter(User::posts.count_using(popular).eq(2))
+                .pluck(User::name)
+                .await?;
+            assert_eq!(
+                exactly_two,
+                ["Taylor"],
+                "two of Taylor's three posts have over 15 votes"
+            );
+
+            // The join reads each post's comments, so it counts Taylor's posts One and Two, and
+            // the order stays out of the count.
+            let discussed = Post::query()
+                .join("comments", db::col("comments.post_id").eq(db::col("posts.id")))
+                .filter(db::col("comments.body").is_in(["a", "d"]))
+                .order_by(Post::title);
+            let (users, statements) = statements(async || {
+                User::query()
+                    .order_by(User::posts.count_using(discussed).desc())
+                    .order_by(User::id)
+                    .pluck(User::name)
+                    .await
+            })
+            .await?;
+            assert_eq!(users, ["Taylor", "Abigail", "James"]);
+            assert_eq!(statements.len(), 1, "{statements:?}");
+            let discussed = Post::query()
+                .join("comments", db::col("comments.post_id").eq(db::col("posts.id")))
+                .filter(db::col("comments.body").is_in(["a", "d"]));
+            let two = User::query()
+                .filter(User::posts.count_using(discussed).eq(2))
+                .pluck(User::name)
+                .await?;
+            assert_eq!(two, ["Taylor"], "comments a and d, on posts One and Two");
+            assert_eq!(
+                statements[0].matches("order by").count(),
+                1,
+                "the query's order is dropped: {}",
+                statements[0]
+            );
+
+            let named = Category::query().filter(Category::name.eq("Child"));
+            let parents = Category::query()
+                .filter(Category::children.count_using(named).eq(1))
+                .pluck(Category::name)
+                .await?;
+            assert_eq!(
+                parents,
+                ["Root"],
+                "a self-relation's query reads its table under an alias"
+            );
+
+            Ok(())
+        })
+        .await
+}
+
 #[tokio::test]
 async fn with_sum_max_min_avg_and_exists_put_each_value_in_the_relation_field() -> laravel::Result<()> {
     app()

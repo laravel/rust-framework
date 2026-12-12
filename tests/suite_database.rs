@@ -39,6 +39,10 @@ mod model_morphs;
 #[cfg(feature = "database-sqlite")]
 mod model_queries;
 #[cfg(feature = "database-sqlite")]
+mod model_relation_count_distinct;
+#[cfg(feature = "database-sqlite")]
+mod model_relation_count_parent_join;
+#[cfg(feature = "database-sqlite")]
 mod model_relations;
 #[cfg(feature = "database-sqlite")]
 mod model_through;

@@ -25,7 +25,7 @@ pub use self::expr::{
 pub use self::internals::{BuilderInternals, ColumnTest, ConditionInternals, ExprInternals, OrderInternals, Test};
 pub(crate) use self::model::{Creates, Entries, InlineColumn, Loader, Timestamps};
 
-pub(crate) use self::expr::{ColumnName, ExprKind, Requalify, SourceKind, row_number};
+pub(crate) use self::expr::{ColumnName, ExprKind, Requalify, SourceKind, row_number, union_alias};
 
 /// Start a query on a table of the default connection.
 ///

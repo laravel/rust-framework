@@ -29,7 +29,7 @@ use crate::db::{
     Builder, Condition, Decode, Driver, Expr, FromRow, IntoCondition, IntoExpr, On, Requalify, Row, RowReader, Select,
     Selection, Source,
 };
-use crate::db::{Direction, SourceKind, col, exists, row_number, sub};
+use crate::db::{Direction, SourceKind, col, exists, row_number, sub, union_alias};
 use crate::error::ErrorInternals as _;
 
 /// The most keys that one eager-loading query binds. Larger key lists run as several queries, so
@@ -207,6 +207,69 @@ pub trait Relation<M: Model>: Copy + Send + Sync + 'static {
     #[track_caller]
     fn count_where(self, condition: impl IntoCondition) -> RelationCount {
         let query = __query::<Self::Related>().filter(condition);
+        RelationCount::new(self.__relation().count(query))
+    }
+
+    /// Returns the number of a model's related rows that `query` returns, like
+    /// [`count`](Self::count), for related rows that a query built elsewhere picks, such as a
+    /// package's scope.
+    ///
+    /// The query's filters and joins apply inside the correlated subquery, which runs on the
+    /// outer query's connection, as part of it. Like [`Builder::count`], it counts each row the
+    /// joins return, so a join that matches several rows of a related model counts it once for
+    /// each; make the query [`distinct`](Builder::distinct) to count each related model once. The
+    /// count replaces the query's columns and drops its order, limit, and offset, as
+    /// `with_count` does.
+    ///
+    /// ```no_run
+    /// # use laravel::model::{HasMany, Relation, model};
+    /// # #[model] pub struct User { pub id: i64, #[has_many] pub posts: HasMany<Post> }
+    /// # #[model] pub struct Post { pub id: i64, pub user_id: i64, pub votes: i64, pub published: bool }
+    /// # async fn example() -> laravel::Result<()> {
+    /// let visible = Post::query().filter(Post::published.eq(true)).order_by(Post::votes.desc());
+    ///
+    /// let users = User::query()
+    ///     .order_by(User::posts.count_using(visible).desc())
+    ///     .get()
+    ///     .await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when `self` isn't a relation method that `#[model]` generated, and when the query
+    /// groups its rows, filters the groups with `having`, or locks rows, which a count of related
+    /// rows can't express. It also panics when one of the query's joins reads under the parent
+    /// model's table name, in any letter case, since the parent's columns would then name the
+    /// joined rows. A table of another schema doesn't count when the parent's table names its
+    /// schema, comparing schemas without letter case too. Joins of raw SQL aren't checked.
+    #[track_caller]
+    fn count_using(self, mut query: Builder<Self::Related>) -> RelationCount {
+        let table = TableName::parse(M::META.table);
+        if joins_named(&query, &table) {
+            let parent = &table.name;
+            panic!(
+                "`count_using`'s query joins a table or subquery named `{parent}`, the parent's table; join it under another alias, such as `{parent} as joined`",
+            );
+        }
+        let select = &mut query.select;
+        let clause = if !select.group_by.is_empty() {
+            Some("group by")
+        } else if !select.having.is_empty() {
+            Some("having")
+        } else if select.lock.is_some() {
+            Some("a row lock")
+        } else {
+            None
+        };
+        if let Some(clause) = clause {
+            panic!(
+                "`count_using` can't count the related rows of a query with {clause}; build the count's query without it",
+            );
+        }
+        select.order_by.clear();
+        select.limit = None;
+        select.offset = None;
         RelationCount::new(self.__relation().count(query))
     }
 
@@ -2191,14 +2254,21 @@ impl Plan<'_> {
     }
 
     fn count(&self, query: Builder) -> Expr {
-        let mut counting = correlate(
-            self.related(query),
-            self.through_column(),
-            self.parent_table,
-            self.parent_column(),
-        );
-        counting.select.columns = vec![col("*").count().into()];
-        counting.into_expr()
+        let mut related = self.related(query);
+        // A distinct query counts each related row once, however many rows its joins return for
+        // it, so it counts the related keys. The column is set before the query is correlated,
+        // so a self-relation's alias renames it too.
+        related.select.columns = if related.select.distinct {
+            related.select.distinct = false;
+            vec![
+                Expr::qualified(self.related_table, self.related_key_name)
+                    .count_distinct()
+                    .into(),
+            ]
+        } else {
+            vec![col("*").count().into()]
+        };
+        correlate(related, self.through_column(), self.parent_table, self.parent_column()).into_expr()
     }
 
     fn exists(&self, query: Builder) -> Condition {
@@ -2660,13 +2730,40 @@ pub(super) fn correlated<N>(query: Builder<N>, through: Expr, parent_table: &str
     exists(correlate(query.into_untyped(), through, parent_table, parent_column))
 }
 
+/// Whether `source` reads the table `table` under its own name, so that a column qualified with
+/// that name means its rows.
+fn reads_unaliased(source: &Source, table: &TableName) -> bool {
+    matches!(&source.0, SourceKind::Table { name, alias: None } if name == table)
+}
+
+/// Whether one of `query`'s joins reads under the name of `table`, which would capture the
+/// references to an outer query's rows of that table. Names compare without letter case, as
+/// SQLite's do. A table joined without an alias reads under its name, and it's only another table
+/// when both it and `table` name their schemas, and the schemas differ. A join of raw SQL has no
+/// name the query knows.
+fn joins_named<N>(query: &Builder<N>, table: &TableName) -> bool {
+    query.select.joins.iter().any(|join| {
+        let (name, schema) = match &join.source.0 {
+            SourceKind::Table { alias: Some(alias), .. } | SourceKind::Subquery { alias, .. } => (alias.as_str(), None),
+            SourceKind::Table { name, alias: None } => (name.name.as_str(), name.schema.as_deref()),
+            SourceKind::Union { queries, .. } => (union_alias(queries), None),
+            SourceKind::Raw(_) => return false,
+        };
+        let other_schema = matches!(
+            (schema, table.schema.as_deref()),
+            (Some(schema), Some(parent)) if !schema.eq_ignore_ascii_case(parent)
+        );
+        name.eq_ignore_ascii_case(&table.name) && !other_schema
+    })
+}
+
 /// Returns the rows of `query` whose `through` column holds `parent_column`, a column of the
 /// outer query's `parent_table`, as a subquery.
 fn correlate(mut query: Builder, mut through: Expr, parent_table: &str, parent_column: Expr) -> Builder {
     // A self-relation's subquery reads the outer query's table, so it names it differently, and...
     // the outer table's columns stay correlated...
     let parent = TableName::parse(parent_table);
-    if matches!(&query.select.from.0, SourceKind::Table { name, alias: None } if *name == parent) {
+    if reads_unaliased(&query.select.from, &parent) {
         alias_query(&mut query, parent_table, &mut through);
     }
 
