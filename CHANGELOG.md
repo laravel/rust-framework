@@ -1,4 +1,4 @@
-# Laravel for Rust changelog
+# Laravel Rust Changelog
 
 ## [Unreleased](https://github.com/laravel/rust-framework/compare/v0.3.0...0.x)
 
