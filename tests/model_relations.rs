@@ -403,6 +403,69 @@ async fn repeated_eager_loads_of_a_relation_load_it_once_with_every_nested_relat
 }
 
 #[tokio::test]
+async fn required_eager_loads_keep_only_parents_with_matching_rows() -> laravel::Result<()> {
+    app()
+        .scope(async || {
+            seed().await?;
+            let users = User::query()
+                .with_required(User::posts)
+                .order_by(User::id)
+                .get()
+                .await?;
+            assert_eq!(names(&users), ["Taylor", "Abigail"]);
+            assert_eq!(titles(&users[0].posts), ["One", "Two", "Three"]);
+            assert_eq!(titles(&users[1].posts), ["Four"]);
+
+            let users = User::query()
+                .with_where(User::posts, Post::votes.gt(10))
+                .order_by(User::id)
+                .get()
+                .await?;
+            assert_eq!(names(&users), ["Taylor", "Abigail", "James"]);
+            assert_eq!(titles(&users[0].posts), ["Two", "Three"]);
+            assert!(users[1].posts.is_empty());
+            assert!(users[2].posts.is_empty());
+
+            let users = User::query()
+                .with_required_where(User::posts, Post::votes.gt(10))
+                .get()
+                .await?;
+            assert_eq!(names(&users), ["Taylor"]);
+            assert_eq!(titles(&users[0].posts), ["Two", "Three"]);
+
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
+async fn counting_and_loading_matching_rows_on_a_list_and_a_single_model() -> laravel::Result<()> {
+    app()
+        .scope(async || {
+            seed().await?;
+            let mut users = User::query()
+                .with_count_where(User::posts, Post::votes.gt(10))
+                .order_by(User::id)
+                .get()
+                .await?;
+            let counts: Vec<_> = users.iter().map(|user| user.posts.count()).collect();
+            assert_eq!(counts, [2, 0, 0]);
+            assert!(!users[0].posts.is_loaded());
+
+            users.load_where(User::posts, Post::votes.le(10)).await?;
+            assert_eq!(titles(&users[0].posts), ["One"]);
+            assert_eq!(titles(&users[1].posts), ["Four"]);
+            assert!(users[2].posts.is_empty());
+
+            users[0].load_where(User::posts, Post::votes.eq(30)).await?;
+            assert_eq!(titles(&users[0].posts), ["Two"]);
+
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test]
 async fn a_limit_in_a_constrained_eager_load_applies_to_each_parent() -> laravel::Result<()> {
     app()
         .scope(async || {
