@@ -290,7 +290,7 @@ impl Retry {
                 continue;
             };
             let id = run.id;
-            if !advance::retry(&*store, id).await? {
+            if !advance::retry(&*store, &run).await? {
                 console.error(format!("workflow run `{id}` hasn't failed, or its data was deleted"));
                 failing = true;
                 continue;

@@ -884,11 +884,11 @@ Call `workflow::cancel(run_id)` to stop an active run and dispatch `RunCancelled
 workflow::cancel(run_id).reason("the customer closed their account").await?;
 ```
 
-Call `workflow::retry(run_id)` to continue a failed run from the step that failed, matching the `workflow:retry` command. The run keeps the steps it recorded before the failure, and its next advance is queued. It returns `false` if the run doesn't exist or hasn't failed, so a dashboard can offer a retry button without first checking the run's status:
+If a run failed during a service outage, you can retry it once the service recovers. `workflow::retry` queues the run again and reuses the results of completed steps. It returns `false` if the run doesn't exist, hasn't failed, or Laravel has purged its data:
 
 ```rust
-if !workflow::retry(run_id).await? {
-    return Err(laravel::abort_with(409, "only a failed run can be retried"));
+if !laravel::workflow::retry(run_id).await? {
+    return Err(laravel::abort_with(409, "This run can't be retried."));
 }
 ```
 

@@ -879,6 +879,29 @@ async fn a_test_may_replace_a_step_with_its_output() {
 }
 
 #[tokio::test]
+async fn retry_reuses_completed_steps_and_only_accepts_failed_runs() {
+    let app = app();
+    let run = app.workflow(BookTrip { trip_id: 4 }).await;
+    run.assert_failed();
+    let id = run.id();
+    let records = app.resolve::<Records>().await;
+    records.clear();
+    records.push("rooms available");
+
+    app.scope(async || {
+        assert!(workflow::retry(id).await.unwrap());
+        let info = workflow::find(id).await.unwrap().unwrap();
+        assert_eq!(info.status(), workflow::Status::Completed);
+        assert_eq!(records.all(), ["rooms available", "book hotel"]);
+
+        assert!(!workflow::retry(id).await.unwrap());
+        let missing = "0198c3a0-7d6e-7c41-9a55-2f1f6f2f7a10".parse().unwrap();
+        assert!(!workflow::retry(missing).await.unwrap());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn commands_list_show_retry_and_prune_runs() {
     let app = app();
     let run = app.workflow(BookTrip { trip_id: 3 }).await;
@@ -938,40 +961,6 @@ async fn commands_list_show_retry_and_prune_runs() {
         .unwrap();
     assert_eq!(stale, workflow::Resumed::NotFound);
     assert!(app.scope(async || workflow::find(id).await).await.unwrap().is_none());
-}
-
-#[tokio::test]
-async fn retry_continues_a_failed_run_from_the_failing_step() {
-    let app = app();
-    let run = app.workflow(BookTrip { trip_id: 4 }).await;
-    run.assert_failed();
-    let id = run.id();
-
-    app.resolve::<Records>().await.push("rooms available");
-    assert!(app.scope(async || workflow::retry(id).await).await.unwrap());
-
-    let info = app.scope(async || workflow::find(id).await).await.unwrap().unwrap();
-    assert_eq!(info.status(), workflow::Status::Completed);
-    assert_eq!(
-        records(&app)
-            .await
-            .iter()
-            .filter(|record| *record == "book flight")
-            .count(),
-        1,
-        "the recorded step didn't run again"
-    );
-
-    assert!(
-        !app.scope(async || workflow::retry(id).await).await.unwrap(),
-        "a completed run can't be retried"
-    );
-    assert!(
-        !app.scope(async || workflow::retry(workflow::RunId::generate()).await)
-            .await
-            .unwrap(),
-        "an unknown run can't be retried"
-    );
 }
 
 #[tokio::test]
