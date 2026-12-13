@@ -1640,21 +1640,44 @@ impl fmt::Debug for Transforms {
     }
 }
 
-pub fn parse_form(query: &str) -> Map<String, Value> {
+pub fn parse_form(query: &str) -> InputObject {
     parse_pairs(fields(query.as_bytes()))
 }
 
-/// Parse an `application/x-www-form-urlencoded` body of at most
-/// `max_fields` fields, since a field takes far more memory than the few
-/// bytes it may be sent in.
-pub fn parse_form_body(body: &[u8], max_fields: usize) -> Result<Map<String, Value>, Error> {
-    let pairs: Vec<(String, String)> = fields(body).take(max_fields.saturating_add(1)).collect();
-
-    if pairs.len() > max_fields {
+/// Check that an `application/x-www-form-urlencoded` body has at most `max_fields` fields, since a
+/// field takes far more memory than the few bytes it may be sent in.
+pub fn check_form_fields(body: &[u8], max_fields: usize) -> Result<(), Error> {
+    if url::form_urlencoded::parse(body).nth(max_fields).is_some() {
         return Err(too_many_fields(max_fields));
     }
 
-    Ok(parse_pairs(pairs))
+    Ok(())
+}
+
+/// Parse an `application/x-www-form-urlencoded` body that [`check_form_fields`] accepted.
+pub fn parse_form_body(body: &[u8]) -> InputObject {
+    parse_pairs(fields(body))
+}
+
+/// The string a form body's top-level `name` field would hold in [`parse_form_body`]'s input, read
+/// without building that input. The last field named `name` wins, and a later `name[...]` field
+/// turns it into a list or map. `name` must be a plain key, without brackets, as `_method`,
+/// `_token`, and `_form` are.
+pub(crate) fn top_level_form_string(body: &[u8], name: &str) -> Option<String> {
+    let mut found = None;
+
+    for (key, value) in url::form_urlencoded::parse(body) {
+        let Some(rest) = key.strip_prefix(name) else { continue };
+        if rest.is_empty() {
+            found = Some(value);
+        } else if rest.starts_with('[')
+            && let Some(segments) = key_segments(&key)
+        {
+            found = (segments.len() == 1).then_some(value);
+        }
+    }
+
+    found.map(std::borrow::Cow::into_owned)
 }
 
 fn fields(form: &[u8]) -> impl Iterator<Item = (String, String)> {
@@ -1667,8 +1690,8 @@ pub fn too_many_fields(max_fields: usize) -> Error {
     ))
 }
 
-pub fn parse_pairs(pairs: impl IntoIterator<Item = (String, String)>) -> Map<String, Value> {
-    let mut input = Value::Object(Map::new());
+pub fn parse_pairs(pairs: impl IntoIterator<Item = (String, String)>) -> InputObject {
+    let mut input = IndexMap::new();
 
     for (key, value) in pairs {
         let Some(segments) = key_segments(&key) else { continue };
@@ -1676,14 +1699,35 @@ pub fn parse_pairs(pairs: impl IntoIterator<Item = (String, String)>) -> Map<Str
         let Some(first) = segments.next().filter(|first| !first.is_empty()) else {
             continue;
         };
-        insert(&mut input, first, segments, value);
+        insert_field(&mut input, first, segments, value);
     }
 
-    let Value::Object(map) = input else {
-        unreachable!("nonempty field names keep the form root an object");
-    };
+    form_object(input)
+}
 
-    map
+/// A form value while its fields are inserted. A list stays a `Vec`, so each `[]` field appends
+/// in constant time, until [`form_object`] turns the form into compact [`InputValue`]s.
+enum FormValue {
+    Text(String),
+    List(Vec<Self>),
+    Map(Box<IndexMap<String, Self>>),
+}
+
+impl FormValue {
+    fn into_input(self) -> InputValue {
+        match self {
+            Self::Text(text) => InputValue::from_owned_string(text),
+            Self::List(items) => InputValue::array(items.into_iter().map(Self::into_input).collect()),
+            Self::Map(fields) => InputValue::object(form_object(*fields)),
+        }
+    }
+}
+
+fn form_object(fields: IndexMap<String, FormValue>) -> InputObject {
+    fields
+        .into_iter()
+        .map(|(key, value)| (key, value.into_input()))
+        .collect()
 }
 
 /// The deepest bracket nesting a key may have. `insert` recurses once per level, so without
@@ -1710,37 +1754,43 @@ pub fn key_segments(key: &str) -> Option<Vec<String>> {
     Some(segments)
 }
 
-fn insert(target: &mut Value, segment: String, mut rest: impl Iterator<Item = String>, value: String) {
-    let next = rest.next();
-
+fn insert(target: &mut FormValue, segment: String, mut rest: impl Iterator<Item = String>, value: String) {
     if segment.is_empty() {
-        if !target.is_array() {
-            *target = Value::Array(Vec::new());
-        }
-        let Value::Array(items) = target else { unreachable!() };
-
-        match next {
-            None => items.push(Value::String(value)),
+        let item = match rest.next() {
+            None => FormValue::Text(value),
             Some(next) => {
-                let mut item = Value::Object(Map::new());
+                let mut item = FormValue::Text(String::new());
                 insert(&mut item, next, rest, value);
-                items.push(item);
+                item
             }
+        };
+        match target {
+            FormValue::List(items) => items.push(item),
+            _ => *target = FormValue::List(vec![item]),
         }
         return;
     }
 
-    if !target.is_object() {
-        *target = Value::Object(Map::new());
+    if !matches!(target, FormValue::Map(_)) {
+        *target = FormValue::Map(Box::new(IndexMap::with_capacity(1)));
     }
-    let Value::Object(map) = target else { unreachable!() };
+    let FormValue::Map(fields) = target else { unreachable!() };
 
-    match next {
+    insert_field(fields, segment, rest, value);
+}
+
+fn insert_field(
+    fields: &mut IndexMap<String, FormValue>,
+    segment: String,
+    mut rest: impl Iterator<Item = String>,
+    value: String,
+) {
+    match rest.next() {
         None => {
-            map.insert(segment, Value::String(value));
+            fields.insert(segment, FormValue::Text(value));
         }
         Some(next) => {
-            let child = map.entry(segment).or_insert(Value::Null);
+            let child = fields.entry(segment).or_insert_with(|| FormValue::Text(String::new()));
             insert(child, next, rest, value);
         }
     }
@@ -1843,7 +1893,7 @@ mod tests {
         let input = parse_form("name=Taylor&tags[]=a&tags[]=b&user[address][city]=Little+Rock&empty=");
 
         assert_eq!(
-            Value::Object(input),
+            Value::Object(to_json_map(&input)),
             json!({
                 "name": "Taylor",
                 "tags": ["a", "b"],
@@ -1857,7 +1907,7 @@ mod tests {
     fn fields_without_a_name_are_dropped() {
         let input = parse_form("name=Taylor&=x&[role]=admin&[]=y");
 
-        assert_eq!(Value::Object(input), json!({ "name": "Taylor" }));
+        assert_eq!(Value::Object(to_json_map(&input)), json!({ "name": "Taylor" }));
     }
 
     #[test]
@@ -1868,7 +1918,7 @@ mod tests {
 
         assert!(input.contains_key("ok"));
         assert!(!input.contains_key("deep"));
-        assert_eq!(input.get("name"), Some(&json!("Taylor")));
+        assert_eq!(input.get("name").and_then(InputValue::as_str), Some("Taylor"));
     }
 
     #[test]
@@ -1882,6 +1932,52 @@ mod tests {
             .expect("parsing doesn't panic");
 
         assert!(input.is_empty());
+    }
+
+    #[test]
+    fn reads_a_top_level_form_string_as_the_parsed_form_holds_it() {
+        let deep = format!("_method{}=PUT", "[a]".repeat(MAX_NESTING + 1));
+        for body in [
+            "",
+            "_method=PUT",
+            "_method=PATCH&_method=PUT",
+            "_method[x]=1&_method=PUT",
+            "_method=PUT&_method[x]=1",
+            "_method=PUT&_method[]=1",
+            "_method[=PUT",
+            "_method=PUT&_method[=PATCH",
+            "_methods=PUT&_method_=PATCH",
+            "%5Fmethod=PU%54",
+            "_method=PUT&other[_method]=PATCH",
+            &format!("_method=PUT&{deep}"),
+        ] {
+            let parsed = parse_form_body(body.as_bytes());
+
+            assert_eq!(
+                top_level_form_string(body.as_bytes(), "_method").as_deref(),
+                parsed.get("_method").and_then(InputValue::as_str),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn builds_long_lists_and_replaces_values_as_later_fields_nest_them() {
+        let input = parse_form(&format!(
+            "{}&a=x&a[k]=y&b[k]=y&b[]=z&c[0]=x&c[0]=y",
+            "list[]=1&".repeat(100_000)
+        ));
+
+        assert_eq!(input["list"].as_array().map(<[InputValue]>::len), Some(100_000));
+        assert_eq!(
+            Value::Object(to_json_map(&input)),
+            json!({
+                "list": vec!["1"; 100_000],
+                "a": { "k": "y" },
+                "b": ["z"],
+                "c": { "0": "y" },
+            })
+        );
     }
 
     fn user() -> Map<String, Value> {

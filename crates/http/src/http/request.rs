@@ -299,21 +299,22 @@ impl Request {
 
         if let Some(Loaded::Bytes {
             bytes,
-            kind: BodyKind::Json,
+            kind: kind @ (BodyKind::Json | BodyKind::Form),
             ..
         }) = &self.loaded
         {
+            let kind = *kind;
             let transforms = Transforms::of(&self.parts.extensions).cloned();
             let form_bytes = bytes.clone();
             let form_transforms = transforms.clone();
             let map_bytes = bytes.clone();
             request.set_form_input(
-                move || top_level_json_string(&form_bytes, "_form", form_transforms.as_ref()),
+                move || top_level_body_string(&form_bytes, kind, "_form", form_transforms.as_ref()),
                 move || {
-                    if map_bytes.is_empty() || !bytes_starts_with_object(&map_bytes) {
+                    if !has_input_object(&map_bytes, kind) {
                         return Arc::default();
                     }
-                    let object = materialize_json_object(&map_bytes, transforms.as_ref());
+                    let object = materialize_body(&map_bytes, kind, transforms.as_ref());
                     form_input_from_object(&object, &passwords)
                 },
             );
@@ -425,8 +426,7 @@ impl Request {
             let content_type = self.header(header::CONTENT_TYPE).unwrap_or_default().to_owned();
             let server = &config_of(&self.parts.extensions).server;
             let text_limit = limits::max_in_memory(&self.parts.extensions).unwrap_or(usize::MAX);
-            let (body, files, length) = upload::read(body, &content_type, limit, text_limit, server).await?;
-            let mut input = input::from_json_map(body);
+            let (mut input, files, length) = upload::read(body, &content_type, limit, text_limit, server).await?;
             if let Some(transforms) = Transforms::of(&self.parts.extensions) {
                 transforms.apply_input(&mut input);
             }
@@ -459,12 +459,7 @@ impl Request {
             }
             BodyKind::Form => {
                 let max_fields = config_of(&self.parts.extensions).server.max_input_vars;
-                let form = input::parse_form_body(&bytes, max_fields)?;
-                let mut input = input::from_json_map(form);
-                if let Some(transforms) = Transforms::of(&self.parts.extensions) {
-                    transforms.apply_input(&mut input);
-                }
-                self.set_input(input);
+                input::check_form_fields(&bytes, max_fields)?;
                 0
             }
             _ => {
@@ -893,26 +888,26 @@ impl Request {
         Ok(JsonBody::Value(value))
     }
 
-    /// All body input, including uploaded files. For a JSON object body, parses on first access
-    /// and caches the resulting tree.
+    /// All body input, including uploaded files. For a JSON object or URL-encoded form body, parses
+    /// on first access and caches the resulting tree.
     pub(crate) fn input_tree(&self) -> &InputObject {
         if let Some(input) = self.input.get() {
             return input;
         }
         let Some(Loaded::Bytes {
             bytes,
-            kind: BodyKind::Json,
+            kind: kind @ (BodyKind::Json | BodyKind::Form),
             ..
         }) = &self.loaded
         else {
             return &NO_INPUT;
         };
-        if bytes.is_empty() || !bytes_starts_with_object(bytes) {
+        if !has_input_object(bytes, *kind) {
             return self.input.get_or_init(|| Arc::clone(&NO_INPUT));
         }
         let input = self.input.get_or_init(|| {
             let transforms = Transforms::of(&self.parts.extensions);
-            Arc::new(materialize_json_object(bytes, transforms))
+            Arc::new(materialize_body(bytes, *kind, transforms))
         });
         self.publish_form_input();
         input
@@ -933,20 +928,21 @@ impl Request {
         input::without_files(self.input_tree())
     }
 
-    /// Reads a top-level string field without materializing the full JSON input tree when possible.
+    /// Reads a top-level string field without materializing the full JSON or form input tree when
+    /// possible.
     pub(crate) fn top_level_string(&self, name: &str) -> Option<String> {
         if let Some(input) = self.input.get() {
             return input.get(name).and_then(InputValue::as_str).map(str::to_owned);
         }
         let Some(Loaded::Bytes {
             bytes,
-            kind: BodyKind::Json,
+            kind: kind @ (BodyKind::Json | BodyKind::Form),
             ..
         }) = &self.loaded
         else {
             return None;
         };
-        if bytes.is_empty() || !bytes_starts_with_object(bytes) {
+        if !has_input_object(bytes, *kind) {
             return None;
         }
         let transforms = Transforms::of(&self.parts.extensions);
@@ -957,7 +953,7 @@ impl Request {
                 .and_then(InputValue::as_str)
                 .map(str::to_owned);
         }
-        top_level_json_string(bytes, name, transforms)
+        top_level_body_string(bytes, *kind, name, transforms)
     }
 
     /// A body input value by its dot-notation path.
@@ -975,7 +971,7 @@ impl Request {
 
     /// The query string's parameters alone, with the request's input transforms applied.
     pub(crate) fn query_input(&self) -> InputObject {
-        let mut query = input::from_json_map(self.uri().query().map(input::parse_form).unwrap_or_default());
+        let mut query = self.uri().query().map(input::parse_form).unwrap_or_default();
         if let Some(transforms) = Transforms::of(&self.parts.extensions) {
             transforms.apply_input(&mut query);
         }
@@ -1013,13 +1009,25 @@ fn validate_json_body(bytes: &[u8], max_key_bytes: Option<usize>) -> Result<usiz
     input::validate_raw_json(raw, max_key_bytes)
 }
 
-/// Materializes a previously validated JSON object body into an [`InputObject`] with transforms.
-fn materialize_json_object(bytes: &[u8], transforms: Option<&Transforms>) -> InputObject {
-    let Ok((value, _)) = parse_json_body(bytes, None) else {
-        return InputObject::new();
-    };
-    let Some(mut object) = value.into_object() else {
-        return InputObject::new();
+/// Whether a JSON or URL-encoded form body holds an input object: a form always does, a JSON body
+/// only when it's an object.
+fn has_input_object(bytes: &[u8], kind: BodyKind) -> bool {
+    kind == BodyKind::Form || bytes_starts_with_object(bytes)
+}
+
+/// Materializes a previously validated JSON object or URL-encoded form body into an
+/// [`InputObject`] with transforms.
+fn materialize_body(bytes: &[u8], kind: BodyKind, transforms: Option<&Transforms>) -> InputObject {
+    let mut object = if kind == BodyKind::Form {
+        input::parse_form_body(bytes)
+    } else {
+        let Ok((value, _)) = parse_json_body(bytes, None) else {
+            return InputObject::new();
+        };
+        let Some(object) = value.into_object() else {
+            return InputObject::new();
+        };
+        object
     };
     if let Some(transforms) = transforms {
         transforms.apply_input(&mut object);
@@ -1027,16 +1035,19 @@ fn materialize_json_object(bytes: &[u8], transforms: Option<&Transforms>) -> Inp
     object
 }
 
-fn top_level_json_string(bytes: &[u8], name: &str, transforms: Option<&Transforms>) -> Option<String> {
-    if bytes.is_empty() || !bytes_starts_with_object(bytes) {
+fn top_level_body_string(bytes: &[u8], kind: BodyKind, name: &str, transforms: Option<&Transforms>) -> Option<String> {
+    if !has_input_object(bytes, kind) {
         return None;
     }
     if transforms.is_some_and(Transforms::has_object_transforms) {
-        let object = materialize_json_object(bytes, transforms);
+        let object = materialize_body(bytes, kind, transforms);
         return object.get(name).and_then(InputValue::as_str).map(str::to_owned);
     }
-    let text = std::str::from_utf8(bytes).ok()?;
-    let value = input::extract_top_level_string(text, name)?;
+    let value = if kind == BodyKind::Form {
+        input::top_level_form_string(bytes, name)?
+    } else {
+        input::extract_top_level_string(std::str::from_utf8(bytes).ok()?, name)?
+    };
     match transforms {
         Some(transforms) => transforms.apply_top_level_string(name, value),
         None => Some(value),

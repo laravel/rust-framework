@@ -10,11 +10,10 @@ use bytes::BytesMut;
 use futures_util::StreamExt;
 use http::StatusCode;
 use http_body::Body as _;
-use serde_json::{Map, Value};
 use tempfile::TempPath;
 use tokio::io::AsyncWriteExt;
 
-use super::input;
+use super::input::{self, InputObject};
 use super::middleware::limits;
 use super::request::{BodyKind, body_timed_out, is_over_limit, is_timed_out};
 use crate::error::{Error, Result};
@@ -268,7 +267,7 @@ pub async fn read(
     limit: usize,
     text_limit: usize,
     server: &crate::config::server::Server,
-) -> Result<(Map<String, Value>, Vec<(Vec<String>, UploadedFile)>, usize)> {
+) -> Result<(InputObject, Vec<(Vec<String>, UploadedFile)>, usize)> {
     let boundary = multer::parse_boundary(content_type)
         .map_err(|error| crate::abort_with(StatusCode::BAD_REQUEST, format!("Invalid multipart body: {error}")))?;
     let stream = http_body_util::BodyExt::into_data_stream(http_body_util::Limited::new(body, limit));
@@ -565,7 +564,7 @@ mod tests {
         .expect("each byte is scanned once, not once for every piece after it")
         .expect("the form is valid");
 
-        assert_eq!(body["_method"], "PUT");
+        assert_eq!(body["_method"].as_str(), Some("PUT"));
         assert_eq!(files.len(), 1);
     }
 
