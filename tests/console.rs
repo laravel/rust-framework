@@ -1232,16 +1232,50 @@ impl Import {
     }
 }
 
-#[tokio::test]
-async fn isolated_runs_share_a_lock_by_team_until_expiry() -> laravel::Result<()> {
-    let app = configure()
+#[laravel::console::command("users:import-42", isolatable)]
+async fn import_42(#[arg(long)] wait: bool, gate: Inject<ImportGate>) -> u8 {
+    if wait {
+        gate.started.notify_one();
+        gate.finish.notified().await;
+    }
+    3
+}
+
+fn import_app() -> Application {
+    configure()
         .with_services(|services| {
             services.instance(ImportGate::default());
         })
         .with_commands(|commands, _| {
-            commands.add::<Import>();
+            commands.add::<Import>().add::<import_42>();
         })
-        .create();
+        .create()
+}
+
+#[tokio::test]
+async fn isolation_is_opt_in_and_only_changes_the_exit_code_on_contention() {
+    let app = import_app();
+    let gate = app.resolve::<ImportGate>().await;
+    let mut first = app.command("users:import-42 --isolated --wait").into_future();
+    tokio::select! {
+        _ = gate.started.notified() => {},
+        result = &mut first => panic!("import exited early: {}", result.error_output()),
+    }
+    app.command("users:import 42").await.assert_output_contains("imported");
+    app.command("users:import-42").await.assert_exit_code(3);
+    let skipped = app.command("users:import-42 --isolated").await;
+    skipped.assert_successful();
+    assert_eq!(skipped.output(), "The [users:import-42] command is already running.\n");
+    app.command("users:import-42 --isolated=12").await.assert_exit_code(12);
+    gate.finish.notify_one();
+    first.await.assert_exit_code(3);
+    app.command("users:import-42 --isolated=12").await.assert_exit_code(3);
+    app.command("mail:send 42 --isolated").await.assert_exit_code(2);
+}
+
+#[tokio::test]
+async fn isolated_runs_share_a_lock_by_team_until_expiry() {
+    let app = import_app();
     app.freeze_time();
     let gate = app.resolve::<ImportGate>().await;
     let mut first = app.command("users:import 42 --wait").into_future();
@@ -1256,21 +1290,17 @@ async fn isolated_runs_share_a_lock_by_team_until_expiry() -> laravel::Result<()
         .assert_exit_code(8)
         .assert_output_contains("The [users:import] command is already running.");
     app.command("users:import 42 --isolated=9").await.assert_exit_code(9);
-    app.scope(async || {
-        let key = format!("framework{}command-users:import-42", std::path::MAIN_SEPARATOR);
-        let successor = laravel::cache::lock(&key, 15.minutes())?;
-        assert!(successor.is_locked().await?);
-        app.travel(1.second());
-        assert!(successor.acquire().await?);
-        gate.finish.notify_one();
-        first.await.assert_successful();
-        assert!(
-            successor.release().await?,
-            "the old run must not release its successor's lock"
-        );
-        Ok::<_, laravel::Error>(())
-    })
-    .await?;
+    app.travel(1.second());
+    let mut successor = app.command("users:import 42 --wait").into_future();
+    tokio::select! {
+        _ = gate.started.notified() => {},
+        result = &mut successor => panic!("successor exited early: {}", result.output()),
+    }
+    gate.finish.notify_one();
+    first.await.assert_successful();
+    app.command("users:import 42").await.assert_exit_code(8);
+    gate.finish.notify_one();
+    successor.await.assert_successful();
 
     app.command("users:import 42").await.assert_output_contains("imported");
     app.command("users:import 42 --fail")
@@ -1278,7 +1308,6 @@ async fn isolated_runs_share_a_lock_by_team_until_expiry() -> laravel::Result<()
         .assert_exit_code(1)
         .assert_error_output_contains("import failed");
     app.command("users:import 42").await.assert_output_contains("imported");
-    Ok(())
 }
 
 #[derive(clap::Parser)]

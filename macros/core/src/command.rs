@@ -96,11 +96,16 @@ fn expand_impl(implementation: ItemImpl, options: Options) -> syn::Result<TokenS
     })
 }
 
+enum Isolation {
+    Optional,
+    Always,
+}
+
 #[derive(Default)]
 pub(crate) struct Options {
     name: Option<LitStr>,
     long_running: bool,
-    isolate_by_default: Option<bool>,
+    isolation: Option<Isolation>,
     isolated_exit_code: Option<syn::Expr>,
     /// Whether the command runs the application's ticks, which makes it long-running too.
     ticks: bool,
@@ -122,7 +127,7 @@ impl Parse for Options {
 
         let mut long_running = false;
         let mut ticks = false;
-        let mut isolate_by_default = None;
+        let mut isolation = None;
         let mut isolated_exit_code = None;
         let mut rest = Vec::new();
         for option in Punctuated::<Meta, Token![,]>::parse_terminated(input)? {
@@ -130,21 +135,31 @@ impl Parse for Options {
                 Meta::Path(path) if path.is_ident("long_running") => long_running = true,
                 Meta::Path(path) if path.is_ident("with_ticks") => ticks = true,
                 Meta::Path(path) if path.is_ident("isolatable") || path.is_ident("isolated") => {
-                    if isolate_by_default.replace(path.is_ident("isolated")).is_some() {
+                    if isolation.is_some() {
                         return Err(syn::Error::new_spanned(
                             path,
                             "choose either `isolatable` or `isolated`",
                         ));
                     }
+                    isolation = Some(if path.is_ident("isolated") {
+                        Isolation::Always
+                    } else {
+                        Isolation::Optional
+                    });
                 }
                 Meta::NameValue(value) if value.path.is_ident("isolated_exit_code") => {
-                    isolated_exit_code = Some(value.value);
+                    if isolated_exit_code.replace(value.value).is_some() {
+                        return Err(syn::Error::new_spanned(
+                            value.path,
+                            "specify `isolated_exit_code` only once",
+                        ));
+                    }
                 }
                 _ => rest.push(option),
             }
         }
         if let Some(code) = &isolated_exit_code
-            && isolate_by_default.is_none()
+            && isolation.is_none()
         {
             return Err(syn::Error::new_spanned(
                 code,
@@ -154,7 +169,7 @@ impl Parse for Options {
 
         Ok(Self {
             name,
-            isolate_by_default,
+            isolation,
             isolated_exit_code,
             long_running: long_running || ticks,
             ticks,
@@ -165,7 +180,10 @@ impl Parse for Options {
 
 impl Options {
     fn isolation(&self) -> Option<TokenStream> {
-        let by_default = self.isolate_by_default?;
+        let by_default = match self.isolation.as_ref()? {
+            Isolation::Optional => false,
+            Isolation::Always => true,
+        };
         let code = self
             .isolated_exit_code
             .as_ref()
@@ -444,6 +462,24 @@ mod tests {
         ] {
             let error = expand_impl(syn::parse_str(input).unwrap(), Options::default()).unwrap_err();
             assert!(error.to_string().contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn invalid_isolation_options_are_rejected() {
+        for (input, expected) in [
+            ("isolated, isolatable", "choose either `isolatable` or `isolated`"),
+            (
+                "isolated_exit_code = 1",
+                "`isolated_exit_code` requires `isolatable` or `isolated`",
+            ),
+            (
+                "isolated, isolated_exit_code = 1, isolated_exit_code = 2",
+                "specify `isolated_exit_code` only once",
+            ),
+        ] {
+            let error = syn::parse_str::<Options>(input).err().expect("invalid options");
+            assert_eq!(error.to_string(), expected);
         }
     }
 

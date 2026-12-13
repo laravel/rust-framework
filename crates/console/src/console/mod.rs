@@ -329,16 +329,16 @@ type Run = for<'a> fn(&'a str, clap::ArgMatches, &'a mut Console) -> BoxFuture<'
 async fn run_command<C: Command>(name: &str, matches: clap::ArgMatches, console: &mut Console) -> Result<u8> {
     let command = C::from_arg_matches(&matches)?;
     let Some(isolation) = C::ISOLATION.filter(|settings| settings.by_default || matches.contains_id("isolated")) else {
-        return command.handle(console).await;
+        return handle(name, command, console).await;
     };
 
-    let mut key = format!("framework{}command-{name}", std::path::MAIN_SEPARATOR);
+    let mut key = format!("framework/command:{}:{name}", name.len());
     if let Some(id) = command.isolatable_id() {
-        key.push('-');
+        key.push(':');
         key.push_str(&id);
     }
     let lock = crate::cache::lock(&key, command.isolation_lock_expires_at())?;
-    if let Some(code) = lock.get(|| command.handle(console)).await? {
+    if let Some(code) = lock.get(|| handle(name, command, console)).await? {
         return Ok(code);
     }
 
@@ -349,10 +349,19 @@ async fn run_command<C: Command>(name: &str, matches: clap::ArgMatches, console:
         .unwrap_or(isolation.exit_code))
 }
 
+async fn handle<C: Command>(name: &str, command: C, console: &mut Console) -> Result<u8> {
+    // Tests run commands with a captured console, and run ticks themselves...
+    if C::TICKS && !console.is_captured() {
+        let context = Context::expect("console command execution");
+        crate::task::ticks::start(&context, crate::foundation::Host::Command(name.to_owned()));
+    }
+
+    command.handle(console).await
+}
+
 struct Registered {
     definition: clap::Command,
     long_running: bool,
-    ticks: bool,
     run: Run,
 }
 
@@ -410,7 +419,6 @@ impl Commands {
             Registered {
                 definition,
                 long_running: C::LONG_RUNNING,
-                ticks: C::TICKS,
                 run: |name, matches, console| Box::pin(run_command::<C>(name, matches, console)),
             },
         );
@@ -631,11 +639,6 @@ impl CommandsInternals for Commands {
         let context = Context::expect("console command execution");
         let running = context.local::<Running>();
         let _ = running.definition.set(definition);
-
-        // Tests run commands with a captured console, and run ticks themselves...
-        if registered.ticks && !console.is_captured() {
-            crate::task::ticks::start(&context, crate::foundation::Host::Command(name.clone()));
-        }
 
         if !registered.long_running {
             let span = tracing::info_span!(
