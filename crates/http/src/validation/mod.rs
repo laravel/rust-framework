@@ -2768,8 +2768,9 @@ async fn validate_matching_rules(
         if !rule.implicit() && skips_ordinary_rules(field, nullable) {
             continue;
         }
-        // A field that already failed isn't looked up in the database, so it gets one error...
-        if rule.queries_database() && validation.errors.errors().contains_key(field.name) {
+        // A field that already failed, or that sits in a list or object that failed, isn't looked up in the...
+        // database, so it gets one error and a list over `max_items` can't run a query per item...
+        if rule.queries_database() && has_failed(&validation.errors, field.name) {
             continue;
         }
         let messages = rule.failures(field).await?;
@@ -2785,6 +2786,24 @@ async fn validate_matching_rules(
         }
     }
     Ok(true)
+}
+
+/// Whether `path` or one of its parents, such as `tags` for `tags.3`, already has an error. It looks
+/// up one path per level, so checking every item of a long list stays linear.
+fn has_failed(errors: &InvalidInput, mut path: &str) -> bool {
+    let errors = errors.errors();
+    if errors.is_empty() {
+        return false;
+    }
+    loop {
+        if errors.contains_key(path) {
+            return true;
+        }
+        match path.rfind('.') {
+            Some(end) => path = &path[..end],
+            None => return false,
+        }
+    }
 }
 
 fn skips_ordinary_rules(field: &Field<'_>, nullable: bool) -> bool {
