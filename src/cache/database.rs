@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use super::{Store, add_to_integer};
 use crate::config::cache::DatabaseStore as DatabaseStoreConfig;
 use crate::container::{Container, ContainerInternals as _};
-use crate::db::{Builder, Connection, DatabaseManager, Driver, Values, col, values};
+use crate::db::{Builder, Connection, DatabaseError, DatabaseManager, Driver, ErrorKind, Values, col, values};
 use crate::error::Result;
 
 pub(super) struct DatabaseStore {
@@ -25,6 +25,8 @@ pub(super) struct DatabaseStore {
 }
 
 const PRUNE_BATCH: u64 = 1000;
+/// How many times a write runs while it keeps losing deadlocks. A retry can lose again while many servers race.
+const DEADLOCK_ATTEMPTS: u32 = 5;
 
 /// Create the database store for the cache manager, which sits below the database.
 pub(super) fn create(services: &Container, config: &DatabaseStoreConfig) -> Result<Arc<dyn super::ErasedStore>> {
@@ -190,16 +192,22 @@ impl Store for DatabaseStore {
 
     async fn add(&self, key: &str, value: String, ttl: Duration) -> Result<bool> {
         self.prune_when_due();
-        let values = self.values()?;
+        let connection = self.connection()?;
+        let values = connection.table(self.table.as_str());
+        let expiration = self.value_expiration(ttl)?;
 
-        values
-            .clone()
-            .filter(col("key").eq(key) & col("expiration").le(now()))
-            .delete()
-            .await?;
-        let inserted = values
-            .insert_or_ignore(values! { key: key, value: value, expiration: self.value_expiration(ttl)? })
-            .await?;
+        let inserted = retry_on_deadlock(&connection, || async {
+            values
+                .clone()
+                .filter(col("key").eq(key) & col("expiration").le(now()))
+                .delete()
+                .await?;
+            values
+                .clone()
+                .insert_or_ignore(values! { key: key, value: value.as_str(), expiration: expiration })
+                .await
+        })
+        .await?;
 
         Ok(inserted > 0)
     }
@@ -326,20 +334,25 @@ impl Store for DatabaseStore {
 
     async fn acquire_lock(&self, name: &str, owner: &str, ttl: Duration) -> Result<bool> {
         self.prune_when_due();
-        let locks = self.locks()?;
+        let connection = self.lock_connection()?;
+        let locks = connection.table(self.lock_table.as_str());
         let expiration = self.lock_expiration(ttl)?;
-        let inserted = locks
-            .insert_or_ignore(values! { key: name, owner: owner, expiration: expiration })
-            .await?;
 
-        let acquired = inserted > 0
-            || locks
-                .filter(col("key").eq(name) & col("expiration").le(now()))
-                .update(values! { owner: owner, expiration: expiration })
-                .await?
-                > 0;
+        retry_on_deadlock(&connection, || async {
+            let inserted = locks
+                .clone()
+                .insert_or_ignore(values! { key: name, owner: owner, expiration: expiration })
+                .await?;
 
-        Ok(acquired)
+            Ok(inserted > 0
+                || locks
+                    .clone()
+                    .filter(col("key").eq(name) & col("expiration").le(now()))
+                    .update(values! { owner: owner, expiration: expiration })
+                    .await?
+                    > 0)
+        })
+        .await
     }
 
     async fn release_lock(&self, name: &str, owner: &str) -> Result<bool> {
@@ -374,6 +387,32 @@ impl Store for DatabaseStore {
             .use_write_connection()
             .value("owner")
             .await
+    }
+}
+
+/// Run `write` again when the database picks it as a deadlock's victim, as InnoDB does to inserts racing for
+/// a key whose row another statement is deleting. Outside a transaction, a deadlock rolls back only the
+/// statement. Inside one it rolls back the whole transaction, so the error goes to the transaction's caller.
+async fn retry_on_deadlock<T, F, Fut>(connection: &Connection, write: F) -> Result<T>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<T>>,
+{
+    let mut attempt = 1;
+    loop {
+        match write().await {
+            Err(error)
+                if attempt < DEADLOCK_ATTEMPTS
+                    && !connection.in_transaction()
+                    && error
+                        .downcast_ref::<DatabaseError>()
+                        .and_then(DatabaseError::as_server_error)
+                        .is_some_and(|server| server.kind == ErrorKind::Deadlock) =>
+            {
+                attempt += 1;
+            }
+            result => return result,
+        }
     }
 }
 

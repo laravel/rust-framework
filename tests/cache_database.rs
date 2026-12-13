@@ -297,6 +297,40 @@ async fn transaction_increment_contract() -> laravel::Result<()> {
     Ok(())
 }
 
+/// Servers race to claim a key another server is removing, and at most one wins. On MySQL, InnoDB
+/// deadlocks inserts of a key against the delete of its row: an expired value's, or a released lock's.
+async fn freed_key_contract(app: &Application) -> laravel::Result<()> {
+    for round in 0..20 {
+        cache::put("claim", "expired", Duration::from_secs(1)).await?;
+        app.travel(Duration::from_secs(2));
+        let tasks: Vec<_> = (0..10)
+            .map(|_| laravel::task::spawn(cache::add("claim", "mine", MINUTE)))
+            .collect();
+        let mut claimed = 0;
+        for task in tasks {
+            claimed += usize::from(task.await.expect("the task doesn't panic")?);
+        }
+        assert_eq!(claimed, 1, "round {round}");
+    }
+    app.travel_back();
+
+    for round in 0..50 {
+        let held = cache::lock("released", MINUTE)?;
+        assert!(held.acquire().await?);
+        let tasks: Vec<_> = (0..10)
+            .map(|_| laravel::task::spawn(async { cache::lock("released", MINUTE)?.acquire().await }))
+            .collect();
+        assert!(held.release().await?);
+        let mut acquired = 0;
+        for task in tasks {
+            acquired += usize::from(task.await.expect("the task doesn't panic")?);
+        }
+        assert!(acquired <= 1, "round {round}");
+        cache::lock("released", MINUTE)?.force_release().await?;
+    }
+    Ok(())
+}
+
 /// SQLite allows one writer, so a lock outside a transaction that has written would wait for that
 /// transaction. A lock there joins the transaction instead, and a rollback releases it.
 #[tokio::test]
@@ -341,7 +375,8 @@ async fn sqlite_counters_and_claims_are_atomic() -> laravel::Result<()> {
     let directory = TempDir::new("cache-sqlite-concurrency");
     let app = application(sqlite(&directory), DatabaseStore::new().without_pruning()).await?;
 
-    app.scope(crate::cache::concurrency_contract).await
+    app.scope(crate::cache::concurrency_contract).await?;
+    app.scope(async || freed_key_contract(&app).await).await
 }
 
 #[tokio::test]
@@ -465,7 +500,8 @@ async fn postgres_stores_values_in_their_tables() -> laravel::Result<()> {
     app.scope(crate::cache::concurrency_contract).await?;
     recreate_tables(&db_connection(&app).await?, &["laravel_cache_locks"]).await?;
     app.scope(async || transaction_lock_contract(&app).await).await?;
-    app.scope(transaction_increment_contract).await
+    app.scope(transaction_increment_contract).await?;
+    app.scope(async || freed_key_contract(&app).await).await
 }
 
 #[cfg(feature = "database-mysql")]
@@ -479,7 +515,8 @@ async fn mysql_stores_values_in_their_tables() -> laravel::Result<()> {
     app.scope(crate::cache::concurrency_contract).await?;
     recreate_tables(&db_connection(&app).await?, &["laravel_cache_locks"]).await?;
     app.scope(async || transaction_lock_contract(&app).await).await?;
-    app.scope(transaction_increment_contract).await
+    app.scope(transaction_increment_contract).await?;
+    app.scope(async || freed_key_contract(&app).await).await
 }
 
 #[tokio::test]
