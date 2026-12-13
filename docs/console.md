@@ -250,17 +250,6 @@ By default, when an isolated command is skipped because another instance is alre
 laravel posts:publish --isolated=12
 ```
 
-If you want a command to always return a specific exit code when skipped, set `isolated_exit_code` in the `#[command]` attribute. This works with both `isolatable` and `isolated`:
-
-```rust
-use laravel::console::command;
-
-#[command("posts:publish", isolatable, isolated_exit_code = 1)]
-async fn publish_posts() {
-    // ...
-}
-```
-
 <a name="lock-id"></a>
 #### Lock ID
 
