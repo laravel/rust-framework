@@ -140,7 +140,7 @@ fn is_list(value: Option<&InputValue>) -> bool {
     }
 }
 
-fn raw_item_count(value: Option<&InputValue>) -> Option<usize> {
+pub(super) fn raw_item_count(value: Option<&InputValue>) -> Option<usize> {
     use crate::http::input::InputKind;
 
     match value.map(InputValue::kind) {

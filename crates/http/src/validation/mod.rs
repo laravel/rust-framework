@@ -1450,9 +1450,23 @@ impl Rules {
     ) -> std::pin::Pin<Box<dyn Future<Output = crate::Result<()>> + Send + 'a>> {
         Box::pin(async move {
             let parent = walk.snapshot();
+            // A dotted limit can appear after the nested schema that checks the items. Resolve it
+            // before descending, but leave its error in the normal rule order and Precognition scope.
+            let previous_limits = validation.oversized.len();
+            for (name, definition) in &self.0 {
+                if !name.contains('.') && validation.only.is_none() {
+                    continue;
+                }
+                if let Some(limit) = definition.rules.iter().filter_map(Rule::item_limit).min() {
+                    let (name, value) = self.submitted_for(name, definition, object);
+                    if collections::raw_item_count(value).is_some_and(|count| count > limit) {
+                        validation.oversized.push(child_path(walk.dotted(), &name));
+                    }
+                }
+            }
             for (declared_name, definition) in &self.0 {
                 if validation.errors.is_full() {
-                    return Ok(());
+                    break;
                 }
                 if definition.has_item_settings() && !definition.is_collection_schema() {
                     return Err(crate::error::fail(format!(
@@ -1474,7 +1488,7 @@ impl Rules {
                 let step = async {
                     if declared_name.contains('.')
                         && !validation.ancestor_failed
-                        && has_failed_ancestor(&validation.errors, walk.dotted())
+                        && validation.has_failed_ancestor(walk.dotted())
                     {
                         validation.ancestor_failed = true;
                     }
@@ -1560,9 +1574,7 @@ impl Rules {
                         fallback_schema: schema.as_ref(),
                     };
 
-                    if !validation.ancestor_failed && validation.errors.errors().contains_key(walk.dotted()) {
-                        validation.ancestor_failed = true;
-                    }
+                    validation.ancestor_failed = validation.ancestor_failed || validation.failed(walk.dotted());
 
                     validate_decoded_children(&decoded_ref, raw_value, walk, owner, config, ctx, validation).await
                 }
@@ -1571,6 +1583,7 @@ impl Rules {
                 walk.pop(prev_len);
                 step?;
             }
+            validation.oversized.truncate(previous_limits);
             Ok(())
         })
     }
@@ -2226,9 +2239,7 @@ fn validate_decoded_entry<'a>(
         }
 
         let prev_ancestor_failed = validation.ancestor_failed;
-        if !validation.ancestor_failed && validation.errors.errors().contains_key(walk.dotted()) {
-            validation.ancestor_failed = true;
-        }
+        validation.ancestor_failed = prev_ancestor_failed || validation.failed(walk.dotted());
         let result = validate_decoded_children(
             entry_val,
             entry_raw,
@@ -2342,9 +2353,7 @@ impl Schema {
                         return Ok(());
                     }
                     let prev_ancestor_failed = validation.ancestor_failed;
-                    if !validation.ancestor_failed && validation.errors.errors().contains_key(walk.dotted()) {
-                        validation.ancestor_failed = true;
-                    }
+                    validation.ancestor_failed = prev_ancestor_failed || validation.failed(walk.dotted());
                     let result = inner.validate_raw(value, walk, owner, config, ctx, validation).await;
                     validation.ancestor_failed = prev_ancestor_failed;
                     return result;
@@ -2595,9 +2604,24 @@ pub(crate) struct Validation {
     presentations: IndexMap<String, Presentation>,
     submitted_paths: IndexMap<String, String>,
     ancestor_failed: bool,
+    oversized: Vec<String>,
 }
 
 impl Validation {
+    fn failed(&self, path: &str) -> bool {
+        self.errors.errors().contains_key(path) || self.oversized.iter().any(|list| list == path)
+    }
+
+    fn has_failed_ancestor(&self, mut path: &str) -> bool {
+        while let Some((parent, _)) = path.rsplit_once('.') {
+            if self.failed(parent) {
+                return true;
+            }
+            path = parent;
+        }
+        false
+    }
+
     fn includes(&self, path: &str) -> bool {
         self.only.as_ref().is_none_or(|only| only.is_match(path))
     }
@@ -2816,21 +2840,6 @@ async fn validate_matching_rules(
         }
     }
     Ok(true)
-}
-
-/// Whether a dot-separated parent of `path` (such as `order` for `order.tag_ids`) already has an error.
-fn has_failed_ancestor(errors: &InvalidInput, mut path: &str) -> bool {
-    let errors = errors.errors();
-    if errors.is_empty() {
-        return false;
-    }
-    while let Some((parent, _)) = path.rsplit_once('.') {
-        if errors.contains_key(parent) {
-            return true;
-        }
-        path = parent;
-    }
-    false
 }
 
 fn skips_ordinary_rules(field: &Field<'_>, nullable: bool) -> bool {

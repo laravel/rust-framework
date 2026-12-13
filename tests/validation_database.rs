@@ -125,6 +125,21 @@ struct PickTags {
 }
 
 #[derive(Deserialize, Validate)]
+struct PickOrder {
+    order: PickTags,
+}
+
+impl ValidatesRequest for PickOrder {
+    async fn authorize(_: &Request) -> laravel::Result<bool> {
+        Ok(true)
+    }
+
+    async fn rules(&self, _: &Request, rules: Rules) -> laravel::Result<Rules> {
+        Ok(rules.field("order.tag_ids", [Rule::max_items(2)]))
+    }
+}
+
+#[derive(Deserialize, Validate)]
 #[validate(anyone)]
 struct PickTagMap {
     #[validate(max_items(3), each(exists("tags", "id")))]
@@ -248,9 +263,16 @@ fn application(connection: ConnectionConfig) -> Application {
                 });
                 route.put("/teams/{team}/name", rename_team);
                 route.post("/teams/join", join_team);
-                route.post("/tags/pick", |Valid(form): Valid<PickTags>| async move {
-                    Json(form.tag_ids)
-                });
+                route
+                    .post("/tags/pick", |Valid(form): Valid<PickTags>| async move {
+                        Json(form.tag_ids)
+                    })
+                    .precognitive();
+                route
+                    .post("/tags/order", |Valid(form): Valid<PickOrder>| async move {
+                        Json(form.order.tag_ids)
+                    })
+                    .precognitive();
                 route.post(
                     "/tags/map",
                     |Valid(form): Valid<PickTagMap>| async move { Json(form.tags) },
@@ -732,6 +754,40 @@ async fn a_list_that_fails_its_own_rules_doesnt_look_up_each_item() -> laravel::
         json!({ "tag_ids": ["The tag ids field must not have more than 10 items."] })
     );
     assert_eq!(lookups(), 0, "a list over max_items isn't looked up item by item");
+
+    app.post("/tags/pick")
+        .precognitive()
+        .header("precognition-validate-only", "tag_ids.*")
+        .json(json!({ "tag_ids": vec![1; 11] }))
+        .await
+        .assert_status(204);
+    assert_eq!(lookups(), 0);
+
+    app.post("/tags/order")
+        .header("accept", "application/json")
+        .json(json!({ "order": { "tag_ids": [1, 1, 9] } }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["order.tag_ids"])
+        .assert_valid(&["order.tag_ids.2"]);
+    assert_eq!(lookups(), 0);
+
+    app.post("/tags/order")
+        .precognitive()
+        .header("precognition-validate-only", "order.tag_ids.*")
+        .json(json!({ "order": { "tag_ids": [1, 1, 9] } }))
+        .await
+        .assert_status(204);
+    assert_eq!(lookups(), 0);
+
+    app.post("/tags/order")
+        .precognitive()
+        .header("precognition-validate-only", "order.tag_ids.*")
+        .json(json!({ "order": { "tag_ids": [1, 9] } }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["order.tag_ids.1"]);
+    assert_eq!(lookups(), 2);
 
     app.post("/tags/pick")
         .json(json!({ "tag_ids": [1, 3, 1] }))
