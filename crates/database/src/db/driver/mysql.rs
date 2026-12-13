@@ -363,6 +363,8 @@ fn build_opts(options: &MySqlOptions, ssl: Option<SslOpts>) -> OptsBuilder {
         .db_name(options.database.clone())
         // Disable mysql_async's SQL-only cache so our `(sql, param_kinds)` cache owns lifecycles.
         .stmt_cache_size(0)
+        // Report matched rows on UPDATE, matching PostgreSQL and SQLite.
+        .client_found_rows(true)
         .prefer_socket(options.socket.is_some())
         .socket(options.socket.as_ref().map(|path| path.display().to_string()));
 
@@ -885,6 +887,12 @@ fn rewrite_vector_placeholders<'a>(sql: &'a str, params: &[Value<'static>]) -> C
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mysql_options_report_found_rows() {
+        let opts = mysql_async::Opts::from(build_opts(&MySqlOptions::new(), None));
+        assert!(opts.client_found_rows());
+    }
 
     #[test]
     fn rewrite_vector_placeholders_skips_quotes_and_comments() {

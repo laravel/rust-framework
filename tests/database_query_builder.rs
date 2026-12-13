@@ -1226,6 +1226,11 @@ async fn writes_and_retrieval() -> laravel::Result<()> {
             .await?,
         1
     );
+    assert_eq!(
+        taylor_row.update(values! { name: "Taylor Otwell" }).await?,
+        1,
+        "an update counts matched rows even when values don't change"
+    );
     assert_eq!(taylor_row.value::<i64>("votes").await?, Some(26));
     users()
         .update_or_insert(values! { email: "james@example.com" }, values! { votes: 8 })
