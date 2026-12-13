@@ -1217,8 +1217,6 @@ impl Compiler<'_> {
                         (_, ExprKind::Value(Value::Boolean(Some(value)))) => {
                             self.sql.push_str(if *value { "true" } else { "false" });
                         }
-                        // MySQL binds a decimal as text, which `json_set` would write as a JSON string, and parses
-                        // JSON text as a double. A literal is an exact decimal, so the number keeps its digits.
                         (_, ExprKind::Value(Value::Decimal(Some(value)))) => {
                             let _ = write!(self.sql, "{value}");
                         }
