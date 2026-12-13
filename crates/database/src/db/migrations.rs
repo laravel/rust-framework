@@ -3,8 +3,8 @@
 //!
 //! As an application grows, its tables change, and every machine that runs the application needs
 //! the same changes in the same order. A migration is a Rust file with a `migrate` function, and
-//! the `migrate` command runs the migrations that haven't run yet. Migrations only run forward, so
-//! to undo a change, add a new migration. The
+//! the `migrate` command runs the migrations that haven't run yet. A migration may also have a
+//! `down` function, which `migrate:rollback` runs to undo it. The
 //! [migrations guide](https://github.com/laravel/rust-framework/blob/0.x/docs/migrations.md)
 //! explains how to write and run them.
 //!
@@ -37,6 +37,7 @@ pub mod schema_dump;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::num::NonZeroUsize;
 use std::pin::Pin;
 
 #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
@@ -155,28 +156,30 @@ impl MigrationsInternals for Migrations {
 pub struct Migration {
     name: &'static str,
     step: Step,
+    /// Undoes `step`, when the migration has a `down` function.
+    down: Option<Step>,
 }
 
 impl Migration {
     #[doc(hidden)]
     #[must_use]
-    pub const fn __new(name: &'static str, step: Step) -> Self {
-        Self { name, step }
+    pub const fn __new(name: &'static str, step: Step, down: Option<Step>) -> Self {
+        Self { name, step, down }
     }
 }
 
 #[doc(hidden)]
 pub type StepFuture<'a> = Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
 
-/// How a migration's `migrate` function runs, which its parameter type decides.
+/// How a migration's `migrate` or `down` function runs, which its parameter type decides.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
 pub enum Step {
-    /// A `migrate` function that takes `&mut Transaction<'_>` runs in a transaction, which
-    /// also writes the `migrations` row.
+    /// A function that takes `&mut Transaction<'_>` runs in a transaction, which also writes or
+    /// deletes the `migrations` row.
     Transaction(for<'a, 'b> fn(&'a mut Transaction<'b>) -> StepFuture<'a>),
-    /// A `migrate` function that takes `&Connection` runs without a transaction. The migrator
-    /// writes the `migrations` row after the function succeeds.
+    /// A function that takes `&Connection` runs without a transaction. The migrator writes or
+    /// deletes the `migrations` row after the function succeeds.
     Connection(for<'a> fn(&'a Connection) -> StepFuture<'a>),
 }
 
@@ -262,6 +265,70 @@ impl<'m> Migrator<'m> {
         Ok(pending.len())
     }
 
+    /// Undo migrations with their `down` functions, latest first, and return how many were undone.
+    /// It undoes that many `steps`, one migration each, or with `None`, the latest batch. Before
+    /// each one, `rollback` calls `starting` with its name.
+    ///
+    /// If any of them has no `down` function, `rollback` fails before it undoes anything.
+    /// Recorded migrations that aren't registered, such as those of another application that
+    /// shares the database, are left alone and don't count as steps.
+    pub async fn rollback(&self, steps: Option<NonZeroUsize>, mut starting: impl FnMut(&str)) -> Result<usize> {
+        let undo = self.undoable(&self.ran().await?, steps)?;
+        for (name, down) in &undo {
+            starting(name);
+            self.undo(name, *down).await?;
+        }
+        Ok(undo.len())
+    }
+
+    /// The migrations that a rollback of `steps` undoes, latest first, with their `down` functions.
+    fn undoable(&self, ran: &[Ran], steps: Option<NonZeroUsize>) -> Result<Vec<(&'static str, Step)>> {
+        let registered = self.migrations.by_name();
+        let mut latest = None;
+        let mut undoable = Vec::new();
+        for ran in ran.iter().rev() {
+            let Some(migration) = registered.get(ran.name.as_str()) else {
+                continue;
+            };
+            let done = match steps {
+                Some(steps) => undoable.len() == steps.get(),
+                None => *latest.get_or_insert(ran.batch) != ran.batch,
+            };
+            if done {
+                break;
+            }
+            let Some(down) = migration.down else {
+                return Err(crate::error::fail(format!(
+                    "nothing was rolled back, because migration `{}` has no `down` function",
+                    migration.name
+                )));
+            };
+            undoable.push((migration.name, down));
+        }
+        Ok(undoable)
+    }
+
+    /// Undo a migration, then delete its record. In a transaction step, both commit together.
+    async fn undo(&self, name: &str, down: Step) -> Result<()> {
+        let undo = async {
+            match down {
+                Step::Transaction(down) => {
+                    super::schema::transaction(&self.connection, async |tx| {
+                        down(tx).await?;
+                        forget(tx, name).await
+                    })
+                    .await
+                }
+                Step::Connection(down) => {
+                    down(&self.connection).await?;
+                    self.connection.transaction(async |tx| forget(tx, name).await).await
+                }
+            }
+        };
+        undo.await
+            .map_err(|error| error.for_boot(format!("rolling back migration `{name}` failed")))
+    }
+
     /// Return the recorded migrations, oldest first. If there is no `migrations` table, no
     /// migration has run.
     pub async fn ran(&self) -> Result<Vec<Ran>> {
@@ -323,6 +390,13 @@ impl<'m> Migrator<'m> {
 async fn record(tx: &mut Transaction<'_>, name: &str, batch: i64) -> Result<()> {
     crate::db::query!(tx, "INSERT INTO migrations (migration, batch) VALUES ({name}, {batch})")
         .insert()
+        .await?;
+    Ok(())
+}
+
+async fn forget(tx: &mut Transaction<'_>, name: &str) -> Result<()> {
+    crate::db::query!(tx, "DELETE FROM migrations WHERE migration = {name}")
+        .delete()
         .await?;
     Ok(())
 }

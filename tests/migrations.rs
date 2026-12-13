@@ -12,11 +12,16 @@ const USERS: &str = "2026_01_01_000000_create_users_table";
 const INDEX: &str = "2026_01_02_000000_index_users_email";
 const AUDITS: &str = "2026_01_01_120000_create_audits_table";
 const POSTS: &str = "2026_03_01_000000_create_posts_table";
+const UNDOABLE_POSTS: &str = "2026_04_01_000000_create_posts_table";
+const UNDOABLE_COMMENTS: &str = "2026_04_02_000000_create_comments_table";
+const TAGS: &str = "2026_04_03_000000_create_tags_table";
 
 db::migrations!(pub fn users = "tests/fixtures/migrations/users");
 db::migrations!(pub fn audits = "tests/fixtures/migrations/audits");
 db::migrations!(fn framework = "tests/fixtures/migrations/framework");
 db::migrations!(fn failing = "tests/fixtures/migrations/failing");
+db::migrations!(fn undoable = "tests/fixtures/migrations/undoable");
+db::migrations!(fn failing_down = "tests/fixtures/migrations/failing-down");
 db::migrations!(fn failing_connection = "tests/fixtures/migrations/failing-connection");
 
 fn memory() -> ConnectionConfig {
@@ -432,7 +437,7 @@ async fn production_asks_for_confirmation_unless_forced() -> laravel::Result<()>
 }
 
 #[tokio::test]
-async fn fresh_can_be_prohibited() -> laravel::Result<()> {
+async fn destructive_commands_can_be_prohibited() -> laravel::Result<()> {
     let app = Application::configure()
         .replace_env(Env::from_iter([("APP_ENV", "production")]))
         .with_config(|config, _| {
@@ -449,7 +454,13 @@ async fn fresh_can_be_prohibited() -> laravel::Result<()> {
         .unprepared()
         .await?;
 
-    for command in ["migrate:fresh", "migrate:fresh --force", "migrate:fresh --force --seed"] {
+    for command in [
+        "migrate:fresh",
+        "migrate:fresh --force",
+        "migrate:fresh --force --seed",
+        "migrate:rollback",
+        "migrate:rollback --force",
+    ] {
         app.command(command)
             .await
             .assert_exit_code(1)
@@ -459,6 +470,122 @@ async fn fresh_can_be_prohibited() -> laravel::Result<()> {
     assert_eq!(posts, Some(1), "fresh shouldn't drop anything");
 
     app.command("migrate --force").await.assert_successful();
+    Ok(())
+}
+
+#[tokio::test]
+async fn rollback_undoes_the_latest_batch_or_the_given_steps() -> laravel::Result<()> {
+    let app = application("testing", [undoable()]);
+    app.command("migrate:rollback")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("No migrations to roll back.");
+    app.command("migrate").await.assert_successful();
+
+    let rollback = app.command("migrate:rollback --step=1").await;
+    rollback.assert_successful();
+    assert_eq!(
+        rollback.error_output(),
+        format!("Rolling back `{UNDOABLE_COMMENTS}`...\n1 migration rolled back.\n")
+    );
+    assert_eq!(recorded(&app, "primary").await?, ran(&[(UNDOABLE_POSTS, 1)]));
+    assert_eq!(schema(&app, "primary").await?, ["migrations", "posts"]);
+
+    // The next `migrate` is a batch of its own, which is all that a rollback undoes...
+    app.command("migrate").await.assert_successful();
+    app.command("migrate:rollback").await.assert_successful();
+    assert_eq!(recorded(&app, "primary").await?, ran(&[(UNDOABLE_POSTS, 1)]));
+
+    app.command("migrate:rollback --step=5")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("1 migration rolled back.");
+    assert_eq!(schema(&app, "primary").await?, ["migrations"]);
+
+    app.command("migrate").await.assert_successful();
+    app.command("migrate:rollback")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("2 migrations rolled back.");
+    assert_eq!(schema(&app, "primary").await?, ["migrations"]);
+
+    app.command("migrate:rollback --step=0").await.assert_failed();
+    Ok(())
+}
+
+#[tokio::test]
+async fn rollback_undoes_nothing_when_a_migration_has_no_down() -> laravel::Result<()> {
+    let app = application("testing", [audits(), undoable()]);
+    app.command("migrate").await.assert_successful();
+
+    app.command("migrate:rollback")
+        .await
+        .assert_failed()
+        .assert_error_output_contains(&format!(
+            "nothing was rolled back, because migration `{AUDITS}` has no `down` function"
+        ));
+    assert_eq!(
+        recorded(&app, "primary").await?,
+        ran(&[(AUDITS, 1), (UNDOABLE_POSTS, 1), (UNDOABLE_COMMENTS, 1)])
+    );
+    assert_eq!(
+        schema(&app, "primary").await?,
+        ["audits", "comments", "migrations", "posts"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn rollback_leaves_the_migrations_of_other_applications() -> laravel::Result<()> {
+    let app = application("testing", [undoable()]);
+    app.command("migrate").await.assert_successful();
+    app.resolve::<DatabaseManager>()
+        .await
+        .connection("primary")?
+        .query("INSERT INTO migrations (migration, batch) VALUES ('2026_09_01_000000_create_products_table', 2)")
+        .insert()
+        .await?;
+
+    app.command("migrate:rollback")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("2 migrations rolled back.");
+    assert_eq!(
+        recorded(&app, "primary").await?,
+        ran(&[("2026_09_01_000000_create_products_table", 2)])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_rollback_keeps_the_changes_and_the_record() -> laravel::Result<()> {
+    let app = application("testing", [failing_down()]);
+    app.command("migrate").await.assert_successful();
+
+    app.command("migrate:rollback")
+        .await
+        .assert_failed()
+        .assert_error_output_contains(&format!(
+            "rolling back migration `{TAGS}` failed: no such table: missing"
+        ));
+    assert_eq!(recorded(&app, "primary").await?, ran(&[(TAGS, 1)]));
+    assert_eq!(schema(&app, "primary").await?, ["migrations", "tags"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn rollback_asks_for_confirmation_in_production_unless_forced() -> laravel::Result<()> {
+    let app = application("production", [undoable()]);
+    app.command("migrate --force").await.assert_successful();
+
+    app.command("migrate:rollback")
+        .expects_confirmation("Are you sure you want to run this command?", false)
+        .await
+        .assert_exit_code(1);
+    assert_eq!(recorded(&app, "primary").await?.len(), 2);
+
+    app.command("migrate:rollback --force").await.assert_successful();
+    assert_eq!(recorded(&app, "primary").await?, ran(&[]));
     Ok(())
 }
 

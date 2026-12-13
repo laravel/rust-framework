@@ -73,16 +73,16 @@ pub use laravel_database::model::Embed;
 /// laravel::Application::configure().with_migrations(migrations());
 /// ```
 ///
-/// A migration has one public `migrate` function. Migrations only run forward, so a file that
-/// defines `up` or `down` is a compile error. To change or undo a migration that has run, add a new
-/// one. `migrate` takes one parameter, which decides how it runs:
+/// A migration has one public `migrate` function, and may have a public `down` function that undoes
+/// it for `migrate:rollback`. Each takes one parameter, which decides how it runs:
 ///
 /// - `&mut Transaction<'_>` runs it in a transaction, which also records it in the
-///   `migrations` table. If it fails, neither its changes nor the record are kept. On MySQL, a DDL
+///   `migrations` table, or for `down`, deletes the record. If it fails, neither its changes nor
+///   the record are kept. On MySQL, a DDL
 ///   statement commits everything before it and ends the transaction, so changes up to the failure
 ///   can stay.
 /// - `&Connection` runs it without a transaction, for statements that can't run in one, such as
-///   PostgreSQL's `CREATE INDEX CONCURRENTLY`. The record is written once it succeeds.
+///   PostgreSQL's `CREATE INDEX CONCURRENTLY`. The record is written or deleted once it succeeds.
 ///
 /// ```ignore
 /// // database/migrations/2026_10_27_143000_create_posts_table.rs

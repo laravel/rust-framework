@@ -14,7 +14,7 @@ use super::Section;
 #[derive(Debug, Clone, PartialEq, Eq, Section)]
 #[non_exhaustive]
 pub struct Console {
-    /// Whether to stop `migrate:fresh` from running, even with `--force`. No environment variable
-    /// sets it.
+    /// Whether to stop `migrate:fresh` and `migrate:rollback` from running, even with `--force`. No
+    /// environment variable sets it.
     pub prohibit_destructive_commands: bool,
 }

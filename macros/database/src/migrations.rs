@@ -82,13 +82,22 @@ pub(crate) fn expand(input: Input) -> syn::Result<TokenStream> {
             continue;
         };
 
-        let (step, wrapper) = match migrate(&file.name, &source.items).map_err(error)? {
-            Migrate::Function(function) => step(&file.name, function, &module, index)?,
-            Migrate::Macro => transaction_step(&module, &format_ident!("migrate"), index),
+        let wrapper = format_ident!("__step_{index}");
+        let (step, function) = match migrate(&file.name, &source.items).map_err(error)? {
+            Migrate::Function(function) => step(&file.name, function, &module, &wrapper)?,
+            Migrate::Macro => transaction_step(&module, &format_ident!("migrate"), &wrapper),
+        };
+        wrappers.push(function);
+        let down = match function_named(&source.items, "down") {
+            Some(down) => {
+                let (step, function) = self::step(&file.name, down, &module, &format_ident!("__down_{index}"))?;
+                wrappers.push(function);
+                quote! { ::core::option::Option::Some(#step) }
+            }
+            None => quote! { ::core::option::Option::None },
         };
         let migration_name = &file.name;
-        wrappers.push(wrapper);
-        migrations.push(quote! { ::laravel::db::__Migration::__new(#migration_name, #step) });
+        migrations.push(quote! { ::laravel::db::__Migration::__new(#migration_name, #step, #down) });
     }
 
     let container = format_ident!("__{}_migrations", name.unraw());
@@ -178,19 +187,13 @@ enum Migrate<'a> {
     Macro,
 }
 
-/// The migration's `migrate` function. A file written with `up` and `down` gets the fix in its error.
+/// The migration's `migrate` function. A file written with `up` gets the fix in its error.
 fn migrate<'a>(name: &str, items: &'a [Item]) -> Result<Migrate<'a>, String> {
-    let fix = match (function(items, "up").is_some(), function(items, "down").is_some()) {
-        (true, true) => Some("rename `up` to `migrate` and delete `down`"),
-        (true, false) => Some("rename `up` to `migrate`"),
-        (false, true) => Some("delete `down`"),
-        (false, false) => None,
-    };
-    if let Some(fix) = fix {
-        return Err(format!("migrations only run forward, so {fix} in migration `{name}`"));
+    if function_named(items, "up").is_some() {
+        return Err(format!("rename `up` to `migrate` in migration `{name}`"));
     }
 
-    if let Some(function) = function(items, "migrate") {
+    if let Some(function) = function_named(items, "migrate") {
         return Ok(Migrate::Function(function));
     }
     // `macro_rules!` definitions have an identifier; invocations don't...
@@ -204,16 +207,16 @@ fn migrate<'a>(name: &str, items: &'a [Item]) -> Result<Migrate<'a>, String> {
     Err(format!("migration `{name}` has no top-level `pub async fn migrate`"))
 }
 
-fn function<'a>(items: &'a [Item], name: &str) -> Option<&'a ItemFn> {
+fn function_named<'a>(items: &'a [Item], name: &str) -> Option<&'a ItemFn> {
     items.iter().find_map(|item| match item {
         Item::Fn(function) if function.sig.ident == name => Some(function),
         _ => None,
     })
 }
 
-/// The step for `migrate`, and the wrapper function that boxes its future.
+/// The step for `migrate` or `down`, and the wrapper function that boxes its future.
 /// `&mut Transaction<'_>` runs it in a transaction, and `&Connection` runs it without one.
-fn step(name: &str, function: &ItemFn, module: &Ident, index: usize) -> syn::Result<(TokenStream, TokenStream)> {
+fn step(name: &str, function: &ItemFn, module: &Ident, wrapper: &Ident) -> syn::Result<(TokenStream, TokenStream)> {
     let ident = &function.sig.ident;
     let parameter = match (function.sig.inputs.len(), function.sig.inputs.first()) {
         (1, Some(FnArg::Typed(parameter))) => Some(&*parameter.ty),
@@ -231,9 +234,8 @@ fn step(name: &str, function: &ItemFn, module: &Ident, index: usize) -> syn::Res
     };
 
     Ok(if transaction {
-        transaction_step(module, ident, index)
+        transaction_step(module, ident, wrapper)
     } else {
-        let wrapper = format_ident!("__step_{index}");
         (
             quote! { ::laravel::db::__Step::Connection(#wrapper) },
             quote! {
@@ -245,9 +247,8 @@ fn step(name: &str, function: &ItemFn, module: &Ident, index: usize) -> syn::Res
     })
 }
 
-/// The step and wrapper for a `migrate` that takes `&mut Transaction<'_>`.
-fn transaction_step(module: &Ident, ident: &Ident, index: usize) -> (TokenStream, TokenStream) {
-    let wrapper = format_ident!("__step_{index}");
+/// The step and wrapper for a function that takes `&mut Transaction<'_>`.
+fn transaction_step(module: &Ident, ident: &Ident, wrapper: &Ident) -> (TokenStream, TokenStream) {
     (
         quote! { ::laravel::db::__Step::Transaction(#wrapper) },
         quote! {

@@ -11,6 +11,7 @@
     - [Creating a missing database](#creating-a-missing-database)
     - [Checking which migrations have run](#checking-which-migrations-have-run)
     - [Rebuilding the database](#rebuilding-the-database)
+    - [Rolling back migrations](#rolling-back-migrations)
     - [Choosing a connection](#choosing-a-connection)
     - [Running migrations in production](#running-migrations-in-production)
     - [Prohibiting destructive commands](#prohibiting-destructive-commands)
@@ -93,7 +94,7 @@ Each macro defines the migration's `migrate` function and runs it in a transacti
 <a name="changing-a-migration-that-has-run"></a>
 ### Changing a migration that has run
 
-Migrations are forward-only: there is no `down` function or rollback command. Rolling back a schema change in production is often unsafe because dropping tables or columns risks losing live data, so modifying or undoing a previous migration in a live application is done by writing a new forward migration (for example, dropping a column added earlier):
+Rolling back a schema change in production is often unsafe because dropping tables or columns risks losing live data, so modifying or undoing a previous migration in a live application is done by writing a new forward migration (for example, dropping a column added earlier):
 
 ```rust
 // database/migrations/2026_11_02_090000_drop_posts_published_at.rs
@@ -111,7 +112,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
 Laravel tracks each migration by its filename (without `.rs`). Once a migration has run in a shared or production environment, never edit or rename it: an edited migration will not run again, and a renamed migration will run a second time.
 
 > [!NOTE]
-> During local development before your application has launched (or before a new migration has been deployed), you can modify the table's existing migration directly and run [`migrate:fresh`](#rebuilding-the-database) to rebuild your local database from scratch.
+> During local development before your application has launched (or before a new migration has been deployed), you can modify the table's existing migration directly and run [`migrate:fresh`](#rebuilding-the-database) to rebuild your local database from scratch, or [roll back](#rolling-back-migrations) only that migration.
 
 <a name="running-a-migration-without-a-transaction"></a>
 ### Running a migration without a transaction
@@ -217,10 +218,46 @@ To seed the database immediately after rebuilding it, pass `--seed` to run your 
 laravel migrate:fresh --seed
 ```
 
+<a name="rolling-back-migrations"></a>
+### Rolling back migrations
+
+A migration may have a `down` function, which undoes what `migrate` did:
+
+```rust
+// database/migrations/2026_11_02_080000_create_posts_table.rs
+use laravel::db::Transaction;
+
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
+    tx.schema()
+        .create("posts", |table| {
+            table.id();
+        })
+        .await
+}
+
+pub async fn down(tx: &mut Transaction<'_>) -> laravel::Result<()> {
+    tx.schema().drop("posts").await
+}
+```
+
+The `migrate:rollback` command undoes the latest batch, which is every migration that the last `migrate` ran. Pass `--step` to undo that many of the latest migrations instead:
+
+```shell
+laravel migrate:rollback
+laravel migrate:rollback --step=1
+```
+
+`down` is optional. If a migration that would be rolled back doesn't have one, the command names it and undoes nothing. Like `migrate`, `down` runs in a transaction when it takes `&mut Transaction<'_>` and [without one](#running-a-migration-without-a-transaction) when it takes `&Connection`.
+
+`migrate:rollback` undoes only the migrations your application registers. When several applications share a `migrations` table, each one's rollback leaves the others' migrations as they are.
+
+> [!WARNING]
+> Rolling back usually drops tables or columns along with their data. In production, the command asks first unless you pass `--force`, and you may [prohibit it](#prohibiting-destructive-commands) altogether.
+
 <a name="choosing-a-connection"></a>
 ### Choosing a connection
 
-Migrations run against your default connection unless you pass `--database` to `migrate`, `migrate:fresh`, or `migrate:status`. That connection also becomes the default while the command runs, so raw `db::query!` calls inside migrations automatically target it as well:
+Migrations run against your default connection unless you pass `--database` to `migrate`, `migrate:fresh`, `migrate:rollback`, or `migrate:status`. That connection also becomes the default while the command runs, so raw `db::query!` calls inside migrations automatically target it as well:
 
 ```shell
 laravel migrate --database reporting
@@ -229,7 +266,7 @@ laravel migrate --database reporting
 <a name="running-migrations-in-production"></a>
 ### Running migrations in production
 
-Because migrations can alter or drop production data, `migrate` and `migrate:fresh` ask for confirmation whenever `APP_ENV` is `production` or unset. Pass `--force` to run without prompting, for example in a deployment script (on a server, invoke your compiled binary directly rather than `laravel`):
+Because migrations can alter or drop production data, `migrate`, `migrate:fresh`, and `migrate:rollback` ask for confirmation whenever `APP_ENV` is `production` or unset. Pass `--force` to run without prompting, for example in a deployment script (on a server, invoke your compiled binary directly rather than `laravel`):
 
 ```shell
 ./app migrate --force
@@ -243,7 +280,7 @@ When deploying across multiple servers, run `migrate` from a single server or de
 <a name="prohibiting-destructive-commands"></a>
 ### Prohibiting destructive commands
 
-`migrate:fresh --force` drops every table in a production database without asking. To keep it from running at all, set `prohibit_destructive_commands` in `src/app.rs`:
+`migrate:fresh --force` drops every table in a production database without asking. To keep it and `migrate:rollback` from running at all, set `prohibit_destructive_commands` in `src/app.rs`:
 
 ```rust
 Application::configure()
@@ -252,7 +289,7 @@ Application::configure()
     })
 ```
 
-`migrate:fresh` then prints a warning and exits with status 1, even with `--force`. `migrate` still runs.
+`migrate:fresh` and `migrate:rollback` then print a warning and exit with status 1, even with `--force`. `migrate` still runs.
 
 <a name="registering-migrations"></a>
 ## Registering migrations

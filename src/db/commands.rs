@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::num::NonZeroUsize;
 
 use comfy_table::Cell;
 use regex::Regex;
@@ -24,6 +25,7 @@ pub(crate) fn register(commands: &mut Commands) {
         .add::<Make>()
         .add::<Migrate>()
         .add::<Fresh>()
+        .add::<Rollback>()
         .add::<Status>()
         .add::<Dump>();
 }
@@ -205,8 +207,7 @@ impl MigrateOptions {
         seeders: &Seeders,
         console: &mut Console,
     ) -> Result<u8> {
-        if fresh && crate::config().console.prohibit_destructive_commands {
-            console.warn("This command is prohibited from running in this environment.");
+        if fresh && prohibited(console) {
             return Ok(1);
         }
         let seeder = self.seed.seeder(seeders)?;
@@ -274,6 +275,58 @@ impl SeedAfter {
             (_, name) => seeders.find(name).map(Some),
         }
     }
+}
+
+/// Undo the latest batch of migrations.
+#[derive(clap::Parser)]
+#[command(name = "migrate:rollback")]
+struct Rollback {
+    /// The database connection to use.
+    #[arg(long, value_name = "CONNECTION")]
+    database: Option<String>,
+    /// Run without asking for confirmation in production.
+    #[arg(long)]
+    force: bool,
+    /// Undo this many migrations, instead of the latest batch.
+    #[arg(long, value_name = "COUNT")]
+    step: Option<NonZeroUsize>,
+}
+
+#[crate::console::command]
+impl Rollback {
+    async fn handle(
+        self,
+        manager: Inject<DatabaseManager>,
+        migrations: Inject<Migrations>,
+        console: &mut Console,
+    ) -> Result<u8> {
+        if prohibited(console) || !console.confirm_to_proceed(self.force).await? {
+            return Ok(1);
+        }
+
+        let migrator = migrator(&manager, self.database.as_deref(), &migrations)?;
+        let undone = on_database(
+            &manager,
+            self.database,
+            migrator.rollback(self.step, |name| console.step(format!("Rolling back `{name}`..."))),
+        )
+        .await?;
+        if undone == 0 {
+            console.info("No migrations to roll back.");
+        } else {
+            console.success(format!("{} rolled back.", count(undone)));
+        }
+        Ok(0)
+    }
+}
+
+/// Whether the application prohibits the commands that drop tables. Says so when it does.
+fn prohibited(console: &mut Console) -> bool {
+    let prohibited = crate::config().console.prohibit_destructive_commands;
+    if prohibited {
+        console.warn("This command is prohibited from running in this environment.");
+    }
+    prohibited
 }
 
 /// List migrations and their status.

@@ -36,7 +36,8 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 * `Disk::path` returns the filesystem path of a file on a local disk. [#698](https://github.com/laravel/rust-framework/pull/698)
 * `#[derive(laravel::Enum)]` exposes `VARIANTS` in declaration order. [#439](https://github.com/laravel/rust-framework/pull/439)
 * Packages can [register additional service providers](docs/packages.md#registering-additional-providers) without asking applications to register each one. [#976](https://github.com/laravel/rust-framework/pull/976)
-* Set `config.console.prohibit_destructive_commands` to [keep `migrate:fresh` from running](docs/migrations.md#prohibiting-destructive-commands) in an environment such as production, even with `--force`.
+* Set `config.console.prohibit_destructive_commands` to [keep `migrate:fresh` and `migrate:rollback` from running](docs/migrations.md#prohibiting-destructive-commands) in an environment such as production, even with `--force`.
+* Migrations can have a `down` function, and [`migrate:rollback`](docs/migrations.md#rolling-back-migrations) undoes the latest batch, or the last `--step` migrations.
 
 ### Changed
 
