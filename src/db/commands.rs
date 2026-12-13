@@ -205,6 +205,10 @@ impl MigrateOptions {
         seeders: &Seeders,
         console: &mut Console,
     ) -> Result<u8> {
+        if fresh && crate::config().console.prohibit_destructive_commands {
+            console.warn("This command is prohibited from running in this environment.");
+            return Ok(1);
+        }
         let seeder = self.seed.seeder(seeders)?;
         if !console.confirm_to_proceed(self.force).await? {
             return Ok(1);

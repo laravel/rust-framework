@@ -9,6 +9,7 @@ pub mod app;
 pub mod broadcasting;
 pub mod cache;
 pub mod cloud;
+pub mod console;
 pub mod cors;
 #[cfg(feature = "database")]
 pub mod database;
@@ -266,6 +267,8 @@ sections! {
     cache: cache::Cache,
     /// Where the application sends Laravel Cloud its log lines and errors.
     cloud: cloud::Cloud,
+    /// Which of the framework's commands may run.
+    console: console::Console,
     /// The named local, S3, and read-through disks.
     filesystems: filesystems::Filesystems,
     /// The named database connections.

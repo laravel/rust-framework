@@ -431,6 +431,37 @@ async fn production_asks_for_confirmation_unless_forced() -> laravel::Result<()>
     Ok(())
 }
 
+#[tokio::test]
+async fn fresh_can_be_prohibited() -> laravel::Result<()> {
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_ENV", "production")]))
+        .with_config(|config, _| {
+            config.database.default = "primary".into();
+            config.database.connections.insert("primary".into(), memory());
+            config.console.prohibit_destructive_commands = config.app.env.is_production();
+        })
+        .with_migrations(users())
+        .create();
+    app.command("migrate --force").await.assert_successful();
+    let connection = app.resolve::<DatabaseManager>().await.connection("primary")?;
+    connection
+        .query("CREATE TABLE posts (id INTEGER PRIMARY KEY); INSERT INTO posts (id) VALUES (1);")
+        .unprepared()
+        .await?;
+
+    for command in ["migrate:fresh", "migrate:fresh --force", "migrate:fresh --force --seed"] {
+        app.command(command)
+            .await
+            .assert_exit_code(1)
+            .assert_error_output_contains("This command is prohibited from running in this environment.");
+    }
+    let posts = connection.query("SELECT count(*) FROM posts").scalar::<i64>().await?;
+    assert_eq!(posts, Some(1), "fresh shouldn't drop anything");
+
+    app.command("migrate --force").await.assert_successful();
+    Ok(())
+}
+
 #[test]
 fn two_migrations_with_the_same_name_stop_the_application() {
     let error = Application::configure()

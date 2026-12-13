@@ -13,6 +13,7 @@
     - [Rebuilding the database](#rebuilding-the-database)
     - [Choosing a connection](#choosing-a-connection)
     - [Running migrations in production](#running-migrations-in-production)
+    - [Prohibiting destructive commands](#prohibiting-destructive-commands)
 - [Registering migrations](#registering-migrations)
     - [Rebuilding after adding a migration](#rebuilding-after-adding-a-migration)
     - [Package migrations](#package-migrations)
@@ -238,6 +239,20 @@ When deploying across multiple servers, run `migrate` from a single server or de
 
 > [!NOTE]
 > When deploying on [Laravel Cloud](https://laravel.com/cloud), deployment commands automatically run once per deployment, so you do not need to coordinate this yourself.
+
+<a name="prohibiting-destructive-commands"></a>
+### Prohibiting destructive commands
+
+`migrate:fresh --force` drops every table in a production database without asking. To keep it from running at all, set `prohibit_destructive_commands` in `src/app.rs`:
+
+```rust
+Application::configure()
+    .with_config(|config, _| {
+        config.console.prohibit_destructive_commands = config.app.env.is_production();
+    })
+```
+
+`migrate:fresh` then prints a warning and exits with status 1, even with `--force`. `migrate` still runs.
 
 <a name="registering-migrations"></a>
 ## Registering migrations
