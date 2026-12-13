@@ -920,7 +920,7 @@ impl Compiler<'_> {
             }
             // SQLite has no containment operator, so an array needs each of its elements...
             Driver::Sqlite => {
-                let elements = match value.to_json_value()? {
+                let elements = match value.to_json()? {
                     serde_json::Value::Array(elements) => elements,
                     element => vec![element],
                 };

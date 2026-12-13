@@ -202,11 +202,29 @@ impl Row {
         Ok(dispatch_row!(self.0, row => row.is_null(index))?)
     }
 
-    /// The value of `column` as the column's database type decodes it, so binding it compares it
-    /// with the column as the same type.
-    pub(crate) fn value(&self, column: &ColumnIndex<'_>) -> Result<Value<'static>> {
-        let index = self.resolve_index(column)?;
-        dispatch_row!(self.0, row => row.value(index))
+    /// Read a column by name or zero-based position as its database [`Value`], without naming a
+    /// Rust type up front.
+    ///
+    /// NULL returns a null [`Value`] (`value.is_null()` is `true`). JSON and binary columns decode
+    /// as [`Value::Json`] and [`Value::Binary`] on drivers that distinguish them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the column is missing or its value can't be decoded.
+    pub fn value<'a>(&self, index: impl Into<ColumnIndex<'a>>) -> Result<Value<'static>> {
+        let column = index.into();
+        let ordinal = self.resolve_index(&column)?;
+        let result = dispatch_row!(self.0, row => row.value(ordinal));
+        result.map_err(|cause| {
+            DatabaseError::ColumnDecode {
+                index: match column {
+                    ColumnIndex::Position(index) => index.to_string(),
+                    ColumnIndex::Name(name) => name.into_owned(),
+                },
+                source: cause.into(),
+            }
+            .into()
+        })
     }
 }
 

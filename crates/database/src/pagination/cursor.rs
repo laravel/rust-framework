@@ -650,8 +650,7 @@ mod query {
         let column = order
             .position
             .map_or_else(|| order.column.as_str().into(), crate::db::ColumnIndex::Position);
-        row.value(&column)
-            .map_err(|_| crate::error::fail(order.missing.clone()))
+        row.value(column).map_err(|_| crate::error::fail(order.missing.clone()))
     }
 
     /// The cursor at `row`, pointing at the rows after it, or before it.

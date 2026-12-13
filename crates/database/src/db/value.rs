@@ -108,7 +108,9 @@ impl Value<'_> {
         }
     }
 
-    pub(crate) const fn is_null(&self) -> bool {
+    /// Whether this value is SQL NULL.
+    #[must_use]
+    pub const fn is_null(&self) -> bool {
         match self {
             Self::Boolean(value) => value.is_none(),
             Self::SmallInteger(value) => value.is_none(),
@@ -141,8 +143,16 @@ impl Value<'_> {
         Ok(self.json_payload()?.to_json_string())
     }
 
-    /// This value as a [`serde_json::Value`]. Decimals that fit in `i64`/`f64` become JSON numbers.
-    pub(crate) fn to_json_value(&self) -> crate::Result<serde_json::Value> {
+    /// Convert this value to a [`serde_json::Value`].
+    ///
+    /// SQL NULL becomes `serde_json::Value::Null`, and decimals that fit in `i64` or `f64` become
+    /// JSON numbers.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the value can't be serialized as JSON, such as a [`Value::Json`] whose
+    /// serialization failed.
+    pub fn to_json(&self) -> crate::Result<serde_json::Value> {
         match self.json_payload()? {
             JsonPayload::Value(value) => Ok(value),
             JsonPayload::Raw(raw) => Ok(serde_json::from_str(raw.get())?),
@@ -538,6 +548,29 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&null_decimal.to_encoded_json().unwrap()).unwrap(),
             "null"
+        );
+    }
+
+    #[test]
+    fn value_is_null_and_to_json() {
+        assert!(Value::Text(None).is_null());
+        assert!(Value::BigInteger(None).is_null());
+        assert!(!Value::BigInteger(Some(42)).is_null());
+
+        assert_eq!(Value::Text(None).to_json().unwrap(), serde_json::Value::Null);
+        assert_eq!(Value::Boolean(Some(true)).to_json().unwrap(), serde_json::json!(true));
+        assert_eq!(Value::BigInteger(Some(42)).to_json().unwrap(), serde_json::json!(42));
+        assert_eq!(
+            Value::Text(Some(Cow::Borrowed("hello"))).to_json().unwrap(),
+            serde_json::json!("hello")
+        );
+        assert_eq!(
+            Value::Binary(Some(Cow::Borrowed(&[0, 255]))).to_json().unwrap(),
+            serde_json::json!([0, 255])
+        );
+        assert_eq!(
+            Value::json(serde_json::json!({"role": "admin"})).to_json().unwrap(),
+            serde_json::json!({"role": "admin"})
         );
     }
 }

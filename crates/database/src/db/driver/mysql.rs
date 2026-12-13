@@ -579,6 +579,11 @@ impl MySqlRow {
         self.0.columns_ref()[index].flags().contains(ColumnFlags::UNSIGNED_FLAG)
     }
 
+    fn is_binary(&self, index: usize) -> bool {
+        // MySQL reports TEXT and BLOB with the same column types; charset 63 is `binary`.
+        self.0.columns_ref()[index].character_set() == 63
+    }
+
     pub(crate) fn decode_bool(&self, index: usize) -> crate::Result<bool> {
         let col = self.col_type(index);
         match self.cell(index)? {
@@ -787,6 +792,18 @@ impl MySqlRow {
             ColumnType::MYSQL_TYPE_DATETIME | ColumnType::MYSQL_TYPE_DATETIME2 => self.decode_datetime(index)?.into(),
             ColumnType::MYSQL_TYPE_DATE | ColumnType::MYSQL_TYPE_NEWDATE => self.decode_date(index)?.into(),
             ColumnType::MYSQL_TYPE_TIME | ColumnType::MYSQL_TYPE_TIME2 => self.decode_time(index)?.into(),
+            ColumnType::MYSQL_TYPE_JSON => Value::json(self.decode_json::<serde_json::Value>(index)?),
+            ColumnType::MYSQL_TYPE_TINY_BLOB
+            | ColumnType::MYSQL_TYPE_MEDIUM_BLOB
+            | ColumnType::MYSQL_TYPE_LONG_BLOB
+            | ColumnType::MYSQL_TYPE_BLOB
+            | ColumnType::MYSQL_TYPE_STRING
+            | ColumnType::MYSQL_TYPE_VAR_STRING
+            | ColumnType::MYSQL_TYPE_VARCHAR
+                if self.is_binary(index) =>
+            {
+                self.decode_bytes(index)?.into()
+            }
             _ => self.decode_string(index)?.into(),
         })
     }

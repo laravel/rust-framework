@@ -1108,6 +1108,8 @@ impl PgRow {
             Type::DATE => self.decode_date(index)?.into(),
             Type::TIME => self.decode_time(index)?.into(),
             Type::UUID => self.decode_uuid(index)?.into(),
+            Type::BYTEA => self.decode_bytes(index)?.into(),
+            Type::JSON | Type::JSONB => Value::json(self.decode_json::<serde_json::Value>(index)?),
             _ => self.decode_string(index)?.into(),
         })
     }

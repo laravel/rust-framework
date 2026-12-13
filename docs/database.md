@@ -429,6 +429,17 @@ struct User {
 }
 ```
 
+When a query's columns are only known at runtime, read each column with `row.value(...)` as a `db::Value` and check `value.is_null()` or convert it with `value.to_json()`:
+
+```rust
+use serde_json::{Map, Value};
+
+let mut object = Map::new();
+for (index, name) in row.column_names().into_iter().enumerate() {
+    object.insert(name.to_owned(), row.value(index)?.to_json()?);
+}
+```
+
 To map a column into a single-field wrapper struct, derive `Newtype`, which the [prelude](prelude.md) imports. The struct then binds and decodes as the value it wraps, so it works as a `FromRow` field and as a [model](models.md) column:
 
 ```rust

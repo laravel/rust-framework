@@ -88,6 +88,59 @@ async fn primitive_and_transaction_contract(connection: Connection) -> laravel::
     assert!(row.try_get::<i64>("missing").is_err());
     assert!(row.try_get::<i64>(6_usize).is_err());
     assert!(row.try_get::<String>("id").is_err());
+
+    assert_eq!(row.value("id")?, db::Value::BigInteger(Some(41)));
+    assert_eq!(row.value(0_usize)?, db::Value::BigInteger(Some(41)));
+    assert_eq!(row.value("email")?.to_json()?, json!("é' OR 1=1 -- {untrusted}"));
+    match connection.driver() {
+        Driver::Postgres => assert_eq!(row.value("active")?, db::Value::Boolean(Some(true))),
+        _ => assert_eq!(row.value("active")?, db::Value::BigInteger(Some(1))),
+    }
+    assert_eq!(row.value("payload")?, db::Value::Binary(Some(payload.clone().into())));
+    assert_eq!(row.value("payload")?.to_json()?, json!([0, 255, 39]));
+    assert_eq!(row.value("rating")?, db::Value::Double(Some(1.25)));
+    assert!(row.value("optional_text")?.is_null());
+    assert_eq!(row.value("optional_text")?.to_json()?, json!(null));
+    assert!(row.value("missing").is_err());
+    assert!(row.value(6_usize).is_err());
+
+    let json_type = match connection.driver() {
+        Driver::Postgres => "JSONB",
+        Driver::MySql | Driver::MariaDb => "JSON",
+        Driver::Sqlite => "TEXT",
+    };
+    connection
+        .query(AssertSqlSafe(format!(
+            "CREATE TEMPORARY TABLE neutral_dynamic_values (id BIGINT PRIMARY KEY, meta {json_type})"
+        )))
+        .statement()
+        .await?;
+    let meta = json!({"role": "admin", "flags": [1, 2]});
+    db::query!(
+        connection,
+        "INSERT INTO neutral_dynamic_values (id, meta) VALUES (1, {meta})"
+    )
+    .insert()
+    .await?;
+    let dynamic_row = connection
+        .query("SELECT id, meta FROM neutral_dynamic_values WHERE id = 1")
+        .select_one()
+        .await?
+        .unwrap();
+    match connection.driver() {
+        Driver::Postgres => {
+            assert!(matches!(dynamic_row.value("meta")?, db::Value::Json(Some(_))));
+            assert_eq!(dynamic_row.value("meta")?.to_json()?, meta);
+        }
+        Driver::MySql if !mariadb(&connection).await? => {
+            assert!(matches!(dynamic_row.value("meta")?, db::Value::Json(Some(_))));
+            assert_eq!(dynamic_row.value("meta")?.to_json()?, meta);
+        }
+        Driver::MySql | Driver::MariaDb | Driver::Sqlite => {
+            assert_eq!(dynamic_row.value("meta")?.to_json()?, json!(meta.to_string()));
+        }
+    }
+
     assert!(email.is_empty());
     assert_eq!(ids, [13, 41]);
 

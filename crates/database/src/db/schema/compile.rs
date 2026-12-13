@@ -1033,7 +1033,7 @@ fn literal(value: Value<'static>) -> Result<Literal<'static>> {
         Value::Text(value) => value.map_or(Literal::Null, Literal::Text),
         Value::Binary(value) => value.map_or(Literal::Null, Literal::Binary),
         Value::Decimal(value) => value.map_or(Literal::Null, |value| Literal::Text(value.to_string().into())),
-        value => match value.to_json_value()? {
+        value => match value.to_json()? {
             serde_json::Value::Null => Literal::Null,
             serde_json::Value::String(text) => Literal::Text(text.into()),
             json => Literal::Text(json.to_string().into()),
