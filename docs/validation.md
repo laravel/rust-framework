@@ -1362,7 +1362,7 @@ The rules query the model's table on the model's [database connection](database.
 
 For a table without a model, pass the table's name and then the column's name (`exists("categories", "id")`). Without a column name, the rule uses the field's Rust name, so `unique("posts")` on `slug` checks `posts.slug`. A table name always queries the default connection.
 
-To check each ID in a list, use `each(exists(..))`. Laravel runs one query per ID, so limit the list with `max_items`. If the list is too long, Laravel skips the database checks even when Precognition requests only the items. Add `bail` to stop the other item rules as well when the list fails validation.
+Each rule checks one value. To check each ID in a list, use `each(exists(..))`. That runs one query per item, so limit the list with `max_items` and add `bail`, which stops a list that's too long before any queries run.
 
 The comparison follows the column's collation. A MySQL column with a case-insensitive collation finds `Taylor@example.com` when the row has `taylor@example.com`, while PostgreSQL and SQLite compare text exactly. For fields like email addresses, add `#[transform(lowercase)]` to normalize the value before validation and storage, as [Transforming input fields](#transforming-input-fields) describes.
 
