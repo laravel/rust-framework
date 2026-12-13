@@ -544,8 +544,9 @@ pub(crate) fn from_json_map(map: Map<String, Value>) -> InputObject {
 /// default recursion limit.
 const MAX_JSON_DEPTH: usize = 128;
 
-/// Validates a raw JSON value's nesting depth and cumulative key-byte budget without allocating
-/// an [`InputValue`] tree. Returns the cumulative key bytes counted across all keys and array
+/// Validates a raw JSON value's nesting depth, cumulative key-byte budget, and `\u` surrogate
+/// escapes, which must be paired, without allocating an [`InputValue`] tree. Everything it
+/// accepts also parses in [`from_raw_json`]. Returns the cumulative key bytes counted across all keys and array
 /// indexes (each counted with its parent prefix), matching [`from_raw_json`].
 pub(crate) fn validate_raw_json(
     raw: &serde_json::value::RawValue,
@@ -623,7 +624,9 @@ pub(crate) fn validate_raw_json(
                     }
                 }
                 Some(b'"') => {
-                    skip_json_string(bytes, &mut pos)?;
+                    // Scanned like a key so a lone surrogate escape is rejected here, as decoding
+                    // the string later would.
+                    scan_json_string_unescaped_len(src, &mut pos)?;
                     expect_value = false;
                 }
                 Some(b'n' | b't') => {
@@ -800,7 +803,8 @@ fn skip_json_string(bytes: &[u8], pos: &mut usize) -> Result<bool, Error> {
 }
 
 /// Scans a validated JSON string starting at `"` and returns its unescaped UTF-8 byte length
-/// without allocating.
+/// without allocating. Rejects a `\u` escape of an unpaired UTF-16 surrogate, which `serde_json`
+/// accepts when it only checks syntax but refuses when it decodes the string.
 fn scan_json_string_unescaped_len(src: &str, pos: &mut usize) -> Result<usize, Error> {
     let bytes = src.as_bytes();
     let start = *pos;
@@ -829,19 +833,23 @@ fn scan_json_string_unescaped_len(src: &str, pos: &mut usize) -> Result<usize, E
                 .and_then(|s| u16::from_str_radix(s, 16).ok())
                 .ok_or_else(|| invalid_json(&"invalid unicode escape"))?;
             i += 5;
-            if (0xD800..=0xDBFF).contains(&hex)
-                && inner.get(i..i + 2) == Some(b"\\u")
-                && let Some(low) = inner
-                    .get(i + 2..i + 6)
-                    .and_then(|slice| std::str::from_utf8(slice).ok())
-                    .and_then(|s| u16::from_str_radix(s, 16).ok())
-                && (0xDC00..=0xDFFF).contains(&low)
-            {
+            if (0xD800..=0xDBFF).contains(&hex) {
+                let paired = inner.get(i..i + 2) == Some(b"\\u")
+                    && inner
+                        .get(i + 2..i + 6)
+                        .and_then(|slice| std::str::from_utf8(slice).ok())
+                        .and_then(|s| u16::from_str_radix(s, 16).ok())
+                        .is_some_and(|low| (0xDC00..=0xDFFF).contains(&low));
+                if !paired {
+                    return Err(invalid_json(&"lone leading surrogate in hex escape"));
+                }
                 // Valid UTF-16 surrogate pair encodes a 4-byte UTF-8 scalar value.
                 i += 6;
                 len += 4;
             } else {
-                len += char::from_u32(u32::from(hex)).map_or(3, char::len_utf8);
+                len += char::from_u32(u32::from(hex))
+                    .ok_or_else(|| invalid_json(&"lone trailing surrogate in hex escape"))?
+                    .len_utf8();
             }
         } else {
             len += 1;
@@ -1996,6 +2004,90 @@ mod tests {
         let too_deep_raw: &serde_json::value::RawValue = serde_json::from_str(&too_deep).unwrap();
         let err = validate_raw_json(too_deep_raw, None).unwrap_err();
         assert_eq!(err.status(), http::StatusCode::BAD_REQUEST);
+    }
+
+    #[rstest::rstest]
+    #[case::lone_high_value(r#"{"note":"\ud800"}"#)]
+    #[case::lone_low_value(r#"{"note":"a\udc00b"}"#)]
+    #[case::high_then_high(r#"{"note":"\uD83D\uD83D"}"#)]
+    #[case::high_then_escape(r#"{"note":"\uD83D\n"}"#)]
+    #[case::lone_high_key(r#"{"\ud800":1}"#)]
+    #[case::lone_low_key(r#"{"\uDE00":1}"#)]
+    #[case::nested_in_a_list(r#"{"tags":[{"name":["ok","\ud800"]}]}"#)]
+    #[case::root_string(r#""\udc00""#)]
+    fn validate_raw_json_rejects_lone_surrogates_like_from_raw_json(#[case] json: &str) {
+        let raw: &serde_json::value::RawValue = serde_json::from_str(json).unwrap();
+
+        assert!(from_raw_json(raw, None).is_err(), "{json}");
+        let err = validate_raw_json(raw, None).unwrap_err();
+        assert_eq!(err.status(), http::StatusCode::BAD_REQUEST, "{json}");
+    }
+
+    #[test]
+    fn validate_raw_json_accepts_surrogate_pairs() {
+        let json = r#"{"\uD83D\uDE00":"\uD83D\uDE00 \u00e9"}"#;
+        let raw: &serde_json::value::RawValue = serde_json::from_str(json).unwrap();
+
+        let (value, parsed_bytes) = from_raw_json(raw, None).unwrap();
+        assert_eq!(validate_raw_json(raw, None).unwrap(), parsed_bytes);
+        assert_eq!(
+            value.get("\u{1F600}").and_then(InputValue::as_str),
+            Some("\u{1F600} \u{e9}")
+        );
+
+        for json in [r#"{"note":"\ud83d\ude00"}"#, r#"{"note":"\uD83d\uDe00"}"#] {
+            let raw: &serde_json::value::RawValue = serde_json::from_str(json).unwrap();
+            let (value, parsed_bytes) = from_raw_json(raw, None).unwrap();
+            assert_eq!(validate_raw_json(raw, None).unwrap(), parsed_bytes, "{json}");
+            assert_eq!(value.get("note").and_then(InputValue::as_str), Some("\u{1F600}"));
+        }
+    }
+
+    #[test]
+    fn validate_raw_json_rejects_exactly_what_from_raw_json_rejects() {
+        const PIECES: [&str; 15] = [
+            "a",
+            "\\ud83d\\ude00",
+            "\\\\ud800",
+            "\\ud800",
+            "\\udc00",
+            "\\uD83D\\uDE00",
+            "\\uD83D\\uD83D",
+            "\\uD83DA",
+            "\\uD83D\\n",
+            "\\n",
+            "\\u00e9",
+            "\\\"",
+            "\\/",
+            "\\uDE00\\uD83D",
+            " ",
+        ];
+        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = |bound: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % bound as u64) as usize
+        };
+
+        for _ in 0..2_000 {
+            let mut string = || (0..next(4)).map(|_| PIECES[next(PIECES.len())]).collect::<String>();
+            let json = format!(
+                r#"{{"{}":"{}","list":["{}",{{"{}":"{}"}}]}}"#,
+                string(),
+                string(),
+                string(),
+                string(),
+                string()
+            );
+            let raw: &serde_json::value::RawValue = serde_json::from_str(&json).unwrap();
+
+            assert_eq!(
+                validate_raw_json(raw, None).ok(),
+                from_raw_json(raw, None).ok().map(|(_, bytes)| bytes),
+                "{json}"
+            );
+        }
     }
 
     #[test]

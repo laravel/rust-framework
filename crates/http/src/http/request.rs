@@ -1005,8 +1005,8 @@ fn bytes_starts_with_object(bytes: &[u8]) -> bool {
     bytes.iter().find(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n')) == Some(&b'{')
 }
 
-/// Validates a JSON body's UTF-8, syntax, nesting depth, and cumulative key-byte budget without
-/// allocating an [`InputValue`] tree.
+/// Validates a JSON body's UTF-8, syntax, nesting depth, cumulative key-byte budget, and paired
+/// `\u` surrogate escapes without allocating an [`InputValue`] tree, so the lazy parse can't fail.
 fn validate_json_body(bytes: &[u8], max_key_bytes: Option<usize>) -> Result<usize> {
     let text = std::str::from_utf8(bytes).map_err(|error| input::invalid_json(&error))?;
     let raw: &serde_json::value::RawValue = serde_json::from_str(text).map_err(|error| input::invalid_json(&error))?;
@@ -1015,6 +1015,8 @@ fn validate_json_body(bytes: &[u8], max_key_bytes: Option<usize>) -> Result<usiz
 
 /// Materializes a previously validated JSON object body into an [`InputObject`] with transforms.
 fn materialize_json_object(bytes: &[u8], transforms: Option<&Transforms>) -> InputObject {
+    // `validate_json_body` already rejected everything `parse_json_body` would, unpaired surrogate
+    // escapes included, so the body parses here and the empty fallback isn't reached.
     let Ok((value, _)) = parse_json_body(bytes, None) else {
         return InputObject::new();
     };

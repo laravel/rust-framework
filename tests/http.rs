@@ -866,6 +866,56 @@ async fn malformed_json_is_a_bad_request() {
         .assert_header("content-type", "application/json");
 }
 
+#[derive(Debug, serde::Deserialize, serde::Serialize, laravel::validation::Validate)]
+#[validate(anyone)]
+struct Note {
+    title: Option<String>,
+}
+
+fn notes_app() -> Application {
+    Application::configure()
+        .replace_env(Env::default())
+        .with_routing(|routing, _| {
+            routing.api(|route: &mut Router| {
+                route.post(
+                    "/notes",
+                    |laravel::validation::Valid(note): laravel::validation::Valid<Note>| async move { Json(note) },
+                );
+            });
+        })
+        .create()
+}
+
+#[rstest]
+#[case::lone_high_in_a_value(r#"{"title":"Hello","note":"\ud800"}"#)]
+#[case::lone_low_in_a_value(r#"{"title":"Hello","note":"a\udc00b"}"#)]
+#[case::lone_high_in_a_key(r#"{"title":"Hello","\ud800":1}"#)]
+#[case::lone_low_in_a_key(r#"{"title":"Hello","\uDE00":1}"#)]
+#[case::nested(r#"{"title":"Hello","tags":[{"name":["ok","\uD83D"]}]}"#)]
+#[tokio::test]
+async fn json_with_a_lone_surrogate_escape_is_a_bad_request(#[case] body: &'static str) {
+    for path in ["/api/notes", "/api/posts"] {
+        let app = if path == "/api/notes" { notes_app() } else { json_app() };
+        app.post(path)
+            .header("content-type", "application/json")
+            .body(body)
+            .await
+            .assert_status(400)
+            .assert_header("content-type", "application/json");
+    }
+}
+
+#[tokio::test]
+async fn json_with_a_surrogate_pair_escape_reads_the_character() {
+    notes_app()
+        .post("/api/notes")
+        .header("content-type", "application/json")
+        .body(r#"{"title":"Hi \uD83D\uDE00"}"#)
+        .await
+        .assert_ok()
+        .assert_exact_json(json!({ "title": "Hi \u{1F600}" }));
+}
+
 #[tokio::test]
 async fn bodies_that_arent_json_are_unsupported() {
     json_app()
