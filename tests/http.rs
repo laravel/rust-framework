@@ -942,6 +942,24 @@ async fn json_key_budget_scales_with_limit_body() {
         .json(under_a_long_key(16 * 1024, 30))
         .await
         .assert_ok();
+
+    // Payloads packed with tiny non-empty objects or arrays also count against the budget so they
+    // cannot explode into hundreds of megabytes of container allocations under `LimitBody`.
+    let tiny_objects = format!("{{\"d\":[{}]}}", vec![r#"{"":0}"#; 45_000].join(","));
+    app.post("/api/default")
+        .header("content-type", "application/json")
+        .body(tiny_objects)
+        .await
+        .assert_status(413)
+        .assert_json(json!({ "message": "The POST data is too large." }));
+
+    let tiny_arrays = format!("{{\"d\":[{}]}}", vec!["[0]"; 170_000].join(","));
+    app.post("/api/default")
+        .header("content-type", "application/json")
+        .body(tiny_arrays)
+        .await
+        .assert_status(413)
+        .assert_json(json!({ "message": "The POST data is too large." }));
 }
 
 #[tokio::test]

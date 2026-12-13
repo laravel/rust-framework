@@ -230,7 +230,11 @@ impl Request {
 
     fn redacted_input(&self) -> Map<String, Value> {
         let passwords = self.passwords.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let mut input = input::to_json_map(self.input_tree());
+        let mut input = input::to_bounded_json_map(
+            self.input_tree(),
+            input::MAX_OLD_INPUT_BYTES,
+            input::MAX_OLD_INPUT_UNITS,
+        );
         for name in PASSWORD_FIELDS {
             if let Some(value) = input.get_mut(name) {
                 *value = Value::from(REDACTED);
@@ -918,7 +922,7 @@ impl<S: Send + Sync> FromRequest<S> for Request {
 }
 
 fn form_input_from_object(object: &InputObject, passwords: &[Vec<String>]) -> Map<String, Value> {
-    let mut input = input::to_json_map(object);
+    let mut input = input::to_bounded_json_map(object, input::MAX_OLD_INPUT_BYTES, input::MAX_OLD_INPUT_UNITS);
     for path in passwords {
         input::forget_segments(&mut input, path);
     }
