@@ -1470,7 +1470,14 @@ impl Rules {
                     scope: parent,
                 };
                 let prev_len = walk.push(name);
+                let prev_ancestor_failed = validation.ancestor_failed;
                 let step = async {
+                    if declared_name.contains('.')
+                        && !validation.ancestor_failed
+                        && has_failed_ancestor(&validation.errors, walk.dotted())
+                    {
+                        validation.ancestor_failed = true;
+                    }
                     if let Some(declared_path) = &declared_path {
                         validation
                             .submitted_paths
@@ -1553,9 +1560,14 @@ impl Rules {
                         fallback_schema: schema.as_ref(),
                     };
 
+                    if !validation.ancestor_failed && validation.errors.errors().contains_key(walk.dotted()) {
+                        validation.ancestor_failed = true;
+                    }
+
                     validate_decoded_children(&decoded_ref, raw_value, walk, owner, config, ctx, validation).await
                 }
                 .await;
+                validation.ancestor_failed = prev_ancestor_failed;
                 walk.pop(prev_len);
                 step?;
             }
@@ -2136,7 +2148,10 @@ async fn validate_decoded_slice<'a>(
     validation: &'a mut Validation,
 ) -> crate::Result<()> {
     let has_presentation = config.item_presentation.label.is_some() || config.item_presentation.invalid.is_some();
-    if config.each_rules.is_none()
+    let has_item_rules = config
+        .each_rules
+        .is_some_and(|rules| !validation.ancestor_failed || rules.iter().any(|rule| !rule.queries_database()));
+    if !has_item_rules
         && ctx.failed_paths.is_empty()
         && !has_presentation
         && !items.iter().any(|item| {
@@ -2210,7 +2225,11 @@ fn validate_decoded_entry<'a>(
             return Ok(());
         }
 
-        validate_decoded_children(
+        let prev_ancestor_failed = validation.ancestor_failed;
+        if !validation.ancestor_failed && validation.errors.errors().contains_key(walk.dotted()) {
+            validation.ancestor_failed = true;
+        }
+        let result = validate_decoded_children(
             entry_val,
             entry_raw,
             walk,
@@ -2219,7 +2238,9 @@ fn validate_decoded_entry<'a>(
             ctx,
             validation,
         )
-        .await
+        .await;
+        validation.ancestor_failed = prev_ancestor_failed;
+        result
     })
 }
 
@@ -2320,7 +2341,13 @@ impl Schema {
                     if !validate_rules(rules, false, &item, validation).await? {
                         return Ok(());
                     }
-                    return inner.validate_raw(value, walk, owner, config, ctx, validation).await;
+                    let prev_ancestor_failed = validation.ancestor_failed;
+                    if !validation.ancestor_failed && validation.errors.errors().contains_key(walk.dotted()) {
+                        validation.ancestor_failed = true;
+                    }
+                    let result = inner.validate_raw(value, walk, owner, config, ctx, validation).await;
+                    validation.ancestor_failed = prev_ancestor_failed;
+                    return result;
                 }
                 Self::Values(rules) => rules.as_slice(),
                 Self::Password => {
@@ -2567,6 +2594,7 @@ pub(crate) struct Validation {
     stopped: Vec<String>,
     presentations: IndexMap<String, Presentation>,
     submitted_paths: IndexMap<String, String>,
+    ancestor_failed: bool,
 }
 
 impl Validation {
@@ -2770,7 +2798,9 @@ async fn validate_matching_rules(
         }
         // A field that already failed, or that sits in a list or object that failed, isn't looked up in the...
         // database, so it gets one error and a list over `max_items` can't run a query per item...
-        if rule.queries_database() && has_failed(&validation.errors, field.name) {
+        if rule.queries_database()
+            && (validation.ancestor_failed || validation.errors.errors().contains_key(field.name))
+        {
             continue;
         }
         let messages = rule.failures(field).await?;
@@ -2788,22 +2818,19 @@ async fn validate_matching_rules(
     Ok(true)
 }
 
-/// Whether `path` or one of its parents, such as `tags` for `tags.3`, already has an error. It looks
-/// up one path per level, so checking every item of a long list stays linear.
-fn has_failed(errors: &InvalidInput, mut path: &str) -> bool {
+/// Whether a dot-separated parent of `path` (such as `order` for `order.tag_ids`) already has an error.
+fn has_failed_ancestor(errors: &InvalidInput, mut path: &str) -> bool {
     let errors = errors.errors();
     if errors.is_empty() {
         return false;
     }
-    loop {
-        if errors.contains_key(path) {
+    while let Some((parent, _)) = path.rsplit_once('.') {
+        if errors.contains_key(parent) {
             return true;
         }
-        match path.rfind('.') {
-            Some(end) => path = &path[..end],
-            None => return false,
-        }
+        path = parent;
     }
+    false
 }
 
 fn skips_ordinary_rules(field: &Field<'_>, nullable: bool) -> bool {

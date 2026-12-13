@@ -126,6 +126,28 @@ struct PickTags {
 
 #[derive(Deserialize, Validate)]
 #[validate(anyone)]
+struct PickTagMap {
+    #[validate(max_items(3), each(exists("tags", "id")))]
+    tags: std::collections::BTreeMap<String, i64>,
+}
+
+#[derive(Deserialize, Validate)]
+struct PickTagItem {
+    #[validate(exists("tags", "id"))]
+    tag_id: i64,
+}
+
+#[derive(Deserialize, Validate)]
+#[validate(anyone)]
+struct PickTagItems {
+    #[validate(max_items(2))]
+    items: Vec<PickTagItem>,
+    #[validate(exists("tags", "id"))]
+    fallback_tag_id: Option<i64>,
+}
+
+#[derive(Deserialize, Validate)]
+#[validate(anyone)]
 struct ForgotPassword {
     #[validate(required, email, exists("users", "email"))]
     email: String,
@@ -228,6 +250,13 @@ fn application(connection: ConnectionConfig) -> Application {
                 route.post("/teams/join", join_team);
                 route.post("/tags/pick", |Valid(form): Valid<PickTags>| async move {
                     Json(form.tag_ids)
+                });
+                route.post(
+                    "/tags/map",
+                    |Valid(form): Valid<PickTagMap>| async move { Json(form.tags) },
+                );
+                route.post("/tags/items", |Valid(form): Valid<PickTagItems>| async move {
+                    Json(form.items.len())
                 });
                 route.post("/teams/{team}/invitations", invite);
                 route.post(
@@ -722,6 +751,45 @@ async fn a_list_that_fails_its_own_rules_doesnt_look_up_each_item() -> laravel::
         json!({ "tag_ids.1": ["The selected tag_ids.1 is invalid."] })
     );
     assert_eq!(lookups(), 2);
+
+    // Sibling map keys whose names share a dot prefix must not suppress each other's lookups.
+    let response = app
+        .post("/tags/map")
+        .json(json!({ "tags": { "a": 999, "a.b": 888 } }))
+        .header("accept", "application/json")
+        .await;
+    response.assert_status(422);
+    assert_eq!(
+        response.json()["errors"],
+        json!({
+            "tags.a": ["The selected tags.a is invalid."],
+            "tags.a.b": ["The selected tags.a.b is invalid."],
+        })
+    );
+    assert_eq!(lookups(), 2, "sibling map keys with dots are each looked up");
+
+    // A nested struct list over max_items skips item lookups without affecting sibling fields.
+    let response = app
+        .post("/tags/items")
+        .json(json!({
+            "items": [{ "tag_id": 1 }, { "tag_id": 2 }, { "tag_id": 3 }],
+            "fallback_tag_id": 999,
+        }))
+        .header("accept", "application/json")
+        .await;
+    response.assert_status(422);
+    assert_eq!(
+        response.json()["errors"],
+        json!({
+            "items": ["The items field must not have more than 2 items."],
+            "fallback_tag_id": ["The selected fallback tag id is invalid."],
+        })
+    );
+    assert_eq!(
+        lookups(),
+        1,
+        "only the sibling field after the failed list queries the database"
+    );
 
     Ok(())
 }
