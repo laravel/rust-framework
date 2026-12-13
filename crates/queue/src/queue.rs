@@ -435,27 +435,28 @@ impl QueueManager {
         Ok(if self.testing { &self.config.default } else { connection })
     }
 
-    async fn push(&self, connection: &str, queue: &str, payload: &Payload, delay: Duration) -> Result<()> {
-        let pushed = async {
-            let connection = self.target(connection)?;
-            match self.connection(connection)? {
-                ConnectionConfig::Discard => Ok(false),
-                ConnectionConfig::Sync => payload.run_once(connection, queue).await.map(|()| false),
-                _ => {
-                    self.driver(connection)
-                        .await?
-                        .push(queue, payload.encode()?, delay)
-                        .await?;
-                    Ok(true)
-                }
+    /// Returns `false` only when another dispatch holds the job's unique lock.
+    async fn push(&self, connection: &str, queue: &str, payload: &mut Payload, delay: Duration) -> Result<bool> {
+        let connection = self.target(connection)?;
+        match self.connection(connection)? {
+            ConnectionConfig::Discard => return Ok(true),
+            ConnectionConfig::Sync => {
+                // A concurrent dispatch mustn't replace a debounced job running inline...
+                payload.debounce_id = None;
+                return payload.run_once(connection, queue).await;
             }
+            _ => {}
         }
-        .await;
-        // Only a successful handoff to a worker transfers ownership of the lock.
-        if !matches!(pushed, Ok(true)) {
-            payload.release_unique().await;
+
+        let driver = self.driver(connection).await?;
+        if let Some(unique) = &mut payload.unique {
+            let lock = unique.lock(&payload.job)?;
+            unique.owner = Some(lock.owner().to_owned());
+            return crate::cache::hand_off(&lock, async { driver.push(queue, payload.encode()?, delay).await }).await;
         }
-        pushed.map(|_| ())
+
+        driver.push(queue, payload.encode()?, delay).await?;
+        Ok(true)
     }
 
     pub(crate) async fn bulk(&self, connection: &str, queue: &str, payloads: &[Payload]) -> Result<()> {

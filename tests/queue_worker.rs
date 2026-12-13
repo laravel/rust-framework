@@ -825,6 +825,52 @@ mod sqlite {
     }
 
     #[tokio::test]
+    async fn unique_jobs_release_their_lock_before_the_next_link_runs() {
+        for connection in ["database", "sync"] {
+            let (_directory, url) = sqlite("queue-unique-chain");
+            let app = application(url).await;
+            app.scope(async || {
+                laravel::queue::chain((Index(1, 0), Index(1, 0), Note("done".into())))
+                    .on_connection(connection)
+                    .await
+            })
+            .await
+            .unwrap();
+
+            if connection == "database" {
+                work(&app, "--max-jobs=1").await.assert_successful();
+                dispatch(&app, Index(1, 0)).await;
+                assert_eq!(rows(&app).await.len(), 1);
+                work(&app, "").await.assert_successful();
+            }
+            assert_eq!(records(&app).await, ["1:1", "1:1", "done"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn unique_jobs_only_suppress_duplicates_within_the_active_fake() {
+        let (_directory, url) = sqlite("queue-unique-fake");
+        let app = application(url).await;
+        let fake = app.scope(async || laravel::queue::fake()).await;
+        dispatch(&app, Index(1, 0)).await;
+        dispatch(&app, Index(1, 0)).await;
+        dispatch(&app, Index(2, 0)).await;
+        fake.assert_pushed_times::<Index>(2);
+        dispatch(&app, CollectGarbage).await;
+        dispatch(&app, CollectGarbage).await;
+        fake.assert_pushed_times::<CollectGarbage>(1);
+
+        app.travel(1.hours());
+        dispatch(&app, Index(1, 0)).await;
+        fake.assert_pushed_times::<Index>(3);
+        drop(fake);
+
+        dispatch(&app, Index(1, 0)).await;
+        dispatch(&app, CollectGarbage).await;
+        assert_eq!(rows(&app).await.len(), 2);
+    }
+
+    #[tokio::test]
     async fn a_refused_push_leaves_the_unique_job_free_to_dispatch() {
         let (_directory, url) = sqlite("queue-unique-refused");
         let app = application_with(url, |config| {

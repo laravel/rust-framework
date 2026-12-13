@@ -591,9 +591,11 @@ impl UpdateSearchIndex {
 
 Laravel now ignores dispatches for the same product until the job finishes, fails for good, or an hour passes. The hour includes delays, processing, and waits between attempts. When the lock expires, another job for the same product can enter the queue. The earlier job can still run, but it can't release the newer job's lock.
 
-All dispatchers and workers must use the same default [cache store](cache.md#atomic-locks), such as `database` or `redis`. Laravel takes the lock just before pushing the job, after any database transaction commits. A duplicate dispatch returns its own `JobId` without pushing a job. If the cache can't take locks or the queue refuses the push, dispatch returns an error.
+All dispatchers and workers must use the same default [cache store](cache.md#atomic-locks), such as `database` or `redis`. Laravel waits for any database transaction to commit before taking the lock and pushing the job. A duplicate dispatch returns its own `JobId` without pushing a job. If the cache can't take locks or the queue refuses the push, dispatch returns an error.
 
-`queue::bulk` checks each job separately. A chained job takes its lock when its turn arrives. Skipping it also skips the rest of its chain. Jobs in [batches](#job-batches) and direct `dispatch_sync` calls bypass uniqueness. To keep the latest dispatch instead of the first, use a [debounced job](#debounced-jobs).
+In a [chain](#job-chains), Laravel releases each job's lock before dispatching the next job. This lets consecutive jobs update the same product. If another dispatch already holds the next job's lock, Laravel skips that job and the rest of the chain.
+
+`queue::bulk` checks each job separately. Jobs in [batches](#job-batches) and direct `dispatch_sync` calls bypass uniqueness. To keep the latest dispatch instead of the first, use a [debounced job](#debounced-jobs).
 
 <a name="debounced-jobs"></a>
 ### Debounced jobs
@@ -1389,6 +1391,8 @@ laravel queue:retry 0199f3c2-5b8d-7f3e-9a16-2d4b8e0c7f53
 laravel queue:retry all
 ```
 
+When you retry a [unique job](#unique-jobs), Laravel takes a fresh lock. If another dispatch holds the lock, `queue:retry` leaves the failed job in place so you can retry it later.
+
 To delete a single failed job, pass its ID to `queue:forget`. To clear the entire table, run `queue:flush`, or pass `--hours=48` to delete only jobs that failed more than 48 hours ago. You can schedule `queue:flush` to keep the table manageable:
 
 ```shell
@@ -1743,7 +1747,7 @@ let queue = queue::fake().only::<ProcessPodcast>();
 let queue = queue::fake().except::<SendInvoice>();
 ```
 
-The fake remains active until its handle is dropped.
+The fake tracks [unique jobs](#unique-jobs) without taking locks in your application's cache. Dropping the handle removes the fake and its locks.
 
 <a name="testing-a-job"></a>
 ### Testing a job

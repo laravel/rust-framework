@@ -1,6 +1,6 @@
 use super::QueueManagerInternals as _;
 use std::any::type_name;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -16,7 +16,7 @@ use super::queueable::ModelRows;
 use super::{Job, JobId, QueueManager, Queueable};
 use crate::context::{Context, Internals};
 use crate::testing::fake_stack::{FakeGuard, FakeStack};
-use crate::time::ExactDuration;
+use crate::time::{ExactDuration, Timestamp};
 
 /// Record this application's dispatched jobs without pushing or running them.
 ///
@@ -789,9 +789,20 @@ impl Fakes {
         let Some(recording) = self.active() else {
             return false;
         };
+        let now = crate::clock::system_timestamp();
         let mut state = recording.state();
         if !state.selects(&payload.job) {
             return false;
+        }
+
+        if let Some(unique) = &payload.unique {
+            let key = unique.key(&payload.job);
+            if state.unique.get(&key).is_some_and(|until| now < *until) {
+                return true;
+            }
+            state
+                .unique
+                .insert(key, now.checked_add(unique.ttl).unwrap_or(Timestamp::MAX));
         }
 
         state.records.push(Record {
@@ -848,6 +859,7 @@ impl Recording {
 struct State {
     only: HashSet<&'static str>,
     except: HashSet<&'static str>,
+    unique: HashMap<String, Timestamp>,
     records: Vec<Record>,
     batches: Vec<RecordedBatch>,
 }

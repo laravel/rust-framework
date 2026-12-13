@@ -2,6 +2,10 @@
 
 ## [Unreleased](https://github.com/laravel/rust-framework/compare/v0.3.0...0.x)
 
+### Unique jobs
+
+Use `#[job(unique)]` to [ignore duplicate dispatches](docs/queues.md#unique-jobs) while a job is waiting or running. Return a `unique_id` to keep one job per record, or use `#[job(unique_for = 1.hours())]` to limit how long the lock lasts. [#1124](https://github.com/laravel/rust-framework/pull/1124)
+
 ### Relationship queries
 
 You can now [filter an eager load](docs/model-relationships.md#constraining-eager-loads) and decide whether to keep users who have no matching posts. [#1111](https://github.com/laravel/rust-framework/pull/1111)

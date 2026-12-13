@@ -235,6 +235,10 @@ impl Chain {
         let (connection, queue) = self.route(manager, &job.job)?;
         let mut payload = Payload::new(job, values);
         payload.batch = member_of;
+        // A batch counts every member, so dropping a duplicate would leave it waiting forever...
+        if member_of.is_some() {
+            payload.unique = None;
+        }
         payload.chain = self;
 
         Ok((payload, connection, queue))

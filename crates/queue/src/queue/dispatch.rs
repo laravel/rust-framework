@@ -154,25 +154,17 @@ pub(super) fn send(
 ) -> BoxFuture<'static, Result<()>> {
     let push = move || async move {
         let (delay, claim) = debounce::claim(&mut payload, delay).await?;
-        let inline = manager.runs_inline(&connection)?;
-        if !payload.acquire_unique().await? {
-            return Ok(());
-        }
         if manager.fakes.record(&payload, &connection, &queue, delay) {
             return Ok(());
         }
-        // A concurrent dispatch mustn't replace a debounced job running inline...
-        if inline {
-            payload.debounce_id = None;
-        }
 
-        let pushed = manager.push(&connection, &queue, &payload, delay).await;
+        let pushed = manager.push(&connection, &queue, &mut payload, delay).await;
         if pushed.is_err()
             && let Some(claim) = claim
         {
             claim.release().await;
         }
-        pushed
+        pushed.map(drop)
     };
 
     Box::pin(super::after_commit(push))
@@ -348,9 +340,10 @@ pub(super) async fn run_now<J: Job>(job: J, caller: &'static Location<'static>) 
     let queue = J::options().queue.unwrap_or("default");
     let mut payload = Payload::new(EncodedJob::new(job)?, &context.values());
     payload.debounce_id = None;
+    payload.unique = None;
     if manager.fakes.record(&payload, "sync", queue, Duration::ZERO) {
         return Ok(());
     }
 
-    payload.run_once("sync", queue).await
+    payload.run_once("sync", queue).await.map(drop)
 }

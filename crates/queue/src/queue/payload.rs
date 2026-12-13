@@ -27,8 +27,12 @@ pub(super) struct Unique {
 }
 
 impl Unique {
-    fn key(&self, job: &str) -> String {
+    pub(super) fn key(&self, job: &str) -> String {
         format!("laravel:unique:{}:{job}:{}", job.len(), self.id)
+    }
+
+    pub(super) fn lock(&self, job: &str) -> Result<crate::cache::Lock> {
+        crate::cache::lock(&self.key(job), self.ttl)
     }
 }
 
@@ -123,32 +127,15 @@ impl Payload {
         }
     }
 
-    pub(super) async fn acquire_unique(&mut self) -> Result<bool> {
-        // A batch counts every member, so dropping a duplicate would leave it waiting forever.
-        let (Some(unique), None) = (&mut self.unique, self.batch) else {
-            return Ok(true);
-        };
-        let lock = crate::cache::lock(&unique.key(&self.job), unique.ttl)?;
-        if !lock.acquire().await? {
-            return Ok(false);
-        }
-        unique.owner = Some(lock.owner().to_owned());
-        Ok(true)
-    }
-
-    pub(super) async fn release_unique(&self) {
-        let Some(unique) = &self.unique else { return };
-        let Some(owner) = &unique.owner else { return };
-        let release = async {
+    pub(super) async fn release_unique(&self) -> Result<()> {
+        if let Some(unique) = &self.unique
+            && let Some(owner) = &unique.owner
+        {
             crate::cache::restore_lock(&unique.key(&self.job), owner)?
                 .release()
-                .await
-        };
-        if let Err(error) = release.await {
-            crate::foundation::telemetry::logging(&error, || {
-                tracing::warn!(target: "laravel::queue", %error, job = %self.job, "Couldn't release a unique job lock");
-            });
+                .await?;
         }
+        Ok(())
     }
 
     pub(crate) fn encode(&self) -> Result<String> {
@@ -227,7 +214,7 @@ impl Payload {
     }
 
     pub(crate) async fn finish(
-        &self,
+        &mut self,
         outcome: &Outcome,
         chain: Chain,
         mut changes: BatchChanges,
@@ -256,9 +243,13 @@ impl Payload {
             })
             .await?;
         }
-        if ended != Some(Ended::Succeeded) {
+        if ended != Some(Ended::Succeeded) || chain.jobs.is_empty() {
             return Ok(());
         }
+
+        // The next link may need the same lock. If the cache is down, retry rather than lose the chain...
+        self.release_unique().await?;
+        self.unique = None;
 
         self.in_context_with(context, async {
             let context = Context::expect("a chained job");
@@ -267,7 +258,7 @@ impl Payload {
         .await
     }
 
-    pub(crate) async fn run_once(&self, connection: &str, queue: &str) -> Result<()> {
+    pub(crate) async fn run_once(&mut self, connection: &str, queue: &str) -> Result<bool> {
         let place = Place {
             connection,
             queue,
@@ -276,12 +267,24 @@ impl Payload {
         let span = self.span(place);
 
         async {
-            let Ran {
+            let ran = match self.unique.take() {
+                Some(unique) => {
+                    unique
+                        .lock(&self.job)?
+                        .get(|| async { Ok(self.attempt(place).await) })
+                        .await?
+                }
+                None => Some(self.attempt(place).await),
+            };
+            let Some(Ran {
                 outcome,
                 chain,
                 batch,
                 context,
-            } = self.attempt(place).await;
+            }) = ran
+            else {
+                return Ok(false);
+            };
             let finished = self.finish(&outcome, chain, batch, context.as_ref()).await;
 
             match outcome {
@@ -299,6 +302,7 @@ impl Payload {
                 }
                 _ => finished,
             }
+            .map(|()| true)
         }
         .instrument(span)
         .await
