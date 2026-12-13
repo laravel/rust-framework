@@ -208,7 +208,7 @@ Unlike command functions, command structs must be [registered explicitly](#regis
 <a name="isolatable-commands"></a>
 ### Isolatable commands
 
-Add `isolatable` to a command function or a command struct's `impl` to give callers an `--isolated` option. Without the option, the command runs without taking a lock, even if another instance holds one.
+Sometimes you may want to ensure that only one instance of a command can run at a time. To opt a command into isolation, add `isolatable` to the `#[command]` attribute on a command function or a command struct's `impl` block:
 
 ```rust
 use laravel::console::command;
@@ -219,18 +219,57 @@ async fn publish_posts() {
 }
 ```
 
+> [!WARNING]
+> To coordinate locks across separate processes or servers, configure a shared cache store like `database` or `redis` as your application's default cache driver. The default `memory` store only coordinates runs within a single process.
+
+Marking a command as `isolatable` automatically adds an `--isolated` option to the command without you having to declare it yourself. When you run the command with `--isolated`, Laravel tries to acquire an [atomic lock](cache.md#atomic-locks) using your application's default cache store:
+
 ```shell
 laravel posts:publish --isolated
+```
+
+If another instance of the command is already running, Laravel prints `The [posts:publish] command is already running.` and skips executing the handler. Without the `--isolated` flag, the command runs normally without checking or acquiring the lock.
+
+If you want a command to always acquire the lock on every run without callers needing to pass `--isolated`, use `isolated` instead of `isolatable`:
+
+```rust
+use laravel::console::command;
+
+#[command("posts:publish", isolated)]
+async fn publish_posts() {
+    // ...
+}
+```
+
+<a name="customizing-the-exit-code"></a>
+#### Customizing the exit code
+
+By default, when an isolated command is skipped because another instance is already running, it still exits with status code `0` (success). If a script or monitoring job needs to know that the command was skipped, you can pass a custom exit code (between `0` and `255`) to the `--isolated` option:
+
+```shell
 laravel posts:publish --isolated=12
 ```
 
-If another instance holds the lock, Laravel prints `The [posts:publish] command is already running.` and skips the handler. The first invocation above exits with `0` when skipped, and the second exits with `12`. Set `isolated_exit_code = 1` in the attribute to change the default. An explicit code must be between `0` and `255`.
+If you want a command to always return a specific exit code when skipped, set `isolated_exit_code` in the `#[command]` attribute. This works with both `isolatable` and `isolated`:
 
-Use `isolated` instead of `isolatable` to take the lock on every run. By default, the lock covers the command by name, regardless of its arguments. To allow different teams to import at the same time, return the team ID from `isolatable_id`:
+```rust
+use laravel::console::command;
+
+#[command("posts:publish", isolatable, isolated_exit_code = 1)]
+async fn publish_posts() {
+    // ...
+}
+```
+
+<a name="lock-id"></a>
+#### Lock ID
+
+By default, Laravel keys the lock on the command's name, so only one instance of the command can run at a time regardless of its arguments. Sometimes you may want to allow concurrent runs for different inputs, such as letting two different teams run `users:import` at the same time while still preventing duplicate imports for the same team.
+
+On a command struct, define an `isolatable_id` method returning a value that scopes the lock (any type implementing `Display`):
 
 ```rust
 use laravel::console::clap;
-use laravel::time::{Span, ToSpan};
 
 #[derive(clap::Parser)]
 #[command(name = "users:import")]
@@ -244,6 +283,24 @@ impl ImportUsers {
         self.team
     }
 
+    async fn handle(self) {
+        // ...
+    }
+}
+```
+
+<a name="lock-expiration"></a>
+#### Lock expiration
+
+Laravel automatically releases the lock as soon as your command finishes, even if it returns an error. If the process is killed or interrupted before it can release the lock, the lock expires automatically after one hour.
+
+To change that fallback expiration, define an `isolation_lock_expires_at` method on your command struct. Choose a duration longer than the command's expected runtime, since another instance can start once the lock expires:
+
+```rust
+use laravel::time::{Span, ToSpan};
+
+#[laravel::console::command(isolated)]
+impl ImportUsers {
     fn isolation_lock_expires_at(&self) -> Span {
         15.minutes()
     }
@@ -253,10 +310,6 @@ impl ImportUsers {
     }
 }
 ```
-
-Laravel releases the [cache lock](cache.md#atomic-locks) when the handler finishes, even on error. The lock expires after an hour by default, or after 15 minutes in this example. Choose a duration longer than the expected run time, since a new run can start once the lock expires.
-
-For separate processes or servers, configure the same `database` or `redis` store as the default cache on each. The default `memory` store only coordinates runs within one application.
 
 <a name="registering-commands"></a>
 ## Registering commands
