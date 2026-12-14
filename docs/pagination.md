@@ -10,6 +10,7 @@
     - [Multiple paginators per page](#multiple-paginators-per-page)
     - [Fetching a specific page](#fetching-a-specific-page)
     - [Manually creating a paginator](#manually-creating-a-paginator)
+    - [Paginating items from other sources](#paginating-items-from-other-sources)
 - [Displaying pagination results](#displaying-pagination-results)
     - [Converting results to JSON](#converting-results-to-json)
     - [Rendering links in views](#rendering-links-in-views)
@@ -315,6 +316,45 @@ pub async fn index() -> laravel::Result<Json<Paginator<Subscriber>>> {
     Ok(Json(Paginator::new(subscribers, total as u64, 15, page)))
 }
 ```
+
+<a name="paginating-items-from-other-sources"></a>
+### Paginating items from other sources
+
+A paginator you create with `Paginator::new` always names its query parameter `page`. When your items come from outside the query builder, such as rows your application caches, and you still want `page_name` or `page`, pass a closure to `pagination::paginate_with`. Laravel reads the requested page just as `paginate` does, then calls your closure with that page's offset and limit. The closure returns the page's items along with the total number of items:
+
+```rust
+use laravel::cache;
+use laravel::db;
+use laravel::pagination::{self, Paginator};
+use laravel::prelude::*;
+
+pub async fn index() -> laravel::Result<Json<Paginator<String>>> {
+    let emails = pagination::paginate_with(15, |offset, limit| {
+        Box::pin(async move {
+            let query = db::table("subscribers").order_by("email");
+
+            let total: u64 = cache::remember("subscribers:count", 10.minutes(), async || {
+                query.clone().count().await
+            })
+            .await?;
+
+            let key = format!("subscribers:{offset}:{limit}");
+            let emails: Vec<String> = cache::remember(&key, 10.minutes(), async || {
+                query.offset(offset).limit(limit).pluck("email").await
+            })
+            .await?;
+
+            Ok((emails, total))
+        })
+    })
+    .page_name("subscribers")
+    .await?;
+
+    Ok(Json(emails))
+}
+```
+
+Page URLs from `paginate_with` keep the request's entire query string, as if you had called `with_query_string`. If your UI only needs "Previous" and "Next" links, use `pagination::simple_paginate_with` instead. Its closure returns only the items and receives a limit one larger than the page size, so the extra item tells Laravel whether another page follows.
 
 <a name="displaying-pagination-results"></a>
 ## Displaying pagination results

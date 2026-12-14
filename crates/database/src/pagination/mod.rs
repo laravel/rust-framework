@@ -800,9 +800,39 @@ where
     })
 }
 
-/// A page of items that `fetch` returns with the total, given the offset and the limit of the
-/// page, for framework crates whose pages don't come from a query, such as a search's. The page
-/// links keep the request's whole query string. `laravel` doesn't export it.
+/// Fetch the requested page of `per_page` items with `fetch`, for items from outside the query
+/// builder, such as cached rows.
+///
+/// `fetch` takes the page's offset and limit, and returns the page's items with the total number
+/// of items. The page number comes from the current request's `page` query parameter, as
+/// [`paginate`](crate::db::Builder::paginate) reads it, so [`page_name`](Paginate::page_name) and
+/// [`page`](Paginate::page) work the same way. The page URLs keep the request's whole query
+/// string.
+///
+/// ```no_run
+/// # async fn example() -> laravel::Result<()> {
+/// use laravel::{cache, db, pagination};
+/// use laravel::prelude::*;
+///
+/// let emails = pagination::paginate_with(15, |offset, limit| {
+///     Box::pin(async move {
+///         let query = db::table("subscribers").order_by("email");
+///         let total: u64 = cache::remember("subscribers:count", 10.minutes(), async || {
+///             query.clone().count().await
+///         })
+///         .await?;
+///         let emails: Vec<String> = query.offset(offset).limit(limit).pluck("email").await?;
+///
+///         Ok((emails, total))
+///     })
+/// })
+/// .page_name("subscribers")
+/// .await?;
+/// # Ok(()) }
+/// ```
+///
+/// # Errors
+/// Fails with the error that `fetch` returns.
 #[cfg(feature = "database")]
 pub fn paginate_with<T, F>(per_page: u64, fetch: F) -> Paginate<Paginator<T>>
 where
@@ -821,9 +851,14 @@ where
     })
 }
 
-/// A page of items that `fetch` returns, given the offset and the limit of the page, as
-/// [`paginate_with`] does. `fetch` gets one more than the page holds, to learn whether another
-/// page follows. `laravel` doesn't export it.
+/// Fetch the requested page of `per_page` items with `fetch`, as [`paginate_with`] does, without a
+/// total.
+///
+/// `fetch` takes a limit of one item more than the page holds, to learn whether another page
+/// follows, and returns only the items.
+///
+/// # Errors
+/// Fails with the error that `fetch` returns.
 #[cfg(feature = "database")]
 pub fn simple_paginate_with<T, F>(per_page: u64, fetch: F) -> Paginate<SimplePaginator<T>>
 where

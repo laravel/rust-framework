@@ -86,6 +86,14 @@ fn app() -> Application {
                     let page = laravel::pagination::current_page();
                     Json(Paginator::new(vec![page], 10, 3, page))
                 });
+                route.get("/books/fetched", async || {
+                    let page = laravel::pagination::paginate_with(3, |offset, limit| {
+                        Box::pin(async move { Ok((vec![offset, limit], 10)) })
+                    })
+                    .page_name("shelf")
+                    .await?;
+                    Ok::<_, laravel::Error>(Json(page))
+                });
                 route.get("/books", async || {
                     let books = db::table("books")
                         .select(["title"])
@@ -267,6 +275,28 @@ async fn a_page_that_isnt_a_whole_number_of_at_least_one_is_the_first_page() {
     assert_eq!(
         (manual["data"].clone(), manual["current_page"].clone()),
         (json!([3]), json!(3))
+    );
+}
+
+#[tokio::test]
+async fn a_fetched_page_reads_and_writes_its_own_page_name() {
+    let app = app();
+
+    let page = app
+        .get("/books/fetched?sort=title&shelf=3&page=9")
+        .await
+        .assert_ok()
+        .json();
+
+    // The closure gets the offset and limit of `shelf=3`, not of `page=9`...
+    assert_eq!(page["data"], json!([6, 3]));
+    assert_eq!(
+        (page["current_page"].clone(), page["last_page"].clone()),
+        (json!(3), json!(4))
+    );
+    assert_eq!(
+        page["next_page_url"],
+        "http://localhost/books/fetched?sort=title&page=9&shelf=4"
     );
 }
 
