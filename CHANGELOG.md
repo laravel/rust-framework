@@ -16,7 +16,8 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 
 ### Added
 
-* [`event::has_listeners::<OrderPlaced>()`](docs/events.md#dispatching-events) lets you skip work that only registered listeners need.
+* [`event::has_listeners::<OrderPlaced>()`](docs/events.md#dispatching-events) lets you skip work that only registered listeners need. [#1181](https://github.com/laravel/rust-framework/pull/1181)
+* [Batch tests](docs/queues.md#testing-batches) can assert directly on batched jobs, including jobs inside chains within a batch, with `assert_batched_job`, `assert_batched_job_where`, `assert_batched_job_times`, and `batched_jobs`.
 * [Laravel Precognition](docs/validation.md#precognition) lets Inertia validate fields as users fill out a form. Call `precognitive()` on a route or group to check the rules on `Valid<T>` without running the handler. [#1127](https://github.com/laravel/rust-framework/pull/1127)
 * [Optional filters](docs/queries.md#combining-conditions) skip missing values with `eq_if_some` and `contains_if_some`. `db::any_present` joins conditions with `or` and skips the group when none apply.
 * [Isolatable commands](docs/console.md#isolatable-commands) let callers pass `--isolated` to skip a command when another instance holds the lock. Use `#[command("reports:generate", isolated)]` to take the lock on every run. [#1123](https://github.com/laravel/rust-framework/pull/1123)
@@ -49,6 +50,7 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 
 ### Fixed
 
+* `load`, `load_missing`, `load_count` and the other aggregate loaders now query each model's own connection when a list holds models from several connections. Before, the whole list read from the first model's connection, so models that shared a key could receive another connection's records. Nested relations in `load_missing` follow the same rule. [#1191](https://github.com/laravel/rust-framework/pull/1191)
 * Closed several request and WebSocket memory amplification paths: Reverb now discards untrusted `channel_data` on public channels and defers parsing until authorization succeeds; `Precognition-Validate-Only` matches field patterns without compiling a regex; JSON parsing charges non-empty objects and arrays against `LimitBody`'s key budget; multipart uploads enforce per-part header size, part count, and field-name byte limits; validation redirects bound flashed `_old_input` (and oversized `cookie` session payloads skip encryption); `Rule::allowed_keys` and `Rule::required_keys` validate array indexes numerically with a capped unexpected-key list; and validation skips recording per-item presentation maps when there are no decode failures or conflicts.
 * When a list exceeds `max_items`, Laravel skips `exists` and `unique` checks for all its items, even when you add the limit with a dotted field name or Precognition selects only the items.
 * Validation redirects now use the same transformed input for the form name and old input, so `transform_input` no longer runs twice for the same body when Laravel flashes it.

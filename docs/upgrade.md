@@ -31,6 +31,12 @@ Only `laravel::str::Ulid` implements `ModelKey` and converts to and from databas
 
 Keys that earlier versions stored are in uppercase, and a `Ulid` is now bound in lowercase. On PostgreSQL and SQLite, which compare text by case, `find`, route model binding, and `where` clauses on those columns no longer match the uppercase rows. Lowercase the stored values in a migration, both the keys and the columns that reference them, such as `UPDATE posts SET id = lower(id)` and `UPDATE comments SET post_id = lower(post_id)`. Where a foreign key constraint checks those columns, drop it before the updates and add it back after them. MySQL's default collations ignore case, so rows there still match.
 
+#### `TypesenseEngine` has an `embedding_api_key` field
+
+`laravel::config::search::TypesenseEngine` gains `embedding_api_key`, read from `TYPESENSE_EMBEDDING_API_KEY`. A struct literal that lists every field no longer compiles. Add `embedding_api_key: None`, or fill the fields you don't set with `..TypesenseEngine::from_env(env)`.
+
+**What to search for:** `TypesenseEngine {` across `src/` and `tests/`.
+
 ---
 
 ### Behavioral changes and optional cleanups
