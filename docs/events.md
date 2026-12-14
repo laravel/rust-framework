@@ -158,6 +158,18 @@ pub async fn place_order(user: &User, total: i64) -> laravel::Result<Order> {
 
 `dispatch` invokes the event's listeners sequentially and resolves once all of them finish.
 
+To determine whether an event has any registered listeners, you may use the `has_listeners` function:
+
+```rust
+use laravel::event;
+
+if event::has_listeners::<OrderPlaced>() {
+    // ...
+}
+```
+
+`has_listeners` returns `true` even if all of the event's listeners are queued. [Broadcasting](broadcasting.md) an event or [faking it in a test](#testing-events) does not register a listener.
+
 <a name="failures-and-cancellation"></a>
 ### Failures
 
