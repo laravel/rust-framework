@@ -3,8 +3,10 @@
 use std::time::Duration;
 
 use laravel::config::Env;
-use laravel::config::database::{ConnectionConfig, Database, Endpoint, Host, Source};
-use laravel::db::{DatabaseManager, Driver};
+use laravel::config::database::{
+    ConnectionConfig, Database, Endpoint, Host, Source, SqliteJournalMode, SqliteOptions, SqliteTransactionMode,
+};
+use laravel::db::{DatabaseError, DatabaseManager, Driver};
 
 fn manager() -> DatabaseManager {
     DatabaseManager::new(&Database::default(), "/tmp")
@@ -13,32 +15,30 @@ fn manager() -> DatabaseManager {
 #[tokio::test]
 async fn initialization_runs_on_each_physical_connection_and_replacement() -> laravel::Result<()> {
     let directory = tempfile::tempdir()?;
-    let url = format!("sqlite://{}?mode=rwc", directory.path().join("init.sqlite").display());
+    let options = SqliteOptions::new()
+        .filename(directory.path().join("init.sqlite"))
+        .create_if_missing(true)
+        .pragma("temp_store", "memory")
+        .foreign_keys(false);
     let connection = manager().connect(
-        ConnectionConfig::new(url)
+        ConnectionConfig::sqlite(options)
             .initialize("CREATE TEMP TABLE session_policy (value INTEGER)")
             .initialize("INSERT INTO session_policy VALUES (42)"),
     )?;
-    let mut first = connection.begin().await?;
-    let mut second = connection.begin().await?;
-    for tx in [&mut first, &mut second] {
+    let first = connection.begin().await?;
+    let second = connection.begin().await?;
+    // Keep `second` checked out so the pool can't reuse it when replacing `first`.
+    drop(first);
+    let replacement = connection.begin().await?;
+    for mut tx in [second, replacement] {
+        assert_eq!(tx.query("PRAGMA temp_store").scalar::<i64>().await?, Some(2));
+        assert_eq!(tx.query("PRAGMA foreign_keys").scalar::<i64>().await?, Some(0));
         assert_eq!(
             tx.query("SELECT value FROM session_policy").scalar::<i64>().await?,
             Some(42)
         );
+        tx.commit().await?;
     }
-    // Drop `first` without committing so the pool closes that physical connection and creates a fresh one.
-    drop(first);
-    second.commit().await?;
-    let mut replacement = connection.begin().await?;
-    assert_eq!(
-        replacement
-            .query("SELECT value FROM session_policy")
-            .scalar::<i64>()
-            .await?,
-        Some(42)
-    );
-    replacement.commit().await?;
     Ok(())
 }
 
@@ -52,12 +52,22 @@ async fn endpoint_url_replaces_base_url_but_keeps_initialization() -> laravel::R
 }
 
 #[tokio::test]
-async fn sqlite_urls_accept_journal_mode_synchronous_and_busy_timeout() -> laravel::Result<()> {
+async fn sqlite_urls_apply_custom_pragmas_before_dedicated_settings() -> laravel::Result<()> {
     let directory = tempfile::tempdir()?;
     let connection = manager().connect(ConnectionConfig::new(format!(
-        "sqlite://{}?mode=rwc&journal_mode=wal&synchronous=normal&busy_timeout=1500",
+        "sqlite://{}?mode=rwc&journal_mode=wal&synchronous=normal&busy_timeout=1500\
+         &foreign_keys=false&pragmas[cache_size]=-4096&pragmas[temp.cache_size]=-512&pragmas[synchronous]=full",
         directory.path().join("app.sqlite").display()
     )))?;
+    assert_eq!(
+        connection.query("PRAGMA cache_size").scalar::<i64>().await?,
+        Some(-4096)
+    );
+    assert_eq!(
+        connection.query("PRAGMA temp.cache_size").scalar::<i64>().await?,
+        Some(-512)
+    );
+    assert_eq!(connection.query("PRAGMA foreign_keys").scalar::<i64>().await?, Some(0));
     assert_eq!(
         connection
             .query("PRAGMA journal_mode")
@@ -92,6 +102,81 @@ async fn sqlite_urls_accept_journal_mode_synchronous_and_busy_timeout() -> larav
             .await
             .contains("journal_mode")
     );
+    assert!(
+        invalid("sqlite::memory:?transaction_mode=sideways")
+            .await
+            .contains("transaction_mode")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn shared_memory_connections_share_tables_only_with_the_same_database_name() -> laravel::Result<()> {
+    let connect = |name: &str| {
+        manager().connect(ConnectionConfig::new(format!(
+            "sqlite:file:{name}?mode=memory&cache=shared"
+        )))
+    };
+    let first = connect("orders%3Fone")?;
+    first.query("CREATE TABLE orders (id INTEGER)").statement().await?;
+    assert!(connect("orders%3Fone")?.schema().has_table("orders").await?);
+    assert!(!connect("orders%3Ftwo")?.schema().has_table("orders").await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn immediate_transactions_reserve_the_sqlite_writer_before_the_first_query() -> laravel::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let connection = manager().connect(ConnectionConfig::new(format!(
+        "sqlite://{}?mode=rwc&journal_mode=wal&transaction_mode=immediate&busy_timeout=0",
+        directory.path().join("app.sqlite").display()
+    )))?;
+    connection
+        .query("CREATE TABLE records (id INTEGER)")
+        .statement()
+        .await?;
+    let mut first = connection.begin().await?;
+    let error = connection
+        .transaction::<(), _>(async |_| panic!("a competing writer entered the callback"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error
+            .downcast_ref::<DatabaseError>()
+            .and_then(DatabaseError::as_server_error)
+            .and_then(|error| error.code.as_deref()),
+        Some("5") // SQLITE_BUSY
+    );
+    assert_eq!(
+        first.query("SELECT COUNT(*) FROM records").scalar::<i64>().await?,
+        Some(0)
+    );
+    let mut nested = first.begin().await?;
+    nested.query("INSERT INTO records VALUES (1)").insert().await?;
+    nested.commit().await?;
+    first.commit().await?;
+    connection.begin().await?.rollback().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn exclusive_transactions_block_readers_outside_wal_mode() -> laravel::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let options = SqliteOptions::new()
+        .filename(directory.path().join("app.sqlite"))
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Delete)
+        .busy_timeout(Duration::ZERO);
+    let reader = manager().connect(ConnectionConfig::sqlite(options.clone()))?;
+    reader.query("CREATE TABLE records (id INTEGER)").statement().await?;
+    let writer = manager().connect(ConnectionConfig::sqlite(
+        options.transaction_mode(SqliteTransactionMode::Exclusive),
+    ))?;
+    let tx = writer.begin().await?;
+    let error = reader.query("SELECT * FROM records").select().await.unwrap_err();
+    assert!(error.to_string().contains("locked"), "{error}");
+    tx.rollback().await?;
+    assert!(reader.query("SELECT * FROM records").select().await?.is_empty());
     Ok(())
 }
 

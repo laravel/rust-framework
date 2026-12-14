@@ -439,10 +439,7 @@ pub(crate) fn parse_sqlite_url(raw: &str) -> Result<SqliteOptions> {
                         options.read_only = false;
                         options.create_if_missing = true;
                     }
-                    "memory" => {
-                        options.in_memory = true;
-                        options.filename = PathBuf::from(":memory:");
-                    }
+                    "memory" => options.in_memory = true,
                     other => {
                         return Err(crate::error::fail(format!("unknown value {other:?} for SQLite `mode`")));
                     }
@@ -458,6 +455,7 @@ pub(crate) fn parse_sqlite_url(raw: &str) -> Result<SqliteOptions> {
                 },
                 "journal_mode" => options.journal_mode = Some(value.parse()?),
                 "synchronous" => options.synchronous = Some(value.parse()?),
+                "transaction_mode" => options.transaction_mode = value.parse()?,
                 "busy_timeout" => {
                     let millis: u64 = value
                         .parse()
@@ -480,7 +478,11 @@ pub(crate) fn parse_sqlite_url(raw: &str) -> Result<SqliteOptions> {
                         crate::error::fail(format!("unknown value {value:?} for `statement_cache_capacity`"))
                     })?;
                 }
-                _ => {}
+                key => {
+                    if let Some(name) = key.strip_prefix("pragmas[").and_then(|key| key.strip_suffix(']')) {
+                        options.pragmas.push((name.to_owned(), value.into_owned()));
+                    }
+                }
             }
         }
     }

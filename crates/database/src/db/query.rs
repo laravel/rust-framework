@@ -1076,7 +1076,8 @@ pub(super) fn explain_busy(driver: Driver, error: crate::Error, waiting: Waiting
     let message = match waiting {
         _ if snapshot => {
             "another connection wrote to the SQLite database after this transaction read it, so this transaction \
-             can't write. Retry the transaction, such as with `transaction_with_attempts`"
+             can't write. Set `transaction_mode=immediate` to acquire the write lock before reading, or use \
+             `transaction_with_attempts` if it's safe to repeat the callback"
         }
         Waiting::Pooled { in_transaction: true } => {
             "the SQLite database is locked by another write. This task has a transaction open, and SQLite allows \

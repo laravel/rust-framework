@@ -10,12 +10,13 @@ use std::time::Duration;
 use futures_util::stream::BoxStream;
 use jiff::Timestamp;
 use jiff::civil::{Date, DateTime, Time};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use rusqlite::types::{Value as SqliteParam, ValueRef};
 use rusqlite::{Connection, InterruptHandle, OpenFlags};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::config::database::{SqliteJournalMode, SqliteOptions, SqliteSynchronous};
+use crate::config::database::{SqliteJournalMode, SqliteOptions, SqliteSynchronous, SqliteTransactionMode};
 use crate::db::Value;
 use crate::numeric::Decimal;
 
@@ -76,6 +77,7 @@ enum Command {
 }
 
 pub(crate) struct SqliteConn {
+    pub(super) begin_sql: &'static str,
     tx: Option<mpsc::Sender<Command>>,
     interrupt: Arc<InterruptHandle>,
     closed: Arc<AtomicBool>,
@@ -110,6 +112,11 @@ impl SqliteConn {
         options: &SqliteOptions,
         deadline: tokio::time::Instant,
     ) -> Result<Self, DatabaseError> {
+        let begin_sql = match options.transaction_mode {
+            SqliteTransactionMode::Deferred => "BEGIN",
+            SqliteTransactionMode::Immediate => "BEGIN IMMEDIATE",
+            SqliteTransactionMode::Exclusive => "BEGIN EXCLUSIVE",
+        };
         let options = options.clone();
         let (init_tx, init_rx) = oneshot::channel();
         let (cmd_tx, cmd_rx) = mpsc::channel::<Command>();
@@ -156,6 +163,7 @@ impl SqliteConn {
         };
 
         Ok(Self {
+            begin_sql,
             tx: Some(cmd_tx),
             interrupt: Arc::new(interrupt),
             closed,
@@ -400,7 +408,10 @@ fn open_sqlite(options: &SqliteOptions) -> Result<Connection, DatabaseError> {
     let conn = if in_memory {
         if options.shared_cache {
             flags |= OpenFlags::SQLITE_OPEN_URI;
-            Connection::open_with_flags("file::memory:?cache=shared", flags)
+            let name = options.filename.to_string_lossy();
+            let name = name.strip_prefix("file:").unwrap_or(&name);
+            let name = utf8_percent_encode(name, NON_ALPHANUMERIC);
+            Connection::open_with_flags(format!("file:{name}?mode=memory&cache=shared"), flags)
         } else {
             Connection::open_in_memory_with_flags(flags)
         }
@@ -410,6 +421,13 @@ fn open_sqlite(options: &SqliteOptions) -> Result<Connection, DatabaseError> {
     .map_err(map_rusqlite_error)?;
 
     conn.set_prepared_statement_cache_capacity(options.statement_cache_capacity);
+    for (name, value) in &options.pragmas {
+        let (schema, pragma) = match name.split_once('.') {
+            Some((schema, pragma)) => (Some(schema), pragma),
+            None => (None, name.as_str()),
+        };
+        conn.pragma_update(schema, pragma, value).map_err(map_rusqlite_error)?;
+    }
     let busy: Duration = options.busy_timeout.into();
     conn.busy_timeout(busy).map_err(map_rusqlite_error)?;
 

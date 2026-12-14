@@ -315,6 +315,17 @@ impl DriverConn {
         })
     }
 
+    pub(crate) const fn begin_sql(&self) -> &'static str {
+        match self {
+            #[cfg(feature = "database-postgres")]
+            Self::Postgres(_) => "BEGIN",
+            #[cfg(feature = "database-mysql")]
+            Self::MySql(_) => "BEGIN",
+            #[cfg(feature = "database-sqlite")]
+            Self::Sqlite(conn) => conn.begin_sql,
+        }
+    }
+
     pub(crate) fn is_closed(&self) -> bool {
         match self {
             #[cfg(feature = "database-postgres")]

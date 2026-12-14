@@ -349,7 +349,7 @@ impl Pool {
                 conn.execute_simple(statement.as_str()).await?;
             }
             if self.test_pinned {
-                conn.execute_simple("BEGIN").await?;
+                conn.execute_simple(conn.begin_sql()).await?;
             }
             if self.pg_checkout_savepoint {
                 conn.execute_simple(CHECKOUT_SAVEPOINT).await?;

@@ -470,8 +470,14 @@ impl Client {
             #[cfg(any(feature = "database-postgres", feature = "database-mysql"))]
             _ => return Err(crate::error::fail("database connection doesn't use SQLite")),
         };
-        let mut client = Self::new(vec![options.filename.as_os_str().into()], Vec::new());
-        client.in_memory = options.in_memory || options.filename == Path::new(":memory:");
+        // A shared-memory name identifies a database in this process, never a file for sqlite3 to open.
+        let filename = if options.in_memory {
+            Path::new(":memory:")
+        } else {
+            &options.filename
+        };
+        let mut client = Self::new(vec![filename.as_os_str().into()], Vec::new());
+        client.in_memory = filename == Path::new(":memory:");
         Ok(client)
     }
 

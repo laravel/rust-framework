@@ -21,6 +21,7 @@
     - [Streaming results](#scalars-streaming-and-multiple-results)
     - [Handling errors](#metadata-errors-and-escaping)
 - [Transactions](#transactions)
+    - [SQLite transaction modes](#sqlite-transaction-modes)
     - [Handling deadlocks](#retrying-concurrency-failures)
     - [After-commit work](#after-commit-work-from-business-logic)
     - [Managing a transaction yourself](#managing-a-transaction-yourself)
@@ -81,10 +82,37 @@ DATABASE_URL=sqlite://storage/app/database.sqlite?mode=rwc
 
 The path is relative to your application's root directory. `mode=rwc` creates the file on first use, provided the parent directory already exists.
 
-You may also set SQLite's [`journal_mode`](https://www.sqlite.org/pragma.html#pragma_journal_mode), [`synchronous`](https://www.sqlite.org/pragma.html#pragma_synchronous), and `busy_timeout` (in milliseconds) in the URL. Options you leave out keep their defaults. For example, the `wal` journal mode lets reads continue while another connection writes:
+To keep the database in memory instead, use `sqlite::memory:`. Each physical connection gets its own database. To share a database across connections in the same process, give it a name and set `mode=memory` and `cache=shared`:
 
 ```ini
-DATABASE_URL=sqlite://storage/app/database.sqlite?mode=rwc&journal_mode=wal&synchronous=normal
+DATABASE_URL=sqlite:file:orders?mode=memory&cache=shared
+```
+
+Only connections that use the same name share the database. SQLite deletes it when the last connection to it closes.
+
+Laravel enables foreign key constraints on SQLite connections by default. To disable them, add `foreign_keys=false` to the connection URL or call `.foreign_keys(false)` on `SqliteOptions`.
+
+For writable database files, Laravel enables [write-ahead logging](https://www.sqlite.org/pragma.html#pragma_journal_mode) (WAL) so reads can continue while another connection writes. The [`synchronous`](https://www.sqlite.org/pragma.html#pragma_synchronous) setting defaults to `normal`, and SQLite waits up to five seconds for a write lock. You may change these settings in the URL. For example, to wait up to ten seconds, set `busy_timeout` to `10000` milliseconds:
+
+```ini
+DATABASE_URL=sqlite://storage/app/database.sqlite?mode=rwc&journal_mode=wal&synchronous=normal&busy_timeout=10000
+```
+
+To set other [SQLite pragmas](https://www.sqlite.org/pragma.html), add `pragmas[name]=value` to the URL. For example, `pragmas[temp_store]=memory` keeps temporary tables in memory. You may also specify a schema name, as in `pragmas[temp.cache_size]=-512`, to change the cache size for the temporary database alone. Laravel applies these pragmas in order each time it opens a connection, before it sets `foreign_keys`, `busy_timeout`, `journal_mode`, and `synchronous`.
+
+If you prefer to configure SQLite in `src/config/database.rs`, pass `SqliteOptions` to `ConnectionConfig::sqlite`. For example, this connection keeps temporary tables in memory and uses [immediate transactions](#sqlite-transaction-modes):
+
+```rust
+use laravel::config::database::{ConnectionConfig, SqliteOptions, SqliteTransactionMode};
+
+let options = SqliteOptions::new()
+    .filename("storage/app/database.sqlite")
+    .create_if_missing(true)
+    .pragma("temp_store", "memory")
+    .pragma("temp.cache_size", -512)
+    .transaction_mode(SqliteTransactionMode::Immediate);
+
+let connection = ConnectionConfig::sqlite(options);
 ```
 
 <a name="defining-more-connections"></a>
@@ -832,6 +860,21 @@ A few queries behave differently inside a transaction:
 - To write something that must survive a rollback (like an audit entry), run it on `db::default_connection()?.outside_transaction()`.
 - On MySQL and SQLite, a query inside an `each` closure fails, because the cursor holds the transaction's connection. Read the rows with `select` first.
 - MySQL commits the transaction when it runs a statement that changes a table (`CREATE TABLE`, for example), so keep schema changes out of transactions.
+
+<a name="sqlite-transaction-modes"></a>
+### SQLite transaction modes
+
+SQLite transactions use `deferred` mode by default, so SQLite waits until the first write to acquire a write lock. For example, suppose your transaction reads an account balance. Before you update the balance, another connection commits a deposit. In WAL mode, SQLite rejects your update immediately with `SQLITE_BUSY_SNAPSHOT`, regardless of the `busy_timeout` setting. SQLite doesn't support [row locks](queries.md#pessimistic-locking), so `lock_for_update` can't prevent this.
+
+If your transactions read rows before updating them, you may want to acquire the write lock before the first read. To do so, set `transaction_mode=immediate` in your connection URL:
+
+```ini
+DATABASE_URL=sqlite://storage/app/database.sqlite?mode=rwc&transaction_mode=immediate
+```
+
+In `immediate` mode, Laravel runs `BEGIN IMMEDIATE` before calling the closure you pass to `db::transaction`. If another connection holds the write lock, SQLite waits up to `busy_timeout` for it. If it can't acquire the lock, Laravel returns an error without running the closure.
+
+SQLite allows only one writer at a time, so even a transaction that only reads will hold up other writers in `immediate` mode. The `exclusive` mode also blocks readers unless you're using WAL. Nested transactions still use savepoints in all three modes.
 
 <a name="retrying-concurrency-failures"></a>
 ### Handling deadlocks

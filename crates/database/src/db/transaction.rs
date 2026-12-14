@@ -678,7 +678,8 @@ impl Locked {
             Lifecycle::Begin => {
                 let total = base + depth;
                 if total == 0 {
-                    ("BEGIN".into(), "BEGIN".into())
+                    let sql = self.physical.connection.begin_sql();
+                    (sql.into(), sql.into())
                 } else {
                     let s = format!("SAVEPOINT laravel_savepoint_{total}");
                     (s.clone(), s)

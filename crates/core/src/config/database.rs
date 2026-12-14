@@ -1057,6 +1057,34 @@ impl FromStr for SqliteSynchronous {
     }
 }
 
+/// How SQLite starts an outer transaction. Nested transactions use savepoints.
+#[cfg(feature = "database-sqlite")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SqliteTransactionMode {
+    /// Wait until the first write to acquire the write lock.
+    Deferred,
+    /// Acquire the write lock before the first query.
+    Immediate,
+    /// Like `Immediate`, but also block readers outside WAL mode.
+    Exclusive,
+}
+
+#[cfg(feature = "database-sqlite")]
+impl FromStr for SqliteTransactionMode {
+    type Err = crate::Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.to_ascii_lowercase().as_str() {
+            "deferred" => Ok(Self::Deferred),
+            "immediate" => Ok(Self::Immediate),
+            "exclusive" => Ok(Self::Exclusive),
+            _ => Err(crate::error::fail(format!(
+                "unknown value {value:?} for `transaction_mode`"
+            ))),
+        }
+    }
+}
+
 /// Connection options for SQLite.
 #[cfg(feature = "database-sqlite")]
 #[derive(Clone, Debug)]
@@ -1072,10 +1100,14 @@ pub struct SqliteOptions {
     pub read_only: bool,
     /// Enable SQLite shared-cache mode (`cache=shared`). Defaults to `false`.
     pub shared_cache: bool,
+    /// Additional pragmas applied in order before the dedicated SQLite settings.
+    pub pragmas: Vec<(String, String)>,
     /// Journal mode applied on open. Defaults to `WAL` for writable file databases.
     pub journal_mode: Option<SqliteJournalMode>,
     /// Synchronous mode applied on open.
     pub synchronous: Option<SqliteSynchronous>,
+    /// How outer transactions begin. Defaults to `Deferred`.
+    pub transaction_mode: SqliteTransactionMode,
     /// How long SQLite waits on a locked database before returning `SQLITE_BUSY`. Defaults to 5 seconds.
     pub busy_timeout: ExactDuration,
     /// Whether `PRAGMA foreign_keys` is enforced on open. Defaults to `true`.
@@ -1102,8 +1134,10 @@ impl SqliteOptions {
             create_if_missing: false,
             read_only: false,
             shared_cache: false,
+            pragmas: Vec::new(),
             journal_mode: None,
             synchronous: None,
+            transaction_mode: SqliteTransactionMode::Deferred,
             busy_timeout: ExactDuration::new(Duration::from_secs(5)),
             foreign_keys: true,
             statement_cache_capacity: 100,
@@ -1144,6 +1178,14 @@ impl SqliteOptions {
         self
     }
 
+    /// Set a pragma on every new connection, for example `.pragma("cache_size", -4096)`.
+    /// To target a schema, use a name like `temp.cache_size`. Pass the value without SQL quotes.
+    #[must_use]
+    pub fn pragma(mut self, name: impl Into<String>, value: impl fmt::Display) -> Self {
+        self.pragmas.push((name.into(), value.to_string()));
+        self
+    }
+
     #[must_use]
     pub const fn journal_mode(mut self, mode: SqliteJournalMode) -> Self {
         self.journal_mode = Some(mode);
@@ -1153,6 +1195,12 @@ impl SqliteOptions {
     #[must_use]
     pub const fn synchronous(mut self, mode: SqliteSynchronous) -> Self {
         self.synchronous = Some(mode);
+        self
+    }
+
+    #[must_use]
+    pub const fn transaction_mode(mut self, mode: SqliteTransactionMode) -> Self {
+        self.transaction_mode = mode;
         self
     }
 
