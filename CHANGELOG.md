@@ -16,7 +16,7 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 
 ### Added
 
-* [Conditional validation rules](docs/validation.md#conditional-rules) now match any value in an array, vector, or slice, as in `required_if(status, ["shipped", "delivered"])`. To keep comparing an entire array, use `required_if(ids, json!([1, 2]))`. [#1197](https://github.com/laravel/rust-framework/pull/1197)
+* [Conditional validation rules](docs/validation.md#conditional-rules) now match any value in an array, vector, or slice. You may pass enum variants directly, as in `required_if(status, [Status::Shipped, Status::Delivered])`. To keep comparing an entire array, use `required_if(ids, json!([1, 2]))`. [#1201](https://github.com/laravel/rust-framework/pull/1201)
 * [`event::has_listeners::<OrderPlaced>()`](docs/events.md#dispatching-events) lets you skip work that only registered listeners need. [#1181](https://github.com/laravel/rust-framework/pull/1181)
 * [Batch tests](docs/queues.md#testing-batches) can assert directly on batched jobs, including jobs inside chains within a batch, with `assert_batched_job`, `assert_batched_job_where`, `assert_batched_job_times`, and `batched_jobs`.
 * [Laravel Precognition](docs/validation.md#precognition) lets Inertia validate fields as users fill out a form. Call `precognitive()` on a route or group to check the rules on `Valid<T>` without running the handler. [#1127](https://github.com/laravel/rust-framework/pull/1127)

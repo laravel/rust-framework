@@ -118,6 +118,17 @@ pub(crate) fn expand_enum(input: DeriveInput) -> syn::Result<TokenStream> {
                 ::laravel::validation::__private::project_enum(self)
             }
         }
+
+        impl #implementation ::core::convert::From<#name #types> for ::laravel::validation::RuleValue #constraints {
+            fn from(variant: #name #types) -> Self {
+                let ::laravel::validation::__private::Decoded::String(name) =
+                    ::laravel::validation::__private::project_enum(&variant)
+                else {
+                    ::core::panic!("{} must serialize to a string to use it in a validation rule", ::core::stringify!(#name));
+                };
+                Self::from(name.into_string())
+            }
+        }
     };
     let variants = data.variants.iter().map(|variant| &variant.ident);
     let list = quote! {

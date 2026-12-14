@@ -1164,6 +1164,49 @@ enum Priority {
     High,
 }
 
+#[tokio::test]
+async fn conditional_rules_compare_enum_variants_by_their_serde_names() {
+    #[derive(Serialize, Deserialize, laravel::Enum)]
+    #[serde(rename_all = "snake_case")]
+    enum Status {
+        Pending,
+        #[serde(rename = "in_transit", alias = "sent")]
+        Shipped,
+        Delivered,
+    }
+
+    #[laravel::input]
+    #[validate(anyone)]
+    struct UpdateOrder {
+        status: Status,
+        #[validate(prohibited_unless(status, [Status::Shipped, Status::Delivered]))]
+        tracking_number: Option<String>,
+        #[validate(required_if(status, Status::Delivered))]
+        delivered_at: Option<String>,
+    }
+
+    let app = api_app(|route| {
+        route.post("/orders", |Valid(_): Valid<UpdateOrder>| async { "ok" });
+    });
+
+    for status in ["in_transit", "sent"] {
+        app.post("/api/orders")
+            .json(json!({"status": status, "tracking_number": "123"}))
+            .await
+            .assert_ok();
+    }
+    app.post("/api/orders")
+        .json(json!({"status": "delivered", "tracking_number": "123"}))
+        .await
+        .assert_invalid(&["delivered_at"])
+        .assert_valid(&["tracking_number"]);
+    app.post("/api/orders")
+        .json(json!({"status": "pending", "tracking_number": "123"}))
+        .await
+        .assert_invalid(&["tracking_number"])
+        .assert_see("in_transit, delivered");
+}
+
 #[test]
 fn enum_lists_its_variants_in_declaration_order() {
     #[derive(Debug, PartialEq, Deserialize, Serialize, laravel::Enum)]
