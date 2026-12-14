@@ -720,7 +720,7 @@ TYPESENSE_EMBEDDING_MODEL=openai/text-embedding-3-small
 TYPESENSE_EMBEDDING_API_KEY=sk-...
 ```
 
-Typesense stores the key in the collection, and `search:index` leaves an existing collection's key as it is. After changing `TYPESENSE_EMBEDDING_API_KEY`, rebuild the collection with `search:delete-index`, `search:index`, and `search:import`, which embeds every document again.
+After changing `TYPESENSE_EMBEDDING_API_KEY`, rebuild the collection with `search:delete-index`, `search:index`, and `search:import`, which embeds every document again.
 
 <a name="turbopuffer-embeddings"></a>
 #### Turbopuffer
