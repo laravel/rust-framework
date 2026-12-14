@@ -417,6 +417,16 @@ async fn multipart_bodies_read_whole_are_held_to_the_body_limit() {
 }
 
 #[tokio::test]
+async fn axum_multipart_may_exceed_the_upload_limit() {
+    app()
+        .put("/api/stream")
+        .attach("avatar", Attachment::from_data(vec![0; 2_500], "photo.png"))
+        .await
+        .assert_ok()
+        .assert_see("avatar:2500");
+}
+
+#[tokio::test]
 async fn middleware_see_uploads_once_they_read_the_body_and_so_does_the_handler() {
     app()
         .post("/seen")

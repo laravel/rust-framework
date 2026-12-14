@@ -29,16 +29,15 @@ use crate::time::ExactDuration;
 /// The largest request body, in bytes, that Laravel reads into memory. The limit applies to JSON,
 /// URL-encoded forms, and raw bodies.
 ///
-/// The default is 2 MB, because parsed JSON takes several times its size in memory. When a body's
-/// `Content-Length` is larger, the request fails with `413 Content Too Large` before the route's
-/// middleware and handler run, whether or not they read the body. When a body arrives without a
-/// length, the request fails once the input, an extractor such as `Json`, or a middleware reads
-/// past the limit. For JSON bodies, `LimitBody` also caps the cumulative byte length of all keys
+/// The default is 2 MB, because parsed JSON takes several times its size in memory. Except for
+/// multipart forms, a larger `Content-Length` causes a `413 Content Too Large` before the route's
+/// middleware and handler run. Without a length, the request fails when a reader exceeds the
+/// limit. For JSON bodies, `LimitBody` also caps the cumulative byte length of all keys
 /// (each counted with its enclosing keys) at ten times the body limit (20 MB by default).
 ///
-/// Multipart forms, whose files stream to disk, are held to [`LimitUploads`] instead. A multipart
-/// form's text fields are read into memory, though, so those fields together are also held to
-/// `LimitBody`.
+/// Laravel streams multipart uploads to disk under [`LimitUploads`]. `LimitBody` applies to the
+/// combined size of the text fields. If you use another reader, such as Axum's `Multipart`,
+/// `LimitBody` applies to the whole body.
 ///
 /// A limit's position among the middleware doesn't matter. The limit on a route, or on its group,
 /// applies to everything that reads the body, including group middleware such as
@@ -90,9 +89,9 @@ impl IntoMiddleware for LimitBody {
 
 /// The largest multipart form, in bytes, including the files that stream to disk.
 ///
-/// The default is 16 MB. A larger form fails with `413 Content Too Large`. When the form's
-/// `Content-Length` is over the limit, it fails before the route's middleware and handler run. As
-/// with [`LimitBody`], the limit closest to the route wins.
+/// The default is 16 MB. A larger form fails with `413 Content Too Large`. If `Content-Length`
+/// exceeds both `LimitUploads` and [`LimitBody`], Laravel rejects the request before the route's
+/// middleware and handler run.
 ///
 /// ```
 /// # use laravel::routing::Router;
@@ -223,8 +222,17 @@ pub(crate) fn check_length(parts: &http::request::Parts) -> Result<(), Error> {
         return Ok(());
     };
 
-    match max_body(&parts.extensions, &parts.headers) {
-        Some(max) if length > max => Err(too_large(BodyKind::of(&parts.headers), max)),
+    let Some(limit) = max_in_memory(&parts.extensions).filter(|&max| length > max) else {
+        return Ok(());
+    };
+
+    let kind = BodyKind::of(&parts.headers);
+    if kind != BodyKind::Multipart {
+        return Err(too_large(kind, limit));
+    }
+
+    match max_upload(&parts.extensions) {
+        Some(max) if length > max => Err(too_large(kind, max)),
         _ => Ok(()),
     }
 }
@@ -349,7 +357,6 @@ impl fmt::Display for TimedOut {
     }
 }
 
-/// Marks a multipart body as read by Laravel's form reader, which applies [`LimitUploads`] itself.
 #[derive(Debug, Clone)]
 pub(crate) struct StreamedForm(Arc<AtomicBool>);
 
@@ -361,7 +368,6 @@ impl StreamedForm {
     }
 }
 
-/// A multipart body held to [`LimitBody`] unless Laravel's form reader reads it.
 enum FormBody {
     Unread {
         body: Body,
