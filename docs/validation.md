@@ -1705,7 +1705,7 @@ pub struct StoreOrder {
 
 Rules you add in code, for example in a [`rules` function](#adding-rules-from-the-request), work on the request's input directly, so they name fields as the request sends them (like `"phoneNumber"`).
 
-An order may have a tracking number once it has shipped, even after it's been delivered. Pass an array to `prohibited_unless` to allow a tracking number for either status:
+Pass an array to `prohibited_unless` to skip prohibition if the input value matches any value in the array:
 
 ```rust
 #[laravel::input]
@@ -1713,30 +1713,6 @@ pub struct UpdateOrder {
     status: String,
     #[validate(prohibited_unless(status, ["shipped", "delivered"]))]
     tracking_number: Option<String>,
-}
-```
-
-If you [derive `Enum`](#enum-and-id-fields) for the order status, you may pass the variants directly. Here, both statuses allow a tracking number, but only delivered orders require a delivery date:
-
-```rust
-use laravel::prelude::*;
-use serde::{Deserialize, Serialize};
-
-#[derive(Serialize, Deserialize, Enum)]
-#[serde(rename_all = "snake_case")]
-pub enum Status {
-    Pending,
-    Shipped,
-    Delivered,
-}
-
-#[laravel::input]
-pub struct UpdateOrder {
-    status: Status,
-    #[validate(prohibited_unless(status, [Status::Shipped, Status::Delivered]))]
-    tracking_number: Option<String>,
-    #[validate(required_if(status, Status::Delivered))]
-    delivered_at: Option<String>,
 }
 ```
 
