@@ -475,7 +475,9 @@ app.get("/api/posts")
     .assert_header_missing("x-powered-by");
 
 let response = app.get("/invoices/1/download").await;
+
 response.assert_ok().assert_download("invoice-1.pdf");
+
 assert!(response.bytes().starts_with(b"%PDF-"));
 ```
 
