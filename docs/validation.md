@@ -1707,8 +1707,6 @@ Rules you add in code, for example in a [`rules` function](#adding-rules-from-th
 
 You may pass an array to match any of its values. For example, if an order can only have a tracking number once it has shipped, use `prohibited_unless(status, ["shipped", "delivered"])`. In a `rules` function, write `Rule::prohibited_unless("status", ["shipped", "delivered"])`.
 
-To compare the entire array, wrap it in `json!`. For example, `required_if(ids, json!([1, 2]))` requires a value when `ids` contains exactly `[1, 2]`.
-
 The value a rule compares with must match exactly, so `required_if(country, "US")` doesn't apply when the request sends `"us"`.
 
 Booleans and numbers are more forgiving. HTML forms send every value as text, so a checked checkbox arrives as `"on"` rather than `true`. Laravel accounts for this, so `required_if(enabled, true)` applies whether a JSON client sends `true` or a form sends `"on"`. In the same way, `required_if(count, 2)` matches both `2` and `"2"`.
