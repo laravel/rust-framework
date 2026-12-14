@@ -2091,6 +2091,71 @@ async fn query_builder_runs_on_postgres() -> laravel::Result<()> {
     execution_contract(definition(std::env::var("LARAVEL_TEST_POSTGRES_URL")?)).await
 }
 
+/// Exposes the Postgres chunking case where column discovery loses parameter types:
+/// an unaliased raw selection containing a bound parameter appears before a qualified
+/// joined key, so `chunk_by_id`'s column-position probe prepares the statement without
+/// parameter types and Postgres can't infer the parameter's type.
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn chunk_by_id_preserves_postgres_parameter_types_during_column_discovery() -> laravel::Result<()> {
+    let connection = DatabaseManager::new(&Database::default(), "/tmp")
+        .connect(definition(std::env::var("LARAVEL_TEST_POSTGRES_URL")?))?;
+
+    connection
+        .query("CREATE TEMPORARY TABLE export_items (id BIGINT PRIMARY KEY, name TEXT NOT NULL)")
+        .statement()
+        .await?;
+    connection
+        .table("export_items")
+        .insert([
+            values! { id: 1_i64, name: "Alpha" },
+            values! { id: 2_i64, name: "Beta" },
+            values! { id: 3_i64, name: "Gamma" },
+        ])
+        .await?;
+
+    let batch = 7_i64;
+    let query = connection
+        .table("export_items as items")
+        .join("export_items as peers", col("items.id").eq(col("peers.id")))
+        .select((db::raw!("concat({batch}, ':', items.name)"), "items.id"));
+
+    let ordinary = query
+        .clone()
+        .order_by("items.id")
+        .get::<(String, i64)>()
+        .await?;
+    assert_eq!(
+        ordinary,
+        [
+            ("7:Alpha".to_owned(), 1),
+            ("7:Beta".to_owned(), 2),
+            ("7:Gamma".to_owned(), 3),
+        ]
+    );
+
+    // This is the failing case: same projection, but chunked by the joined key.
+    let pages: Vec<Vec<(String, i64)>> = query
+        .clone()
+        .chunk_by_id(2, "items.id")
+        .try_collect()
+        .await?;
+    assert_eq!(pages, [ordinary[..2].to_vec(), ordinary[2..].to_vec()]);
+
+    // Control: aliasing the raw selection avoids the untyped column-discovery probe.
+    let aliased: Vec<Vec<(String, i64)>> = connection
+        .table("export_items as items")
+        .join("export_items as peers", col("items.id").eq(col("peers.id")))
+        .select((db::raw!("concat({batch}, ':', items.name)").alias("label"), "items.id"))
+        .chunk_by_id(2, "items.id")
+        .try_collect()
+        .await?;
+    assert_eq!(aliased, pages);
+
+    Ok(())
+}
+
 #[cfg(feature = "database-mysql")]
 #[tokio::test]
 #[ignore = "requires LARAVEL_TEST_MYSQL_URL pointing to a disposable MySQL or MariaDB database"]

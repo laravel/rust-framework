@@ -192,10 +192,15 @@ impl PgConn {
         })
     }
 
-    pub(crate) async fn column_names(&mut self, sql: &str) -> Result<Vec<String>, DatabaseError> {
+    pub(crate) async fn column_names(
+        &mut self,
+        sql: &str,
+        params: &[Value<'static>],
+    ) -> Result<Vec<String>, DatabaseError> {
+        let types: Vec<Type> = params.iter().map(param_oid_hint).collect();
         let statement = self
             .client
-            .prepare_typed(sql, &[])
+            .prepare_typed(sql, &types)
             .await
             .map_err(|error| self.map_error(&error))?;
         Ok(statement

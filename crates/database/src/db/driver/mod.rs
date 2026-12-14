@@ -504,10 +504,15 @@ impl DriverConn {
         }
     }
 
-    pub(crate) async fn column_names(&mut self, sql: &str) -> Result<Vec<String>, DatabaseError> {
+    pub(crate) async fn column_names(
+        &mut self,
+        sql: &str,
+        params: &[Value<'static>],
+    ) -> Result<Vec<String>, DatabaseError> {
+        let _ = params;
         match self {
             #[cfg(feature = "database-postgres")]
-            Self::Postgres(conn) => conn.column_names(sql).await,
+            Self::Postgres(conn) => conn.column_names(sql, params).await,
             #[cfg(feature = "database-mysql")]
             Self::MySql(conn) => conn.column_names(sql).await,
             #[cfg(feature = "database-sqlite")]
