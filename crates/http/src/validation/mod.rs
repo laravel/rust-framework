@@ -55,7 +55,7 @@ pub use messages::{Message, MessageInternals};
 pub use regex;
 #[doc(hidden)]
 pub use rules::{DatabaseRule, RuleInternals};
-pub use rules::{Rule, RuleValue};
+pub use rules::{IntoRuleChoice, Rule, RuleValue};
 
 mod rule_error;
 pub use rule_error::RuleError;

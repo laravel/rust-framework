@@ -169,8 +169,8 @@ struct Roles {
         required,
         min_items(2),
         max_items(3),
-        contains("editor", "reviewer"),
-        doesnt_contain("admin", "root"),
+        contains(["editor", "reviewer"]),
+        doesnt_contain(["admin", "root"]),
         distinct.message("Choose a different name for each role."),
         label = "roles",
         each(required, max_length(10)).label("role")
@@ -181,9 +181,9 @@ struct Roles {
 #[derive(Deserialize, Serialize, Validate)]
 #[validate(anyone)]
 struct Codes {
-    #[validate(contains(1), doesnt_contain(2))]
+    #[validate(contains([1]), doesnt_contain([2]))]
     codes: Vec<u32>,
-    #[validate(contains(1), doesnt_contain(2))]
+    #[validate(contains([1]), doesnt_contain([2]))]
     options: Option<BTreeMap<String, u32>>,
 }
 
@@ -191,8 +191,8 @@ struct Codes {
 struct Group {
     #[serde(alias = "permissions")]
     #[validate(
-        contains("editor").message("Group :position needs an editor in its :attribute."),
-        doesnt_contain("admin").message("Group :position cannot include :values."),
+        contains(["editor"]).message("Group :position needs an editor in its :attribute."),
+        doesnt_contain(["admin"]).message("Group :position cannot include :values."),
         label = "roles",
         each(required).label("role")
     )]
@@ -209,7 +209,7 @@ struct Groups {
 #[derive(Deserialize, Serialize, Validate)]
 #[validate(anyone)]
 struct Mixed {
-    #[validate(contains("editor", 1, -2, true, Value::Null, json!({"id": 7})), doesnt_contain(1.0))]
+    #[validate(contains(["editor", 1, -2, true, Value::Null, json!({"id": 7})]), doesnt_contain([1.0]))]
     values: Vec<Value>,
 }
 
@@ -219,8 +219,8 @@ struct Buckets {
     #[validate(each(
         min_items(1),
         max_items(2),
-        contains("editor").message("Bucket :position needs an editor."),
-        doesnt_contain("admin"),
+        contains(["editor"]).message("Bucket :position needs an editor."),
+        doesnt_contain(["admin"]),
     ).label("bucket"))]
     buckets: Vec<Vec<String>>,
 }

@@ -42,6 +42,46 @@ pub struct Rule {
     message: Option<String>,
 }
 
+/// A string or enum variant accepted by [`Rule::one_of`] and [`Rule::not_one_of`].
+///
+/// ```
+/// use laravel::validation::Rule;
+///
+/// #[derive(serde::Serialize, serde::Deserialize, laravel::Enum)]
+/// #[serde(rename_all = "snake_case")]
+/// enum Status { Draft, Published, Archived }
+///
+/// let rule = Rule::one_of([Status::Draft, Status::Published]);
+/// ```
+pub trait IntoRuleChoice {
+    /// Returns the text to compare with the submitted value.
+    fn into_rule_choice(self) -> String;
+}
+
+impl IntoRuleChoice for String {
+    fn into_rule_choice(self) -> String {
+        self
+    }
+}
+
+impl IntoRuleChoice for &str {
+    fn into_rule_choice(self) -> String {
+        self.to_owned()
+    }
+}
+
+impl IntoRuleChoice for Cow<'_, str> {
+    fn into_rule_choice(self) -> String {
+        self.into_owned()
+    }
+}
+
+impl<T: Clone + IntoRuleChoice> IntoRuleChoice for &T {
+    fn into_rule_choice(self) -> String {
+        self.clone().into_rule_choice()
+    }
+}
+
 /// A value that conditional and membership rules compare with, such as the `"ship"` in
 /// `Rule::required_if("delivery", "ship")`. Booleans, numbers, strings, JSON values, lists, and
 /// `Option`s convert into it.
@@ -348,13 +388,19 @@ impl Rule {
     }
 
     /// Requires a scalar whose text representation is one of these choices.
-    pub fn one_of(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self::new(Kind::OneOf(values.into_iter().map(Into::into).collect()))
+    /// Pass strings or variants of an enum that derives `Enum`. Each variant uses its Serde name.
+    pub fn one_of(values: impl IntoIterator<Item = impl IntoRuleChoice>) -> Self {
+        Self::new(Kind::OneOf(
+            values.into_iter().map(IntoRuleChoice::into_rule_choice).collect(),
+        ))
     }
 
     /// Rejects scalars whose text representation is one of these choices.
-    pub fn not_one_of(values: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self::new(Kind::NotOneOf(values.into_iter().map(Into::into).collect()))
+    /// Choices compare as for [`Rule::one_of`].
+    pub fn not_one_of(values: impl IntoIterator<Item = impl IntoRuleChoice>) -> Self {
+        Self::new(Kind::NotOneOf(
+            values.into_iter().map(IntoRuleChoice::into_rule_choice).collect(),
+        ))
     }
 
     /// Requires the same value in `<name>_confirmation`, such as `password_confirmation` for

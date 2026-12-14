@@ -1207,6 +1207,46 @@ async fn conditional_rules_compare_enum_variants_by_their_serde_names() {
         .assert_see("in_transit, delivered");
 }
 
+#[tokio::test]
+async fn membership_rules_accept_arrays_of_enum_variants() {
+    #[derive(Serialize, Deserialize, laravel::Enum)]
+    #[serde(rename_all = "snake_case")]
+    enum Role {
+        #[serde(rename = "author", alias = "writer")]
+        Contributor,
+        Editor,
+        Admin,
+    }
+
+    #[laravel::input]
+    #[validate(anyone)]
+    struct Permissions {
+        #[validate(one_of([Role::Contributor, Role::Editor]))]
+        primary: Role,
+        #[validate(not_one_of([Role::Admin, Role::Contributor]))]
+        reviewer: Role,
+        #[validate(contains([Role::Contributor, Role::Editor]), doesnt_contain([Role::Admin]))]
+        roles: Vec<Role>,
+    }
+
+    let app = api_app(|route| {
+        route.post("/roles", |Valid(_): Valid<Permissions>| async { "ok" });
+    });
+    app.post("/api/roles")
+        .json(json!({"primary": "writer", "reviewer": "editor", "roles": ["editor", "writer"]}))
+        .await
+        .assert_ok();
+    app.post("/api/roles")
+        .json(json!({"primary": "admin", "reviewer": "author", "roles": ["editor"]}))
+        .await
+        .assert_invalid(&["primary", "reviewer", "roles"]);
+    app.post("/api/roles")
+        .json(json!({"primary": "editor", "reviewer": "editor", "roles": ["author", "editor", "admin"]}))
+        .await
+        .assert_valid(&["primary", "reviewer"])
+        .assert_invalid(&["roles"]);
+}
+
 #[test]
 fn enum_lists_its_variants_in_declaration_order() {
     #[derive(Debug, PartialEq, Deserialize, Serialize, laravel::Enum)]
@@ -1260,7 +1300,7 @@ struct TaggedFilters {
 #[derive(Serialize)]
 struct SortedFilters {
     #[serde(alias = "order")]
-    #[validate(one_of("name", "created_at"))]
+    #[validate(one_of(["name", "created_at"]))]
     sort: Option<String>,
 }
 
@@ -2347,20 +2387,20 @@ async fn typed_coercion_cannot_bypass_comparison_choice_distinct_or_membership_r
         from_id: AccountId,
         #[validate(different(from_id))]
         to_id: AccountId,
-        #[validate(not_one_of("1", "2"))]
+        #[validate(not_one_of(["1", "2"]))]
         blocked_id: AccountId,
-        #[validate(distinct, doesnt_contain(1))]
+        #[validate(distinct, doesnt_contain([1]))]
         ids: Vec<AccountId>,
-        #[validate(each(not_one_of("9")))]
+        #[validate(each(not_one_of(["9"])))]
         each_ids: Vec<AccountId>,
         flag_a: bool,
         #[validate(different(flag_a))]
         flag_b: bool,
-        #[validate(not_one_of("true"))]
+        #[validate(not_one_of(["true"]))]
         no_true: bool,
-        #[validate(distinct, doesnt_contain(true))]
+        #[validate(distinct, doesnt_contain([true]))]
         flags: Vec<bool>,
-        #[validate(each(distinct, doesnt_contain(7)))]
+        #[validate(each(distinct, doesnt_contain([7])))]
         nested_ids: Vec<Vec<AccountId>>,
     }
 
@@ -2615,7 +2655,7 @@ async fn unit_enum_rejects_object_wrapping_type_confusion() {
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
     struct Payload {
-        #[validate(not_one_of("Admin"))]
+        #[validate(not_one_of(["Admin"]))]
         role: Role,
     }
 
@@ -2781,15 +2821,15 @@ async fn canonical_form_parity_holds_for_uuid_ulid_ip_and_timestamp() {
     #[validate(anyone)]
     struct CanonicalForm {
         id_a: uuid::Uuid,
-        #[validate(different(id_a), not_one_of("550e8400-e29b-41d4-a716-446655440000"))]
+        #[validate(different(id_a), not_one_of(["550e8400-e29b-41d4-a716-446655440000"]))]
         id_b: uuid::Uuid,
-        #[validate(distinct, doesnt_contain("550e8400-e29b-41d4-a716-446655440000"))]
+        #[validate(distinct, doesnt_contain(["550e8400-e29b-41d4-a716-446655440000"]))]
         uuids: Vec<uuid::Uuid>,
         ulid_a: laravel::str::Ulid,
         #[validate(different(ulid_a))]
         ulid_b: laravel::str::Ulid,
         ip_a: std::net::IpAddr,
-        #[validate(different(ip_a), not_one_of("::1"))]
+        #[validate(different(ip_a), not_one_of(["::1"]))]
         ip_b: std::net::IpAddr,
         #[validate(distinct)]
         ips: Vec<std::net::IpAddr>,
@@ -2848,7 +2888,7 @@ async fn floats_validate_decoded_ieee_values_and_bigdecimal_keeps_precision_abov
         one64: f64,
         #[validate(gt(zero64), different(zero64))]
         tiny64: f64,
-        #[validate(lt(one64), different(one64), not_one_of("1"))]
+        #[validate(lt(one64), different(one64), not_one_of(["1"]))]
         near_one64: f64,
         #[validate(distinct)]
         list64: Vec<f64>,
@@ -2914,9 +2954,9 @@ async fn map_key_canonicalization_collisions_and_set_deduplication_are_enforced(
         by_u32: HashMap<u32, String>,
         #[validate(min_items(1))]
         by_i32: HashMap<i32, String>,
-        #[validate(min_items(2), contains("required"))]
+        #[validate(min_items(2), contains(["required"]))]
         by_uuid: HashMap<uuid::Uuid, String>,
-        #[validate(min_items(2), contains("required"))]
+        #[validate(min_items(2), contains(["required"]))]
         by_ip: HashMap<std::net::IpAddr, String>,
         #[validate(min_items(2))]
         tags: HashSet<String>,
@@ -4090,7 +4130,7 @@ async fn canonical_form_parity_holds_for_signed_and_exact_durations() {
         signed_set: HashSet<SignedDuration>,
         signed_map: HashMap<SignedDuration, String>,
         signed_a: SignedDuration,
-        #[validate(different(signed_a), not_one_of("PT1M"))]
+        #[validate(different(signed_a), not_one_of(["PT1M"]))]
         signed_b: SignedDuration,
         #[validate(distinct)]
         exact_list: Vec<ExactDuration>,
@@ -4149,7 +4189,7 @@ async fn decimal_rejects_underscore_spellings_across_rules_sets_maps_and_conditi
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
     struct DecimalPayload {
-        #[validate(not_one_of("1000"))]
+        #[validate(not_one_of(["1000"]))]
         amount: Decimal,
         #[validate(min_items(2), distinct)]
         set: HashSet<Decimal>,
@@ -4775,7 +4815,7 @@ async fn decimal_extreme_exponents_and_malformed_spellings_return_422_without_ab
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]
     struct HardenedDecimalPayload {
-        #[validate(not_one_of("1000"))]
+        #[validate(not_one_of(["1000"]))]
         amount: Decimal,
         #[validate(min_items(1))]
         hash_set: HashSet<Decimal>,
@@ -5268,7 +5308,7 @@ async fn query_enum_defaults_enforce_self_and_cross_field_rules() {
     #[laravel::query]
     struct StrictDefaultQuery {
         #[default]
-        #[validate(one_of("private"))]
+        #[validate(one_of(["private"]))]
         mode: Mode,
     }
 
@@ -5305,7 +5345,7 @@ async fn query_enum_defaults_enforce_self_and_cross_field_rules() {
 async fn validates_request_rules_can_inspect_decoded_self_fields() {
     #[derive(Deserialize, Validate)]
     struct WebhookInput {
-        #[validate(required, one_of("http", "queue"))]
+        #[validate(required, one_of(["http", "queue"]))]
         kind: String,
         #[validate(required)]
         target: String,
@@ -5397,7 +5437,7 @@ mod decode_first_projection {
     struct Compared {
         #[validate(distinct)]
         colors: Option<Vec<Unordered>>,
-        #[validate(not_one_of("red"))]
+        #[validate(not_one_of(["red"]))]
         color: Option<Unordered>,
         other: Option<Unordered>,
         #[validate(different(other))]
@@ -5420,7 +5460,7 @@ mod decode_first_projection {
         tags: Vec<Tag>,
         #[validate(each(min_length(3)))]
         named: HashMap<String, Tag>,
-        #[validate(min_length(3), one_of("abc", "abcd"))]
+        #[validate(min_length(3), one_of(["abc", "abcd"]))]
         code: Code,
         #[validate(each(min_length(3)))]
         codes: HashSet<Code>,
@@ -5706,7 +5746,7 @@ async fn colliding_map_keys_reject_without_amplifying_stored_values() {
         decimals: BTreeMap<Decimal, String>,
         #[validate(confirmed)]
         confirmed_uuids: HashMap<Uuid, String>,
-        #[validate(contains("payload"))]
+        #[validate(contains(["payload"]))]
         checked_uuids: HashMap<Uuid, String>,
     }
 

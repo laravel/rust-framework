@@ -132,7 +132,7 @@ pub struct Image {
 /// A form's type and key fields, which name one model of `Commentable`.
 #[derive(serde::Deserialize, laravel::validation::Validate)]
 pub struct Target {
-    #[validate(one_of("post", "clip"))]
+    #[validate(one_of(["post", "clip"]))]
     pub commentable_type: String,
     pub commentable_id: i64,
 }
