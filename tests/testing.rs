@@ -167,8 +167,8 @@ fn app() -> Application {
                     route.get("/no-content-with-body", || async {
                         (http::StatusCode::NO_CONTENT, "unexpected")
                     });
-                    route.get("/download", || async {
-                        laravel::http::Download::new("Résumé 2026.pdf", "%PDF")
+                    route.post("/download", || async {
+                        laravel::http::Download::new("Résumé 2026.pdf", &b"%PDF-1.7\n%\xff\x80\0"[..])
                     });
                     route.get("/report", || async {
                         laravel::http::Download::new("report; final.csv", "total\n42")
@@ -1466,11 +1466,12 @@ async fn headers_are_asserted_by_value_presence_or_part_of_their_value() {
 }
 
 #[tokio::test]
-async fn downloads_are_asserted_by_their_exact_file_name() {
+async fn downloads_preserve_their_bytes_and_match_the_exact_file_name() {
     let app = app();
 
-    let download = app.get("/download").await;
+    let download = app.post("/download").await;
     download.assert_ok().assert_download("Résumé 2026.pdf");
+    assert_eq!(download.bytes().as_ref(), b"%PDF-1.7\n%\xff\x80\0");
     app.get("/report").await.assert_download("report; final.csv");
     let other_name = failure(|| {
         download.assert_download("Resume 2026.pdf");
