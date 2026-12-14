@@ -7,6 +7,7 @@
     - [Keyed values](#keyed-values)
     - [Once closures](#once-closures)
 - [When the context finishes](#when-the-context-finishes)
+    - [Deduplicating callbacks with a key](#keyed-finish-callbacks)
 - [Spawned tasks](#spawned-tasks)
 
 <a name="introduction"></a>
@@ -137,17 +138,53 @@ The closure can't capture variables, so pass whatever the value depends on as th
 <a name="when-the-context-finishes"></a>
 ## When the context finishes
 
-If you buffer changes during a request, you can flush them once the handler and middleware have finished. Register a callback when you start buffering:
+Sometimes a handler or package needs to run async cleanup or flush buffered work once a request, console command, or queued job finishes. For example, a file import might create a temporary working directory that you want removed even if an error stops the import partway through. Pass an async closure returning `laravel::Result<()>` to `context::on_finish`:
 
 ```rust
-laravel::context::on_finish(async move || buffer.flush().await);
+use std::path::PathBuf;
+
+use laravel::context;
+
+pub async fn import_contacts(working_dir: PathBuf) -> laravel::Result<()> {
+    context::on_finish(async move || {
+        tokio::fs::remove_dir_all(&working_dir).await?;
+
+        Ok(())
+    });
+
+    // Read and import the contacts...
+
+    Ok(())
+}
 ```
 
-The callback returns `laravel::Result<()>`. Laravel awaits each callback in registration order in the same context, even when the handler returns an error. It reports callback errors and panics and continues with the remaining callbacks. A callback can't change the response or exit code.
+Laravel awaits each callback in registration order in the same context, even when the handler returns an error. If a callback returns an error or panics, Laravel reports it and continues running the remaining callbacks without changing the response or exit code.
 
-For HTTP requests, callbacks run **before the server sends the response**, including the first chunk of a stream. Commands, queued jobs, scheduled tasks, and `Application::scope` each run their own callbacks before returning. Register callbacks during that work, not when a service provider boots or in a task that may outlive its caller.
+For HTTP requests, callbacks run **before the server sends the response**, including before the first chunk of a streamed response. Commands, queued jobs, scheduled tasks, background tasks, streamed response producers, and `Application::scope` each run their own callbacks before returning. If you don't want a callback to delay an HTTP response, start a [background task](tasks.md#managed-background-work) from inside it. Cancellation can interrupt a callback, so flush changes before dispatching a job if another process needs them right away.
 
-Cancellation can interrupt a callback. If another process needs the changes as soon as you dispatch a job, flush them before dispatching it.
+<a name="keyed-finish-callbacks"></a>
+### Deduplicating callbacks with a key
+
+When code runs many times during one request or job, such as a model listener that buffers changes during a bulk import, calling `on_finish` on every write would schedule the same flush repeatedly. Pass a key to `context::on_finish_for` so Laravel keeps at most one pending callback for that key:
+
+```rust
+use laravel::context;
+
+async fn flush_pending() -> laravel::Result<()> {
+    // Persist buffered changes...
+
+    Ok(())
+}
+
+pub fn record_change() {
+    context::on_finish_for("bulk-ops", flush_pending);
+}
+```
+
+Calling `on_finish_for` again with the same key replaces the earlier pending callback in place, keeping its position in the order.
+
+> [!NOTE]
+> Register callbacks while handling work, not while a service provider boots or inside a singleton factory. Calling `on_finish` or `on_finish_for` outside an active unit of work, or from an unjoined `task::spawn` task after its caller has already finished, panics.
 
 <a name="spawned-tasks"></a>
 ## Spawned tasks

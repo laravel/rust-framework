@@ -1,22 +1,24 @@
 //! `laravel::context`, which the `laravel-rust` package documents.
 
 mod body;
+mod finish;
 mod locals;
 mod once;
 mod values;
 
 use std::any::Any;
-use std::collections::VecDeque;
 use std::fmt;
 use std::panic::Location;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
-use futures_util::future::{BoxFuture, FutureExt};
+use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 
 #[doc(hidden)]
 pub use self::body::{CutOff, InContext};
+use self::finish::{Finish, RunWork};
+pub use self::finish::{on_finish, on_finish_for};
 use self::locals::Locals;
 use self::once::Memos;
 pub use self::once::{once, once_for};
@@ -47,6 +49,7 @@ tokio::task_local! {
 #[derive(Clone)]
 pub struct Context {
     state: Arc<State>,
+    finish: Option<Arc<Finish>>,
     building: Option<BuildScope>,
     #[cfg(feature = "database")]
     transaction: Option<crate::db::callbacks::Scope>,
@@ -60,12 +63,12 @@ struct State {
     app: Arc<App>,
     cold: OnceLock<Box<ColdState>>,
     request: Option<RequestState>,
+    finish: Finish,
 }
 
 #[derive(Default)]
 struct ColdState {
     memos: Memos,
-    on_finish: OnceLock<Mutex<VecDeque<BoxFuture<'static, Result<()>>>>>,
     #[cfg(feature = "database")]
     database_routing: crate::db::routing::States,
     values: Mutex<Arc<Values>>,
@@ -76,34 +79,6 @@ impl State {
     fn cold(&self) -> &ColdState {
         self.cold.get_or_init(Box::default)
     }
-}
-
-/// Registers work to run when the current request, command, job, scheduled task, or
-/// [`Application::scope`](crate::Application::scope) finishes, even if it returns an error.
-///
-/// Laravel awaits callbacks in registration order in the same context. It reports callback
-/// errors and panics without changing the result or skipping later callbacks. For HTTP this
-/// happens before the server sends the response, including before a streamed body starts.
-/// Cancellation can interrupt this work. Join spawned tasks that register callbacks before
-/// returning from the handler.
-///
-/// # Panics
-///
-/// Panics outside the application.
-#[track_caller]
-pub fn on_finish<F>(callback: impl FnOnce() -> F + Send + 'static)
-where
-    F: Future<Output = Result<()>> + Send + 'static,
-{
-    let context = Context::expect("laravel::context::on_finish()");
-    context
-        .state
-        .cold()
-        .on_finish
-        .get_or_init(Mutex::default)
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push_back(Box::pin(async move { callback().await }));
 }
 
 /// The application-wide half of the context, which every request and command of one application shares.
@@ -498,8 +473,12 @@ impl Context {
 
         Self {
             building: Some(scope),
-            ..resolving.unwrap_or_else(|| Self::new(app, None))
+            ..resolving.unwrap_or_else(|| Self::unowned(app))
         }
+    }
+
+    fn finish_slot(&self) -> &Finish {
+        self.finish.as_deref().unwrap_or(&self.state.finish)
     }
 
     pub(crate) fn build_scope(&self) -> Option<&BuildScope> {
@@ -605,12 +584,26 @@ pub trait Internals: Sized {
     /// A context of the application `app`, for the request `request` or outside any request.
     fn new(app: Arc<App>, request: Option<RequestState>) -> Self;
 
+    /// A context that owns no unit of work, such as application boot or a singleton factory.
+    /// Registering `on_finish` callbacks in it panics instead of silently dropping them.
+    fn unowned(app: Arc<App>) -> Self;
+
+    /// This context with a finish queue of its own, for detached work (such as `task::background`
+    /// or a streamed response producer) that shares the parent's request metadata and values but
+    /// finishes independently.
+    #[must_use]
+    fn with_own_finish(self) -> Self;
+
     /// Owns a unit of work. Unlike `Context::scope`, which can also wrap a child task,
-    /// only the owner runs the context's `on_finish` callbacks.
+    /// only the owner runs the context's `on_finish` callbacks and closes the finish queue.
     fn run_work<F: Future>(self, future: F) -> impl Future<Output = F::Output>;
 
-    /// The HTTP fast path only needs a continuation if a callback was registered.
-    fn finish(&self) -> Option<impl Future<Output = ()> + Send + 'static + use<Self>>;
+    /// Marks the finish queue closed when empty, or returns a future that drains registered
+    /// callbacks and closes the queue. The HTTP fast path only boxes when a callback was registered.
+    fn finish(&self) -> Option<BoxFuture<'static, ()>>;
+
+    /// Closes the finish queue and drops any unrun callbacks, such as on shutdown cut-off.
+    fn close_finish(&self);
 
     /// A new context for the same application, in this context's database transaction, so a job
     /// run now with `dispatch_sync` sees its caller's rows.
@@ -731,7 +724,9 @@ impl Internals for Context {
                 app,
                 cold: OnceLock::new(),
                 request,
+                finish: Finish::open(),
             }),
+            finish: None,
             building: None,
             #[cfg(feature = "database")]
             transaction: None,
@@ -740,28 +735,45 @@ impl Internals for Context {
         }
     }
 
-    fn run_work<F: Future>(self, future: F) -> impl Future<Output = F::Output> {
-        self.clone().scope(future).then(move |output| async move {
-            if let Some(finish) = self.finish() {
-                finish.await;
-            }
-            output
-        })
+    fn unowned(app: Arc<App>) -> Self {
+        Self {
+            state: Arc::new(State {
+                app,
+                cold: OnceLock::new(),
+                request: None,
+                finish: Finish::unowned(),
+            }),
+            finish: None,
+            building: None,
+            #[cfg(feature = "database")]
+            transaction: None,
+            #[cfg(feature = "database")]
+            database_defaults: crate::db::defaults::Defaults::default(),
+        }
     }
 
-    fn finish(&self) -> Option<impl Future<Output = ()> + Send + 'static + use<>> {
-        self.state.cold.get()?.on_finish.get()?;
+    fn with_own_finish(mut self) -> Self {
+        self.finish = Some(Arc::new(Finish::open()));
+        self
+    }
+
+    fn run_work<F: Future>(self, future: F) -> impl Future<Output = F::Output> {
+        let scoped = self.clone().scope(future);
+        RunWork::new(self, scoped)
+    }
+
+    fn finish(&self) -> Option<BoxFuture<'static, ()>> {
+        if !self.finish_slot().begin_finish() {
+            return None;
+        }
         let context = self.clone();
-        Some(self.clone().scope(async move {
-            let callbacks = context.state.cold().on_finish.get().expect("callbacks registered");
-            loop {
-                let callback = callbacks.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
-                let Some(callback) = callback else { break };
-                if let Err(error) = crate::errors::panic::catch(callback).await {
-                    context.report(error);
-                }
-            }
-        }))
+        Some(Box::pin(self.clone().scope(async move {
+            context.finish_slot().drain(&context).await;
+        })))
+    }
+
+    fn close_finish(&self) {
+        self.finish_slot().close();
     }
 
     fn fresh(&self) -> Self {

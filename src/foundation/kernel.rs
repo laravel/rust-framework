@@ -278,6 +278,7 @@ where
             Self::Fast { fut, id, cut_off } => {
                 let mut id = || id.take().expect("id taken once");
                 if cut_off.is_ready(&fut.context, cx) {
+                    fut.context.close_finish();
                     return Poll::Ready(Ok(with_request_id(stopped(), id())));
                 }
 
@@ -308,6 +309,7 @@ where
                     Poll::Ready(Err(never)) => match never {},
                     Poll::Pending => {
                         if cut_off.watch(&fut.context, cx) {
+                            fut.context.close_finish();
                             Poll::Ready(Ok(with_request_id(stopped(), id())))
                         } else {
                             Poll::Pending
@@ -548,7 +550,10 @@ where
         };
         match response {
             Some(response) => response.map(|body| InContext::wrap(body, context.clone(), span.clone())),
-            None => stopped(),
+            None => {
+                context.close_finish();
+                stopped()
+            }
         }
     };
 
