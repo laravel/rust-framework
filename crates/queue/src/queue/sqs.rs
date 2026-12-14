@@ -19,6 +19,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use aws_config::SdkConfig;
+use aws_config::ecs::EcsCredentialsProvider;
+use aws_config::imds::credentials::ImdsCredentialsProvider;
+use aws_config::meta::credentials::CredentialsProviderChain;
+use aws_config::provider_config::ProviderConfig;
+use aws_config::web_identity_token::WebIdentityTokenCredentialsProvider;
 use aws_sdk_sqs::Client;
 use aws_sdk_sqs::config::{BehaviorVersion, Credentials, Region};
 use aws_sdk_sqs::error::{DisplayErrorContext, ProvideErrorMetadata};
@@ -61,29 +67,19 @@ pub(crate) struct Sqs {
 
 impl Sqs {
     pub(crate) async fn connect(config: &SqsQueue) -> Self {
-        let mut loader = aws_config::defaults(BehaviorVersion::latest()).http_client(
-            aws_smithy_http_client::Builder::new()
-                .tls_provider(Provider::Rustls(CryptoMode::AwsLc))
-                .build_https(),
-        );
-        if let Some(region) = &config.region {
-            loader = loader.region(Region::new(region.clone()));
-        }
-        if let Some(endpoint) = &config.endpoint {
-            loader = loader.endpoint_url(endpoint);
-        }
-        if let Some(credentials) = &config.credentials {
-            loader = loader.credentials_provider(Credentials::new(
-                &credentials.key,
-                &credentials.secret,
-                credentials.token.clone(),
-                None,
-                "laravel",
-            ));
-        }
+        Self::with(config, &aws_config(config, Ambient::Any).await)
+    }
 
+    /// Connects to Laravel Cloud's managed queues, which live in Laravel Cloud's AWS account. An
+    /// application's own `AWS_*` keys, such as its S3 disk's, belong to another account, so
+    /// without a key from Laravel Cloud only the role Laravel Cloud gives the application signs.
+    pub(crate) async fn connect_to_cloud(config: &SqsQueue) -> Self {
+        Self::with(config, &aws_config(config, Ambient::Platform).await)
+    }
+
+    fn with(config: &SqsQueue, aws: &SdkConfig) -> Self {
         Self {
-            client: Client::new(&loader.load().await),
+            client: Client::new(aws),
             prefix: config.prefix.trim_end_matches('/').to_owned(),
             suffix: config.suffix.clone(),
             overflow: config.overflow.clone(),
@@ -678,9 +674,98 @@ fn remaining_wait(now: SystemTime, available: i64) -> Option<Duration> {
     (!wait.is_zero()).then_some(wait)
 }
 
+/// Where a connection without a key of its own finds its credentials.
+#[derive(Clone, Copy)]
+enum Ambient {
+    /// Everywhere the AWS SDK looks, starting with the `AWS_*` environment variables.
+    Any,
+    /// Only the role the platform gives the application: a web identity token, the container's
+    /// credentials, or the instance's.
+    Platform,
+}
+
+async fn aws_config(config: &SqsQueue, ambient: Ambient) -> SdkConfig {
+    let http = aws_smithy_http_client::Builder::new()
+        .tls_provider(Provider::Rustls(CryptoMode::AwsLc))
+        .build_https();
+    let region = config.region.clone().map(Region::new);
+    let mut loader = aws_config::defaults(BehaviorVersion::latest()).http_client(http.clone());
+    if let Some(region) = &region {
+        loader = loader.region(region.clone());
+    }
+    if let Some(endpoint) = &config.endpoint {
+        loader = loader.endpoint_url(endpoint);
+    }
+    match (&config.credentials, ambient) {
+        (Some(credentials), _) => {
+            loader = loader.credentials_provider(Credentials::new(
+                &credentials.key,
+                &credentials.secret,
+                credentials.token.clone(),
+                None,
+                "laravel",
+            ));
+        }
+        (None, Ambient::Platform) => {
+            let platform = ProviderConfig::default().with_http_client(http).with_region(region);
+            loader = loader.credentials_provider(
+                CredentialsProviderChain::first_try(
+                    "WebIdentityToken",
+                    WebIdentityTokenCredentialsProvider::builder()
+                        .configure(&platform)
+                        .build(),
+                )
+                .or_else(
+                    "EcsContainer",
+                    EcsCredentialsProvider::builder().configure(&platform).build(),
+                )
+                .or_else(
+                    "Ec2InstanceMetadata",
+                    ImdsCredentialsProvider::builder().configure(&platform).build(),
+                ),
+            );
+        }
+        (None, Ambient::Any) => {}
+    }
+
+    loader.load().await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cloud_connections_ignore_the_applications_own_aws_keys() {
+        // SAFETY: the AWS SDK reads the environment through `std::env`, which locks it.
+        unsafe {
+            std::env::set_var("AWS_ACCESS_KEY_ID", "app-key");
+            std::env::set_var("AWS_SECRET_ACCESS_KEY", "app-secret");
+            std::env::set_var("AWS_EC2_METADATA_DISABLED", "true");
+        }
+        crate::tls::install_crypto_provider();
+        let config = crate::config::queue::SqsQueue::new().region("us-east-1");
+
+        let sqs = aws_config(&config, Ambient::Any).await;
+        let cloud = aws_config(&config, Ambient::Platform).await;
+
+        assert_eq!(access_key(&sqs).await.as_deref(), Some("app-key"));
+        assert_eq!(access_key(&cloud).await, None);
+        unsafe {
+            std::env::remove_var("AWS_ACCESS_KEY_ID");
+            std::env::remove_var("AWS_SECRET_ACCESS_KEY");
+            std::env::remove_var("AWS_EC2_METADATA_DISABLED");
+        }
+    }
+
+    async fn access_key(aws: &SdkConfig) -> Option<String> {
+        use aws_sdk_sqs::config::ProvideCredentials;
+
+        let credentials = aws.credentials_provider()?.provide_credentials().await;
+        credentials
+            .ok()
+            .map(|credentials| credentials.access_key_id().to_owned())
+    }
 
     #[test]
     fn releases_wait_at_most_until_twelve_hours_after_the_receipt() {
