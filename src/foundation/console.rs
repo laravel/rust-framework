@@ -109,7 +109,7 @@ impl Application {
         let context = Context::new(Arc::clone(&self.shared), None);
         context
             .clone()
-            .scope(async {
+            .run_work(async {
                 let result = panic::catch(async {
                     self.boot().await?;
                     default_to_serve(&mut arguments);

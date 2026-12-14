@@ -6,11 +6,13 @@ mod once;
 mod values;
 
 use std::any::Any;
+use std::collections::VecDeque;
 use std::fmt;
 use std::panic::Location;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
+use futures_util::future::{BoxFuture, FutureExt};
 use serde_json::{Map, Value};
 
 #[doc(hidden)]
@@ -63,6 +65,7 @@ struct State {
 #[derive(Default)]
 struct ColdState {
     memos: Memos,
+    on_finish: OnceLock<Mutex<VecDeque<BoxFuture<'static, Result<()>>>>>,
     #[cfg(feature = "database")]
     database_routing: crate::db::routing::States,
     values: Mutex<Arc<Values>>,
@@ -73,6 +76,34 @@ impl State {
     fn cold(&self) -> &ColdState {
         self.cold.get_or_init(Box::default)
     }
+}
+
+/// Registers work to run when the current request, command, job, scheduled task, or
+/// [`Application::scope`](crate::Application::scope) finishes, even if it returns an error.
+///
+/// Laravel awaits callbacks in registration order in the same context. It reports callback
+/// errors and panics without changing the result or skipping later callbacks. For HTTP this
+/// happens before the server sends the response, including before a streamed body starts.
+/// Cancellation can interrupt this work. Join spawned tasks that register callbacks before
+/// returning from the handler.
+///
+/// # Panics
+///
+/// Panics outside the application.
+#[track_caller]
+pub fn on_finish<F>(callback: impl FnOnce() -> F + Send + 'static)
+where
+    F: Future<Output = Result<()>> + Send + 'static,
+{
+    let context = Context::expect("laravel::context::on_finish()");
+    context
+        .state
+        .cold()
+        .on_finish
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push_back(Box::pin(async move { callback().await }));
 }
 
 /// The application-wide half of the context, which every request and command of one application shares.
@@ -574,6 +605,13 @@ pub trait Internals: Sized {
     /// A context of the application `app`, for the request `request` or outside any request.
     fn new(app: Arc<App>, request: Option<RequestState>) -> Self;
 
+    /// Owns a unit of work. Unlike `Context::scope`, which can also wrap a child task,
+    /// only the owner runs the context's `on_finish` callbacks.
+    fn run_work<F: Future>(self, future: F) -> impl Future<Output = F::Output>;
+
+    /// The HTTP fast path only needs a continuation if a callback was registered.
+    fn finish(&self) -> Option<impl Future<Output = ()> + Send + 'static + use<Self>>;
+
     /// A new context for the same application, in this context's database transaction, so a job
     /// run now with `dispatch_sync` sees its caller's rows.
     #[must_use]
@@ -700,6 +738,30 @@ impl Internals for Context {
             #[cfg(feature = "database")]
             database_defaults: crate::db::defaults::Defaults::default(),
         }
+    }
+
+    fn run_work<F: Future>(self, future: F) -> impl Future<Output = F::Output> {
+        self.clone().scope(future).then(move |output| async move {
+            if let Some(finish) = self.finish() {
+                finish.await;
+            }
+            output
+        })
+    }
+
+    fn finish(&self) -> Option<impl Future<Output = ()> + Send + 'static + use<>> {
+        self.state.cold.get()?.on_finish.get()?;
+        let context = self.clone();
+        Some(self.clone().scope(async move {
+            let callbacks = context.state.cold().on_finish.get().expect("callbacks registered");
+            loop {
+                let callback = callbacks.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
+                let Some(callback) = callback else { break };
+                if let Err(error) = crate::errors::panic::catch(callback).await {
+                    context.report(error);
+                }
+            }
+        }))
     }
 
     fn fresh(&self) -> Self {

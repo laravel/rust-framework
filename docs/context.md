@@ -6,6 +6,7 @@
 - [Memoizing with once](#memoizing-with-once)
     - [Keyed values](#keyed-values)
     - [Once closures](#once-closures)
+- [When the context finishes](#when-the-context-finishes)
 - [Spawned tasks](#spawned-tasks)
 
 <a name="introduction"></a>
@@ -132,6 +133,21 @@ pub async fn find_user(id: i64) -> laravel::Result<Option<User>> {
 ```
 
 The closure can't capture variables, so pass whatever the value depends on as the key instead.
+
+<a name="when-the-context-finishes"></a>
+## When the context finishes
+
+If you buffer changes during a request, you can flush them once the handler and middleware have finished. Register a callback when you start buffering:
+
+```rust
+laravel::context::on_finish(async move || buffer.flush().await);
+```
+
+The callback returns `laravel::Result<()>`. Laravel awaits each callback in registration order in the same context, even when the handler returns an error. It reports callback errors and panics and continues with the remaining callbacks. A callback can't change the response or exit code.
+
+For HTTP requests, callbacks run **before the server sends the response**, including the first chunk of a stream. Commands, queued jobs, scheduled tasks, and `Application::scope` each run their own callbacks before returning. Register callbacks during that work, not when a service provider boots or in a task that may outlive its caller.
+
+Cancellation can interrupt a callback. If another process needs the changes as soon as you dispatch a job, flush them before dispatching it.
 
 <a name="spawned-tasks"></a>
 ## Spawned tasks

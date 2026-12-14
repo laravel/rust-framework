@@ -2,12 +2,20 @@ use std::sync::{Arc, Mutex};
 
 use laravel::Application;
 use laravel::config::Env;
-use laravel::context::Context;
+use laravel::console::command;
+use laravel::context::{self, Context};
 use laravel::http::{Middleware, Next, Request, Response};
 use laravel::routing::Router;
-use laravel::testing::MakesHttpRequests;
+use laravel::testing::{MakesConsoleRequests, MakesHttpRequests};
 
 type Reported = Arc<Mutex<Vec<(String, String, Option<u64>)>>>;
+
+#[command("import:users")]
+async fn import_users() -> u8 {
+    context::on_finish(|| async { Err(std::io::Error::other("flush failed").into()) });
+    context::add("user_id", 31);
+    3
+}
 
 struct Authenticate;
 
@@ -26,8 +34,24 @@ fn app(reported: &Reported) -> Application {
 
     Application::configure()
         .replace_env(Env::default())
+        .with_commands(|commands, _| {
+            commands.add::<import_users>();
+        })
         .with_routing(|routing, _| {
             routing.api(|route: &mut Router| {
+                route.get("/flush", || async {
+                    laravel::task::spawn(async {
+                        context::on_finish(|| async {
+                            tokio::task::yield_now().await;
+                            Err(std::io::Error::other("first").into())
+                        });
+                    })
+                    .await
+                    .unwrap();
+                    context::on_finish(|| async { Err(std::io::Error::other("second").into()) });
+                    context::add("user_id", 42);
+                    "saved"
+                });
                 route.get("/me", || async {
                     format!("{:?}", laravel::context::get::<u64>("user_id"))
                 });
@@ -57,6 +81,30 @@ fn app(reported: &Reported) -> Application {
             });
         })
         .create()
+}
+
+#[tokio::test]
+async fn on_finish_callbacks_wait_for_the_request_and_report_failures_in_order() {
+    // A trailing slash takes the kernel's slow path even when access logging is off.
+    for path in ["/api/flush", "/api/flush/"] {
+        let reported = Reported::default();
+        app(&reported).get(path).await.assert_ok().assert_see("saved");
+        let reported = reported.lock().unwrap();
+        let failures: Vec<_> = reported
+            .iter()
+            .map(|(message, _, user)| (message.as_str(), *user))
+            .collect();
+        assert_eq!(failures, [("first", Some(42)), ("second", Some(42))]);
+    }
+}
+
+#[tokio::test]
+async fn on_finish_callbacks_run_on_command_failure_and_preserve_the_exit_code() {
+    let reported = Reported::default();
+    app(&reported).command("import:users").await.assert_exit_code(3);
+    let reported = reported.lock().unwrap();
+    let (message, _, user) = &reported[0];
+    assert_eq!((message.as_str(), *user), ("flush failed", Some(31)));
 }
 
 #[tokio::test]

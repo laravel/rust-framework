@@ -332,7 +332,7 @@ impl Invocation {
 
         self.context
             .of_application()
-            .scope(async {
+            .run_work(async {
                 let overlap = match panic::catch(self.admit(index)).await {
                     Ok(Admission::Admitted(overlap)) => overlap,
                     Ok(Admission::Skipped) => {

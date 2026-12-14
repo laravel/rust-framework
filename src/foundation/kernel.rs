@@ -199,7 +199,7 @@ where
 /// The request's span, context, and log line, around everything else.
 ///
 /// The fast path (no trailing-slash check, no active request span or access log, not `/up` or
-/// live-reload) runs without allocating a `BoxFuture`.
+/// live-reload) runs without allocating a `BoxFuture` unless a handler registers an `on_finish` callback.
 #[derive(Clone)]
 struct KernelLayer(Arc<Kernel>);
 
@@ -271,9 +271,9 @@ where
 {
     type Output = Result<Response, Infallible>;
 
-    fn poll(self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<Self::Output> {
+    fn poll(mut self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<Self::Output> {
         // SAFETY: `fut` is structurally pinned and never moved out of `self`...
-        match unsafe { self.get_unchecked_mut() } {
+        match unsafe { self.as_mut().get_unchecked_mut() } {
             Self::Immediate(response) => Poll::Ready(Ok(response.take().expect("KernelFuture polled after Ready"))),
             Self::Fast { fut, id, cut_off } => {
                 let mut id = || id.take().expect("id taken once");
@@ -287,6 +287,21 @@ where
                         let context = &fut.context;
                         let mut response = response.map(|body| InContext::wrap(body, context.clone(), Span::none()));
                         warn_of_dropped_flash(&mut response, context, &Span::none());
+
+                        if let Some(finish) = context.finish() {
+                            let context = context.clone();
+                            let id = id();
+                            self.set(Self::Slow(Box::pin(async move {
+                                let response = race_cut_off(&context, async {
+                                    finish.await;
+                                    response
+                                })
+                                .await
+                                .unwrap_or_else(stopped);
+                                Ok(with_request_id(response, id))
+                            })));
+                            return self.poll(cx);
+                        }
 
                         Poll::Ready(Ok(with_request_id(response, id())))
                     }
@@ -525,7 +540,7 @@ where
     } else if handling.reload_stream {
         crate::view::reload::stream(&context).map(|body| InContext::wrap(body, context.clone(), Span::none()))
     } else {
-        let scoped = context.clone().scope(call_next(next, request));
+        let scoped = context.clone().run_work(call_next(next, request));
         let response = if has_span {
             race_cut_off(&context, scoped.instrument(span.clone())).await
         } else {

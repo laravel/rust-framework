@@ -346,7 +346,7 @@ impl Payload {
         );
         context.restore_values(logged, hidden);
 
-        context.scope(future).await
+        context.run_work(future).await
     }
 }
 
