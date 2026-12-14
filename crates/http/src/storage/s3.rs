@@ -19,14 +19,32 @@ pub(crate) struct S3 {
 }
 
 impl S3 {
-    pub fn new(config: S3Disk) -> Self {
-        Self {
+    pub fn new(mut config: S3Disk) -> Result<Self> {
+        config.prefix = super::disk::normalize(config.prefix.trim_matches('/'), true)?;
+        if !config.prefix.is_empty() {
+            config.prefix.push('/');
+        }
+        Ok(Self {
             config,
             client: Arc::new(tokio::sync::OnceCell::new()),
-        }
+        })
+    }
+
+    pub fn key(&self, path: &str) -> String {
+        format!("{}{path}", self.config.prefix)
     }
 
     pub fn public_url(&self) -> Result<String> {
+        let mut url = self.bucket_url()?;
+        if !self.config.prefix.is_empty() {
+            url.truncate(url.trim_end_matches('/').len());
+            url.push('/');
+            url.push_str(&super::web::encode(&self.config.prefix));
+        }
+        Ok(url)
+    }
+
+    fn bucket_url(&self) -> Result<String> {
         if let Some(url) = &self.config.public_url {
             return Ok(url.clone());
         }
@@ -88,17 +106,13 @@ impl S3 {
         if source.metadata(path).await?.size > 5 * 1024 * 1024 * 1024 {
             return Ok(false);
         }
-        let key = path
-            .split('/')
-            .map(crate::routing::url::encode_segment)
-            .collect::<Vec<_>>()
-            .join("/");
+        let key = super::web::encode(&source.key(path));
         let result = self
             .client()
             .await
             .copy_object()
             .bucket(&self.config.bucket)
-            .key(destination)
+            .key(self.key(destination))
             .copy_source(format!("{}/{key}", source.config.bucket))
             .send()
             .await;
@@ -118,28 +132,38 @@ impl S3 {
         }
     }
 
-    pub async fn presign(&self, path: &str, expires: SystemTime, upload: bool) -> Result<super::web::SignedRequest> {
+    pub(super) async fn presign(
+        &self,
+        path: &str,
+        expires: SystemTime,
+        operation: super::web::Operation<'_>,
+    ) -> Result<super::web::SignedRequest> {
         let duration = expires
             .duration_since(SystemTime::now())
             .map_err(|_| error::unsupported("S3 can't sign a URL whose expiration has passed"))?;
         let config = aws_sdk_s3::presigning::PresigningConfig::expires_in(duration).map_err(backend)?;
         let client = self.client().await;
-        let request = if upload {
-            client
+        let request = match operation {
+            super::web::Operation::Upload(content_type) => client
                 .put_object()
                 .bucket(&self.config.bucket)
-                .key(path)
+                .key(self.key(path))
+                .set_content_type(content_type.map(str::to_owned))
                 .presigned(config)
                 .await
-                .map_err(backend)?
-        } else {
-            client
+                .map_err(backend)?,
+            super::web::Operation::Download {
+                disposition,
+                content_type,
+            } => client
                 .get_object()
                 .bucket(&self.config.bucket)
-                .key(path)
+                .key(self.key(path))
+                .set_response_content_disposition(disposition.map(str::to_owned))
+                .set_response_content_type(content_type.map(str::to_owned))
                 .presigned(config)
                 .await
-                .map_err(backend)?
+                .map_err(backend)?,
         };
         let mut headers = http::HeaderMap::new();
         for (name, value) in request.headers() {
@@ -150,7 +174,7 @@ impl S3 {
         }
         Ok(super::web::SignedRequest {
             url: request.uri().to_string(),
-            method: if upload { http::Method::PUT } else { http::Method::GET },
+            method: operation.method(),
             headers,
         })
     }
@@ -163,7 +187,7 @@ impl Bucket for S3 {
             .await
             .head_object()
             .bucket(&self.config.bucket)
-            .key(key)
+            .key(self.key(key))
             .send()
             .await
             .map_err(|e| {
@@ -180,7 +204,12 @@ impl Bucket for S3 {
     }
 
     async fn get(&self, key: &str, range: Option<&Range>) -> Result<Object> {
-        let mut request = self.client().await.get_object().bucket(&self.config.bucket).key(key);
+        let mut request = self
+            .client()
+            .await
+            .get_object()
+            .bucket(&self.config.bucket)
+            .key(self.key(key));
         if let Some(range) = range {
             request = request.range(range.header()).if_match(&range.etag);
         }
@@ -208,7 +237,7 @@ impl Bucket for S3 {
             .await
             .put_object()
             .bucket(&self.config.bucket)
-            .key(key)
+            .key(self.key(key))
             .set_content_type(content_type(key))
             .body(AwsStream::from(body))
             .send()
@@ -222,7 +251,7 @@ impl Bucket for S3 {
             .await
             .delete_object()
             .bucket(&self.config.bucket)
-            .key(key)
+            .key(self.key(key))
             .send()
             .await
             .map_err(backend)?;
@@ -235,25 +264,30 @@ impl Bucket for S3 {
             .await
             .list_objects_v2()
             .bucket(&self.config.bucket)
-            .prefix(prefix)
+            .prefix(self.key(prefix))
             .set_continuation_token(token.map(str::to_owned))
             .max_keys(i32::from(max_keys));
         if delimiter {
             request = request.delimiter("/");
         }
         let page = request.send().await.map_err(backend)?;
+        let relative = |key: &str| {
+            key.strip_prefix(&self.config.prefix)
+                .filter(|path| !path.is_empty())
+                .map(str::to_owned)
+        };
         Ok(ListPage {
             keys: page
                 .contents()
                 .iter()
                 .filter_map(|object| object.key())
-                .map(str::to_owned)
+                .filter_map(relative)
                 .collect(),
             prefixes: page
                 .common_prefixes()
                 .iter()
                 .filter_map(|prefix| prefix.prefix())
-                .map(str::to_owned)
+                .filter_map(relative)
                 .collect(),
             token: page.next_continuation_token().map(str::to_owned),
         })
@@ -265,7 +299,7 @@ impl Bucket for S3 {
             .await
             .create_multipart_upload()
             .bucket(&self.config.bucket)
-            .key(key)
+            .key(self.key(key))
             .set_content_type(content_type(key))
             .send()
             .await
@@ -282,7 +316,7 @@ impl Bucket for S3 {
             .await
             .upload_part()
             .bucket(&self.config.bucket)
-            .key(key)
+            .key(self.key(key))
             .upload_id(id)
             .part_number(part_number(number))
             .body(AwsStream::from(body))
@@ -310,7 +344,7 @@ impl Bucket for S3 {
             .await
             .complete_multipart_upload()
             .bucket(&self.config.bucket)
-            .key(key)
+            .key(self.key(key))
             .upload_id(id)
             .multipart_upload(CompletedMultipartUpload::builder().set_parts(Some(parts)).build())
             .send()
@@ -324,7 +358,7 @@ impl Bucket for S3 {
             .await
             .abort_multipart_upload()
             .bucket(&self.config.bucket)
-            .key(key)
+            .key(self.key(key))
             .upload_id(id)
             .send()
             .await

@@ -142,7 +142,9 @@ AWS_URL=https://cdn.example.com
 
 `AWS_URL` sets the base URL for [public file URLs](#file-urls), for example a CDN domain. Your bucket's policy controls whether files are publicly readable; Laravel never alters object ACLs, so generating a public URL for a private bucket does not expose the file.
 
-To configure an additional S3 bucket, add an `S3Disk` in `src/config/filesystems.rs`. You may chain `credentials`, `endpoint`, `path_style`, and `public_url` to customize the disk:
+Set `AWS_PREFIX` to store files under a prefix. With `AWS_PREFIX=team`, writing `reports/may.pdf` creates the object `team/reports/may.pdf`. Public and temporary URLs include `team/`, while listings return `reports/may.pdf`.
+
+To configure another disk, add an `S3Disk` in `src/config/filesystems.rs`:
 
 ```rust
 use laravel::config::filesystems::S3Disk;
@@ -150,6 +152,7 @@ use laravel::config::filesystems::S3Disk;
 filesystems.add_disk(
     "documents",
     S3Disk::new("acme-documents", "eu-west-1")
+        .prefix("team")
         .credentials(
             env.get::<String>("DOCS_AWS_ACCESS_KEY_ID").unwrap_or_default(),
             env.get::<String>("DOCS_AWS_SECRET_ACCESS_KEY").unwrap_or_default(),
@@ -325,6 +328,18 @@ let url = storage::temporary_url("invoices/1.pdf", 5.minutes()).await?;
 
 On a local disk, Laravel signs the URL with `APP_KEY` and serves it from the disk's [mount](#the-public-disk). On S3 and Laravel Cloud, the presigned URL directs the browser straight to your bucket.
 
+To generate a temporary URL that tells the browser to download the file instead of displaying it, call `temporary_url` on a `storage::download` response. You may also use `name` to suggest a filename and `content_type` to set the file's MIME type:
+
+```rust
+let url = storage::download("invoices/1.pdf")?
+    .name("Invoice.pdf")
+    .content_type("application/pdf")
+    .temporary_url(5.minutes())
+    .await?;
+```
+
+For an inline preview, use `storage::response("invoices/1.pdf")?` instead.
+
 You can also let browsers upload directly to a disk (avoiding routing large files like videos through your application server on S3 or Laravel Cloud) using `temporary_upload_url`, which returns the signed URL, HTTP method, and required headers:
 
 ```rust
@@ -332,6 +347,16 @@ let upload = storage::temporary_upload_url("incoming/video.mp4", 5.minutes()).aw
 
 // Send upload.url, upload.method, and upload.headers to the browser...
 ```
+
+To require the browser to send a particular `Content-Type` header, use `temporary_upload_url_with_type`:
+
+```rust
+let upload = storage::temporary_upload_url_with_type(
+    "incoming/video.mp4", 5.minutes(), "video/mp4",
+).await?;
+```
+
+This URL requires the `Content-Type: video/mp4` header, but a client can send that header even when uploading a text file. If your application only accepts MP4 videos, validate the uploaded file before processing it.
 
 <a name="file-paths"></a>
 ### File paths

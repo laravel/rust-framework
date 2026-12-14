@@ -228,7 +228,7 @@ pub struct Filters {
 
 pub async fn index(Query(filters): Query<Filters>) -> laravel::Result<Page> {
     let users = User::query()
-        .filter(filters.search.as_ref().map(|term| User::name.contains(term)))
+        .filter(User::name.contains_if_some(&filters.search))
         .order_by(User::name)
         .paginate(15)
         .await?
@@ -521,4 +521,4 @@ export default function Index({ posts }) {
 }
 ```
 
-For additional options such as reverse scrolling, scroll buffers, and table layouts, check out [Inertia's infinite scroll documentation](https://inertiajs.com/docs/v3/data-props/infinite-scroll).
+For additional options such as reverse scrolling, scroll buffers, and table layouts, check out [Inertia's infinite scroll documentation](https://laravel.com/inertia/docs/infinite-scroll).

@@ -16,6 +16,16 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 
 ### Added
 
+* [Laravel Precognition](docs/validation.md#precognition) lets Inertia validate fields as users fill out a form. Call `precognitive()` on a route or group to check the rules on `Valid<T>` without running the handler. [#1127](https://github.com/laravel/rust-framework/pull/1127)
+* [Optional filters](docs/queries.md#combining-conditions) skip missing values with `eq_if_some` and `contains_if_some`. `db::any_present` joins conditions with `or` and skips the group when none apply.
+* [Isolatable commands](docs/console.md#isolatable-commands) let callers pass `--isolated` to skip a command when another instance holds the lock. Use `#[command("reports:generate", isolated)]` to take the lock on every run. [#1123](https://github.com/laravel/rust-framework/pull/1123)
+* The [query builder](docs/queries.md#retrieving-rows) now returns a `404` for missing rows when you use `first_or_fail` or `find_or_fail`.
+* [`request.bound()`](docs/routing.md#records-in-route-parameters) and [validation rules](docs/validation.md#authorizing-with-a-policy) can infer the route parameter from the model's name in snake case, such as `{blog_post}` for `BlogPost`. You may still name the parameter explicitly.
+* [Form inputs](docs/validation.md#adding-rules-from-the-request) can combine `rules = Self::rules` with `anyone`, `authenticated`, or a policy.
+* [Mail tests](docs/mail.md#testing) can check recipients with `assert_sent_to` and `assert_queued_to`.
+* [Authentication events](docs/authentication.md#events) let you listen for logins, lockouts, logouts, password resets, and email verification. You can also dispatch `Registered` from your sign-up handler. [#411](https://github.com/laravel/rust-framework/pull/411)
+* [`auth.attempt(...).throttle(limit)`](docs/authentication.md#throttling-login-attempts) limits login attempts by email address or username and IP address. A successful login clears the count.
+* [`attach_missing`](docs/model-relationships.md#attaching-and-syncing-join-rows) adds missing links to a many-to-many relationship and keeps existing links. If you pass join row values, Laravel writes them on both new and existing links. [#706](https://github.com/laravel/rust-framework/pull/706), [#1118](https://github.com/laravel/rust-framework/pull/1118)
 * [Request guards](docs/authentication.md#fallback-guards) can try another guard with `or`, fall back to the session with `or_session`, or allow guests with `optional`. Handlers can extract `Option<Authenticated<User>>` to accept guests. [#548](https://github.com/laravel/rust-framework/pull/548), [#656](https://github.com/laravel/rust-framework/pull/656)
 * `remember_for` sets how long remembered logins last. `logout_current_device` signs the user out on this device without invalidating remembered logins elsewhere. [#790](https://github.com/laravel/rust-framework/pull/790), [#383](https://github.com/laravel/rust-framework/pull/383)
 * `create!`, `update!`, and fill structs accept `T` or `&T` for a `Json<T>` column. [#839](https://github.com/laravel/rust-framework/pull/839)
@@ -25,6 +35,7 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 * `laravel event:list` shows listeners in execution order. `JobProcessed` now carries the error when a job fails, retries, or hits a rate limit. [#582](https://github.com/laravel/rust-framework/pull/582), [#408](https://github.com/laravel/rust-framework/pull/408)
 * `assert_see_text`, `assert_dont_see_text`, and `assert_see_text_in_order` check response text while ignoring HTML tags and normalizing whitespace. [#717](https://github.com/laravel/rust-framework/pull/717)
 * `Disk::path` returns the filesystem path of a file on a local disk. [#698](https://github.com/laravel/rust-framework/pull/698)
+* [S3 disks](docs/filesystem.md#s3-compatible-disks) can share a bucket with separate path prefixes. Set `AWS_PREFIX` or call `S3Disk::prefix` to keep file paths relative to each disk. If you use an `S3Disk` struct literal, add `prefix: String::new()` to keep using the bucket root. [#1125](https://github.com/laravel/rust-framework/pull/1125)
 * `#[derive(laravel::Enum)]` exposes `VARIANTS` in declaration order. [#439](https://github.com/laravel/rust-framework/pull/439)
 * Packages can [register additional service providers](docs/packages.md#registering-additional-providers) without asking applications to register each one. [#976](https://github.com/laravel/rust-framework/pull/976)
 
@@ -37,6 +48,9 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 
 ### Fixed
 
+* Closed several request and WebSocket memory amplification paths: Reverb now discards untrusted `channel_data` on public channels and defers parsing until authorization succeeds; `Precognition-Validate-Only` matches field patterns without compiling a regex; JSON parsing charges non-empty objects and arrays against `LimitBody`'s key budget; multipart uploads enforce per-part header size, part count, and field-name byte limits; validation redirects bound flashed `_old_input` (and oversized `cookie` session payloads skip encryption); `Rule::allowed_keys` and `Rule::required_keys` validate array indexes numerically with a capped unexpected-key list; and validation skips recording per-item presentation maps when there are no decode failures or conflicts.
+* When a list exceeds `max_items`, Laravel skips `exists` and `unique` checks for all its items, even when you add the limit with a dotted field name or Precognition selects only the items.
+* Validation redirects now use the same transformed input for the form name and old input, so `transform_input` no longer runs twice for the same body when Laravel flashes it.
 * Scoped route bindings now reject unrelated models instead of looking up the child without its parent. [#1103](https://github.com/laravel/rust-framework/pull/1103)
 * `fresh` and `refresh` read from the write connection so a lagging replica can't return stale data after a write. [#1094](https://github.com/laravel/rust-framework/pull/1094)
 * Routes now match by HTTP method, so a static path for one method no longer hides a parameterized route for another. `HEAD` requests can reach the corresponding `GET` route. [#1000](https://github.com/laravel/rust-framework/pull/1000), [#1036](https://github.com/laravel/rust-framework/pull/1036)

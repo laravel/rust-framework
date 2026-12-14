@@ -1859,6 +1859,25 @@ async fn join_table_writes_take_pairs_of_related_models_and_join_row_values() ->
             assert_eq!((toggled.attached, toggled.detached), (vec![3], vec![2]));
             assert_eq!(pinned().await?, [(1, true), (3, true)]);
 
+            let changes = post
+                .tags()
+                .attach_missing([
+                    (2, db::values! { pinned: false }),
+                    (3, db::values! { pinned: false }),
+                    (2, db::values! { pinned: true }),
+                ])
+                .await?;
+            assert_eq!(
+                changes,
+                SyncChanges {
+                    attached: vec![2],
+                    detached: vec![],
+                    updated: vec![3],
+                }
+            );
+            assert_eq!(post.tags().attach_missing([2, 3]).await?, SyncChanges::default());
+            assert_eq!(pinned().await?, [(1, true), (2, true), (3, false)]);
+
             Ok(())
         })
         .await
@@ -2512,6 +2531,11 @@ async fn join_row_values_fill_from_a_form_and_build_in_steps() -> laravel::Resul
             changes.attached.is_empty() && changes.detached.is_empty() && changes.updated.is_empty(),
             "a sync whose values set no column changes no row"
         );
+        let changes = taylor
+            .roles()
+            .attach_missing((2, joined!(Membership { ..&untouched })))
+            .await?;
+        assert_eq!(changes, SyncChanges::default());
         assert_eq!(row(2).await?.updated_at, at("2026-11-03T09:00:00Z"));
 
         let james = User::find_or_fail(3).await?;

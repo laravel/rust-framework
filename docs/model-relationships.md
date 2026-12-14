@@ -416,7 +416,7 @@ user.admin_roles().attach(&role).await?;
 
 Non-equality filters like `!Post::published_at.is_null()` are not populated automatically, so a post created via `user.published_posts()` remains a draft unless you set `published_at` yourself.
 
-On a filtered `#[belongs_to_many]` relationship, write methods (`detach`, `sync`, `toggle`, and `update_join_row`) affect only join rows matching the filter, leaving other roles untouched:
+On a filtered `#[belongs_to_many]` relationship, Laravel only updates or removes join rows that match the filter:
 
 ```rust
 // Replaces only the user's admin roles, leaving non-admin roles intact...
@@ -1019,13 +1019,19 @@ pub async fn update(post: Post, Valid(input): Valid<PostTags>) -> laravel::Resul
 }
 ```
 
+If the post may already have some of the tags, use `attach_missing` to add the others without removing any existing tags:
+
+```rust
+post.tags().attach_missing([2, 3]).await?;
+```
+
 If you want to flip the link state for a set of records, detaching any that are currently linked and attaching any that are not, call `toggle`:
 
 ```rust
 post.tags().toggle([&rust, &release]).await?;
 ```
 
-Both `sync` and `toggle` return a `model::SyncChanges` struct listing the `attached`, `detached`, and `updated` keys:
+`attach_missing`, `sync`, and `toggle` return a `model::SyncChanges` struct listing the `attached`, `detached`, and `updated` keys:
 
 ```rust
 let changes = post.tags().sync([2, 3]).await?;
@@ -1035,7 +1041,7 @@ if !changes.attached.is_empty() {
 }
 ```
 
-To set extra columns on join rows as you link them, pair each model or key with `db::values!`. `attach` and `toggle` write those columns on newly inserted rows, while `sync` updates them on every retained row as well:
+To set extra columns on join rows as you link them, pair each model or key with `db::values!`. `attach` and `toggle` write those columns on new rows. `attach_missing` and `sync` also update existing rows for the keys you pass:
 
 ```rust
 use laravel::db;
@@ -1251,7 +1257,7 @@ let newest: Vec<String> = user
 <a name="writing-join-row-columns"></a>
 ### Writing join-row columns
 
-To populate join-table columns in `attach`, `sync`, `toggle`, or `update_join_row` with compile-time type checking, pair each related model with `joined!`. Standard Rust field shorthand works here as well:
+To populate join-table columns with compile-time type checking, pair each related model with `joined!`. Standard Rust field shorthand works here as well:
 
 ```rust
 use laravel::model::joined;
