@@ -168,8 +168,6 @@ if event::has_listeners::<OrderPlaced>() {
 }
 ```
 
-`has_listeners` returns `true` even if all of the event's listeners are queued. [Broadcasting](broadcasting.md) an event or [faking it in a test](#testing-events) does not register a listener.
-
 <a name="failures-and-cancellation"></a>
 ### Failures
 
