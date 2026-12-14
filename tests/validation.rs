@@ -3494,10 +3494,10 @@ async fn conditional_presence_rules_compare_array_and_object_expectations_canoni
     #[validate(anyone)]
     struct CompositeConditions {
         ids: Vec<u32>,
-        #[validate(required_if(ids, [1, 2]))]
+        #[validate(required_if(ids, json!([1, 2])))]
         reason: Option<String>,
         tags: HashSet<String>,
-        #[validate(prohibited_if(tags, ["a", "b"]))]
+        #[validate(prohibited_if(tags, json!(["a", "b"])))]
         blocked: Option<String>,
         filter: Filter,
         #[validate(required_if(filter, json!({"code": 7})))]

@@ -46,29 +46,19 @@ pub struct Rule {
 /// `Rule::required_if("delivery", "ship")`. Booleans, numbers, strings, JSON values, lists, and
 /// `Option`s convert into it.
 #[derive(Clone, Debug)]
-pub struct RuleValue(InputValue);
+pub struct RuleValue(RuleCondition);
 
-/// The expected value or alternatives for a conditional rule such as [`Rule::required_if`].
-/// Passing a list directly still compares the entire list as one value.
 #[derive(Clone, Debug)]
-pub enum RuleCondition {
-    /// Compare with one value, including an array or object.
-    Value(RuleValue),
-    /// Match if any of the alternatives match.
-    Any(Vec<RuleValue>),
-}
-
-impl<T: Into<RuleValue>> From<T> for RuleCondition {
-    fn from(value: T) -> Self {
-        Self::Value(value.into())
-    }
+pub(super) enum RuleCondition {
+    Value(InputValue),
+    Any(Vec<InputValue>),
 }
 
 impl RuleCondition {
     pub(super) fn matches(&self, actual: &super::decoded::Decoded<'_>) -> bool {
         match self {
-            Self::Value(value) => actual.matches_condition(&value.0),
-            Self::Any(values) => values.iter().any(|value| actual.matches_condition(&value.0)),
+            Self::Value(value) => actual.matches_condition(value),
+            Self::Any(values) => values.iter().any(|value| actual.matches_condition(value)),
         }
     }
 
@@ -76,25 +66,22 @@ impl RuleCondition {
         use super::messages::display_value;
 
         match self {
-            Self::Value(value) => display_value(&value.0),
-            Self::Any(values) => values
-                .iter()
-                .map(|value| display_value(&value.0))
-                .collect::<Vec<_>>()
-                .join(", "),
+            Self::Value(value) => display_value(value),
+            Self::Any(values) => values.iter().map(display_value).collect::<Vec<_>>().join(", "),
         }
     }
 }
 
 impl RuleValue {
-    /// Match any of the given values, as in
-    /// `Rule::prohibited_unless("status", RuleValue::any_of(["shipped", "delivered"]))`.
-    pub fn any_of(values: impl IntoIterator<Item = impl Into<RuleValue>>) -> RuleCondition {
-        RuleCondition::Any(values.into_iter().map(Into::into).collect())
+    fn list(values: impl IntoIterator<Item = impl Into<Self>>) -> Self {
+        Self(RuleCondition::Any(values.into_iter().map(Self::into_input).collect()))
     }
 
     fn into_input(value: impl Into<Self>) -> InputValue {
-        value.into().0
+        match value.into().0 {
+            RuleCondition::Value(value) => value,
+            RuleCondition::Any(values) => InputValue::array(values),
+        }
     }
 }
 
@@ -102,7 +89,7 @@ macro_rules! rule_values {
     ($($type:ty),+ $(,)?) => { $(
         impl From<$type> for RuleValue {
             fn from(value: $type) -> Self {
-                Self(InputValue::from(Value::from(value)))
+                Self::from(InputValue::from(Value::from(value)))
             }
         }
     )+ };
@@ -115,19 +102,19 @@ rule_values!(
 
 impl From<i128> for RuleValue {
     fn from(value: i128) -> Self {
-        Self(InputValue::number(crate::http::input::InputNumber::from(value)))
+        Self::from(InputValue::number(crate::http::input::InputNumber::from(value)))
     }
 }
 
 impl From<u128> for RuleValue {
     fn from(value: u128) -> Self {
-        Self(InputValue::number(crate::http::input::InputNumber::from(value)))
+        Self::from(InputValue::number(crate::http::input::InputNumber::from(value)))
     }
 }
 
 impl From<InputValue> for RuleValue {
     fn from(value: InputValue) -> Self {
-        Self(value)
+        Self(RuleCondition::Value(value))
     }
 }
 
@@ -139,43 +126,37 @@ impl<T: Clone + Into<RuleValue>> From<&T> for RuleValue {
 
 impl From<&str> for RuleValue {
     fn from(value: &str) -> Self {
-        Self(InputValue::from(value))
+        Self::from(InputValue::from(value))
     }
 }
 
 impl From<Cow<'_, str>> for RuleValue {
     fn from(value: Cow<'_, str>) -> Self {
-        Self(InputValue::from_owned_string(value.into_owned()))
+        Self::from(InputValue::from_owned_string(value.into_owned()))
     }
 }
 
 impl<T: Into<RuleValue>> From<Vec<T>> for RuleValue {
     fn from(values: Vec<T>) -> Self {
-        Self(InputValue::array(
-            values.into_iter().map(|value| value.into().0).collect(),
-        ))
+        Self::list(values)
     }
 }
 
 impl<T: Into<RuleValue>, const N: usize> From<[T; N]> for RuleValue {
     fn from(values: [T; N]) -> Self {
-        Self(InputValue::array(
-            values.into_iter().map(|value| value.into().0).collect(),
-        ))
+        Self::list(values)
     }
 }
 
 impl<T: Clone + Into<RuleValue>> From<&[T]> for RuleValue {
     fn from(values: &[T]) -> Self {
-        Self(InputValue::array(
-            values.iter().map(|value| RuleValue::from(value).0).collect(),
-        ))
+        Self::list(values)
     }
 }
 
 impl<T: Into<RuleValue>> From<Option<T>> for RuleValue {
     fn from(value: Option<T>) -> Self {
-        Self(value.map_or_else(InputValue::null, |value| value.into().0))
+        value.map_or_else(|| Self::from(InputValue::null()), Into::into)
     }
 }
 
@@ -1125,6 +1106,9 @@ impl Rule {
 
     /// Requires a nonempty value when another field has a given value.
     ///
+    /// An array, vector, or slice matches any of its values. For example, `[1, 2]` matches
+    /// either number. Use `serde_json::json!([1, 2])` to compare the entire array.
+    ///
     /// A string matches only the exact same string. A boolean or number also matches input that
     /// the request decoder reads as that value, such as `"1"` for `1`. The rule passes when the
     /// other field is missing. The other `_if` and `_unless` rules treat a missing field as null.
@@ -1144,14 +1128,14 @@ impl Rule {
     /// # Ok(())
     /// # }
     /// ```
-    pub fn required_if(field: impl Into<String>, value: impl Into<RuleCondition>) -> Self {
-        Self::new(Kind::RequiredIf(field.into(), value.into()))
+    pub fn required_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
+        Self::new(Kind::RequiredIf(field.into(), value.into().0))
     }
 
     /// Requires a nonempty value unless another field has a given value. The values compare as for
     /// [`Rule::required_if`].
-    pub fn required_unless(field: impl Into<String>, value: impl Into<RuleCondition>) -> Self {
-        Self::new(Kind::RequiredUnless(field.into(), value.into()))
+    pub fn required_unless(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
+        Self::new(Kind::RequiredUnless(field.into(), value.into().0))
     }
 
     /// Requires a nonempty value when any of the named fields has a nonempty value.
@@ -1186,14 +1170,14 @@ impl Rule {
 
     /// Rejects a nonempty value when another field has a given value. The values compare as for
     /// [`Rule::required_if`].
-    pub fn prohibited_if(field: impl Into<String>, value: impl Into<RuleCondition>) -> Self {
-        Self::new(Kind::ProhibitedIf(field.into(), value.into()))
+    pub fn prohibited_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
+        Self::new(Kind::ProhibitedIf(field.into(), value.into().0))
     }
 
     /// Requires an empty value unless another field has a given value. The values compare as for
     /// [`Rule::required_if`].
-    pub fn prohibited_unless(field: impl Into<String>, value: impl Into<RuleCondition>) -> Self {
-        Self::new(Kind::ProhibitedUnless(field.into(), value.into()))
+    pub fn prohibited_unless(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
+        Self::new(Kind::ProhibitedUnless(field.into(), value.into().0))
     }
 
     /// Requires an empty value when another field is accepted.
@@ -1213,26 +1197,26 @@ impl Rule {
 
     /// Requires an accepted value, as [`Rule::accepted`] checks, when another field has a given
     /// value. The values compare as for [`Rule::required_if`].
-    pub fn accepted_if(field: impl Into<String>, value: impl Into<RuleCondition>) -> Self {
-        Self::new(Kind::AcceptedIf(field.into(), value.into()))
+    pub fn accepted_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
+        Self::new(Kind::AcceptedIf(field.into(), value.into().0))
     }
 
     /// Requires a declined value, as [`Rule::declined`] checks, when another field has a given
     /// value. The values compare as for [`Rule::required_if`].
-    pub fn declined_if(field: impl Into<String>, value: impl Into<RuleCondition>) -> Self {
-        Self::new(Kind::DeclinedIf(field.into(), value.into()))
+    pub fn declined_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
+        Self::new(Kind::DeclinedIf(field.into(), value.into().0))
     }
 
     /// Requires the field to be submitted when another field has a given value. The values compare
     /// as for [`Rule::required_if`].
-    pub fn present_if(field: impl Into<String>, value: impl Into<RuleCondition>) -> Self {
-        Self::new(Kind::PresentIf(field.into(), value.into()))
+    pub fn present_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
+        Self::new(Kind::PresentIf(field.into(), value.into().0))
     }
 
     /// Requires the field to be submitted unless another field has a given value. The values
     /// compare as for [`Rule::required_if`].
-    pub fn present_unless(field: impl Into<String>, value: impl Into<RuleCondition>) -> Self {
-        Self::new(Kind::PresentUnless(field.into(), value.into()))
+    pub fn present_unless(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
+        Self::new(Kind::PresentUnless(field.into(), value.into().0))
     }
 
     /// Requires the field to be submitted when any of the named fields is submitted.
@@ -1247,14 +1231,14 @@ impl Rule {
 
     /// Requires the field to be missing when another field has a given value. The values compare
     /// as for [`Rule::required_if`].
-    pub fn missing_if(field: impl Into<String>, value: impl Into<RuleCondition>) -> Self {
-        Self::new(Kind::MissingIf(field.into(), value.into()))
+    pub fn missing_if(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
+        Self::new(Kind::MissingIf(field.into(), value.into().0))
     }
 
     /// Requires the field to be missing unless another field has a given value. The values compare
     /// as for [`Rule::required_if`].
-    pub fn missing_unless(field: impl Into<String>, value: impl Into<RuleCondition>) -> Self {
-        Self::new(Kind::MissingUnless(field.into(), value.into()))
+    pub fn missing_unless(field: impl Into<String>, value: impl Into<RuleValue>) -> Self {
+        Self::new(Kind::MissingUnless(field.into(), value.into().0))
     }
 
     /// Requires the field to be missing when any of the named fields is submitted.

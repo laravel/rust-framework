@@ -177,7 +177,7 @@ impl Arguments {
             Self::DateFormats => format!("expected `{name}(\"%Y-%m-%d\", ...)`"),
             Self::Count | Self::Number => format!("expected `{name}(10)`"),
             Self::Range => format!("expected `{name}(2, 4)`"),
-            Self::Conditional => format!("expected `{name}(other_field, value, ...)`"),
+            Self::Conditional => format!("expected `{name}(other_field, value)`"),
             Self::Reference => format!("expected `{name}(other_field)`"),
             Self::References => format!("expected `{name}(other_field, ...)`"),
             Self::Choices => format!("expected `{name}(\"value\", ...)`"),
@@ -325,20 +325,13 @@ impl Arguments {
                 }
                 let other = parse_field_ref(&content, &usage)?;
                 content.parse::<Token![,]>().map_err(whole)?;
-                let values = content.parse_terminated(Expr::parse, Token![,]).map_err(whole)?;
-                if values.is_empty() {
+                let value: Expr = content.parse().map_err(whole)?;
+                content.parse::<Option<Token![,]>>()?;
+                if !content.is_empty() {
                     return Err(usage(span));
                 }
                 let resolved = reference(&other, target.fields)?;
-                if values.len() == 1 {
-                    let value = &values[0];
-                    quote!(#rule::#ident(#resolved, #value))
-                } else {
-                    let values = values.iter();
-                    quote!(#rule::#ident(#resolved, ::laravel::validation::RuleValue::any_of([
-                        #(::laravel::validation::__private::value(#values)),*
-                    ])))
-                }
+                quote!(#rule::#ident(#resolved, #value))
             }
             (Self::Values, Shape::Listed(content)) => {
                 let values = content.parse_terminated(Expr::parse, Token![,]).map_err(fix)?;

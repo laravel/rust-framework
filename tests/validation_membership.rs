@@ -5,32 +5,20 @@ use laravel::config::Env;
 use laravel::http::Json;
 use laravel::routing::Router;
 use laravel::testing::MakesHttpRequests;
-use laravel::validation::{Rule, RuleValue, Rules, Valid, Validate};
+use laravel::validation::{Rule, Rules, Valid, Validate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::validation::errors;
-
-#[test]
-fn conditional_rules_leave_application_condition_names_available() {
-    mod app {
-        pub struct RuleCondition;
-    }
-    use app::*;
-    use laravel::validation::*;
-
-    let _: RuleCondition = app::RuleCondition;
-    let _ = Rule::required_if("country", RuleValue::any_of(["US", "CA"]));
-}
 
 #[tokio::test]
 async fn conditional_rules_match_any_alternative_and_report_one_error() {
     #[derive(Deserialize, Validate)]
     struct Order {
         status: String,
-        #[validate(prohibited_unless(status, "shipped", "delivered"))]
+        #[validate(prohibited_unless(status, ["shipped", "delivered"]))]
         tracking: Option<String>,
-        #[validate(required_if(status, "shipped", "delivered",))]
+        #[validate(required_if(status, ["shipped", "delivered"]))]
         carrier: Option<String>,
     }
 
@@ -50,8 +38,8 @@ async fn conditional_rules_match_any_alternative_and_report_one_error() {
 #[tokio::test]
 async fn conditional_alternatives_are_distinct_from_a_single_array_operand() {
     let rules = Rules::new()
-        .field("one", [Rule::required_if("code", RuleValue::any_of([1, 2]))])
-        .field("both", [Rule::required_if("code", [1, 2])]);
+        .field("one", [Rule::required_if("code", [1, 2])])
+        .field("both", [Rule::required_if("code", json!([1, 2]))]);
     assert_eq!(
         errors(&rules, json!({"code": "2"})).await,
         json!({"one": ["The one field is required when code is 2."]})

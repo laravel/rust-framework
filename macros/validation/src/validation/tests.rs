@@ -306,7 +306,7 @@ fn misuse_names_the_expected_syntax_or_the_intended_rule() {
         (quote!(#[validate(max_length = 10)]), "expected `max_length(10)`"),
         (
             quote!(#[validate(required_if(value))]),
-            "expected `required_if(other_field, value, ...)`",
+            "expected `required_if(other_field, value)`",
         ),
         (
             quote!(#[validate(required_if("value", "ship"))]),
@@ -721,8 +721,8 @@ fn rejects_rules_it_cannot_apply_reliably() {
             "expected `min_length(10)`",
         ),
         (
-            quote!(#[validate(present_if(other,))] value: Option<String>),
-            "expected `present_if(other_field, value, ...)`",
+            quote!(#[validate(present_if(other, "a", "b"))] value: Option<String>),
+            "expected `present_if(other_field, value)`",
         ),
         (
             quote!(#[validate(bail, bail)] name: String),
@@ -834,11 +834,11 @@ fn rejects_rules_it_cannot_apply_reliably() {
         ),
         (
             quote!(#[validate(required_if(mode))] value: Option<String>),
-            "expected `required_if(other_field, value, ...)`",
+            "expected `required_if(other_field, value)`",
         ),
         (
-            quote!(#[validate(required_if(mode, "a",, "b"))] value: Option<String>),
-            "expected `required_if(other_field, value, ...)`",
+            quote!(#[validate(required_if(mode, "a", "b"))] value: Option<String>),
+            "expected `required_if(other_field, value)`",
         ),
         (
             quote!(#[validate(required_with())] value: Option<String>),

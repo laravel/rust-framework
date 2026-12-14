@@ -1705,9 +1705,9 @@ pub struct StoreOrder {
 
 Rules you add in code, for example in a [`rules` function](#adding-rules-from-the-request), work on the request's input directly, so they name fields as the request sends them (like `"phoneNumber"`).
 
-Conditional rules can compare a field with several values. For example, `required_if(status, "shipped", "delivered")` requires a value for either status. `prohibited_unless(status, "shipped", "delivered")` prohibits a value for every other status.
+You may pass an array to match any of its values. For example, if an order can only have a tracking number once it has shipped, use `prohibited_unless(status, ["shipped", "delivered"])`. In a `rules` function, write `Rule::prohibited_unless("status", ["shipped", "delivered"])`.
 
-When building rules in code, use `Rule::prohibited_unless("status", RuleValue::any_of(["shipped", "delivered"]))` with `laravel::validation::RuleValue`. Passing an array directly compares the field with the entire array.
+To compare the entire array, wrap it in `json!`. For example, `required_if(ids, json!([1, 2]))` requires a value when `ids` contains exactly `[1, 2]`.
 
 The value a rule compares with must match exactly, so `required_if(country, "US")` doesn't apply when the request sends `"us"`.
 
