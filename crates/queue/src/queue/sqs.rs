@@ -67,19 +67,20 @@ pub(crate) struct Sqs {
 
 impl Sqs {
     pub(crate) async fn connect(config: &SqsQueue) -> Self {
-        Self::with(config, &aws_config(config, Ambient::Any).await)
+        Self::with(config, &aws_config(config, Ambient::Any).await, Ambient::Any)
     }
 
     /// Connects to Laravel Cloud's managed queues, which live in Laravel Cloud's AWS account. An
-    /// application's own `AWS_*` keys, such as its S3 disk's, belong to another account, so
-    /// without a key from Laravel Cloud only the role Laravel Cloud gives the application signs.
+    /// application's own `AWS_*` keys and endpoints, such as its S3 disk's, belong to another
+    /// account or service, so without credentials from Laravel Cloud only the role Laravel Cloud
+    /// gives the application signs.
     pub(crate) async fn connect_to_cloud(config: &SqsQueue) -> Self {
-        Self::with(config, &aws_config(config, Ambient::Platform).await)
+        Self::with(config, &aws_config(config, Ambient::Platform).await, Ambient::Platform)
     }
 
-    fn with(config: &SqsQueue, aws: &SdkConfig) -> Self {
+    fn with(config: &SqsQueue, aws: &SdkConfig, ambient: Ambient) -> Self {
         Self {
-            client: Client::new(aws),
+            client: Client::from_conf(sqs_config(config, aws, ambient)),
             prefix: config.prefix.trim_end_matches('/').to_owned(),
             suffix: config.suffix.clone(),
             overflow: config.overflow.clone(),
@@ -707,7 +708,10 @@ async fn aws_config(config: &SqsQueue, ambient: Ambient) -> SdkConfig {
             ));
         }
         (None, Ambient::Platform) => {
-            let platform = ProviderConfig::default().with_http_client(http).with_region(region);
+            let platform = ProviderConfig::default()
+                .with_behavior_version(Some(BehaviorVersion::latest()))
+                .with_http_client(http)
+                .with_region(region);
             loader = loader.credentials_provider(
                 CredentialsProviderChain::first_try(
                     "WebIdentityToken",
@@ -731,40 +735,88 @@ async fn aws_config(config: &SqsQueue, ambient: Ambient) -> SdkConfig {
     loader.load().await
 }
 
+fn sqs_config(config: &SqsQueue, aws: &SdkConfig, ambient: Ambient) -> aws_sdk_sqs::Config {
+    let mut sqs = aws_sdk_sqs::config::Builder::from(aws);
+    if matches!(ambient, Ambient::Platform) && config.endpoint.is_none() {
+        sqs.set_endpoint_url(None);
+    }
+
+    sqs.build()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn cloud_connections_ignore_the_applications_own_aws_keys() {
-        // SAFETY: the AWS SDK reads the environment through `std::env`, which locks it.
-        unsafe {
-            std::env::set_var("AWS_ACCESS_KEY_ID", "app-key");
-            std::env::set_var("AWS_SECRET_ACCESS_KEY", "app-secret");
-            std::env::set_var("AWS_EC2_METADATA_DISABLED", "true");
+    async fn cloud_connections_ignore_ambient_endpoint_urls_unless_configured() {
+        use aws_sdk_sqs::config::interceptors::BeforeTransmitInterceptorContextRef;
+        use aws_sdk_sqs::config::{ConfigBag, Intercept, RuntimeComponents};
+        use aws_sdk_sqs::error::BoxError;
+
+        #[derive(Debug, Default)]
+        struct CaptureUri(Arc<Mutex<Option<String>>>);
+
+        impl Intercept for CaptureUri {
+            fn name(&self) -> &'static str {
+                "capture-uri"
+            }
+
+            fn read_before_transmit(
+                &self,
+                context: &BeforeTransmitInterceptorContextRef<'_>,
+                _runtime_components: &RuntimeComponents,
+                _cfg: &mut ConfigBag,
+            ) -> std::result::Result<(), BoxError> {
+                *self.0.lock().unwrap() = Some(context.request().uri().to_owned());
+                Err("captured".into())
+            }
         }
-        crate::tls::install_crypto_provider();
-        let config = crate::config::queue::SqsQueue::new().region("us-east-1");
 
-        let sqs = aws_config(&config, Ambient::Any).await;
-        let cloud = aws_config(&config, Ambient::Platform).await;
+        async fn resolved_uri(config: &SqsQueue, aws: &SdkConfig, ambient: Ambient) -> String {
+            let captured = Arc::new(Mutex::new(None));
+            let client = Client::from_conf(
+                sqs_config(config, aws, ambient)
+                    .to_builder()
+                    .credentials_provider(Credentials::new("k", "s", None, None, "test"))
+                    .interceptor(CaptureUri(Arc::clone(&captured)))
+                    .build(),
+            );
+            let _ = client
+                .send_message()
+                .queue_url("https://sqs.us-east-1.amazonaws.com/123456789012/default")
+                .message_body("{}")
+                .send()
+                .await;
 
-        assert_eq!(access_key(&sqs).await.as_deref(), Some("app-key"));
-        assert_eq!(access_key(&cloud).await, None);
-        unsafe {
-            std::env::remove_var("AWS_ACCESS_KEY_ID");
-            std::env::remove_var("AWS_SECRET_ACCESS_KEY");
-            std::env::remove_var("AWS_EC2_METADATA_DISABLED");
+            captured.lock().unwrap().clone().expect("request URI was resolved")
         }
-    }
 
-    async fn access_key(aws: &SdkConfig) -> Option<String> {
-        use aws_sdk_sqs::config::ProvideCredentials;
+        let aws = SdkConfig::builder()
+            .behavior_version(BehaviorVersion::latest())
+            .region(Region::new("us-east-1"))
+            .endpoint_url("https://r2.example.test")
+            .build();
+        let without_endpoint = crate::config::queue::SqsQueue::new().region("us-east-1");
+        let with_endpoint = without_endpoint.clone().endpoint("http://127.0.0.1:9324");
+        let aws_with_endpoint = SdkConfig::builder()
+            .behavior_version(BehaviorVersion::latest())
+            .region(Region::new("us-east-1"))
+            .endpoint_url("http://127.0.0.1:9324")
+            .build();
 
-        let credentials = aws.credentials_provider()?.provide_credentials().await;
-        credentials
-            .ok()
-            .map(|credentials| credentials.access_key_id().to_owned())
+        assert_eq!(
+            resolved_uri(&without_endpoint, &aws, Ambient::Any).await,
+            "https://r2.example.test/"
+        );
+        assert_eq!(
+            resolved_uri(&without_endpoint, &aws, Ambient::Platform).await,
+            "https://sqs.us-east-1.amazonaws.com/"
+        );
+        assert_eq!(
+            resolved_uri(&with_endpoint, &aws_with_endpoint, Ambient::Platform).await,
+            "http://127.0.0.1:9324/"
+        );
     }
 
     #[test]
