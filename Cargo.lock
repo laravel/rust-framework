@@ -2975,6 +2975,7 @@ dependencies = [
  "laravel-rust",
  "laravel-rust-console",
  "laravel-rust-core",
+ "laravel-rust-redis",
  "libc",
  "md-5",
  "rustls",

@@ -127,14 +127,21 @@ pub(super) async fn events(signed: Signed) -> Result<Response, Refusal> {
     errors.optional_string(&body, "info", "info");
     errors.respond()?;
 
-    signed.app.publish(
-        body["name"].as_str().unwrap_or_default(),
-        body["data"].as_str().unwrap_or_default(),
-        &channels,
-        body.get("socket_id").and_then(Value::as_str),
-    );
+    let name = body["name"].as_str().unwrap_or_default();
+    let data = body["data"].as_str().unwrap_or_default();
+    let except = body.get("socket_id").and_then(Value::as_str);
+    let info = body.get("info").and_then(Value::as_str);
+    #[cfg(feature = "redis")]
+    if let Some(cluster) = &signed.app.cluster {
+        let id = &signed.app.settings.id;
+        return Ok(cluster
+            .events(id, name, data, &channels, except, info)
+            .await
+            .into_response());
+    }
+    signed.app.publish(name, data, &channels, except);
 
-    Ok(match body.get("info").and_then(Value::as_str) {
+    Ok(match info {
         Some(info) => Json(json!({ "channels": signed.app.info(&channels, &Info::parse(info)) })).into_response(),
         None => Json(json!({})).into_response(),
     })
@@ -177,6 +184,10 @@ pub(super) async fn batch_events(signed: Signed) -> Result<Response, Refusal> {
     }
     errors.respond()?;
 
+    #[cfg(feature = "redis")]
+    if let Some(cluster) = &signed.app.cluster {
+        return Ok(cluster.batch(&signed.app.settings.id, batch).await.into_response());
+    }
     let mut results = Vec::new();
     for item in batch {
         let channel = item["channel"].as_str().unwrap_or_default().to_owned();
@@ -210,6 +221,13 @@ pub(super) async fn channels(signed: Signed) -> Response {
         .map(String::as_str)
         .unwrap_or_default();
     let info = Info::parse(signed.query.get("info").map(String::as_str).unwrap_or_default());
+    #[cfg(feature = "redis")]
+    if let Some(cluster) = &signed.app.cluster {
+        return cluster
+            .channels(&signed.app.settings.id, prefix, info)
+            .await
+            .into_response();
+    }
 
     Json(json!({ "channels": signed.app.channels(prefix, &info) })).into_response()
 }
@@ -217,12 +235,28 @@ pub(super) async fn channels(signed: Signed) -> Response {
 /// `GET /apps/{app}/channels/{channel}`: one channel's details.
 pub(super) async fn channel(Path((_, channel)): Path<(String, String)>, signed: Signed) -> Response {
     let info = Info::parse(signed.query.get("info").map(String::as_str).unwrap_or_default()).with("occupied");
+    #[cfg(feature = "redis")]
+    if let Some(cluster) = &signed.app.cluster {
+        return cluster
+            .channel(&signed.app.settings.id, &channel, info)
+            .await
+            .into_response();
+    }
     Json(signed.app.channel_info(&channel, &info)).into_response()
 }
 
 /// `GET /apps/{app}/channels/{channel}/users`: the user IDs subscribed to a presence channel.
 pub(super) async fn channel_users(Path((_, channel)): Path<(String, String)>, signed: Signed) -> Response {
-    match signed.app.users(&channel) {
+    #[cfg(feature = "redis")]
+    if let Some(cluster) = &signed.app.cluster {
+        return cluster.users(&signed.app.settings.id, &channel).await.into_response();
+    }
+    users(signed.app.users(&channel))
+}
+
+/// The response that lists a presence channel's users, or says why it can't.
+pub(super) fn users(ids: Result<Vec<Value>, UsersError>) -> Response {
+    match ids {
         Ok(ids) => {
             let users: Vec<Value> = ids.into_iter().map(|id| json!({ "id": id })).collect();
 
@@ -235,12 +269,20 @@ pub(super) async fn channel_users(Path((_, channel)): Path<(String, String)>, si
 
 /// `GET /apps/{app}/connections`: how many connections are subscribed to a channel.
 pub(super) async fn connections(signed: Signed) -> Response {
+    #[cfg(feature = "redis")]
+    if let Some(cluster) = &signed.app.cluster {
+        return cluster.connections(&signed.app.settings.id).await.into_response();
+    }
     Json(json!({ "connections": signed.app.subscribed_connections() })).into_response()
 }
 
 /// `POST /apps/{app}/users/{user}/terminate_connections`: closes every connection of a presence
 /// member.
 pub(super) async fn terminate_user(Path((_, user)): Path<(String, String)>, signed: Signed) -> Response {
+    #[cfg(feature = "redis")]
+    if let Some(cluster) = &signed.app.cluster {
+        return cluster.terminate(&signed.app.settings.id, &user).await.into_response();
+    }
     signed.app.terminate_user(&user);
 
     Json(json!({})).into_response()

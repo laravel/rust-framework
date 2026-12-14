@@ -14,6 +14,9 @@
     - [Serving multiple applications](#serving-multiple-applications)
 - [Running the server](#running-the-server)
     - [Debugging](#debugging)
+- [Scaling](#scaling)
+    - [What each server keeps](#what-each-server-keeps)
+    - [When Redis is unavailable](#when-redis-is-unavailable)
 - [Production](#production)
 
 <a name="introduction"></a>
@@ -242,9 +245,46 @@ laravel reverb:start --debug
 
 With `--debug` enabled, Reverb prints connections opening and closing, channel subscriptions and unsubscriptions, whispers, published events with their recipient counts, and protocol errors.
 
+<a name="scaling"></a>
+## Scaling
+
+Several `reverb:start` servers can share their channels through Redis, so that behind a load balancer they act as one Reverb server. Enable the `redis` feature alongside `reverb`, configure a [Redis connection](redis.md#configuration), and turn on scaling in the `.env` file of every server:
+
+```ini
+REVERB_SCALING_ENABLED=true
+```
+
+You may also choose the Redis connection and channel the servers meet on:
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `REVERB_SCALING_ENABLED` | `false` | Whether the server shares its channels through Redis |
+| `REVERB_SCALING_CONNECTION` | `default` | The name of the Redis connection the servers publish and subscribe on |
+| `REVERB_SCALING_CHANNEL` | `reverb` | The Redis pub/sub channel the servers share |
+
+Every server must use the same Redis server and channel, and serve the same applications with identical `REVERB_APP_ID`, `REVERB_APP_KEY`, and `REVERB_APP_SECRET` values. The connection must point at a single Redis server, not a Redis Cluster, since a cluster's connections don't support subscriptions. When `reverb:start` can't subscribe, it exits with an error before accepting connections.
+
+Your load balancer doesn't need sticky sessions. A browser's WebSocket stays on the server it reached, and your application's broadcasts may reach any server's HTTP API.
+
+Each server keeps its own connections and channels, and Redis only carries messages between them. Every event, whisper, and presence notice goes through Redis, even when its subscribers are on the server that received it, so every server delivers a channel's messages in the same order. That costs each message a round trip to Redis. The HTTP API's channel details, member lists, and connection counts are gathered from every server, and a browser that subscribes to a presence channel receives its member list once the other servers have answered.
+
+<a name="what-each-server-keeps"></a>
+### What each server keeps
+
+Connection limits, rate limits, the limit on channels per connection, and pings apply to each server on its own. A cache channel's latest event lives on each server that has subscribers to that channel, so the first browser to subscribe on a server receives `pusher:cache_miss` even when another server remembers an event.
+
+Across servers, a browser that subscribes to a presence channel may receive the channel's messages before its member list, and may see a member who joins at the same moment both in its member list and arriving.
+
+<a name="when-redis-is-unavailable"></a>
+### When Redis is unavailable
+
+While Redis is unreachable, no server delivers events, even to its own browsers. The HTTP API answers `503 Service Unavailable`, so your application's broadcast jobs retry, and whispers and presence notices are dropped.
+
+When a server loses its subscription, it reconnects for up to 30 seconds, and loses the messages published in the meantime. If it can't reconnect, `reverb:start` exits with an error, so run it under a process supervisor that restarts it. When a server crashes, the other servers aren't told that its presence members left, so browsers keep listing those members until they reconnect.
+
 <a name="production"></a>
 ## Production
 
-The `reverb:start` server is for local development. It runs in a single process, keeps all connections and channel state in memory, and does not scale across multiple servers.
+The `reverb:start` server is for local development. It keeps its connections and channel state in memory, and scales across servers only through Redis, as [scaling](#scaling) describes.
 
 In production, use managed Reverb on [Laravel Cloud](https://laravel.com/cloud), which handles TLS and scaling for you. Point your production `REVERB_APP_ID`, `REVERB_APP_KEY`, `REVERB_APP_SECRET`, `REVERB_HOST`, `REVERB_PORT`, and `REVERB_SCHEME` variables at your Laravel Cloud Reverb cluster, and your application will publish to it without running `reverb:start`.

@@ -2,18 +2,24 @@
 
 use std::borrow::Borrow;
 use std::fmt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
 
 use indexmap::IndexMap;
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use super::connection::Outbox;
 use super::frame::{self, Frame};
 
-/// The next socket ID's sequence number, which keeps every ID the process hands out unique.
-static SEQUENCE: AtomicU64 = AtomicU64::new(1);
+/// The next socket ID's sequence number, which keeps every ID the process hands out unique. It
+/// starts at a random number, so another server rarely hands out the same ID either.
+static SEQUENCE: LazyLock<AtomicU64> = LazyLock::new(|| AtomicU64::new(random()));
+
+/// A random number from 1 to 1,000,000,000.
+fn random() -> u64 {
+    getrandom::u64().expect("the operating system provides random numbers") % 1_000_000_000 + 1
+}
 
 /// A connection's socket ID, such as `123456.654321`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -23,10 +29,9 @@ impl SocketId {
     /// A new ID, in the `digits.digits` form that Pusher clients send back in `X-Socket-ID`: a
     /// random number, then a sequence number no other connection of this process has.
     pub(super) fn unique() -> Self {
-        let random = getrandom::u64().expect("the operating system provides random numbers") % 1_000_000_000 + 1;
         let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
 
-        Self(format!("{random}.{sequence}").into())
+        Self(format!("{}.{sequence}", random()).into())
     }
 
     pub(super) fn as_str(&self) -> &str {
@@ -78,6 +83,10 @@ pub(super) struct Subscriber {
     pub(super) data: Map<String, Value>,
     /// The `user_id` in `data`, as [`user_key`] compares it.
     user: Option<String>,
+    /// When the connection subscribed, in milliseconds since the Unix epoch. Servers compare it to
+    /// find a member's earliest connection, so it's the wall clock rather than an `Instant`.
+    #[cfg(feature = "redis")]
+    pub(super) subscribed_at: u64,
 }
 
 impl Subscriber {
@@ -86,6 +95,10 @@ impl Subscriber {
             outbox,
             data,
             user: None,
+            #[cfg(feature = "redis")]
+            subscribed_at: std::time::UNIX_EPOCH
+                .elapsed()
+                .map_or(0, |elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)),
         };
         subscriber.user = subscriber.user_id().map(user_key);
 
@@ -225,6 +238,29 @@ impl Channel {
             .map(|(user, sockets)| (user.as_str(), &self.subscribers[&sockets[0]]))
     }
 
+    /// Each member's earliest connection, or only `user`'s, with its socket ID.
+    #[cfg(feature = "redis")]
+    pub(super) fn earliest(&self, user: Option<&str>) -> Vec<(&SocketId, &Subscriber)> {
+        let sockets: Vec<&Vec<SocketId>> = match user {
+            Some(user) => self.members.get(user).into_iter().collect(),
+            None => self.members.values().collect(),
+        };
+
+        sockets
+            .into_iter()
+            .map(|sockets| (&sockets[0], &self.subscribers[&sockets[0]]))
+            .collect()
+    }
+
+    /// Whether a subscriber without a user ID makes the member list unknowable.
+    pub(super) fn has_anonymous(&self) -> bool {
+        self.anonymous > 0
+    }
+
+    pub(super) fn subscription_count(&self) -> usize {
+        self.subscribers.len()
+    }
+
     pub(super) fn user_count(&self) -> usize {
         self.members.len()
     }
@@ -242,7 +278,14 @@ impl Channel {
             return "{}".to_owned();
         }
 
-        frame::json(&Roster::of(self))
+        // A subscriber without a user ID makes the member list unknowable, so it's empty...
+        let listed = if self.has_anonymous() { 0 } else { self.members.len() };
+
+        roster(
+            self.members()
+                .take(listed)
+                .filter_map(|(user, member)| Some((user, member.user_id()?, member.data.get("user_info")))),
+        )
     }
 
     /// Remembers `frame` for later subscribers, if this is a cache channel.
@@ -262,28 +305,47 @@ impl Channel {
         }
     }
 
+    /// The latest event of a cache channel, decoded.
+    pub(super) fn cached(&self) -> Option<Value> {
+        match &self.cache {
+            Cache::Event(frame) => serde_json::from_str(frame.as_str()).ok(),
+            Cache::Off | Cache::Empty => None,
+        }
+    }
+
     /// The channel's details that `info` asks for, from `occupied`, `user_count`,
     /// `subscription_count`, and `cache`.
     pub(super) fn info(&self, info: &Info) -> Map<String, Value> {
-        let mut details = Map::new();
-        if info.wants("occupied") {
-            details.insert("occupied".into(), (!self.subscribers.is_empty()).into());
-        }
-        if info.wants("user_count") && self.kind == Kind::Presence {
-            details.insert("user_count".into(), self.user_count().into());
-        }
-        if info.wants("subscription_count") && self.kind != Kind::Presence {
-            details.insert("subscription_count".into(), self.subscribers.len().into());
-        }
-        if info.wants("cache")
-            && let Cache::Event(frame) = &self.cache
-            && let Ok(event) = serde_json::from_str::<Value>(frame.as_str())
-        {
-            details.insert("cache".into(), event);
-        }
+        let cache = info.wants("cache").then(|| self.cached()).flatten();
 
-        details
+        details(info, self.kind, self.subscription_count(), self.user_count(), cache)
     }
+}
+
+/// The details that `info` asks for of a channel of `kind`, with its number of subscriptions,
+/// its number of presence members, and its latest event when it's a cache channel.
+pub(super) fn details(
+    info: &Info,
+    kind: Kind,
+    subscriptions: usize,
+    users: usize,
+    cache: Option<Value>,
+) -> Map<String, Value> {
+    let mut details = Map::new();
+    if info.wants("occupied") {
+        details.insert("occupied".into(), (subscriptions > 0).into());
+    }
+    if info.wants("user_count") && kind == Kind::Presence {
+        details.insert("user_count".into(), users.into());
+    }
+    if info.wants("subscription_count") && kind != Kind::Presence {
+        details.insert("subscription_count".into(), subscriptions.into());
+    }
+    if let Some(cache) = cache {
+        details.insert("cache".into(), cache);
+    }
+
+    details
 }
 
 /// A presence channel's member list, as `{"presence":{"count":…,"ids":[…],"hash":{…}}}`.
@@ -313,36 +375,28 @@ impl Serialize for UserInfo<'_> {
     }
 }
 
-impl<'a> Roster<'a> {
-    fn of(channel: &'a Channel) -> Self {
-        // A subscriber without a user ID makes the member list unknowable, so it's empty...
-        let listed = if channel.anonymous > 0 {
-            0
-        } else {
-            channel.members.len()
-        };
-        let members = || channel.members().take(listed);
-
-        Self {
-            presence: Members {
-                count: listed,
-                ids: members().filter_map(|(_, member)| member.user_id()).collect(),
-                hash: members()
-                    .map(|(user, member)| {
-                        (
-                            user,
-                            UserInfo(member.data.get("user_info").filter(|info| !info.is_null())),
-                        )
-                    })
-                    .collect(),
-            },
-        }
+/// Encodes the `data` of a presence channel's `pusher_internal:subscription_succeeded` from each
+/// member's key, user ID, and `user_info`.
+pub(super) fn roster<'a>(members: impl IntoIterator<Item = (&'a str, &'a Value, Option<&'a Value>)>) -> String {
+    let mut ids = Vec::new();
+    let mut hash = IndexMap::new();
+    for (user, id, info) in members {
+        ids.push(id);
+        hash.insert(user, UserInfo(info.filter(|info| !info.is_null())));
     }
+
+    frame::json(&Roster {
+        presence: Members {
+            count: ids.len(),
+            ids,
+            hash,
+        },
+    })
 }
 
 /// The comma-separated attributes an HTTP API request asks about channels, such as
 /// `user_count,subscription_count`.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct Info(Vec<String>);
 
 impl Info {
@@ -356,7 +410,7 @@ impl Info {
         self
     }
 
-    fn wants(&self, attribute: &str) -> bool {
+    pub(super) fn wants(&self, attribute: &str) -> bool {
         self.0.iter().any(|wanted| wanted == attribute)
     }
 }

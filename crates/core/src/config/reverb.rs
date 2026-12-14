@@ -37,6 +37,10 @@ pub struct Reverb {
     /// and `REVERB_SERVER_TLS_KEY`. `None`, the default, serves plain `ws://` and `http://`.
     #[env(with = tls_from_env)]
     pub tls: Option<Tls>,
+    /// The Redis channel that several servers share to act as one, read as [`Scaling::from_env`]
+    /// describes. `None`, the default, keeps every connection and channel in this process.
+    #[env(with = scaling_from_env)]
+    pub scaling: Option<Scaling>,
     /// The applications the server accepts connections and events for. `from_env` reads one
     /// application when `REVERB_APP_ID` is set, and none otherwise.
     #[env(with = apps_from_env)]
@@ -59,6 +63,40 @@ pub struct Tls {
     /// The PEM file holding the certificate's private key. `None` reads the key from the
     /// certificate's file.
     pub key: Option<PathBuf>,
+}
+
+fn scaling_from_env(env: &Env) -> Option<Scaling> {
+    env.get::<bool>("REVERB_SCALING_ENABLED")
+        .unwrap_or(false)
+        .then(|| Scaling::from_env(env))
+}
+
+/// How several Reverb servers behind a load balancer share their channels, so each delivers the
+/// others' messages to its own connections. It needs the `redis` feature.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scaling {
+    /// The name of the connection in [`config.redis.connections`](super::redis::Redis::connections)
+    /// that the servers publish and subscribe on. It must be one server, since a Redis Cluster
+    /// doesn't support subscriptions.
+    pub connection: String,
+    /// The Redis pub/sub channel the servers share.
+    pub channel: String,
+}
+
+impl Scaling {
+    /// Reads the scaling settings from the environment, which [`Reverb::from_env`] does when
+    /// `REVERB_SCALING_ENABLED` is `true`:
+    ///
+    /// | Variable | Field | Default |
+    /// | --- | --- | --- |
+    /// | `REVERB_SCALING_CONNECTION` | `connection` | `default` |
+    /// | `REVERB_SCALING_CHANNEL` | `channel` | `reverb` |
+    pub fn from_env(env: &Env) -> Self {
+        Self {
+            connection: env.get("REVERB_SCALING_CONNECTION").unwrap_or_else(|| "default".into()),
+            channel: env.get("REVERB_SCALING_CHANNEL").unwrap_or_else(|| "reverb".into()),
+        }
+    }
 }
 
 fn apps_from_env(env: &Env) -> Option<Vec<App>> {
@@ -308,6 +346,35 @@ mod tests {
             Some(Tls {
                 certificate: "certs/localhost.pem".into(),
                 key: Some("certs/localhost-key.pem".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn reads_scaling_only_when_it_is_enabled() {
+        assert_eq!(
+            Reverb::from_env(&Env::from_iter([("REVERB_SCALING_CHANNEL", "ws")])).scaling,
+            None
+        );
+        assert_eq!(
+            Reverb::from_env(&Env::from_iter([("REVERB_SCALING_ENABLED", "true")])).scaling,
+            Some(Scaling {
+                connection: "default".into(),
+                channel: "reverb".into(),
+            })
+        );
+
+        let env = Env::from_iter([
+            ("REVERB_SCALING_ENABLED", "true"),
+            ("REVERB_SCALING_CONNECTION", "broadcasting"),
+            ("REVERB_SCALING_CHANNEL", "ws"),
+        ]);
+        assert!(env.validate().is_ok());
+        assert_eq!(
+            Reverb::from_env(&env).scaling,
+            Some(Scaling {
+                connection: "broadcasting".into(),
+                channel: "ws".into(),
             })
         );
     }

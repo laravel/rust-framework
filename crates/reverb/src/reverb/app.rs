@@ -5,6 +5,9 @@
 //! while queueing its messages keeps each change atomic: a new presence member either appears in
 //! a subscriber's member list or reaches it as `member_added`, never both, and the subscribers of
 //! a channel receive its messages in the order the server handled them.
+//!
+//! When the server is one of a cluster, the messages for a channel's subscribers go through Redis
+//! instead, and every server delivers them in the order Redis gives.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -13,6 +16,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde_json::{Map, Value};
 
 use super::channel::{Channel, Info, Kind, SocketId, Subscriber, vacant_info};
+#[cfg(feature = "redis")]
+use super::cluster::Cluster;
 use super::connection::Outbox;
 use super::frame::{self, Frame, PusherError};
 use super::message::{ClientEvent, Subscription};
@@ -25,9 +30,9 @@ use crate::crypt::hmac;
 const MAX_CHANNEL_NAME: usize = 164;
 
 /// A channel that connections share, behind its own lock.
-type SharedChannel = Arc<Mutex<Channel>>;
+pub(super) type SharedChannel = Arc<Mutex<Channel>>;
 
-fn lock(channel: &Mutex<Channel>) -> MutexGuard<'_, Channel> {
+pub(super) fn lock(channel: &Mutex<Channel>) -> MutexGuard<'_, Channel> {
     channel.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -42,6 +47,9 @@ pub(super) struct App {
     /// How many connections are subscribed to at least one channel.
     subscribed: AtomicUsize,
     pub(super) log: Log,
+    /// The servers this one shares its channels with, when it's one of a cluster.
+    #[cfg(feature = "redis")]
+    pub(super) cluster: Option<Arc<Cluster>>,
 }
 
 impl App {
@@ -52,6 +60,17 @@ impl App {
             connections: AtomicUsize::new(0),
             subscribed: AtomicUsize::new(0),
             log,
+            #[cfg(feature = "redis")]
+            cluster: None,
+        }
+    }
+
+    /// An application served by one of the cluster's servers.
+    #[cfg(feature = "redis")]
+    pub(super) fn in_cluster(settings: Settings, log: Log, cluster: Arc<Cluster>) -> Self {
+        Self {
+            cluster: Some(cluster),
+            ..Self::new(settings, log)
         }
     }
 
@@ -111,7 +130,7 @@ impl App {
     }
 
     /// Runs `f` on the channel named `name`, if it has subscribers.
-    fn with<R>(&self, name: &str, f: impl FnOnce(&mut Channel) -> R) -> Option<R> {
+    pub(super) fn with<R>(&self, name: &str, f: impl FnOnce(&mut Channel) -> R) -> Option<R> {
         let channel = Arc::clone(self.channels.lock(name).get(name)?);
         let mut channel = lock(&channel);
 
@@ -123,7 +142,7 @@ impl App {
     fn leave(&self, socket: &SocketId, name: &str, channel: &SharedChannel) {
         let mut locked = lock(channel);
         if let Some(Some(user_id)) = locked.unsubscribe(socket) {
-            locked.broadcast(&frame::member_removed(name, &user_id), None);
+            self.remove_member(&locked, name, &user_id);
         }
         if !locked.is_empty() {
             return;
@@ -136,6 +155,18 @@ impl App {
         if shard.get(name).is_some_and(|current| Arc::ptr_eq(current, channel)) && lock(channel).is_empty() {
             shard.remove(name);
         }
+    }
+
+    /// Tells the other members of the channel `name` that the member `user_id` left.
+    fn remove_member(&self, channel: &Channel, name: &str, user_id: &Value) {
+        let removed = frame::member_removed(name, user_id);
+        #[cfg(feature = "redis")]
+        if let Some(cluster) = &self.cluster {
+            cluster.leave_presence(&self.settings.id, name, user_id, removed);
+            return;
+        }
+
+        channel.broadcast(&removed, None);
     }
 
     /// Checks a private or presence subscription's signature, which the application's channel
@@ -182,6 +213,18 @@ impl App {
         }
     }
 
+    /// Sends `frame`, which is already encoded, to the subscribers of the channel `name` except the
+    /// connection with the socket ID `except`, and has a cache channel remember it when `remember`
+    /// is set. Returns how many subscribers it reached, or `None` when the channel has none.
+    pub(super) fn relay(&self, name: &str, frame: &Frame, except: Option<&str>, remember: bool) -> Option<usize> {
+        self.with(name, |channel| {
+            if remember {
+                channel.remember(frame);
+            }
+            channel.broadcast(frame, except)
+        })
+    }
+
     /// The details of each named channel.
     pub(super) fn info(&self, channels: &[String], info: &Info) -> Map<String, Value> {
         channels
@@ -200,15 +243,22 @@ impl App {
     /// The details of each channel with subscribers whose name starts with `prefix`.
     pub(super) fn channels(&self, prefix: &str, info: &Info) -> Map<String, Value> {
         let mut channels = Map::new();
-        self.channels.for_each(|name, channel| {
-            let channel = lock(channel);
-            if name.starts_with(prefix) && !channel.is_empty() {
-                channels.insert(name.clone(), Value::Object(channel.info(info)));
-            }
+        self.each_channel(prefix, |name, channel| {
+            channels.insert(name.to_owned(), Value::Object(channel.info(info)));
         });
         channels.sort_keys();
 
         channels
+    }
+
+    /// Calls `f` on each channel with subscribers whose name starts with `prefix`.
+    pub(super) fn each_channel(&self, prefix: &str, mut f: impl FnMut(&str, &Channel)) {
+        self.channels.for_each(|name, channel| {
+            let channel = lock(channel);
+            if name.starts_with(prefix) && !channel.is_empty() {
+                f(name, &channel);
+            }
+        });
     }
 
     /// The user IDs subscribed to a presence channel.
@@ -312,8 +362,19 @@ impl Session {
         let member = (kind == Kind::Presence).then(|| frame::member_added(&name, &data));
         let subscriber = Subscriber::new(self.outbox.clone(), data);
         let user_id = subscriber.user_id().cloned();
+        // Across a cluster, the member list and the member's arrival wait for the other servers'
+        // members, which can't be gathered under the channel's lock. So a subscriber may receive
+        // the channel's messages before its member list, and see a member both listed and arrive,
+        // as with PHP Reverb's scaling...
+        #[cfg(feature = "redis")]
+        let cluster = self.app.cluster.as_ref().filter(|_| kind == Kind::Presence);
+        let mut joins = false;
         let channel = self.app.enter(&name, |channel| {
-            let joins = channel.subscribe(self.id.clone(), subscriber);
+            joins = channel.subscribe(self.id.clone(), subscriber);
+            #[cfg(feature = "redis")]
+            if cluster.is_some() {
+                return;
+            }
             self.outbox
                 .send(frame::subscription_succeeded(&name, &channel.subscription_data()));
             if let Some(replay) = channel.replay(&name) {
@@ -323,6 +384,11 @@ impl Session {
                 channel.broadcast(member, Some(self.id.as_str()));
             }
         });
+        #[cfg(feature = "redis")]
+        if let Some(cluster) = cluster {
+            let added = member.filter(|_| joins);
+            cluster.join_presence(&self.app.settings.id, &name, &channel, &self.id, &self.outbox, added);
+        }
 
         if self.channels.is_empty() {
             self.app.subscribed.fetch_add(1, Ordering::Relaxed);
@@ -378,13 +444,18 @@ impl Session {
         };
 
         let frame = frame::client_event(&message);
-        let relay = |channel: &mut Channel| {
-            channel.remember(&frame);
-            channel.broadcast(&frame, Some(self.id.as_str()))
-        };
+        #[cfg(feature = "redis")]
+        if let Some(cluster) = &self.app.cluster {
+            cluster.relay(&self.app.settings.id, &name, &frame, Some(&self.id), true);
+            return Ok(());
+        }
         let recipients = match membership {
-            Some(membership) => relay(&mut lock(&membership.channel)),
-            None => match self.app.with(&name, relay) {
+            Some(membership) => {
+                let mut channel = lock(&membership.channel);
+                channel.remember(&frame);
+                channel.broadcast(&frame, Some(self.id.as_str()))
+            }
+            None => match self.app.relay(&name, &frame, Some(self.id.as_str()), true) {
                 Some(recipients) => recipients,
                 None => return Ok(()),
             },

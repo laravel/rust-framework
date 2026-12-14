@@ -32,7 +32,19 @@ pub(super) fn signed_query(
     body: &[u8],
     timestamp: i64,
 ) -> BTreeMap<String, String> {
-    let mut query = BTreeMap::from([
+    sign(BTreeMap::new(), secret, method, path, body, timestamp)
+}
+
+/// `query` with the `auth_*` parameters that sign it.
+fn sign(
+    mut query: BTreeMap<String, String>,
+    secret: &str,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    timestamp: i64,
+) -> BTreeMap<String, String> {
+    query.extend([
         ("auth_key".to_owned(), "key".to_owned()),
         ("auth_timestamp".to_owned(), timestamp.to_string()),
         ("auth_version".to_owned(), "1.0".to_owned()),
@@ -62,12 +74,18 @@ impl Server {
     async fn start(configure: impl FnOnce(&mut Settings)) -> Self {
         let mut settings = Settings::new("app", "key", SECRET);
         configure(&mut settings);
+        let app = Arc::new(App::new(settings.clone(), Log::default()));
+
+        Self::serve(settings, app).await
+    }
+
+    async fn serve(settings: Settings, app: Arc<App>) -> Self {
         let reverb = Reverb {
-            apps: vec![settings.clone()],
+            apps: vec![settings],
             ..Reverb::default()
         };
         let shared = Arc::new(Shared {
-            apps: vec![Arc::new(App::new(settings, Log::default()))],
+            apps: vec![app],
             shutdown: tokio::sync::watch::Sender::new(false),
             writers: Arc::new(Writers::new(1, 0)),
         });
@@ -106,7 +124,9 @@ impl Server {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs();
-        let query = signed_query(SECRET, method, path, &body, now.try_into().unwrap());
+        let (path, query) = path.split_once('?').unwrap_or((path, ""));
+        let query = url::form_urlencoded::parse(query.as_bytes()).into_owned().collect();
+        let query = sign(query, SECRET, method, path, &body, now.try_into().unwrap());
         let query = url::form_urlencoded::Serializer::new(String::new())
             .extend_pairs(&query)
             .finish();
@@ -556,4 +576,288 @@ async fn serves_secure_websockets_with_the_configured_certificate() {
             .await
             .is_err()
     );
+}
+
+/// Servers that share a Redis channel, as `reverb:start` runs them when `REVERB_SCALING_ENABLED`
+/// is set.
+#[cfg(feature = "redis")]
+mod cluster {
+    use super::*;
+    use crate::config::redis::{ConnectionConfig, Redis};
+    use crate::redis::{Connection, Message, RedisManager};
+    use crate::reverb::cluster::{self, Cluster};
+    use futures_util::Stream;
+
+    fn connection(url: &str) -> Connection {
+        let redis = Redis {
+            default: "default".into(),
+            connections: BTreeMap::from([("default".into(), ConnectionConfig::new(url))]),
+        };
+
+        RedisManager::new(&redis).connection("default").unwrap()
+    }
+
+    fn redis() -> Connection {
+        connection(
+            &std::env::var("LARAVEL_TEST_REDIS_URL")
+                .expect("LARAVEL_TEST_REDIS_URL points to a disposable Redis server"),
+        )
+    }
+
+    /// A channel of its own, so tests that run at once don't hear each other.
+    fn channel() -> String {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let nanos = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+
+        format!("laravel-test:reverb:{nanos}:{next}")
+    }
+
+    impl Server {
+        /// A server that joins the cluster on `channel`.
+        async fn join(channel: &str) -> Self {
+            let (cluster, messages) = Cluster::join(redis(), channel).await.unwrap();
+
+            Self::in_cluster(cluster, messages).await
+        }
+
+        /// A server of `cluster`, which hears the other servers' `messages`.
+        async fn in_cluster(cluster: Arc<Cluster>, messages: impl Stream<Item = Message> + Send + 'static) -> Self {
+            let settings = Settings::new("app", "key", SECRET);
+            let app = Arc::new(App::in_cluster(settings.clone(), Log::default(), Arc::clone(&cluster)));
+            tokio::spawn(cluster::listen(cluster, messages, vec![Arc::clone(&app)]));
+
+            Self::serve(settings, app).await
+        }
+    }
+
+    /// Waits for the messages the servers already sent each other. Across servers, a presence
+    /// subscriber can receive the channel's messages before its member list, which these tests
+    /// don't race.
+    async fn settle() {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    async fn closes(browser: &mut Browser) {
+        let next = tokio::time::timeout(Duration::from_secs(5), browser.socket.next())
+            .await
+            .expect("the connection closes within five seconds");
+
+        assert!(
+            matches!(next, None | Some(Ok(WsMessage::Close(_)) | Err(_))),
+            "expected the connection to close, got {next:?}"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires LARAVEL_TEST_REDIS_URL pointing to a disposable Redis server"]
+    async fn events_reach_browsers_on_every_server_except_the_sender() {
+        let channel = channel();
+        let (a, b) = (Server::join(&channel).await, Server::join(&channel).await);
+        let mut on_a = a.browser().await;
+        let mut sender = b.browser().await;
+        let mut on_b = b.browser().await;
+        for browser in [&mut on_a, &mut sender, &mut on_b] {
+            browser.subscribe("orders", None).await;
+        }
+
+        let (status, body) = a
+            .publish(json!({
+                "name": "OrderShipped",
+                "channels": ["orders", "nobody-listens"],
+                "data": "{\"order_id\":42}",
+                "socket_id": sender.id,
+                "info": "subscription_count",
+            }))
+            .await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body,
+            json!({ "channels": { "orders": { "subscription_count": 3 }, "nobody-listens": {} } })
+        );
+        for browser in [&mut on_a, &mut on_b] {
+            assert_eq!(
+                browser.receive().await,
+                json!({ "event": "OrderShipped", "channel": "orders", "data": { "order_id": 42 } })
+            );
+        }
+        sender.receives_nothing().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires LARAVEL_TEST_REDIS_URL pointing to a disposable Redis server"]
+    async fn whispers_cross_servers_with_the_senders_user_id() {
+        let channel = channel();
+        let (a, b) = (Server::join(&channel).await, Server::join(&channel).await);
+        let mut taylor = a.browser().await;
+        let mut jess = b.browser().await;
+        taylor.subscribe("presence-chat", Some(json!({ "user_id": 1 }))).await;
+        settle().await;
+        jess.subscribe("presence-chat", Some(json!({ "user_id": 2 }))).await;
+        assert_eq!(taylor.receive().await["event"], "pusher_internal:member_added");
+
+        taylor
+            .send(json!({
+                "event": "client-typing",
+                "channel": "presence-chat",
+                "data": { "name": "Taylor" },
+                "user_id": 2,
+            }))
+            .await;
+        assert_eq!(
+            jess.receive().await,
+            json!({ "event": "client-typing", "channel": "presence-chat", "data": { "name": "Taylor" }, "user_id": 1 })
+        );
+        taylor.receives_nothing().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires LARAVEL_TEST_REDIS_URL pointing to a disposable Redis server"]
+    async fn presence_members_on_every_server_arrive_and_leave_once() {
+        let channel = channel();
+        let (a, b) = (Server::join(&channel).await, Server::join(&channel).await);
+        let taylor = json!({ "user_id": 1, "user_info": { "name": "Taylor" } });
+        let mut jess = a.browser().await;
+        let mut first_tab = a.browser().await;
+        let mut second_tab = b.browser().await;
+
+        jess.subscribe("presence-team", Some(json!({ "user_id": "2" }))).await;
+        settle().await;
+        first_tab.subscribe("presence-team", Some(taylor.clone())).await;
+        assert_eq!(jess.receive().await["data"], taylor);
+
+        // Taylor's second tab, on the other server, lists everyone but doesn't arrive again...
+        let here = second_tab.subscribe("presence-team", Some(taylor.clone())).await;
+        assert_eq!(
+            here["data"],
+            json!({ "presence": { "count": 2, "ids": ["2", 1], "hash": { "2": {}, "1": { "name": "Taylor" } } } })
+        );
+        jess.receives_nothing().await;
+        first_tab.receives_nothing().await;
+
+        first_tab.socket.close(None).await.unwrap();
+        jess.receives_nothing().await;
+        second_tab.socket.close(None).await.unwrap();
+        let removed = jess.receive().await;
+        assert_eq!(removed["event"], "pusher_internal:member_removed");
+        assert_eq!(removed["data"], json!({ "user_id": 1 }));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires LARAVEL_TEST_REDIS_URL pointing to a disposable Redis server"]
+    async fn the_api_answers_for_every_server() {
+        let channel = channel();
+        let (a, b) = (Server::join(&channel).await, Server::join(&channel).await);
+        let mut browsers = Vec::new();
+        for (server, channel, member) in [
+            (&a, "orders", None),
+            (&b, "orders", None),
+            (&a, "presence-team", Some(json!({ "user_id": 1 }))),
+            (&b, "presence-team", Some(json!({ "user_id": 1 }))),
+            (&b, "presence-team", Some(json!({ "user_id": 2 }))),
+        ] {
+            let mut browser = server.browser().await;
+            browser.subscribe(channel, member).await;
+            browsers.push(browser);
+        }
+        settle().await;
+
+        let (_, body) = a.request("GET", "/apps/app/connections", None).await;
+        assert_eq!(body, json!({ "connections": 5 }));
+        let (_, body) = b
+            .request("GET", "/apps/app/channels?info=subscription_count,user_count", None)
+            .await;
+        assert_eq!(
+            body,
+            json!({ "channels": { "orders": { "subscription_count": 2 }, "presence-team": { "user_count": 2 } } })
+        );
+        let (_, body) = a
+            .request("GET", "/apps/app/channels/presence-team?info=user_count", None)
+            .await;
+        assert_eq!(body, json!({ "occupied": true, "user_count": 2 }));
+        let (_, body) = a.request("GET", "/apps/app/channels/presence-team/users", None).await;
+        assert_eq!(body, json!({ "users": [{ "id": 1 }, { "id": 2 }] }));
+
+        let (status, _) = a.request("GET", "/apps/app/channels/orders/users", None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = a.request("GET", "/apps/app/channels/presence-nobody/users", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires LARAVEL_TEST_REDIS_URL pointing to a disposable Redis server"]
+    async fn terminating_a_user_closes_their_connections_on_every_server() {
+        let channel = channel();
+        let (a, b) = (Server::join(&channel).await, Server::join(&channel).await);
+        let mut taylor = b.browser().await;
+        taylor.subscribe("presence-team", Some(json!({ "user_id": 1 }))).await;
+
+        let (status, _) = a.request("POST", "/apps/app/users/1/terminate_connections", None).await;
+
+        assert_eq!(status, StatusCode::OK);
+        closes(&mut taylor).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires LARAVEL_TEST_REDIS_URL pointing to a disposable Redis server"]
+    async fn messages_that_arent_the_clusters_are_skipped() {
+        let channel = channel();
+        let server = Server::join(&channel).await;
+        let mut browser = server.browser().await;
+        browser.subscribe("orders", None).await;
+
+        let redis = redis();
+        redis.publish(&channel, "not JSON").await.unwrap();
+        redis
+            .publish(
+                &channel,
+                json!({ "type": "terminate", "app": "unknown", "user_id": "1" }),
+            )
+            .await
+            .unwrap();
+        server
+            .publish(json!({ "name": "OrderShipped", "channel": "orders", "data": "{}" }))
+            .await;
+
+        assert_eq!(browser.receive().await["event"], "OrderShipped");
+    }
+
+    #[tokio::test]
+    async fn the_api_answers_503_when_redis_cant_be_reached() {
+        let cluster = Cluster::new(connection("redis://127.0.0.1:1"), &channel());
+        let server = Server::in_cluster(cluster, futures_util::stream::pending()).await;
+
+        let (status, _) = server
+            .publish(json!({ "name": "OrderShipped", "channel": "orders", "data": "{}" }))
+            .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let (status, _) = server.request("GET", "/apps/app/connections", None).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn the_server_stops_with_an_error_when_its_subscription_ends() {
+        let cluster = Cluster::new(connection("redis://127.0.0.1:1"), &channel());
+        let settings = Reverb {
+            apps: vec![Settings::new("app", "key", SECRET)],
+            ..Reverb::default()
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let served = cluster::serve(
+            listener,
+            &settings,
+            None,
+            Log::default(),
+            cluster,
+            futures_util::stream::empty(),
+            std::future::pending(),
+        );
+
+        let error = tokio::time::timeout(Duration::from_secs(10), served)
+            .await
+            .expect("the server stops")
+            .unwrap_err();
+        assert!(error.to_string().contains("Redis subscription ended"), "{error}");
+    }
 }
