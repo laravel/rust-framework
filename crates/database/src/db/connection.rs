@@ -318,6 +318,82 @@ impl Connection {
         Query::new(Source::Connection(self.clone()), sql)
     }
 
+    /// Subscribe to one channel, such as `"orders"`, or to a list of them, with PostgreSQL's `LISTEN`,
+    /// and return the [`notify`](Self::notify) calls sent on them as a [`Stream`](futures_util::Stream).
+    ///
+    /// The subscription opens a connection of its own to the writer, outside the pool, and closes it
+    /// when the stream is dropped. A lost connection reconnects as [`Notifications`](super::Notifications)
+    /// describes. Channel names are case-sensitive, as [`notify`](Self::notify) sends them.
+    ///
+    /// ```no_run
+    /// # async fn example() -> laravel::Result<()> {
+    /// use laravel::db;
+    /// use laravel::stream::StreamExt;
+    ///
+    /// let mut notifications = db::default_connection()?.subscribe("orders").await?;
+    /// while let Some(notification) = notifications.next().await {
+    ///     tracing::info!(order = notification.payload(), "Order shipped");
+    /// }
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails when the connection isn't PostgreSQL, no channel is given, or the subscription can't connect.
+    #[cfg(feature = "database-postgres")]
+    pub async fn subscribe(&self, channels: impl super::Channels) -> Result<super::Notifications> {
+        self.ensure_postgres("subscribe")?;
+        let pools = self.entry.pools();
+        let pool = pools
+            .writer
+            .preferred_pool(&self.entry, self.entry.config.write.as_ref())
+            .await?;
+
+        super::Notifications::open(pool, channels.into_names()).await
+    }
+
+    /// Send a `NOTIFY` on `channel` to every [subscription](Self::subscribe) to it, on any server. A
+    /// string payload is sent as it is, and anything else as JSON.
+    ///
+    /// Inside a transaction, PostgreSQL holds the notification until the transaction commits, and
+    /// drops it when the transaction rolls back. A payload must be shorter than 8,000 bytes.
+    ///
+    /// ```no_run
+    /// # async fn example() -> laravel::Result<()> {
+    /// use laravel::db;
+    ///
+    /// db::default_connection()?.notify("orders", "42").await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails when the connection isn't PostgreSQL, the payload doesn't serialize, or the query fails.
+    #[cfg(feature = "database-postgres")]
+    pub async fn notify(&self, channel: &str, payload: impl serde::Serialize) -> Result<()> {
+        self.ensure_postgres("notify")?;
+        let payload = super::notifications::payload(payload)?;
+        self.query("SELECT pg_notify($1, $2)")
+            .bind(channel)
+            .bind(payload)
+            .statement()
+            .await?;
+
+        Ok(())
+    }
+
+    #[cfg(feature = "database-postgres")]
+    fn ensure_postgres(&self, action: &str) -> Result<()> {
+        if self.driver() == Driver::Postgres {
+            return Ok(());
+        }
+        Err(crate::error::fail(format!(
+            "database connection `{}` uses {}, and only PostgreSQL can {action}",
+            self.entry.name,
+            self.driver_name()
+        )))
+    }
+
     /// Return the writer's version string, such as `8.4.3` on MySQL. Each call runs a query.
     ///
     /// # Errors

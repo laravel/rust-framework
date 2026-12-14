@@ -10,6 +10,8 @@ mod database_joining;
 mod database_management;
 #[cfg(feature = "database-sqlite")]
 mod database_neutral;
+#[cfg(all(feature = "database-sqlite", feature = "database-postgres"))]
+mod database_notifications;
 #[cfg(feature = "database-sqlite")]
 mod database_options;
 #[cfg(feature = "database-sqlite")]

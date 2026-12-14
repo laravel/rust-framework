@@ -14,14 +14,15 @@ use futures_util::stream::BoxStream;
 use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::Offset;
 use jiff::{Span, Timestamp};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_postgres::types::{Format, FromSql, IsNull, Kind, ToSql, Type};
-use tokio_postgres::{Client, NoTls, Row as NativeRow, Statement};
+use tokio_postgres::{AsyncMessage, Client, NoTls, Row as NativeRow, Statement};
 use tokio_postgres_rustls::MakeRustlsConnect;
 use uuid::Uuid;
 
 use crate::config::database::{PostgresOptions, SslMode};
-use crate::db::Value;
+use crate::db::{Notification, Value};
 use crate::numeric::{Decimal, DecimalInternals as _};
 
 use super::error::{DatabaseError, ServerError, classify_postgres};
@@ -40,6 +41,7 @@ async fn connect_with<T>(
     tls: T,
     deadline: tokio::time::Instant,
     conn_error: &Arc<Mutex<Option<DatabaseError>>>,
+    notifications: Option<mpsc::Sender<Notification>>,
 ) -> Result<(Client, JoinHandle<()>), DatabaseError>
 where
     T: tokio_postgres::tls::MakeTlsConnect<tokio_postgres::Socket> + 'static + Send,
@@ -47,17 +49,166 @@ where
     T::Stream: Send,
     <T::TlsConnect as tokio_postgres::tls::TlsConnect<tokio_postgres::Socket>>::Future: Send,
 {
-    let (client, connection) = tokio::time::timeout_at(deadline, config.connect(tls))
+    let (client, mut connection) = tokio::time::timeout_at(deadline, config.connect(tls))
         .await
         .map_err(|_| DatabaseError::PoolTimedOut)?
         .map_err(|error| map_pg_error(&error, None))?;
     let slot = Arc::clone(conn_error);
-    let task = tokio::spawn(async move {
-        if let Err(error) = connection.await {
-            *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(map_pg_error(&error, None));
-        }
-    });
+    let task = match notifications {
+        None => tokio::spawn(async move {
+            if let Err(error) = connection.await {
+                *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(map_pg_error(&error, None));
+            }
+        }),
+        // A full channel stops reading the socket, so PostgreSQL queues the notifications instead of this process.
+        Some(sender) => tokio::spawn(async move {
+            while let Some(message) = std::future::poll_fn(|cx| connection.poll_message(cx)).await {
+                match message {
+                    Ok(AsyncMessage::Notification(notification)) => {
+                        let notification = Notification::new(
+                            notification.channel().to_owned(),
+                            notification.payload().to_owned(),
+                            notification.process_id(),
+                        );
+                        if sender.send(notification).await.is_err() {
+                            return;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                            Some(map_pg_error(&error, None));
+                        return;
+                    }
+                }
+            }
+        }),
+    };
     Ok((client, task))
+}
+
+/// Connect to PostgreSQL with `options`. With `notifications`, the connection's task sends each `NOTIFY` it
+/// receives there.
+async fn open(
+    options: &PostgresOptions,
+    deadline: tokio::time::Instant,
+    conn_error: &Arc<Mutex<Option<DatabaseError>>>,
+    notifications: Option<mpsc::Sender<Notification>>,
+) -> Result<(Client, JoinHandle<()>), DatabaseError> {
+    let mut config = tokio_postgres::Config::new();
+    if let Some(socket) = &options.socket {
+        // tokio-postgres only connects through a socket path on Unix.
+        #[cfg(unix)]
+        config.host_path(socket);
+        #[cfg(not(unix))]
+        return Err(DatabaseError::Io(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            format!(
+                "PostgreSQL can't connect through the Unix socket {} on this platform",
+                socket.display()
+            ),
+        )));
+    } else {
+        config.host(&options.host);
+    }
+    config.port(options.port);
+    config.user(&options.username);
+    if let Some(password) = &options.password {
+        config.password(password);
+    }
+    if let Some(database) = &options.database {
+        config.dbname(database);
+    }
+    if let Some(application_name) = &options.application_name {
+        config.application_name(application_name);
+    }
+    if let Some(pg_options) = &options.options {
+        config.options(pg_options);
+    }
+
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if remaining.is_zero() {
+        return Err(DatabaseError::PoolTimedOut);
+    }
+    config.connect_timeout(remaining);
+
+    match options.ssl_mode {
+        SslMode::Disable => {
+            config.ssl_mode(tokio_postgres::config::SslMode::Disable);
+            connect_with(&config, NoTls, deadline, conn_error, notifications).await
+        }
+        mode => {
+            config.ssl_mode(match mode {
+                SslMode::Prefer => tokio_postgres::config::SslMode::Prefer,
+                _ => tokio_postgres::config::SslMode::Require,
+            });
+            let tls_config = tls::client_config(
+                mode,
+                options.ssl_root_cert.as_deref(),
+                options.ssl_client_cert.as_deref(),
+                options.ssl_client_key.as_deref(),
+            )?;
+            connect_with(
+                &config,
+                MakeRustlsConnect::new(tls_config),
+                deadline,
+                conn_error,
+                notifications,
+            )
+            .await
+        }
+    }
+}
+
+/// A connection of its own that `LISTEN`s on channels. Dropping it closes the connection.
+pub(crate) struct PgListener {
+    _client: Client,
+    task: JoinHandle<()>,
+    notifications: mpsc::Receiver<Notification>,
+}
+
+impl PgListener {
+    pub(crate) async fn connect(
+        options: &PostgresOptions,
+        deadline: tokio::time::Instant,
+        channels: &[String],
+    ) -> Result<Self, DatabaseError> {
+        let (sender, notifications) = mpsc::channel(256);
+        let conn_error = Arc::new(Mutex::new(None));
+        let (client, task) = open(options, deadline, &conn_error, Some(sender)).await?;
+        let mut sql = String::new();
+        for channel in channels {
+            sql.push_str("LISTEN ");
+            crate::db::identifier::push_quoted(&mut sql, crate::db::Driver::Postgres, channel);
+            sql.push(';');
+        }
+        let listening = match tokio::time::timeout_at(deadline, client.batch_execute(&sql)).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => Err(map_pg_error(&error, None)),
+            Err(_) => Err(DatabaseError::PoolTimedOut),
+        };
+        if let Err(error) = listening {
+            task.abort();
+            return Err(error);
+        }
+
+        Ok(Self {
+            _client: client,
+            task,
+            notifications,
+        })
+    }
+
+    /// The next notification, or `None` once the connection is lost.
+    pub(crate) async fn recv(&mut self) -> Option<Notification> {
+        self.notifications.recv().await
+    }
+}
+
+impl Drop for PgListener {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 pub(crate) struct PgConn {
@@ -72,63 +223,8 @@ impl PgConn {
         options: &PostgresOptions,
         deadline: tokio::time::Instant,
     ) -> Result<Self, DatabaseError> {
-        let mut config = tokio_postgres::Config::new();
-        if let Some(socket) = &options.socket {
-            // tokio-postgres only connects through a socket path on Unix.
-            #[cfg(unix)]
-            config.host_path(socket);
-            #[cfg(not(unix))]
-            return Err(DatabaseError::Io(std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
-                format!(
-                    "PostgreSQL can't connect through the Unix socket {} on this platform",
-                    socket.display()
-                ),
-            )));
-        } else {
-            config.host(&options.host);
-        }
-        config.port(options.port);
-        config.user(&options.username);
-        if let Some(password) = &options.password {
-            config.password(password);
-        }
-        if let Some(database) = &options.database {
-            config.dbname(database);
-        }
-        if let Some(application_name) = &options.application_name {
-            config.application_name(application_name);
-        }
-        if let Some(pg_options) = &options.options {
-            config.options(pg_options);
-        }
-
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            return Err(DatabaseError::PoolTimedOut);
-        }
-        config.connect_timeout(remaining);
-
         let conn_error = Arc::new(Mutex::new(None));
-        let (client, task) = match options.ssl_mode {
-            SslMode::Disable => {
-                config.ssl_mode(tokio_postgres::config::SslMode::Disable);
-                connect_with(&config, NoTls, deadline, &conn_error).await?
-            }
-            mode => {
-                config.ssl_mode(match mode {
-                    SslMode::Prefer => tokio_postgres::config::SslMode::Prefer,
-                    _ => tokio_postgres::config::SslMode::Require,
-                });
-                let tls_config = tls::client_config(
-                    mode,
-                    options.ssl_root_cert.as_deref(),
-                    options.ssl_client_cert.as_deref(),
-                    options.ssl_client_key.as_deref(),
-                )?;
-                connect_with(&config, MakeRustlsConnect::new(tls_config), deadline, &conn_error).await?
-            }
-        };
+        let (client, task) = open(options, deadline, &conn_error, None).await?;
 
         let mut conn = Self {
             client,

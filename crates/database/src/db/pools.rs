@@ -399,6 +399,23 @@ impl Pool {
         Ok(Cow::Owned(options))
     }
 
+    /// Open a connection outside the pool that `LISTEN`s on `channels`.
+    #[cfg(feature = "database-postgres")]
+    pub(crate) async fn listen(
+        &self,
+        channels: &[String],
+    ) -> std::result::Result<super::driver::postgres::PgListener, DatabaseError> {
+        let deadline = tokio::time::Instant::now() + self.acquire_timeout;
+        let options = self.connect_options(deadline).await?;
+        match &*options {
+            DriverOptions::Postgres(options) => {
+                super::driver::postgres::PgListener::connect(options, deadline, channels).await
+            }
+            #[allow(unreachable_patterns, reason = "other drivers may be disabled")]
+            _ => Err(DatabaseError::Protocol("only PostgreSQL connections can listen".into())),
+        }
+    }
+
     fn checkout(self: &Arc<Self>, conn: DriverConn, created_at: Moment, permit: OwnedSemaphorePermit) -> Lease {
         self.state().checked_out += 1;
         Lease {
@@ -742,6 +759,14 @@ impl Group {
         }
 
         Ok(pools)
+    }
+
+    /// The pool this group prefers, for a connection of its own outside the pool.
+    #[cfg(feature = "database-postgres")]
+    pub(super) async fn preferred_pool(&self, entry: &Entry, endpoint: Option<&Endpoint>) -> Result<Arc<Pool>> {
+        let pools = self.pools(entry, endpoint).await?;
+        let index = self.preferred.load(Ordering::Acquire) % pools.len();
+        Ok(Arc::clone(&pools[index]))
     }
 
     fn preferred(&self, state: Option<&RoutingState>, count: usize) -> Result<usize> {

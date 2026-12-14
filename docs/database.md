@@ -29,6 +29,7 @@
     - [Adding connections at runtime](#laziness-and-dynamic-connections)
 - [Read and write connections](#read-and-write-connections)
     - [Preventing stale reads across requests](#preventing-stale-database-reads)
+- [PostgreSQL notifications](#postgres-notifications)
 - [Listening for queries](#query-diagnostics)
 - [Testing](#testing)
 
@@ -1098,6 +1099,39 @@ web.append(PreventStaleDatabaseReads::new(5.seconds()));
 ```
 
 The middleware must run after `StartSession`. When you use the database session driver, Laravel loads the session from the writer even before the middleware runs. Reads from other sessions and on other connections keep their usual routing.
+
+<a name="postgres-notifications"></a>
+## PostgreSQL notifications
+
+PostgreSQL's `LISTEN` and `NOTIFY` let one process tell every other process connected to the same database that something changed, without a Redis server in between. For example, each server running your application may hold requests open until a record changes, and the server that saves the change wakes the requests on all of them. Call `notify` with a channel and any `Serialize` payload; strings are sent as they are, while structs are serialized as JSON:
+
+```rust
+use laravel::db;
+
+db::default_connection()?.notify("orders", OrderShipped { id: 42 }).await?;
+db::default_connection()?.notify("tables", table.id.to_string()).await?;
+```
+
+Inside a [transaction](#transactions), PostgreSQL holds a notification until the transaction commits and drops it on rollback, so listeners never see a change that didn't happen. A payload must be shorter than 8,000 bytes, so send an ID and let listeners read the record instead of sending the record itself.
+
+Calling `subscribe` opens a connection of its own to the writer, outside the pool, runs `LISTEN` for each channel, and returns an async stream of notifications. A subscription listens until you drop the stream, so start it once, in a [background task](tasks.md) or a [console command](console.md):
+
+```rust
+use laravel::db;
+use laravel::stream::StreamExt;
+
+let mut notifications = db::default_connection()?.subscribe("orders").await?;
+
+while let Some(notification) = notifications.next().await {
+    let order: OrderShipped = notification.json()?;
+
+    // Handle the shipped order...
+}
+```
+
+Each `Notification` provides `channel()`, `payload()`, `json::<T>()`, and `process_id()`, the server process that sent it. Pass a list such as `["orders", "refunds"]` to subscribe to several channels at once. Channel names are case-sensitive.
+
+If a subscription loses its connection, it reconnects and listens again for up to 30 seconds before ending the stream. PostgreSQL doesn't keep notifications for a disconnected listener, so those sent during a reconnect are lost. Treat a notification as a hint to read the current state from the database, and use a [queue](queues.md) when every message must be handled.
 
 <a name="query-diagnostics"></a>
 ## Listening for queries

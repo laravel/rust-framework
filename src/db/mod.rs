@@ -55,6 +55,9 @@ pub use laravel_database::db::{
     is_lost_connection, is_unique_violation, listen, manager, migrate, query, random, raw, schema, search, seeder, sub,
     table, transaction, transaction_with_attempts, union, union_all, using_connection, vector,
 };
+#[cfg(feature = "database-postgres")]
+#[doc(inline)]
+pub use laravel_database::db::{Channels, Notification, Notifications};
 /// A struct whose fields are columns of a model's table, re-exported here beside its derive.
 #[doc(inline)]
 pub use laravel_database::model::Embed;

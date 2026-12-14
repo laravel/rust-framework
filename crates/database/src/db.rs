@@ -13,6 +13,8 @@ mod json;
 mod literal;
 #[doc(hidden)]
 pub mod migrations;
+#[cfg(feature = "database-postgres")]
+mod notifications;
 mod pools;
 mod query;
 mod row;
@@ -70,6 +72,8 @@ pub use self::migrations::Migrations;
 pub use self::migrations::schema_dump::SchemaDumps;
 #[doc(hidden)]
 pub use self::migrations::{Migration as __Migration, Step as __Step, StepFuture as __StepFuture};
+#[cfg(feature = "database-postgres")]
+pub use self::notifications::{Channels, Notification, Notifications};
 pub(crate) use self::query::RowReader;
 pub use self::query::{Query, QueryResult, ResultSet};
 #[doc(hidden)]
