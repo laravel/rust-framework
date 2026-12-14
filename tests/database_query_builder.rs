@@ -2185,11 +2185,7 @@ async fn chunk_by_id_preserves_postgres_parameter_types_during_column_discovery(
         .join("export_items as peers", col("items.id").eq(col("peers.id")))
         .select((db::raw!("concat({batch}, ':', items.name)"), "items.id"));
 
-    let ordinary = query
-        .clone()
-        .order_by("items.id")
-        .get::<(String, i64)>()
-        .await?;
+    let ordinary = query.clone().order_by("items.id").get::<(String, i64)>().await?;
     assert_eq!(
         ordinary,
         [
@@ -2200,11 +2196,7 @@ async fn chunk_by_id_preserves_postgres_parameter_types_during_column_discovery(
     );
 
     // This is the failing case: same projection, but chunked by the joined key.
-    let pages: Vec<Vec<(String, i64)>> = query
-        .clone()
-        .chunk_by_id(2, "items.id")
-        .try_collect()
-        .await?;
+    let pages: Vec<Vec<(String, i64)>> = query.clone().chunk_by_id(2, "items.id").try_collect().await?;
     assert_eq!(pages, [ordinary[..2].to_vec(), ordinary[2..].to_vec()]);
 
     // Control: aliasing the raw selection avoids the untyped column-discovery probe.
