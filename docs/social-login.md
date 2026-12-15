@@ -318,10 +318,15 @@ let credentials = Credentials {
 };
 
 // Redirect...
-social::provider(Provider::GOOGLE).client(credentials).redirect()
+social::provider(Provider::GOOGLE)
+    .client(credentials)
+    .redirect()
 
 // Callback...
-let profile = social::provider(Provider::GOOGLE).client(credentials).user().await?;
+let profile = social::provider(Provider::GOOGLE)
+    .client(credentials)
+    .user()
+    .await?;
 ```
 
 When using `client`, Laravel ignores the provider's environment variables, so you may leave them unset. Make sure each callback URL you supply is registered with your OAuth provider.
