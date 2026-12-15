@@ -156,7 +156,7 @@ By contrast, `cursor_paginate` queries directly for rows after the previous page
 
 ```sql
 SELECT * FROM posts
-WHERE created_at < ? OR (created_at = ? AND id < ?)
+WHERE (created_at, id) < (?, ?)
 ORDER BY created_at DESC, id DESC
 LIMIT 16
 ```

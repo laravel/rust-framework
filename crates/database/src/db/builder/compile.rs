@@ -388,6 +388,7 @@ impl Compiler<'_> {
             ConditionKind::Any(conditions) => self.group(conditions, Group::Or, group),
             ConditionKind::Not(inner) => self.negation(inner),
             ConditionKind::Compare(left, operator, right) => self.compare(left, *operator, right),
+            ConditionKind::CompareRow(pairs, operator) => self.compare_row(pairs, *operator, group),
             ConditionKind::In(expr, list) => self.is_in(expr, list, false),
             ConditionKind::Null(expr) => self.is_null(expr, false),
             ConditionKind::Distinct(left, right) => self.distinct(left, right, false),
@@ -446,15 +447,74 @@ impl Compiler<'_> {
 
     fn compare(&mut self, left: &Expr, operator: Operator, right: &Expr) -> Result<()> {
         let operand = self.compared(left, &[right])?;
-        self.sql.push_str(match operator {
-            Operator::Eq => " = ",
-            Operator::Ne => " <> ",
-            Operator::Lt => " < ",
-            Operator::Le => " <= ",
-            Operator::Gt => " > ",
-            Operator::Ge => " >= ",
-        });
+        self.sql.push_str(operator_sql(operator));
         self.operand(right, operand)
+    }
+
+    /// Compare two tuples lexicographically. PostgreSQL and SQLite use a row comparison so a
+    /// composite B-tree index seeks past tied leading values. MySQL and MariaDB expand the check
+    /// into nested `OR` branches because MySQL falls back to a full index scan on row comparisons
+    /// with `ORDER BY ... LIMIT`.
+    fn compare_row(&mut self, pairs: &[(Expr, Expr)], operator: Operator, group: Group) -> Result<()> {
+        match pairs {
+            [] => {
+                self.sql.push_str("1 = 1");
+                Ok(())
+            }
+            [(left, right)] => self.compare(left, operator, right),
+            pairs if matches!(self.driver, Driver::Postgres | Driver::Sqlite) => {
+                let mut operands = Vec::with_capacity(pairs.len());
+                self.sql.push('(');
+                for (index, (left, right)) in pairs.iter().enumerate() {
+                    self.separator(index, ", ");
+                    operands.push(self.compared(left, &[right])?);
+                }
+                self.sql.push(')');
+                self.sql.push_str(operator_sql(operator));
+                self.sql.push('(');
+                for (index, ((_, right), operand)) in pairs.iter().zip(operands).enumerate() {
+                    self.separator(index, ", ");
+                    self.operand(right, operand)?;
+                }
+                self.sql.push(')');
+
+                Ok(())
+            }
+            pairs => self.compare_row_expanded(pairs, operator, group),
+        }
+    }
+
+    fn compare_row_expanded(&mut self, pairs: &[(Expr, Expr)], operator: Operator, parent: Group) -> Result<()> {
+        match pairs {
+            [(left, right)] => self.compare(left, operator, right),
+            [(left, right), rest @ ..] => {
+                let strict = match operator {
+                    Operator::Le => Operator::Lt,
+                    Operator::Ge => Operator::Gt,
+                    other => other,
+                };
+                let parenthesized = parent != Group::Top && parent != Group::Or;
+                if parenthesized {
+                    self.sql.push('(');
+                }
+                self.compare(left, strict, right)?;
+                self.sql.push_str(" or ");
+                self.parenthesized(|compiler| {
+                    compiler.compare(left, Operator::Eq, right)?;
+                    compiler.sql.push_str(" and ");
+                    compiler.compare_row_expanded(rest, operator, Group::And)
+                })?;
+                if parenthesized {
+                    self.sql.push(')');
+                }
+
+                Ok(())
+            }
+            [] => {
+                self.sql.push_str("1 = 1");
+                Ok(())
+            }
+        }
     }
 
     fn is_null(&mut self, expr: &Expr, negated: bool) -> Result<()> {
@@ -1664,6 +1724,17 @@ fn choosing_clause(query: &Select, filter: bool) -> Option<&'static str> {
     ]
     .into_iter()
     .find_map(|(used, clause)| used.then_some(clause))
+}
+
+const fn operator_sql(operator: Operator) -> &'static str {
+    match operator {
+        Operator::Eq => " = ",
+        Operator::Ne => " <> ",
+        Operator::Lt => " < ",
+        Operator::Le => " <= ",
+        Operator::Gt => " > ",
+        Operator::Ge => " >= ",
+    }
 }
 
 fn different_columns(index: usize) -> crate::Error {
