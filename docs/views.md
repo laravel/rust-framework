@@ -203,7 +203,8 @@ use std::sync::Arc;
 
 use laravel::prelude::*;
 use laravel::view::View;
-use laravel::view::minijinja::value::{Object, Value};
+use laravel::view::minijinja::value::{Object, Value, from_args};
+use laravel::view::minijinja::{Error, ErrorKind, State};
 
 #[derive(Debug)]
 struct Entry {
@@ -211,10 +212,19 @@ struct Entry {
 }
 
 impl Object for Entry {
-    fn get_value(self: &Arc<Self>, key: &Value) -> Option<Value> {
-        match key.as_str()? {
-            "url" => Some(Value::from(format!("/blog/{}", self.slug))),
-            _ => None,
+    fn call_method(
+        self: &Arc<Self>,
+        _state: &State<'_, '_>,
+        method: &str,
+        args: &[Value],
+    ) -> Result<Value, Error> {
+        match method {
+            "url" => {
+                let (section,): (&str,) = from_args(args)?;
+
+                Ok(Value::from(format!("/{section}/{}", self.slug)))
+            }
+            _ => Err(Error::from(ErrorKind::UnknownMethod)),
         }
     }
 }
@@ -226,7 +236,15 @@ pub async fn show() -> View {
 }
 ```
 
-Your template (along with its layout and includes) can then read `{{ entry.url }}`. Values passed with `with_value` take precedence over regular data or markup with the same name. Because these values are specific to MiniJinja, they aren't serialized into view data and won't be visible to assertions like `assert_view_has`.
+Your template (along with its layout and includes) can then invoke the method directly:
+
+```html
+<!-- resources/views/entries/show.html -->
+
+<a href="{{ entry.url('blog') }}">Read post</a>
+```
+
+Values passed with `with_value` take precedence over regular data or markup with the same name. Because these values are specific to MiniJinja, they aren't serialized into view data and won't be visible to assertions like `assert_view_has`.
 
 <a name="rendering-fragments"></a>
 ## Rendering fragments
