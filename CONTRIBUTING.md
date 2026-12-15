@@ -7,7 +7,7 @@ Thank you for helping improve Laravel for Rust! The best way to contribute is to
 This repository doesn't accept pull requests from outside contributors. Instead, every change starts as an issue:
 
 1. You open an issue that describes a bug or a feature idea.
-2. The issue is labeled `bug` or `enhancement`. Once a bug is confirmed, it also gets a priority, from `p1` for the most urgent to `p3`.
+2. The issue is automatically labeled `bug` or `enhancement`. Once a bug is confirmed, it also gets a priority, from `p1` for the most urgent to `p3`.
 3. When the Laravel team labels the issue `approved`, an agent picks it up and labels it `in progress`. The agent makes the change and opens a pull request that links back to your issue, so you can follow along there.
 
 If we need more details before we can act on an issue, we'll ask in its comments.
