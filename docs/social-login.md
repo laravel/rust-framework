@@ -12,7 +12,7 @@
     - [Linking existing accounts](#linking-existing-accounts)
     - [When the user cancels](#when-the-user-cancels)
     - [Access scopes and optional parameters](#access-scopes-and-optional-parameters)
-    - [Choosing the client for each login](#choosing-the-client-for-each-login)
+    - [Dynamic client credentials](#dynamic-client-credentials)
 - [Retrieving user details](#retrieving-user-details)
     - [Restricting logins to your organization](#restricting-logins-to-your-organization)
 - [Adding providers](#adding-providers)
@@ -302,35 +302,29 @@ social::provider(Provider::GOOGLE).with([("prompt", "select_account")]).redirect
 
 Social login sets `state`, `scope`, `redirect_uri`, and a few other parameters itself, and `with` panics if you pass one of them. Use `scopes` to ask for scopes.
 
-<a name="choosing-the-client-for-each-login"></a>
-### Choosing the client for each login
+<a name="dynamic-client-credentials"></a>
+### Dynamic client credentials
 
-Laravel reads each provider's OAuth client from your `.env` file. When the client depends on the login instead, such as a client that each customer stores in your database, pass it to `client`. Its `redirect` sets the callback URL, which may carry a query string of its own. Pass the same client in your callback route, since Laravel needs its secret to finish the login:
+By default, Laravel reads each provider's OAuth credentials from your `.env` file. If your application needs to load credentials dynamically at runtime (for example, in a multi-tenant app where each team stores its own OAuth client in the database), you may pass a `Credentials` struct to the `client` method on both the redirect and callback:
 
 ```rust
 use laravel::auth::social::{self, Provider};
 use laravel::config::social::Credentials;
-use laravel::prelude::*;
 
-fn client(team: &Team) -> Credentials {
-    Credentials {
-        client_id: team.google_client_id.clone(),
-        client_secret: team.google_client_secret.clone(),
-        redirect: Some(format!("/auth/google/callback?team={}", team.id)),
-    }
-}
+let credentials = Credentials {
+    client_id: team.google_client_id.clone(),
+    client_secret: team.google_client_secret.clone(),
+    redirect: Some(format!("/auth/google/callback?team={}", team.id)),
+};
 
-pub async fn redirect(team: Team) -> laravel::Result<Redirect> {
-    social::provider(Provider::GOOGLE).client(client(&team)).redirect()
-}
+// Redirect...
+social::provider(Provider::GOOGLE).client(credentials).redirect()
 
-pub async fn callback(team: Team) -> laravel::Result<Redirect> {
-    let profile = social::provider(Provider::GOOGLE).client(client(&team)).user().await?;
-    // ...
-}
+// Callback...
+let profile = social::provider(Provider::GOOGLE).client(credentials).user().await?;
 ```
 
-Register each callback URL with the provider, as you would `/auth/google/callback`. These logins don't read the provider's environment variables, so you may leave them unset.
+When using `client`, Laravel ignores the provider's environment variables, so you may leave them unset. Make sure each callback URL you supply is registered with your OAuth provider.
 
 <a name="retrieving-user-details"></a>
 ## Retrieving user details
