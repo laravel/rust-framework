@@ -125,13 +125,139 @@ async fn transaction_statements_are_refused_and_returning_prints_rows() {
 }
 
 #[tokio::test]
-async fn sandbox_skips_the_production_confirmation() {
+async fn sandbox_still_asks_in_production() {
     let directory = TempDir::new("tinker-production");
     let app = application(&directory, Env::default());
 
     app.command("tinker --sandbox -e .connection")
         .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("Command cancelled.")
+        .assert_output_missing("primary");
+}
+
+#[tokio::test]
+async fn sandbox_force_skips_the_production_confirmation() {
+    let directory = TempDir::new("tinker-production-force");
+    let app = application(&directory, Env::default());
+
+    app.command("tinker --sandbox --force -e .connection")
+        .await
         .assert_successful()
         .assert_output_contains("primary")
         .assert_error_output_contains("Rolled back the sandbox transaction.");
+}
+
+#[tokio::test]
+async fn sandbox_refuses_cache_writes() {
+    let directory = TempDir::new("tinker-cache");
+    let app = local(&directory);
+    let refused = "cache writes are not rolled back; disabled in --sandbox";
+
+    app.command("tinker --sandbox -e '.cache put name Taylor'")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains(refused);
+
+    app.command("tinker --sandbox -e '.cache forget name'")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains(refused);
+}
+
+#[tokio::test]
+async fn a_with_query_that_calls_replace_prints_the_row() {
+    let directory = TempDir::new("tinker-replace");
+    let app = local(&directory);
+
+    app.command("tinker -e \"with x as (select 'abc' as a) select replace(a,'a','z') from x\"")
+        .await
+        .assert_successful()
+        .assert_output_contains("zbc")
+        .assert_error_output_contains("(1 row)")
+        .assert_error_output_missing("affected");
+}
+
+#[tokio::test]
+async fn a_parenthesized_union_prints_both_rows() {
+    let directory = TempDir::new("tinker-union");
+    let app = local(&directory);
+
+    // SQLite rejects a statement that starts with `(`, so this is the same union in a form it runs.
+    app.command("tinker -e 'select * from (select 1) union select * from (select 2)'")
+        .await
+        .assert_successful()
+        .assert_output_contains("1")
+        .assert_output_contains("2")
+        .assert_error_output_contains("(2 rows)")
+        .assert_error_output_missing("affected");
+}
+
+async fn sandbox_continues_after_a_failed_statement(app: Application) {
+    app.command("tinker -e 'create table notes (body text)'")
+        .await
+        .assert_successful();
+
+    app.command("tinker --sandbox -e 'savepoint user_sp'")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("Transaction statements stay out of the sandbox");
+
+    app.command("tinker --sandbox")
+        .expects_question("local*>", "select missing_column from notes;")
+        .expects_question("local*>", "insert into notes (body) values ('kept');")
+        .expects_question("local*>", "select body from notes;")
+        .expects_question("local*>", ".exit")
+        .await
+        .assert_successful()
+        .assert_output_contains("kept")
+        .assert_error_output_contains("missing_column")
+        .assert_error_output_contains("Rolled back the sandbox transaction.");
+
+    app.command("tinker -e 'select body from notes'")
+        .await
+        .assert_successful()
+        .assert_output_missing("kept")
+        .assert_error_output_contains("0 rows");
+}
+
+#[tokio::test]
+async fn a_failed_sandbox_statement_does_not_block_the_next_insert() {
+    let directory = TempDir::new("tinker-savepoint");
+    sandbox_continues_after_a_failed_statement(local(&directory)).await;
+}
+
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn postgres_sandbox_continues_after_a_failed_statement() -> laravel::Result<()> {
+    let url = std::env::var("LARAVEL_TEST_POSTGRES_URL")?;
+    let connection = crate::support::fresh_database(&url, "tinker_savepoint").await?;
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_ENV", "local")]))
+        .with_config(move |config, _| {
+            config.database.default = "primary".into();
+            config.database.connections.insert("primary".into(), connection);
+        })
+        .create();
+    sandbox_continues_after_a_failed_statement(app).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_large_select_prints_100_rows_and_stops() {
+    let directory = TempDir::new("tinker-limit");
+    let app = local(&directory);
+
+    app.command(
+        "tinker -e 'create table marks (label text)' -e \"with recursive seq(n) as (select 1 union all select n + 1 from seq where n < 1000) insert into marks (label) select printf('n-%04d', n) from seq\" -e 'select label from marks order by label'",
+    )
+    .await
+    .assert_successful()
+    .assert_output_contains("n-0001")
+    .assert_output_contains("n-0100")
+    .assert_output_missing("n-0101")
+    .assert_output_missing("n-1000")
+    .assert_error_output_contains("more than 100 rows")
+    .assert_error_output_contains("Showing the first 100 rows");
 }

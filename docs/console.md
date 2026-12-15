@@ -843,7 +843,7 @@ You can pipe a script on stdin:
 echo "select count(*) from users;" | laravel tinker
 ```
 
-In production, `tinker` asks you to confirm before it opens the session. `--force` skips that question. `--no-interaction` with no `-e` exits with an error, so a deploy script doesn't wait on a prompt.
+In production, `tinker` asks you to confirm before it opens the session. Only `--force` skips that question. `--sandbox` does not. Laravel prompts only when `APP_ENV` is exactly `production`. The name is case-sensitive, so `prod` and `Production` do not prompt. Other commands share this check. With `--no-interaction` and no `--force`, the confirmation's default is no, so the command is cancelled. `--no-interaction` with no `-e` exits with an error, so a deploy script doesn't wait on a prompt.
 
 ### Sandbox
 
@@ -853,9 +853,11 @@ In production, `tinker` asks you to confirm before it opens the session. `--forc
 laravel tinker --sandbox
 ```
 
-The prompt gains a star, such as `local*>`, and the session names the connection it will roll back. `.connection` stays on that connection for the whole sandbox. `begin`, `commit`, `rollback`, and the other transaction statements stay out of the sandbox, because the session already owns the transaction. On MySQL and MariaDB, a schema change commits the transaction, so a `create` or `alter` in the sandbox can remain after you exit. Inserts, updates, and deletes still roll back.
+The prompt gains a star, such as `local*>`, and the session names the connection it will roll back. `.connection` stays on that connection for the whole sandbox. Inserts, updates, and deletes of rows roll back when you exit.
 
-Each statement outside a sandbox runs on its own checkout from the pool. The console refuses those transaction statements there too, and tells you to use `tinker --sandbox`, so a `begin` you type cannot stay open on a pooled connection.
+The sandbox does not roll back everything. `.cache put` and `.cache forget` are refused, because a cache write hits the real store and `.cache get` still runs. On MySQL and MariaDB, a `create` or `alter` commits the transaction, so the schema change can remain after you exit. On PostgreSQL, a rolled-back `insert` can still consume a sequence value, so the next id may skip a value.
+
+The console refuses transaction control, in the sandbox and outside it, so a `begin` you type cannot stay open on a pooled connection. The refused statements are `begin`, `commit`, `commit prepared`, `rollback`, `rollback to`, `rollback prepared`, `savepoint`, `release`, `end`, `abort`, `start transaction`, `prepare transaction`, any statement that starts with `xa`, `lock tables`, and `unlock tables`. `set autocommit`, `set @@autocommit`, `set transaction`, and `set session characteristics as transaction` are refused too. A plain `set`, such as `set search_path`, still runs, and so do `prepare name as select 1` and `lock table`. Case and comments don't hide a refused statement, and `select 1; commit` is refused too. Outside a sandbox, the message tells you to use `tinker --sandbox`.
 
 `--connection` chooses the connection by name:
 
@@ -870,7 +872,7 @@ When the binary is built without a database driver, `.config`, `.cache`, and `.r
 
 End each SQL statement with `;`. You can put several statements on one line. A semicolon inside a string, a comment, or a PostgreSQL dollar quote stays part of the statement. `.exit` while a statement is unfinished discards that statement. `.abort` clears it and stays in the session.
 
-`select`, `explain`, `show`, `pragma`, `values`, `table`, and a `with` query print their rows. The console shows the first 100 rows and reports how many came back. The query still loads every row, so add `LIMIT` when a table is large. An `insert`, `update`, or `delete` that uses `returning` prints the returned rows. Other writes report how many rows they affected. `create`, `alter`, `drop`, and the other schema statements print `Done.`
+`select`, `explain`, `show`, `pragma`, `values`, `table`, and a `with` query print their rows. The console reads at most 101 rows and shows the first 100, without changing your SQL. An empty result prints `0 rows.` A result of 100 rows or fewer reports the exact count, such as `(1 row)` or `(42 rows)`. When another row is waiting, it stops and prints `(more than 100 rows)` and `Showing the first 100 rows. Add LIMIT to fetch fewer.` It does not count the rest. A `--sandbox` session on PostgreSQL still reads the driver's first batch of 1,000 rows, because that cursor fetches in batches. An `insert`, `update`, or `delete` that uses `returning` loads every returned row, then applies the same 100-row display. Other writes report how many rows they affected. `create`, `alter`, `drop`, and the other schema statements print `Done.`
 
 In the prompt, a failed statement prints its error and the session continues. With `-e`, and with a script piped on stdin, the first error exits with status `1`.
 
@@ -884,8 +886,8 @@ In the prompt, a failed statement prints its error and the session continues. Wi
 | `.config` | List a fixed set of configuration values |
 | `.config app.name` | Print one value. `app.key` prints `(set)` or `(not set)`, and `app.previous_keys` prints how many keys are stored |
 | `.cache get key` | Read a value from the default cache store |
-| `.cache put key value` | Store the rest of the line as a string for 60 minutes |
-| `.cache forget key` | Remove a value |
+| `.cache put key value` | Store the rest of the line as a string for 60 minutes. Refused in `--sandbox` |
+| `.cache forget key` | Remove a value. Refused in `--sandbox` |
 | `.routes` | List the method, URI, and handler of each route |
 | `.tables` | List the tables on the current connection |
 | `.schema posts` | List the columns of one table |

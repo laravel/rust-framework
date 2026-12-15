@@ -68,12 +68,9 @@ impl Tinker {
         Ok(0)
     }
 
-    /// `--force` and `--sandbox` both skip the production confirmation.
+    /// `--force` skips the production confirmation.
     fn skip_confirmation(&self) -> bool {
-        let skip = self.force;
-        #[cfg(feature = "database")]
-        let skip = skip || self.sandbox;
-        skip
+        self.force
     }
 }
 
@@ -269,6 +266,17 @@ impl Session {
         self.sandbox || self.connection.is_some()
     }
 
+    /// Cache writes hit the real store, so a sandbox cannot roll them back.
+    fn refuses_cache_writes(&self) -> bool {
+        #[cfg(not(feature = "database"))]
+        let _ = self;
+        #[cfg(feature = "database")]
+        let refused = self.sandbox;
+        #[cfg(not(feature = "database"))]
+        let refused = false;
+        refused
+    }
+
     fn prompt(&self) -> String {
         if !self.pending.is_empty() {
             return "->".to_owned();
@@ -351,7 +359,7 @@ impl Session {
         let (name, args) = split_first(body);
         match name.to_ascii_lowercase().as_str() {
             "config" => show_config(console, args),
-            "cache" => cache_command(console, args).await,
+            "cache" => cache_command(console, args, self.refuses_cache_writes()).await,
             "routes" => {
                 show_routes(app, console);
                 Ok(())
@@ -515,9 +523,13 @@ fn session_driver(driver: &crate::config::session::Driver) -> String {
     }
 }
 
-async fn cache_command(console: &mut Console, args: &str) -> Result<()> {
+async fn cache_command(console: &mut Console, args: &str, sandbox: bool) -> Result<()> {
     let (verb, rest) = split_first(args);
-    match verb.to_ascii_lowercase().as_str() {
+    let verb = verb.to_ascii_lowercase();
+    if sandbox && matches!(verb.as_str(), "put" | "forget") {
+        return Err(Error::msg("cache writes are not rolled back; disabled in --sandbox"));
+    }
+    match verb.as_str() {
         "get" => cache_get(console, one_key(rest, "get")?).await,
         "forget" => cache_forget(console, one_key(rest, "forget")?).await,
         "put" => {
@@ -718,16 +730,29 @@ impl Session {
     }
 
     async fn execute_sql(&mut self, console: &mut Console, sql: &str) -> Result<()> {
-        match classify(sql) {
+        let kind = classify(sql);
+        if kind == StatementKind::Transaction {
+            return Err(Error::msg(transaction_message(self.sandbox)));
+        }
+
+        // A Postgres error aborts the open transaction. The savepoint is internal SQL, so it does
+        // not pass through `classify` and a user-typed `savepoint` stays refused.
+        let guarded = self.begin_statement_savepoint().await?;
+        let result = self.run_classified(console, sql, kind).await;
+        if guarded {
+            self.finish_statement_savepoint(result.as_ref().err()).await?;
+        }
+        result
+    }
+
+    async fn run_classified(&mut self, console: &mut Console, sql: &str, kind: StatementKind) -> Result<()> {
+        match kind {
             StatementKind::Transaction => Err(Error::msg(transaction_message(self.sandbox))),
-            StatementKind::Query => {
-                let rows = self.select(sql).await?;
-                show_rows(console, &rows);
-                Ok(())
-            }
+            StatementKind::Query => self.show_select(console, sql).await,
             StatementKind::Returning => {
                 let rows = self.returning(sql).await?;
-                show_rows(console, &rows);
+                let truncated = rows.len() > ROW_LIMIT;
+                show_rows(console, &rows[..rows.len().min(ROW_LIMIT)], truncated);
                 Ok(())
             }
             StatementKind::Done => {
@@ -743,14 +768,68 @@ impl Session {
         }
     }
 
-    async fn select(&mut self, sql: &str) -> Result<Vec<crate::db::Row>> {
-        self.ensure_open().await?;
-        let sql = trusted_sql(sql);
-        match self.database.as_mut() {
-            Some(OpenDatabase::Connection(connection)) => connection.query(sql).select().await,
-            Some(OpenDatabase::Transaction(transaction)) => transaction.query(sql).select().await,
-            None => Err(Error::msg("the database is not open")),
+    /// Postgres needs a savepoint so one failed statement does not abort the sandbox transaction.
+    ///
+    /// SQLite accepts the same statements and does not commit around them. MySQL and MariaDB are
+    /// left alone: a statement error does not abort their transaction, and a schema change commits
+    /// it, which would discard the savepoint.
+    async fn begin_statement_savepoint(&mut self) -> Result<bool> {
+        if !self.sandbox {
+            return Ok(false);
         }
+        self.ensure_open().await?;
+        let Some(OpenDatabase::Transaction(transaction)) = self.database.as_ref() else {
+            return Ok(false);
+        };
+        if !matches!(
+            transaction.driver(),
+            crate::db::Driver::Postgres | crate::db::Driver::Sqlite
+        ) {
+            return Ok(false);
+        }
+        self.savepoint_sql("SAVEPOINT tinker_stmt").await?;
+        Ok(true)
+    }
+
+    async fn finish_statement_savepoint(&mut self, error: Option<&Error>) -> Result<()> {
+        match error {
+            None => self.savepoint_sql("RELEASE SAVEPOINT tinker_stmt").await,
+            Some(error) => match self.savepoint_sql("ROLLBACK TO SAVEPOINT tinker_stmt").await {
+                Ok(()) => Ok(()),
+                Err(rollback) => Err(rollback.context(error)),
+            },
+        }
+    }
+
+    /// Run savepoint control without classifying it. User SQL still goes through `execute_sql`.
+    async fn savepoint_sql(&mut self, sql: &str) -> Result<()> {
+        let Some(OpenDatabase::Transaction(transaction)) = self.database.as_mut() else {
+            return Ok(());
+        };
+        transaction.query(trusted_sql(sql)).statement().await?;
+        Ok(())
+    }
+
+    /// Read at most 101 rows and stop. The user's SQL is sent unchanged.
+    ///
+    /// `Query::cursor` streams from SQLite and MySQL, and from PostgreSQL outside a transaction.
+    /// Dropping it asks the driver to stop. Inside a transaction, which is what `--sandbox` holds,
+    /// PostgreSQL's cursor fetches 1,000 rows per batch, so that first batch is larger than this cap.
+    /// `insert_returning_all` still collects every returned row.
+    async fn show_select(&mut self, console: &mut Console, sql: &str) -> Result<()> {
+        self.ensure_open().await?;
+        let sql = sql.to_owned();
+        let (rows, truncated) = match self.database.as_mut() {
+            Some(OpenDatabase::Connection(connection)) => {
+                take_limited(connection.query(trusted_sql(&sql)).cursor()).await?
+            }
+            Some(OpenDatabase::Transaction(transaction)) => {
+                take_limited(transaction.query(trusted_sql(&sql)).cursor()).await?
+            }
+            None => return Err(Error::msg("the database is not open")),
+        };
+        show_rows(console, &rows, truncated);
+        Ok(())
     }
 
     async fn returning(&mut self, sql: &str) -> Result<Vec<crate::db::Row>> {
@@ -819,8 +898,26 @@ fn affected(count: u64) -> String {
 #[cfg(feature = "database")]
 const ROW_LIMIT: usize = 100;
 
+/// Pull one row past the display cap so a longer result is visible without counting it.
 #[cfg(feature = "database")]
-fn show_rows(console: &mut Console, rows: &[crate::db::Row]) {
+async fn take_limited(
+    mut cursor: impl crate::stream::Stream<Item = Result<crate::db::Row>> + Unpin,
+) -> Result<(Vec<crate::db::Row>, bool)> {
+    use crate::stream::TryStreamExt;
+
+    let mut rows = Vec::new();
+    while rows.len() <= ROW_LIMIT {
+        match cursor.try_next().await? {
+            Some(row) => rows.push(row),
+            None => return Ok((rows, false)),
+        }
+    }
+    rows.truncate(ROW_LIMIT);
+    Ok((rows, true))
+}
+
+#[cfg(feature = "database")]
+fn show_rows(console: &mut Console, rows: &[crate::db::Row], truncated: bool) {
     if rows.is_empty() {
         console.info("0 rows.");
         return;
@@ -828,10 +925,8 @@ fn show_rows(console: &mut Console, rows: &[crate::db::Row]) {
 
     let headers: Vec<String> = rows[0].column_names().iter().map(|name| (*name).to_owned()).collect();
     let width = rows[0].len();
-    let shown = rows.len().min(ROW_LIMIT);
     let body = rows
         .iter()
-        .take(shown)
         .map(|row| {
             (0..width)
                 .map(|index| Cell::new(format_cell(row, index)))
@@ -840,12 +935,11 @@ fn show_rows(console: &mut Console, rows: &[crate::db::Row]) {
         .collect::<Vec<_>>();
     let header_refs: Vec<&str> = headers.iter().map(String::as_str).collect();
     console.listing(header_refs, body);
-    console.info(row_count(rows.len()));
-    if rows.len() > ROW_LIMIT {
-        console.warn(format!(
-            "Showing {ROW_LIMIT} of {} rows. The query loaded every row. Add LIMIT to fetch fewer.",
-            rows.len()
-        ));
+    if truncated {
+        console.info("(more than 100 rows)");
+        console.warn(format!("Showing the first {ROW_LIMIT} rows. Add LIMIT to fetch fewer."));
+    } else {
+        console.info(row_count(rows.len()));
     }
 }
 
@@ -943,20 +1037,20 @@ enum StatementKind {
 
 #[cfg_attr(not(feature = "database"), allow(dead_code))]
 fn classify(sql: &str) -> StatementKind {
-    let found = words(sql);
-    let leading = found.depth0.first().map(String::as_str).unwrap_or("");
-    if is_transaction(leading, &found.depth0) {
+    if is_transaction(sql) {
         return StatementKind::Transaction;
     }
 
-    let write = |word: &str| matches!(word, "insert" | "update" | "delete" | "replace");
-    let has_write = found.all.iter().any(|word| write(word));
-    let has_returning = found.all.iter().any(|word| word == "returning");
+    // A `with` query is whatever follows the CTE list. `replace` is a write only as
+    // `replace into`; `replace(...)` is the string function.
+    let statement = main_statement(sql);
+    let leading = statement.keyword.as_str();
     let reads = matches!(leading, "select" | "explain" | "show" | "pragma" | "values" | "table");
-    if reads || (leading == "with" && !has_write) {
+    if reads {
         return StatementKind::Query;
     }
-    if has_returning && (write(leading) || (leading == "with" && has_write)) {
+    let write = matches!(leading, "insert" | "update" | "delete") || statement.replace_into;
+    if statement.returning && write {
         return StatementKind::Returning;
     }
     if matches!(
@@ -979,12 +1073,215 @@ fn classify(sql: &str) -> StatementKind {
     StatementKind::Affected
 }
 
+/// The statement that remains after a leading `with` clause.
 #[cfg_attr(not(feature = "database"), allow(dead_code))]
-fn is_transaction(leading: &str, depth0: &[String]) -> bool {
-    matches!(
+struct MainStatement {
+    keyword: String,
+    /// `replace into`, rather than the `replace` function.
+    replace_into: bool,
+    /// `returning` on this statement, outside the CTE list and nested queries.
+    returning: bool,
+}
+
+/// The verb of the statement that runs, after any CTE list.
+///
+/// Parentheses, keywords, and words inside string literals, quoted identifiers, and comments stay
+/// out of the walk, so a CTE body cannot decide the statement. Leading whitespace and comments are
+/// already discarded. Any number of opening parentheses before the verb are skipped too, so
+/// `(select 1)` is still a query.
+#[cfg_attr(not(feature = "database"), allow(dead_code))]
+fn main_statement(sql: &str) -> MainStatement {
+    let tokens = statement_tokens(sql);
+    let mut index = 0;
+    while matches!(tokens.get(index), Some(Tok::Open)) {
+        index += 1;
+    }
+    if word(&tokens, index) == Some("with") {
+        index = after_cte_list(&tokens, index + 1);
+    }
+    while index < tokens.len() && word(&tokens, index).is_none() {
+        index += 1;
+    }
+    MainStatement {
+        keyword: word(&tokens, index).unwrap_or("").to_owned(),
+        replace_into: word(&tokens, index) == Some("replace") && followed_by_into(&tokens, index),
+        returning: has_returning(&tokens, index),
+    }
+}
+
+/// The index of the first token after `with [recursive] name [(columns)] as [not] materialized (body), ...`.
+#[cfg_attr(not(feature = "database"), allow(dead_code))]
+fn after_cte_list(tokens: &[Tok], mut index: usize) -> usize {
+    if word(tokens, index) == Some("recursive") {
+        index += 1;
+    }
+    loop {
+        if word(tokens, index).is_some() {
+            index += 1;
+        }
+        if matches!(tokens.get(index), Some(Tok::Open)) {
+            index = skip_parens(tokens, index);
+        }
+        if word(tokens, index) == Some("as") {
+            index += 1;
+        }
+        if word(tokens, index) == Some("not") {
+            index += 1;
+        }
+        if word(tokens, index) == Some("materialized") {
+            index += 1;
+        }
+        if matches!(tokens.get(index), Some(Tok::Open)) {
+            index = skip_parens(tokens, index);
+        }
+        if matches!(tokens.get(index), Some(Tok::Comma)) {
+            index += 1;
+            continue;
+        }
+        break;
+    }
+    index
+}
+
+#[cfg_attr(not(feature = "database"), allow(dead_code))]
+fn skip_parens(tokens: &[Tok], start: usize) -> usize {
+    let mut depth = 0_i32;
+    let mut index = start;
+    while index < tokens.len() {
+        match &tokens[index] {
+            Tok::Open => depth += 1,
+            Tok::Close => {
+                depth -= 1;
+                index += 1;
+                if depth == 0 {
+                    return index;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    index
+}
+
+#[cfg_attr(not(feature = "database"), allow(dead_code))]
+fn followed_by_into(tokens: &[Tok], verb: usize) -> bool {
+    let mut depth = 0_i32;
+    for token in tokens.iter().skip(verb + 1) {
+        match token {
+            Tok::Open => depth += 1,
+            Tok::Close if depth > 0 => depth -= 1,
+            Tok::Word(word) => return depth == 0 && word == "into",
+            Tok::Close | Tok::Comma => {}
+        }
+    }
+    false
+}
+
+#[cfg_attr(not(feature = "database"), allow(dead_code))]
+fn has_returning(tokens: &[Tok], verb: usize) -> bool {
+    let mut depth = 0_i32;
+    for token in tokens.iter().skip(verb) {
+        match token {
+            Tok::Open => depth += 1,
+            Tok::Close if depth > 0 => depth -= 1,
+            Tok::Word(word) if depth == 0 && word == "returning" => return true,
+            Tok::Word(_) | Tok::Close | Tok::Comma => {}
+        }
+    }
+    false
+}
+
+#[cfg_attr(not(feature = "database"), allow(dead_code))]
+fn word(tokens: &[Tok], index: usize) -> Option<&str> {
+    match tokens.get(index) {
+        Some(Tok::Word(word)) => Some(word),
+        _ => None,
+    }
+}
+
+#[cfg_attr(not(feature = "database"), allow(dead_code))]
+enum Tok {
+    Word(String),
+    Open,
+    Close,
+    Comma,
+}
+
+/// Words and parentheses outside string literals, quoted identifiers, and comments.
+#[cfg_attr(not(feature = "database"), allow(dead_code))]
+fn statement_tokens(sql: &str) -> Vec<Tok> {
+    let mut walk = Walk::new(sql);
+    let mut tokens = Vec::new();
+    let mut word = String::new();
+    while let Some(item) = walk.next_significant() {
+        match item {
+            Significant::Char(ch) if is_word_continue(ch, &word) => word.push(ch.to_ascii_lowercase()),
+            Significant::Char(ch) => {
+                push_word(&mut word, &mut tokens);
+                match ch {
+                    '(' => tokens.push(Tok::Open),
+                    ')' => tokens.push(Tok::Close),
+                    ',' => tokens.push(Tok::Comma),
+                    _ => {}
+                }
+            }
+            Significant::Semi(_) => push_word(&mut word, &mut tokens),
+        }
+    }
+    push_word(&mut word, &mut tokens);
+    tokens
+}
+
+#[cfg_attr(not(feature = "database"), allow(dead_code))]
+fn push_word(word: &mut String, tokens: &mut Vec<Tok>) {
+    if word.is_empty() {
+        return;
+    }
+    tokens.push(Tok::Word(std::mem::take(word)));
+}
+
+/// True when any statement begins, ends, or leaves the session transaction.
+///
+/// Comments, case, and whitespace are ignored, and every statement in a multi-statement string is
+/// checked. `abort` is PostgreSQL's `rollback`. `prepare transaction`, `commit prepared`, and
+/// `rollback prepared` are two-phase commit. A leading `xa` is MySQL XA. `lock tables` and
+/// `unlock tables` commit a MySQL session implicitly. `set autocommit`, `set @@autocommit`,
+/// `set transaction`, and `set session characteristics as transaction` change transaction state.
+/// A plain `set`, such as `set search_path`, stays allowed.
+#[cfg_attr(not(feature = "database"), allow(dead_code))]
+fn is_transaction(sql: &str) -> bool {
+    let (done, rest) = split_sql(sql);
+    let mut pieces = done;
+    if !rest.is_empty() {
+        pieces.push(rest);
+    }
+    if pieces.is_empty() {
+        pieces.push(sql.to_owned());
+    }
+    pieces.iter().any(|statement| {
+        let found = words(statement);
+        let leading = found.depth0.first().map(String::as_str).unwrap_or("");
+        transaction_words(leading, &found.depth0)
+    })
+}
+
+#[cfg_attr(not(feature = "database"), allow(dead_code))]
+fn transaction_words(leading: &str, depth0: &[String]) -> bool {
+    if matches!(
         leading,
-        "begin" | "commit" | "rollback" | "savepoint" | "release" | "end"
-    ) || (leading == "start" && depth0.get(1).map(String::as_str) == Some("transaction"))
+        "begin" | "commit" | "rollback" | "savepoint" | "release" | "end" | "abort" | "xa"
+    ) {
+        return true;
+    }
+    let next = depth0.get(1).map(String::as_str);
+    match leading {
+        "start" | "prepare" => next == Some("transaction"),
+        "lock" | "unlock" => next == Some("tables"),
+        "set" => depth0.iter().any(|word| word == "autocommit" || word == "transaction"),
+        _ => false,
+    }
 }
 
 #[cfg_attr(not(feature = "database"), allow(dead_code))]
@@ -1285,12 +1582,129 @@ mod tests {
         );
         assert_eq!(
             classify("with written as (insert into posts (title) values ('a') returning id) select * from written"),
-            StatementKind::Returning
+            StatementKind::Query
         );
         assert_eq!(classify("create table posts (id integer)"), StatementKind::Done);
         assert_eq!(classify("commit"), StatementKind::Transaction);
         assert_eq!(classify("START TRANSACTION"), StatementKind::Transaction);
         assert_eq!(classify("start"), StatementKind::Affected);
         assert_eq!(classify("/* note */ select 1"), StatementKind::Query);
+    }
+
+    #[test]
+    fn with_statements_follow_the_main_keyword_and_replace_into_is_a_write() {
+        assert_eq!(
+            classify("with x as (select 'abc' as a) select replace(a,'a','z') from x"),
+            StatementKind::Query
+        );
+        assert_eq!(
+            classify("with x as (select (1 + (2)) as n) select n from x"),
+            StatementKind::Query
+        );
+        assert_eq!(
+            classify("with x as (select 'delete' as verb) select verb from x"),
+            StatementKind::Query
+        );
+        assert_eq!(
+            classify("with src as (select 1 as id) insert into posts (id) select id from src returning id"),
+            StatementKind::Returning
+        );
+        assert_eq!(
+            classify("with src as (select 1 as id) update posts set title = 'a' where id = src.id returning id"),
+            StatementKind::Returning
+        );
+        assert_eq!(
+            classify("with src as (select 1 as id) delete from posts where id = src.id returning id"),
+            StatementKind::Returning
+        );
+        assert_eq!(classify("replace into t values (1)"), StatementKind::Affected);
+    }
+
+    #[test]
+    fn a_parenthesized_select_returns_rows() {
+        assert_eq!(classify("(select 1) union (select 2)"), StatementKind::Query);
+        assert_eq!(classify("((select 1))"), StatementKind::Query);
+        assert_eq!(classify("/* c */ (select 1)"), StatementKind::Query);
+    }
+
+    #[test]
+    fn transaction_control_is_refused_in_any_case_position_and_comment() {
+        let refused = [
+            "begin",
+            "begin work",
+            "commit",
+            "commit work",
+            "rollback",
+            "rollback work",
+            "  rollback   to   savepoint   s  ",
+            "start transaction",
+            "end",
+            "end transaction",
+            "savepoint s",
+            "release savepoint s",
+            "abort",
+            "abort work",
+            "prepare transaction 'x'",
+            "commit prepared 'x'",
+            "rollback prepared 'x'",
+            "xa start 'x'",
+            "xa end 'x'",
+            "xa prepare 'x'",
+            "xa commit 'x'",
+            "xa rollback 'x'",
+            "xa recover",
+            "lock tables posts read",
+            "unlock tables",
+            "set autocommit = 0",
+            "set session autocommit = 0",
+            "set @@autocommit = 1",
+            "set @@session.autocommit = 1",
+            "set session characteristics as transaction isolation level serializable",
+            "set transaction isolation level read committed",
+        ];
+
+        for sql in refused {
+            for form in [sql.to_ascii_lowercase(), sql.to_ascii_uppercase(), mixed_case(sql)] {
+                assert_eq!(classify(&form), StatementKind::Transaction, "{form}");
+                let commented = format!("/* lead */ {form}");
+                assert_eq!(classify(&commented), StatementKind::Transaction, "{commented}");
+                let second = format!("select 1; {form}");
+                assert_eq!(classify(&second), StatementKind::Transaction, "{second}");
+            }
+        }
+
+        let allowed = [
+            "select 'abort'",
+            "select 'commit prepared'",
+            "select 'xa start'",
+            "set search_path to public",
+            "set timezone to 'UTC'",
+            "prepare note as select 1",
+            "lock table posts",
+            "start",
+            "select abort()",
+            "select 1; select 'abort'",
+            "select 1; set search_path to public",
+        ];
+        for sql in allowed {
+            assert_ne!(classify(sql), StatementKind::Transaction, "{sql}");
+        }
+    }
+
+    fn mixed_case(sql: &str) -> String {
+        let mut upper = false;
+        sql.chars()
+            .map(|ch| {
+                if !ch.is_ascii_alphabetic() {
+                    return ch;
+                }
+                upper = !upper;
+                if upper {
+                    ch.to_ascii_uppercase()
+                } else {
+                    ch.to_ascii_lowercase()
+                }
+            })
+            .collect()
     }
 }
