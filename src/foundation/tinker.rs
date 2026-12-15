@@ -734,120 +734,50 @@ impl Session {
         if kind == StatementKind::Transaction {
             return Err(Error::msg(transaction_message(self.sandbox)));
         }
-
-        // A Postgres error aborts the open transaction. The savepoint is internal SQL, so it does
-        // not pass through `classify` and a user-typed `savepoint` stays refused.
-        let guarded = self.begin_statement_savepoint().await?;
-        let result = self.run_classified(console, sql, kind).await;
-        if guarded {
-            self.finish_statement_savepoint(result.as_ref().err()).await?;
+        if !self.nests_statements().await? {
+            return self.run_classified(console, sql, kind).await;
         }
+
+        // Take the outer transaction out so the nested handle can borrow it. Putting it back
+        // afterwards keeps `.exit`, Ctrl-C, `-e`, and a closed stdin on the same rollback path.
+        let Some(OpenDatabase::Transaction(mut outer)) = self.database.take() else {
+            return self.run_classified(console, sql, kind).await;
+        };
+        let result = run_in_nested(&mut outer, console, sql, kind).await;
+        self.database = Some(OpenDatabase::Transaction(outer));
         result
     }
 
-    async fn run_classified(&mut self, console: &mut Console, sql: &str, kind: StatementKind) -> Result<()> {
-        match kind {
-            StatementKind::Transaction => Err(Error::msg(transaction_message(self.sandbox))),
-            StatementKind::Query => self.show_select(console, sql).await,
-            StatementKind::Returning => {
-                let rows = self.returning(sql).await?;
-                let truncated = rows.len() > ROW_LIMIT;
-                show_rows(console, &rows[..rows.len().min(ROW_LIMIT)], truncated);
-                Ok(())
-            }
-            StatementKind::Done => {
-                self.statement(sql).await?;
-                console.info("Done.");
-                Ok(())
-            }
-            StatementKind::Affected => {
-                let result = self.statement(sql).await?;
-                console.info(affected(result.rows_affected()));
-                Ok(())
-            }
-        }
-    }
-
-    /// Postgres needs a savepoint so one failed statement does not abort the sandbox transaction.
+    /// Postgres records a statement error on the handle that ran it and then rejects later
+    /// statements. A nested transaction from `begin` carries that failure, and rolling the nested
+    /// handle back leaves the sandbox transaction usable.
     ///
-    /// SQLite accepts the same statements and does not commit around them. MySQL and MariaDB are
-    /// left alone: a statement error does not abort their transaction, and a schema change commits
-    /// it, which would discard the savepoint.
-    async fn begin_statement_savepoint(&mut self) -> Result<bool> {
+    /// SQLite uses the same nesting. MySQL and MariaDB do not: a statement error does not abort
+    /// their transaction, and a schema change commits it, which would discard the nested level.
+    async fn nests_statements(&mut self) -> Result<bool> {
         if !self.sandbox {
             return Ok(false);
         }
         self.ensure_open().await?;
-        let Some(OpenDatabase::Transaction(transaction)) = self.database.as_ref() else {
-            return Ok(false);
-        };
-        if !matches!(
-            transaction.driver(),
-            crate::db::Driver::Postgres | crate::db::Driver::Sqlite
-        ) {
-            return Ok(false);
-        }
-        self.savepoint_sql("SAVEPOINT tinker_stmt").await?;
-        Ok(true)
+        Ok(matches!(
+            self.database.as_ref(),
+            Some(OpenDatabase::Transaction(transaction))
+                if matches!(
+                    transaction.driver(),
+                    crate::db::Driver::Postgres | crate::db::Driver::Sqlite
+                )
+        ))
     }
 
-    async fn finish_statement_savepoint(&mut self, error: Option<&Error>) -> Result<()> {
-        match error {
-            None => self.savepoint_sql("RELEASE SAVEPOINT tinker_stmt").await,
-            Some(error) => match self.savepoint_sql("ROLLBACK TO SAVEPOINT tinker_stmt").await {
-                Ok(()) => Ok(()),
-                Err(rollback) => Err(rollback.context(error)),
-            },
-        }
-    }
-
-    /// Run savepoint control without classifying it. User SQL still goes through `execute_sql`.
-    async fn savepoint_sql(&mut self, sql: &str) -> Result<()> {
-        let Some(OpenDatabase::Transaction(transaction)) = self.database.as_mut() else {
-            return Ok(());
-        };
-        transaction.query(trusted_sql(sql)).statement().await?;
-        Ok(())
-    }
-
-    /// Read at most 101 rows and stop. The user's SQL is sent unchanged.
-    ///
-    /// `Query::cursor` streams from SQLite and MySQL, and from PostgreSQL outside a transaction.
-    /// Dropping it asks the driver to stop. Inside a transaction, which is what `--sandbox` holds,
-    /// PostgreSQL's cursor fetches 1,000 rows per batch, so that first batch is larger than this cap.
-    /// `insert_returning_all` still collects every returned row.
-    async fn show_select(&mut self, console: &mut Console, sql: &str) -> Result<()> {
+    async fn run_classified(&mut self, console: &mut Console, sql: &str, kind: StatementKind) -> Result<()> {
         self.ensure_open().await?;
-        let sql = sql.to_owned();
-        let (rows, truncated) = match self.database.as_mut() {
+        match self.database.as_mut() {
             Some(OpenDatabase::Connection(connection)) => {
-                take_limited(connection.query(trusted_sql(&sql)).cursor()).await?
+                run_kind(ActiveDb::Connection(connection), console, sql, kind).await
             }
             Some(OpenDatabase::Transaction(transaction)) => {
-                take_limited(transaction.query(trusted_sql(&sql)).cursor()).await?
+                run_kind(ActiveDb::Transaction(transaction), console, sql, kind).await
             }
-            None => return Err(Error::msg("the database is not open")),
-        };
-        show_rows(console, &rows, truncated);
-        Ok(())
-    }
-
-    async fn returning(&mut self, sql: &str) -> Result<Vec<crate::db::Row>> {
-        self.ensure_open().await?;
-        let sql = trusted_sql(sql);
-        match self.database.as_mut() {
-            Some(OpenDatabase::Connection(connection)) => connection.query(sql).insert_returning_all().await,
-            Some(OpenDatabase::Transaction(transaction)) => transaction.query(sql).insert_returning_all().await,
-            None => Err(Error::msg("the database is not open")),
-        }
-    }
-
-    async fn statement(&mut self, sql: &str) -> Result<crate::db::QueryResult> {
-        self.ensure_open().await?;
-        let sql = trusted_sql(sql);
-        match self.database.as_mut() {
-            Some(OpenDatabase::Connection(connection)) => connection.query(sql).statement().await,
-            Some(OpenDatabase::Transaction(transaction)) => transaction.query(sql).statement().await,
             None => Err(Error::msg("the database is not open")),
         }
     }
@@ -868,6 +798,94 @@ impl Session {
             Some(OpenDatabase::Transaction(transaction)) => transaction.schema().columns(table).await,
             None => Err(Error::msg("the database is not open")),
         }
+    }
+}
+
+#[cfg(feature = "database")]
+enum ActiveDb<'a, 't> {
+    Connection(&'a mut crate::db::Connection),
+    Transaction(&'a mut crate::db::Transaction<'t>),
+}
+
+/// Run one statement on a nested transaction and commit it, or roll that level back after an error.
+///
+/// User-typed `savepoint` SQL never reaches here. `classify` refuses it first.
+#[cfg(feature = "database")]
+async fn run_in_nested(
+    outer: &mut crate::db::Transaction<'static>,
+    console: &mut Console,
+    sql: &str,
+    kind: StatementKind,
+) -> Result<()> {
+    let mut nested = outer.begin().await?;
+    let result = run_kind(ActiveDb::Transaction(&mut nested), console, sql, kind).await;
+    match &result {
+        Ok(()) => nested.commit().await?,
+        Err(error) => {
+            if let Err(rollback) = nested.rollback().await {
+                return Err(rollback.context(error));
+            }
+        }
+    }
+    result
+}
+
+#[cfg(feature = "database")]
+async fn run_kind(db: ActiveDb<'_, '_>, console: &mut Console, sql: &str, kind: StatementKind) -> Result<()> {
+    match kind {
+        StatementKind::Transaction => Err(Error::msg(transaction_message(true))),
+        StatementKind::Query => show_select(db, console, sql).await,
+        StatementKind::Returning => {
+            let rows = returning(db, sql).await?;
+            let truncated = rows.len() > ROW_LIMIT;
+            show_rows(console, &rows[..rows.len().min(ROW_LIMIT)], truncated);
+            Ok(())
+        }
+        StatementKind::Done => {
+            statement(db, sql).await?;
+            console.info("Done.");
+            Ok(())
+        }
+        StatementKind::Affected => {
+            let result = statement(db, sql).await?;
+            console.info(affected(result.rows_affected()));
+            Ok(())
+        }
+    }
+}
+
+/// Read at most 101 rows and stop. The user's SQL is sent unchanged.
+///
+/// `Query::cursor` streams from SQLite and MySQL, and from PostgreSQL outside a transaction.
+/// Dropping it asks the driver to stop. Inside a transaction, which is what `--sandbox` holds,
+/// PostgreSQL's cursor fetches 1,000 rows per batch, so that first batch is larger than this cap.
+/// `insert_returning_all` still collects every returned row.
+#[cfg(feature = "database")]
+async fn show_select(db: ActiveDb<'_, '_>, console: &mut Console, sql: &str) -> Result<()> {
+    let sql = sql.to_owned();
+    let (rows, truncated) = match db {
+        ActiveDb::Connection(connection) => take_limited(connection.query(trusted_sql(&sql)).cursor()).await?,
+        ActiveDb::Transaction(transaction) => take_limited(transaction.query(trusted_sql(&sql)).cursor()).await?,
+    };
+    show_rows(console, &rows, truncated);
+    Ok(())
+}
+
+#[cfg(feature = "database")]
+async fn returning(db: ActiveDb<'_, '_>, sql: &str) -> Result<Vec<crate::db::Row>> {
+    let sql = trusted_sql(sql);
+    match db {
+        ActiveDb::Connection(connection) => connection.query(sql).insert_returning_all().await,
+        ActiveDb::Transaction(transaction) => transaction.query(sql).insert_returning_all().await,
+    }
+}
+
+#[cfg(feature = "database")]
+async fn statement(db: ActiveDb<'_, '_>, sql: &str) -> Result<crate::db::QueryResult> {
+    let sql = trusted_sql(sql);
+    match db {
+        ActiveDb::Connection(connection) => connection.query(sql).statement().await,
+        ActiveDb::Transaction(transaction) => transaction.query(sql).statement().await,
     }
 }
 
@@ -1109,7 +1127,8 @@ fn main_statement(sql: &str) -> MainStatement {
     }
 }
 
-/// The index of the first token after `with [recursive] name [(columns)] as [not] materialized (body), ...`.
+/// The index of the first token after `with [recursive] name [(columns)] as [not] materialized (body)
+/// [search ... set col] [cycle ... set col using col], ...`.
 #[cfg_attr(not(feature = "database"), allow(dead_code))]
 fn after_cte_list(tokens: &[Tok], mut index: usize) -> usize {
     if word(tokens, index) == Some("recursive") {
@@ -1134,6 +1153,9 @@ fn after_cte_list(tokens: &[Tok], mut index: usize) -> usize {
         if matches!(tokens.get(index), Some(Tok::Open)) {
             index = skip_parens(tokens, index);
         }
+        // `search ... set ord` and `cycle ... set is_cycle using path` belong to the CTE.
+        // Their `set` is not the main statement.
+        index = skip_search_and_cycle(tokens, index);
         if matches!(tokens.get(index), Some(Tok::Comma)) {
             index += 1;
             continue;
@@ -1141,6 +1163,66 @@ fn after_cte_list(tokens: &[Tok], mut index: usize) -> usize {
         break;
     }
     index
+}
+
+/// Skip Postgres `search` and `cycle` clauses that follow a CTE body.
+#[cfg_attr(not(feature = "database"), allow(dead_code))]
+fn skip_search_and_cycle(tokens: &[Tok], mut index: usize) -> usize {
+    loop {
+        match word(tokens, index) {
+            Some("search") => index = skip_marked_clause(tokens, index, false),
+            Some("cycle") => index = skip_marked_clause(tokens, index, true),
+            _ => return index,
+        }
+    }
+}
+
+/// Skip from `search` or `cycle` through the column named after `set`, and through `using` for `cycle`.
+#[cfg_attr(not(feature = "database"), allow(dead_code))]
+fn skip_marked_clause(tokens: &[Tok], mut index: usize, cycle: bool) -> usize {
+    index += 1;
+    while index < tokens.len() {
+        match &tokens[index] {
+            Tok::Word(word) if word == "set" => {
+                index += 1;
+                break;
+            }
+            Tok::Word(_) | Tok::Comma | Tok::Open | Tok::Close => index += 1,
+        }
+    }
+    index = skip_name(tokens, index);
+    if !cycle {
+        return index;
+    }
+    if word(tokens, index) == Some("to") {
+        index += 1;
+        if let Some(name) = word(tokens, index)
+            && name != "default"
+            && name != "using"
+        {
+            index += 1;
+        }
+    }
+    if word(tokens, index) == Some("default") {
+        index += 1;
+        if word(tokens, index).is_some_and(|name| name != "using") {
+            index += 1;
+        }
+    }
+    if word(tokens, index) == Some("using") {
+        index += 1;
+        index = skip_name(tokens, index);
+    }
+    index
+}
+
+#[cfg_attr(not(feature = "database"), allow(dead_code))]
+fn skip_name(tokens: &[Tok], index: usize) -> usize {
+    if word(tokens, index).is_some() {
+        index + 1
+    } else {
+        index
+    }
 }
 
 #[cfg_attr(not(feature = "database"), allow(dead_code))]
@@ -1247,9 +1329,12 @@ fn push_word(word: &mut String, tokens: &mut Vec<Tok>) {
 /// Comments, case, and whitespace are ignored, and every statement in a multi-statement string is
 /// checked. `abort` is PostgreSQL's `rollback`. `prepare transaction`, `commit prepared`, and
 /// `rollback prepared` are two-phase commit. A leading `xa` is MySQL XA. `lock tables` and
-/// `unlock tables` commit a MySQL session implicitly. `set autocommit`, `set @@autocommit`,
-/// `set transaction`, and `set session characteristics as transaction` change transaction state.
-/// A plain `set`, such as `set search_path`, stays allowed.
+/// `unlock tables` commit a MySQL session implicitly. Only a `set` that starts
+/// `set transaction`, `set session transaction`, `set local transaction`,
+/// `set session characteristics as transaction`, `set autocommit`, or `set session autocommit`
+/// changes transaction state. `@@` and `.` are not words, so `set @@autocommit` and
+/// `set @@session.autocommit` match those same sequences. A later word `transaction`, such as
+/// `set search_path to transaction`, stays allowed.
 #[cfg_attr(not(feature = "database"), allow(dead_code))]
 fn is_transaction(sql: &str) -> bool {
     let (done, rest) = split_sql(sql);
@@ -1279,9 +1364,29 @@ fn transaction_words(leading: &str, depth0: &[String]) -> bool {
     match leading {
         "start" | "prepare" => next == Some("transaction"),
         "lock" | "unlock" => next == Some("tables"),
-        "set" => depth0.iter().any(|word| word == "autocommit" || word == "transaction"),
+        "set" => is_transaction_set(depth0),
         _ => false,
     }
+}
+
+/// True when `set` is followed by one of the transaction-control sequences.
+#[cfg_attr(not(feature = "database"), allow(dead_code))]
+fn is_transaction_set(depth0: &[String]) -> bool {
+    const FORMS: &[&[&str]] = &[
+        &["set", "transaction"],
+        &["set", "session", "transaction"],
+        &["set", "local", "transaction"],
+        &["set", "session", "characteristics", "as", "transaction"],
+        &["set", "autocommit"],
+        &["set", "session", "autocommit"],
+    ];
+    FORMS.iter().any(|form| {
+        depth0.len() >= form.len()
+            && depth0
+                .iter()
+                .zip(*form)
+                .all(|(word, expected)| word.as_str() == *expected)
+    })
 }
 
 #[cfg_attr(not(feature = "database"), allow(dead_code))]
@@ -1479,9 +1584,22 @@ impl<'a> Walk<'a> {
                 self.mode = Mode::LineComment;
                 None
             }
+            // `#` comments to the end of the line on MySQL and MariaDB. The check applies on every
+            // backend, so a `#` cannot hide a `commit` from the transaction scan.
+            '#' => {
+                self.mode = Mode::LineComment;
+                None
+            }
             '/' if self.input[self.index..].starts_with('*') => {
                 self.index += 1;
-                self.mode = Mode::BlockComment;
+                // `/*! ... */` and `/*!50000 ... */` are executed on MySQL, not discarded. Keep the
+                // inner text as code. A 5- or 6-digit version after `!` is not part of that code.
+                if self.input[self.index..].starts_with('!') {
+                    self.index += 1;
+                    self.index += mysql_version_len(&self.input[self.index..]);
+                } else {
+                    self.mode = Mode::BlockComment;
+                }
                 None
             }
             '$' => {
@@ -1496,6 +1614,12 @@ impl<'a> Walk<'a> {
             other => Some(Significant::Char(other)),
         }
     }
+}
+
+/// How many leading bytes are a MySQL conditional-comment version, 5 or 6 digits, or none.
+fn mysql_version_len(rest: &str) -> usize {
+    let digits = rest.bytes().take(6).take_while(u8::is_ascii_digit).count();
+    if digits >= 5 { digits } else { 0 }
 }
 
 /// The opening `$tag$` or `$$` at `index`, when the text starts a PostgreSQL dollar quote.
@@ -1618,6 +1742,64 @@ mod tests {
             StatementKind::Returning
         );
         assert_eq!(classify("replace into t values (1)"), StatementKind::Affected);
+    }
+
+    #[test]
+    fn recursive_search_and_cycle_clauses_stay_inside_the_cte() {
+        assert_eq!(
+            classify("with recursive t as (select 1 as id) search breadth first by id set ord select * from t"),
+            StatementKind::Query
+        );
+        assert_eq!(
+            classify("with recursive t as (select 1 as id) cycle id set is_cycle using path select * from t"),
+            StatementKind::Query
+        );
+        assert_eq!(
+            classify("with x as (select 1 as id) update posts set title = 'a' where id = x.id"),
+            StatementKind::Affected
+        );
+    }
+
+    #[test]
+    fn only_transaction_setting_forms_are_refused() {
+        let refused = [
+            "set transaction",
+            "set session transaction",
+            "set local transaction",
+            "set session characteristics as transaction",
+            "set autocommit",
+            "set @@autocommit",
+            "set session autocommit",
+            "set @@session.autocommit",
+        ];
+        for sql in refused {
+            let mixed = mixed_case(sql);
+            assert_eq!(classify(&mixed), StatementKind::Transaction, "{mixed}");
+            let commented = format!("/* lead */ {mixed}");
+            assert_eq!(classify(&commented), StatementKind::Transaction, "{commented}");
+        }
+
+        for sql in ["set search_path to transaction", "set application_name = 'transaction'"] {
+            assert_ne!(classify(sql), StatementKind::Transaction, "{sql}");
+        }
+    }
+
+    #[test]
+    fn mysql_executable_comments_and_hash_comments_do_not_hide_transaction_control() {
+        let refused = [
+            "/*! commit */",
+            "/*!50000 set autocommit=1 */",
+            "/*!40101 commit */",
+            "# x\ncommit",
+        ];
+        for sql in refused {
+            assert_eq!(classify(sql), StatementKind::Transaction, "{sql:?}");
+        }
+
+        let allowed = ["select '#'", "select '/*! commit */'"];
+        for sql in allowed {
+            assert_ne!(classify(sql), StatementKind::Transaction, "{sql:?}");
+        }
     }
 
     #[test]

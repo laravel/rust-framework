@@ -193,7 +193,7 @@ async fn a_parenthesized_union_prints_both_rows() {
         .assert_error_output_missing("affected");
 }
 
-async fn sandbox_continues_after_a_failed_statement(app: Application) {
+async fn sandbox_continues_after_a_failed_statement(app: Application, before_insert: &[&str]) {
     app.command("tinker -e 'create table notes (body text)'")
         .await
         .assert_successful();
@@ -203,8 +203,13 @@ async fn sandbox_continues_after_a_failed_statement(app: Application) {
         .assert_exit_code(1)
         .assert_error_output_contains("Transaction statements stay out of the sandbox");
 
-    app.command("tinker --sandbox")
-        .expects_question("local*>", "select missing_column from notes;")
+    let mut session = app
+        .command("tinker --sandbox")
+        .expects_question("local*>", "select missing_column from notes;");
+    for sql in before_insert {
+        session = session.expects_question("local*>", *sql);
+    }
+    session
         .expects_question("local*>", "insert into notes (body) values ('kept');")
         .expects_question("local*>", "select body from notes;")
         .expects_question("local*>", ".exit")
@@ -224,7 +229,7 @@ async fn sandbox_continues_after_a_failed_statement(app: Application) {
 #[tokio::test]
 async fn a_failed_sandbox_statement_does_not_block_the_next_insert() {
     let directory = TempDir::new("tinker-savepoint");
-    sandbox_continues_after_a_failed_statement(local(&directory)).await;
+    sandbox_continues_after_a_failed_statement(local(&directory), &[]).await;
 }
 
 #[cfg(feature = "database-postgres")]
@@ -240,7 +245,7 @@ async fn postgres_sandbox_continues_after_a_failed_statement() -> laravel::Resul
             config.database.connections.insert("primary".into(), connection);
         })
         .create();
-    sandbox_continues_after_a_failed_statement(app).await;
+    sandbox_continues_after_a_failed_statement(app, &["do $$ begin commit; end $$;"]).await;
     Ok(())
 }
 

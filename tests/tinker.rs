@@ -41,6 +41,7 @@ async fn console_and_c_run_a_statement_without_a_banner() {
         .assert_output_contains("local");
 }
 
+#[cfg(not(feature = "database"))]
 #[tokio::test]
 async fn sql_needs_a_database_driver() {
     application()
