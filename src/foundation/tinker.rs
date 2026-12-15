@@ -74,6 +74,24 @@ impl Tinker {
     }
 }
 
+impl Session {
+    /// The open connection's dialect. Unknown until a connection is open, and on a build with no
+    /// database driver.
+    fn sql_dialect(&self) -> SqlDialect {
+        #[cfg(feature = "database")]
+        if let Some(database) = &self.database {
+            let driver = match database {
+                OpenDatabase::Connection(connection) => connection.driver(),
+                OpenDatabase::Transaction(transaction) => transaction.driver(),
+            };
+            return SqlDialect::from_driver(driver);
+        }
+        #[cfg(not(feature = "database"))]
+        let _ = self;
+        SqlDialect::Unknown
+    }
+}
+
 const COMMANDS: &[&str] = &[
     ".help",
     ".exit",
@@ -317,7 +335,7 @@ impl Session {
         }
 
         self.push_line(line);
-        let (statements, rest) = split_sql(&self.pending);
+        let (statements, rest) = split_sql_in(&self.pending, self.sql_dialect());
         self.pending = rest;
         for statement in statements {
             self.run_statement(console, &statement).await?;
@@ -730,7 +748,7 @@ impl Session {
     }
 
     async fn execute_sql(&mut self, console: &mut Console, sql: &str) -> Result<()> {
-        let kind = classify(sql);
+        let kind = classify_in(sql, self.sql_dialect());
         if kind == StatementKind::Transaction {
             return Err(Error::msg(transaction_message(self.sandbox)));
         }
@@ -1053,15 +1071,20 @@ enum StatementKind {
     Transaction,
 }
 
-#[cfg_attr(not(feature = "database"), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code))]
 fn classify(sql: &str) -> StatementKind {
-    if is_transaction(sql) {
+    classify_in(sql, SqlDialect::Unknown)
+}
+
+#[cfg_attr(not(feature = "database"), allow(dead_code))]
+fn classify_in(sql: &str, dialect: SqlDialect) -> StatementKind {
+    if is_transaction(sql, dialect) {
         return StatementKind::Transaction;
     }
 
     // A `with` query is whatever follows the CTE list. `replace` is a write only as
     // `replace into`; `replace(...)` is the string function.
-    let statement = main_statement(sql);
+    let statement = main_statement(sql, dialect);
     let leading = statement.keyword.as_str();
     let reads = matches!(leading, "select" | "explain" | "show" | "pragma" | "values" | "table");
     if reads {
@@ -1108,8 +1131,8 @@ struct MainStatement {
 /// already discarded. Any number of opening parentheses before the verb are skipped too, so
 /// `(select 1)` is still a query.
 #[cfg_attr(not(feature = "database"), allow(dead_code))]
-fn main_statement(sql: &str) -> MainStatement {
-    let tokens = statement_tokens(sql);
+fn main_statement(sql: &str, dialect: SqlDialect) -> MainStatement {
+    let tokens = statement_tokens(sql, dialect.hash_hides_transactions());
     let mut index = 0;
     while matches!(tokens.get(index), Some(Tok::Open)) {
         index += 1;
@@ -1293,8 +1316,8 @@ enum Tok {
 
 /// Words and parentheses outside string literals, quoted identifiers, and comments.
 #[cfg_attr(not(feature = "database"), allow(dead_code))]
-fn statement_tokens(sql: &str) -> Vec<Tok> {
-    let mut walk = Walk::new(sql);
+fn statement_tokens(sql: &str, hash_line_comments: bool) -> Vec<Tok> {
+    let mut walk = Walk::new(sql, hash_line_comments);
     let mut tokens = Vec::new();
     let mut word = String::new();
     while let Some(item) = walk.next_significant() {
@@ -1331,13 +1354,16 @@ fn push_word(word: &mut String, tokens: &mut Vec<Tok>) {
 /// `rollback prepared` are two-phase commit. A leading `xa` is MySQL XA. `lock tables` and
 /// `unlock tables` commit a MySQL session implicitly. Only a `set` that starts
 /// `set transaction`, `set session transaction`, `set local transaction`,
-/// `set session characteristics as transaction`, `set autocommit`, or `set session autocommit`
-/// changes transaction state. `@@` and `.` are not words, so `set @@autocommit` and
-/// `set @@session.autocommit` match those same sequences. A later word `transaction`, such as
-/// `set search_path to transaction`, stays allowed.
+/// `set session characteristics as transaction` changes transaction state. Any assignment whose
+/// target is `autocommit`, `@@autocommit`, `@@session.autocommit`, `@@local.autocommit`,
+/// `session autocommit`, or `local autocommit` does too, including one later in the list.
+/// A later word `transaction`, such as `set search_path to transaction`, stays allowed.
 #[cfg_attr(not(feature = "database"), allow(dead_code))]
-fn is_transaction(sql: &str) -> bool {
-    let (done, rest) = split_sql(sql);
+fn is_transaction(sql: &str, dialect: SqlDialect) -> bool {
+    // Splitting never treats `#` as a comment unless the connection is MySQL or MariaDB, so a
+    // Postgres `#>>` still ends at the semicolon. The word scan fails closed when the dialect is
+    // unknown and still hides a `commit` written after a MySQL `#` comment.
+    let (done, rest) = split_sql_in(sql, dialect);
     let mut pieces = done;
     if !rest.is_empty() {
         pieces.push(rest);
@@ -1345,10 +1371,12 @@ fn is_transaction(sql: &str) -> bool {
     if pieces.is_empty() {
         pieces.push(sql.to_owned());
     }
+    let hash_comments = dialect.hash_hides_transactions();
     pieces.iter().any(|statement| {
-        let found = words(statement);
+        let found = words(statement, hash_comments);
         let leading = found.depth0.first().map(String::as_str).unwrap_or("");
         transaction_words(leading, &found.depth0)
+            || (leading == "set" && set_assigns_autocommit(statement, hash_comments))
     })
 }
 
@@ -1369,7 +1397,9 @@ fn transaction_words(leading: &str, depth0: &[String]) -> bool {
     }
 }
 
-/// True when `set` is followed by one of the transaction-control sequences.
+/// True when `set` starts with a transaction-mode clause, such as `set transaction`.
+///
+/// `autocommit` assignments are checked separately, one variable at a time.
 #[cfg_attr(not(feature = "database"), allow(dead_code))]
 fn is_transaction_set(depth0: &[String]) -> bool {
     const FORMS: &[&[&str]] = &[
@@ -1377,8 +1407,6 @@ fn is_transaction_set(depth0: &[String]) -> bool {
         &["set", "session", "transaction"],
         &["set", "local", "transaction"],
         &["set", "session", "characteristics", "as", "transaction"],
-        &["set", "autocommit"],
-        &["set", "session", "autocommit"],
     ];
     FORMS.iter().any(|form| {
         depth0.len() >= form.len()
@@ -1389,6 +1417,113 @@ fn is_transaction_set(depth0: &[String]) -> bool {
     })
 }
 
+/// True when any top-level assignment in a `set` statement changes `autocommit`.
+///
+/// Commas inside parentheses, strings, and quoted identifiers stay inside one assignment.
+/// Targets match case-insensitively, and backticks around a name are ignored.
+#[cfg_attr(not(feature = "database"), allow(dead_code))]
+fn set_assigns_autocommit(sql: &str, hash_line_comments: bool) -> bool {
+    let mut walk = Walk::new(sql, hash_line_comments).keep_quoted_idents();
+    let mut word = String::new();
+    let mut seen_set = false;
+    let mut depth = 0_i32;
+    let mut in_ident = false;
+    let mut reading_target = true;
+    let mut target = String::new();
+    let mut refused = false;
+
+    while let Some(item) = walk.next_significant() {
+        let Significant::Char(ch) = item else {
+            continue;
+        };
+        if !seen_set {
+            if is_word_continue(ch, &word) {
+                word.push(ch.to_ascii_lowercase());
+                continue;
+            }
+            if word != "set" {
+                word.clear();
+                continue;
+            }
+            seen_set = true;
+            word.clear();
+            if ch.is_whitespace() {
+                continue;
+            }
+        }
+        if ch == '`' {
+            in_ident = !in_ident;
+            if reading_target {
+                target.push(ch);
+            }
+            continue;
+        }
+        if in_ident {
+            if reading_target {
+                target.push(ch);
+            }
+            continue;
+        }
+        match ch {
+            '(' => depth += 1,
+            ')' if depth > 0 => depth -= 1,
+            ',' if depth == 0 => {
+                if reading_target && is_autocommit_target(&target) {
+                    refused = true;
+                }
+                target.clear();
+                reading_target = true;
+            }
+            '=' if depth == 0 && reading_target => {
+                if is_autocommit_target(&target) {
+                    refused = true;
+                }
+                target.clear();
+                reading_target = false;
+            }
+            _ if reading_target => target.push(ch),
+            _ => {}
+        }
+    }
+    if seen_set && reading_target && is_autocommit_target(&target) {
+        refused = true;
+    }
+    refused
+}
+
+/// `autocommit`, `@@autocommit`, `@@session.autocommit`, `@@local.autocommit`,
+/// `session autocommit`, or `local autocommit`.
+#[cfg_attr(not(feature = "database"), allow(dead_code))]
+fn is_autocommit_target(raw: &str) -> bool {
+    let mut target = String::new();
+    let mut pending_space = false;
+    for ch in raw.chars() {
+        if ch == '`' {
+            continue;
+        }
+        if ch.is_whitespace() {
+            pending_space = !target.is_empty();
+            continue;
+        }
+        if ch == '.' || ch == '@' {
+            pending_space = false;
+        } else if pending_space {
+            target.push(' ');
+            pending_space = false;
+        }
+        target.push(ch.to_ascii_lowercase());
+    }
+    matches!(
+        target.as_str(),
+        "autocommit"
+            | "@@autocommit"
+            | "@@session.autocommit"
+            | "@@local.autocommit"
+            | "session autocommit"
+            | "local autocommit"
+    )
+}
+
 #[cfg_attr(not(feature = "database"), allow(dead_code))]
 struct Words {
     depth0: Vec<String>,
@@ -1396,8 +1531,8 @@ struct Words {
 }
 
 #[cfg_attr(not(feature = "database"), allow(dead_code))]
-fn words(sql: &str) -> Words {
-    let mut walk = Walk::new(sql);
+fn words(sql: &str, hash_line_comments: bool) -> Words {
+    let mut walk = Walk::new(sql, hash_line_comments);
     let mut depth = 0_i32;
     let mut word = String::new();
     let mut word_depth = 0_i32;
@@ -1451,28 +1586,38 @@ fn finish_word(word: &mut String, depth: i32, found: &mut Words) {
 }
 
 /// A finished statement, and the text that still has no terminating semicolon.
+#[cfg_attr(not(test), allow(dead_code))]
 fn split_sql(input: &str) -> (Vec<String>, String) {
+    split_sql_in(input, SqlDialect::Unknown)
+}
+
+fn split_sql_in(input: &str, dialect: SqlDialect) -> (Vec<String>, String) {
+    let hash_comments = dialect.hash_splits_statements();
     let mut statements = Vec::new();
     let mut start = 0;
-    let mut walk = Walk::new(input);
+    let mut walk = Walk::new(input, hash_comments);
     while let Some(item) = walk.next_significant() {
         let Significant::Semi(at) = item else {
             continue;
         };
         let statement = input[start..=at].trim();
-        if has_code(statement) {
+        if has_code(statement, hash_comments) {
             statements.push(statement.to_owned());
         }
         start = at + 1;
     }
 
     let rest = input[start..].trim();
-    let remainder = if has_code(rest) { rest.to_owned() } else { String::new() };
+    let remainder = if has_code(rest, hash_comments) {
+        rest.to_owned()
+    } else {
+        String::new()
+    };
     (statements, remainder)
 }
 
-fn has_code(sql: &str) -> bool {
-    let mut walk = Walk::new(sql);
+fn has_code(sql: &str, hash_line_comments: bool) -> bool {
+    let mut walk = Walk::new(sql, hash_line_comments);
     while let Some(item) = walk.next_significant() {
         match item {
             Significant::Char(ch) if !ch.is_whitespace() => return true,
@@ -1495,19 +1640,66 @@ enum Mode {
     Dollar(String),
 }
 
+/// Which database's SQL the walker is reading.
+///
+/// `#` is a line comment on MySQL and MariaDB, and an operator on PostgreSQL and SQLite.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SqlDialect {
+    #[cfg_attr(not(any(test, feature = "database")), allow(dead_code))]
+    Postgres,
+    #[cfg_attr(not(any(test, feature = "database")), allow(dead_code))]
+    Sqlite,
+    #[cfg_attr(not(any(test, feature = "database")), allow(dead_code))]
+    Mysql,
+    /// No connection yet, or a build with no database driver.
+    Unknown,
+}
+
+impl SqlDialect {
+    #[cfg(feature = "database")]
+    fn from_driver(driver: crate::db::Driver) -> Self {
+        match driver {
+            crate::db::Driver::Postgres => Self::Postgres,
+            crate::db::Driver::Sqlite => Self::Sqlite,
+            crate::db::Driver::MySql | crate::db::Driver::MariaDb => Self::Mysql,
+        }
+    }
+
+    /// Statement boundaries. Unknown leaves `#` alone so `a #>> b;` still ends at the semicolon.
+    fn hash_splits_statements(self) -> bool {
+        matches!(self, Self::Mysql)
+    }
+
+    /// Transaction scan. Unknown fails closed and treats `#` as a MySQL line comment.
+    fn hash_hides_transactions(self) -> bool {
+        !matches!(self, Self::Postgres | Self::Sqlite)
+    }
+}
+
 struct Walk<'a> {
     input: &'a str,
     index: usize,
     mode: Mode,
+    /// `#` through the end of the line is a comment. PostgreSQL and SQLite leave it as an operator.
+    hash_line_comments: bool,
+    /// Backtick-quoted names are code, so `` `autocommit` `` can be recognized. Other walks hide them.
+    emit_quoted_idents: bool,
 }
 
 impl<'a> Walk<'a> {
-    fn new(input: &'a str) -> Self {
+    fn new(input: &'a str, hash_line_comments: bool) -> Self {
         Self {
             input,
             index: 0,
             mode: Mode::Normal,
+            hash_line_comments,
+            emit_quoted_idents: false,
         }
+    }
+
+    fn keep_quoted_idents(mut self) -> Self {
+        self.emit_quoted_idents = true;
+        self
     }
 
     fn next_significant(&mut self) -> Option<Significant> {
@@ -1559,12 +1751,21 @@ impl<'a> Walk<'a> {
             }
             Mode::BlockComment | Mode::Dollar(_) => None,
             Mode::Quote(quote) => {
+                let ident = quote == '`' && self.emit_quoted_idents;
                 if ch == quote {
                     if self.input[self.index..].starts_with(quote) {
                         self.index += quote.len_utf8();
+                        if ident {
+                            return Some(Significant::Char('`'));
+                        }
                     } else {
                         self.mode = Mode::Normal;
+                        if ident {
+                            return Some(Significant::Char('`'));
+                        }
                     }
+                } else if ident {
+                    return Some(Significant::Char(ch));
                 }
                 None
             }
@@ -1575,6 +1776,10 @@ impl<'a> Walk<'a> {
     fn normal(&mut self, at: usize, ch: char) -> Option<Significant> {
         match ch {
             ';' => Some(Significant::Semi(at)),
+            '`' if self.emit_quoted_idents => {
+                self.mode = Mode::Quote('`');
+                Some(Significant::Char('`'))
+            }
             '\'' | '"' | '`' => {
                 self.mode = Mode::Quote(ch);
                 None
@@ -1584,23 +1789,24 @@ impl<'a> Walk<'a> {
                 self.mode = Mode::LineComment;
                 None
             }
-            // `#` comments to the end of the line on MySQL and MariaDB. The check applies on every
-            // backend, so a `#` cannot hide a `commit` from the transaction scan.
-            '#' => {
+            // `#` comments to the end of the line on MySQL and MariaDB. PostgreSQL uses it in
+            // `#>>`, `#>`, `#-`, and bitwise XOR, so those backends keep the character.
+            '#' if self.hash_line_comments => {
                 self.mode = Mode::LineComment;
                 None
             }
             '/' if self.input[self.index..].starts_with('*') => {
                 self.index += 1;
-                // `/*! ... */` and `/*!50000 ... */` are executed on MySQL, not discarded. Keep the
-                // inner text as code. A 5- or 6-digit version after `!` is not part of that code.
-                if self.input[self.index..].starts_with('!') {
-                    self.index += 1;
-                    self.index += mysql_version_len(&self.input[self.index..]);
+                // `/*! ... */`, `/*!50000 ... */`, `/*M! ... */`, and `/*M!100100 ... */` are
+                // executed, not discarded. Keep the inner text as code. A 5- or 6-digit version
+                // after the marker is not part of that code. A space, as in `/* M! ... */`, stays
+                // an ordinary comment.
+                if self.executable_comment_marker() {
+                    None
                 } else {
                     self.mode = Mode::BlockComment;
+                    None
                 }
-                None
             }
             '$' => {
                 if let Some(closer) = dollar_opener(self.input, at) {
@@ -1613,6 +1819,22 @@ impl<'a> Walk<'a> {
             }
             other => Some(Significant::Char(other)),
         }
+    }
+
+    /// `/*!` and MariaDB's `/*M!`, each with an optional 5- or 6-digit version. The marker is consumed.
+    fn executable_comment_marker(&mut self) -> bool {
+        let rest = &self.input[self.index..];
+        let bytes = rest.as_bytes();
+        let marker = if bytes.first() == Some(&b'!') {
+            1
+        } else if bytes.len() >= 2 && bytes[1] == b'!' && matches!(bytes[0], b'M' | b'm') {
+            2
+        } else {
+            return false;
+        };
+        self.index += marker;
+        self.index += mysql_version_len(&self.input[self.index..]);
+        true
     }
 }
 
@@ -1642,7 +1864,7 @@ fn dollar_opener(input: &str, index: usize) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{StatementKind, classify, split_sql};
+    use super::{SqlDialect, StatementKind, classify, classify_in, split_sql, split_sql_in};
 
     #[test]
     fn split_sql_separates_finished_statements_and_keeps_the_remainder() {
@@ -1761,6 +1983,30 @@ mod tests {
     }
 
     #[test]
+    fn autocommit_assignments_are_refused_anywhere_in_the_list() {
+        let refused = [
+            "set names utf8mb4, autocommit = 1",
+            "set sql_mode='', autocommit=1",
+            "set @x=1, @@autocommit=1",
+            "set @@local.autocommit=1",
+            "set `autocommit` = 1",
+        ];
+        for sql in refused {
+            assert_eq!(classify(sql), StatementKind::Transaction, "{sql}");
+        }
+
+        let allowed = [
+            "set names utf8mb4, sql_mode=''",
+            "set @a = 'x, autocommit=1'",
+            "set search_path to transaction",
+            "set application_name = 'autocommit'",
+        ];
+        for sql in allowed {
+            assert_ne!(classify(sql), StatementKind::Transaction, "{sql}");
+        }
+    }
+
+    #[test]
     fn only_transaction_setting_forms_are_refused() {
         let refused = [
             "set transaction",
@@ -1785,6 +2031,44 @@ mod tests {
     }
 
     #[test]
+    fn postgres_hash_operators_are_not_comments() {
+        let (done, rest) = split_sql_in("select a #>> '{x}' from t; select 2;", SqlDialect::Postgres);
+        assert_eq!(done.len(), 2, "{done:?} rest={rest:?}");
+        assert!(done[0].contains("#>>"), "{done:?}");
+        assert!(done[1].contains("select 2"), "{done:?}");
+        assert!(rest.is_empty());
+
+        for sql in [
+            "select a #> '{x}' from t; select 2;",
+            "select a #- '{x}' from t; select 2;",
+            "select 1 # 2; select 2;",
+        ] {
+            let (done, rest) = split_sql_in(sql, SqlDialect::Postgres);
+            assert_eq!(done.len(), 2, "{sql}: {done:?} rest={rest:?}");
+            assert!(rest.is_empty(), "{sql}");
+            assert_ne!(
+                classify_in(sql, SqlDialect::Postgres),
+                StatementKind::Transaction,
+                "{sql}"
+            );
+            assert_ne!(
+                classify_in(sql, SqlDialect::Sqlite),
+                StatementKind::Transaction,
+                "{sql}"
+            );
+        }
+    }
+
+    #[test]
+    fn mysql_hash_comments_hide_a_commit_and_leave_a_string_alone() {
+        assert_eq!(
+            classify_in("# x\ncommit", SqlDialect::Mysql),
+            StatementKind::Transaction
+        );
+        assert_ne!(classify_in("select '#'", SqlDialect::Mysql), StatementKind::Transaction);
+    }
+
+    #[test]
     fn mysql_executable_comments_and_hash_comments_do_not_hide_transaction_control() {
         let refused = [
             "/*! commit */",
@@ -1800,6 +2084,16 @@ mod tests {
         for sql in allowed {
             assert_ne!(classify(sql), StatementKind::Transaction, "{sql:?}");
         }
+    }
+
+    #[test]
+    fn mariadb_executable_comments_do_not_hide_transaction_control() {
+        for sql in ["/*M! commit */", "/*M!100100 set autocommit=1 */"] {
+            assert_eq!(classify(sql), StatementKind::Transaction, "{sql:?}");
+        }
+        assert_ne!(classify("select '/*M! commit */'"), StatementKind::Transaction);
+        assert_ne!(classify("/* M! commit */"), StatementKind::Transaction);
+        assert_eq!(classify("select 1 /* M! commit */"), StatementKind::Query);
     }
 
     #[test]

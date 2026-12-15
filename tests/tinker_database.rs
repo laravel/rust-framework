@@ -249,6 +249,29 @@ async fn postgres_sandbox_continues_after_a_failed_statement() -> laravel::Resul
     Ok(())
 }
 
+#[cfg(feature = "database-postgres")]
+#[tokio::test]
+#[ignore = "requires LARAVEL_TEST_POSTGRES_URL pointing to a disposable database"]
+async fn postgres_json_path_operator_prints_the_value() -> laravel::Result<()> {
+    let url = std::env::var("LARAVEL_TEST_POSTGRES_URL")?;
+    let connection = crate::support::fresh_database(&url, "tinker_json_path").await?;
+    let app = Application::configure()
+        .replace_env(Env::from_iter([("APP_ENV", "local")]))
+        .with_config(move |config, _| {
+            config.database.default = "primary".into();
+            config.database.connections.insert("primary".into(), connection);
+        })
+        .create();
+
+    app.command("tinker --sandbox -e \"select '{\\\"a\\\":\\\"x\\\"}'::jsonb #>> '{a}' as v\"")
+        .await
+        .assert_successful()
+        .assert_output_contains("x")
+        .assert_error_output_contains("(1 row)")
+        .assert_error_output_contains("Rolled back the sandbox transaction.");
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_large_select_prints_100_rows_and_stops() {
     let directory = TempDir::new("tinker-limit");
