@@ -192,6 +192,41 @@ pub async fn show(post: Post) -> View {
 > [!WARNING]
 > Never pass untrusted user input directly to `Html::raw` without escaping or sanitizing it first. Unescaped HTML is rendered as written and can allow cross-site scripting (XSS) attacks.
 
+<a name="passing-minijinja-values"></a>
+### Passing MiniJinja values
+
+View data is serialized to JSON, so a template sees plain maps and lists instead of your Rust types. When a template needs a value as it is, such as an object whose methods it calls, pass a [`minijinja::Value`](https://docs.rs/minijinja/latest/minijinja/value/struct.Value.html) with `with_value`:
+
+```rust
+use std::sync::Arc;
+
+use laravel::prelude::*;
+use laravel::view::View;
+use laravel::view::minijinja::value::{Object, Value};
+
+#[derive(Debug)]
+struct Entry {
+    slug: String,
+}
+
+impl Object for Entry {
+    fn get_value(self: &Arc<Self>, key: &Value) -> Option<Value> {
+        match key.as_str()? {
+            "url" => Some(Value::from(format!("/blog/{}", self.slug))),
+            _ => None,
+        }
+    }
+}
+
+pub async fn show() -> View {
+    let entry = Entry { slug: "hello".into() };
+
+    view("entries.show", ()).with_value("entry", Value::from_object(entry))
+}
+```
+
+The template, its layout, and its includes can then read `{{ entry.url }}`. A value replaces any data or markup with the same name. Only MiniJinja templates read these values, and test assertions such as `assert_view_has` only see the view's data.
+
 <a name="rendering-fragments"></a>
 ## Rendering fragments
 
