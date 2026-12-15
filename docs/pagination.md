@@ -222,7 +222,7 @@ use serde::Serialize;
 pub struct Filters {
     #[validate(max_length(100))]
     search: Option<String>,
-    #[validate(one_of("name", "newest"))]
+    #[validate(one_of(["name", "newest"]))]
     sort: Option<String>,
 }
 

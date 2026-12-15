@@ -1220,15 +1220,17 @@ impl Compiler<'_> {
                             self.bind(Value::Text(Some(value.to_json_string()?.into())));
                             self.sql.push(')');
                         }
-                        (_, ExprKind::Value(Value::Boolean(Some(value)))) => {
-                            self.sql.push_str(if *value { "true" } else { "false" });
-                        }
+                        // MySQL and MariaDB read a fraction in JSON text as a double, so a decimal
+                        // is written as a literal to keep its exact digits.
                         (_, ExprKind::Value(Value::Decimal(Some(value)))) => {
                             let _ = write!(self.sql, "{value}");
                         }
-                        (_, ExprKind::Value(json @ Value::Json(Some(_)))) => {
+                        // Any other bound value would be converted from its SQL type, which turns
+                        // dates into MySQL datetimes and bytes into base64 strings, so bind the
+                        // value's JSON text, as PostgreSQL and SQLite do.
+                        (_, ExprKind::Value(value)) => {
                             self.sql.push_str("json_extract(");
-                            self.bind(Value::Text(Some(json.to_json_string()?.into())));
+                            self.bind(Value::Text(Some(value.to_json_string()?.into())));
                             self.sql.push_str(", '$')");
                         }
                         _ => self.expr(value)?,
