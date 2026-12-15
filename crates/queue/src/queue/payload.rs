@@ -267,33 +267,25 @@ impl Payload {
         let span = self.span(place);
 
         async {
-            let ran = match self.unique.take() {
-                Some(unique) => {
-                    unique
-                        .lock(&self.job)?
-                        .get(|| async { Ok(self.attempt(place).await) })
-                        .await?
-                }
-                None => Some(self.attempt(place).await),
+            let ran = if let Some(unique) = self.unique.take() {
+                let lock = unique.lock(&self.job)?;
+                let Some(ran) = lock.get(|| async { Ok(self.attempt(place).await) }).await? else {
+                    return Ok(false);
+                };
+                ran
+            } else {
+                self.attempt(place).await
             };
-            let Some(Ran {
-                outcome,
-                chain,
-                batch,
-                context,
-            }) = ran
-            else {
-                return Ok(false);
-            };
-            let finished = self.finish(&outcome, chain, batch, context.as_ref()).await;
+            let context = ran.context.as_ref();
+            let finished = self.finish(&ran.outcome, ran.chain, ran.batch, context).await;
 
-            match outcome {
+            match ran.outcome {
                 Outcome::Failed { error, .. } => {
                     crate::foundation::telemetry::fail(&tracing::Span::current(), &error);
                     if let Err(error) = finished {
-                        self.report(error, context.as_ref()).await;
+                        self.report(error, context).await;
                     }
-                    self.run_failed_hook(place, &error, context.as_ref()).await;
+                    self.run_failed_hook(place, &error, context).await;
                     Err(error)
                 }
                 Outcome::Settled(error) => {

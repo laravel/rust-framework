@@ -707,25 +707,11 @@ mod sqlite {
     }
 
     #[tokio::test]
-    async fn unique_dispatches_share_a_lock_across_processes() {
-        const URL: &str = "LARAVEL_TEST_UNIQUE_QUEUE_URL";
-        if let Ok(url) = std::env::var(URL) {
-            let app = Application::configure()
-                .replace_env(Env::default())
-                .with_config(move |config, _| {
-                    config.cache.default = "database".into();
-                    config.queue.default = "database".into();
-                    config.database.default = "primary".into();
-                    config.database.add_connection("primary", ConnectionConfig::new(url));
-                })
-                .create();
-            app.travel_to(Timestamp::from_second(NOW).unwrap());
-            dispatch(&app, CollectGarbage).await;
-            return;
-        }
-
+    async fn unique_dispatches_share_a_lock_across_applications() {
         let (_directory, url) = sqlite("queue-unique");
-        let app = application_with(url.clone(), |config| config.cache.default = "database".into()).await;
+        let database_cache = |config: &mut Config| config.cache.default = "database".into();
+        let app = application_with(url.clone(), database_cache).await;
+        let other = application_with(url, database_cache).await;
         statement(
             &app,
             "CREATE TABLE cache_locks (key TEXT PRIMARY KEY, owner TEXT, expiration TIMESTAMP)",
@@ -736,28 +722,19 @@ mod sqlite {
             "CREATE TABLE cache (key TEXT PRIMARY KEY, value TEXT, expiration TIMESTAMP)",
         )
         .await;
-        let spawn = || {
-            std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "queue_worker::sqlite::unique_dispatches_share_a_lock_across_processes",
-                ])
-                .env(URL, &url)
-                .spawn()
-                .unwrap()
-        };
-        for mut child in [spawn(), spawn()] {
-            assert!(child.wait().unwrap().success());
-        }
+
+        tokio::join!(dispatch(&app, CollectGarbage), dispatch(&other, CollectGarbage));
         assert_eq!(rows(&app).await.len(), 1);
+
         work(&app, "--max-jobs=1").await.assert_successful();
-        dispatch(&app, CollectGarbage).await;
+        dispatch(&other, CollectGarbage).await;
         assert_eq!(rows(&app).await, [row("default", 1, 30)]);
+
         app.travel(30.seconds());
         work(&app, "--max-jobs=1").await.assert_successful();
         assert_eq!(records(&app).await, ["collected"]);
         assert!(rows(&app).await.is_empty());
-        dispatch(&app, CollectGarbage).await;
+        dispatch(&other, CollectGarbage).await;
         assert_eq!(rows(&app).await.len(), 1);
     }
 

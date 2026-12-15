@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use proc_macro2::TokenStream;
 use quote::{quote, quote_spanned};
 use syn::parse::{Parse, ParseStream};
@@ -12,7 +14,7 @@ use crate::syntax;
 pub(crate) struct Options {
     name: Option<syn::LitStr>,
     setters: Vec<TokenStream>,
-    unique: bool,
+    pub(crate) unique: bool,
     pub(crate) debounce_for: bool,
 }
 
@@ -35,33 +37,20 @@ const OPTIONS: &str = "`name`, `queue`, `tries`, `max_errors`, `backoff`, `timeo
 impl Parse for Options {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let mut options = Self::default();
-        let mut seen = Vec::new();
-        let mut max_wait = None;
+        let mut seen = HashMap::new();
         for option in Punctuated::<Meta, Token![,]>::parse_terminated(input)? {
             let key = option.path().get_ident().map(ToString::to_string).unwrap_or_default();
-            if seen.contains(&key) {
+            if seen.insert(key.clone(), option.path().span()).is_some() {
                 return Err(syn::Error::new_spanned(
                     option.path(),
                     format!("`{key}` is given twice"),
                 ));
             }
-            if matches!(key.as_str(), "unique" | "unique_for") {
-                if options.unique {
-                    return Err(syn::Error::new_spanned(
-                        option,
-                        "choose either `unique` or `unique_for`",
-                    ));
-                }
-                options.unique = true;
-            }
-            if matches!(option, Meta::Path(_)) && key == "unique" {
-                options.setters.push(quote!(.unique()));
-                seen.push(key);
-                continue;
-            }
-            if matches!(option, Meta::Path(_)) && key == "fail_when_missing_models" {
-                options.setters.push(quote!(.fail_when_missing_models()));
-                seen.push(key);
+
+            if let Meta::Path(path) = &option
+                && matches!(key.as_str(), "unique" | "fail_when_missing_models")
+            {
+                options.setters.push(quote!(.#path()));
                 continue;
             }
             let Meta::NameValue(option) = option else {
@@ -94,18 +83,9 @@ impl Parse for Options {
                         .setters
                         .push(quote_spanned!(value.span()=> .backoff([#(#delays),*])));
                 }
-                "timeout" => options.setters.push(quote_spanned!(value.span()=> .timeout(#value))),
-                "retry_for" => options.setters.push(quote_spanned!(value.span()=> .retry_for(#value))),
-                "unique_for" => options.setters.push(quote_spanned!(value.span()=> .unique_for(#value))),
-                "debounce_for" => {
-                    options.debounce_for = true;
-                    options
-                        .setters
-                        .push(quote_spanned!(value.span()=> .debounce_for(#value)));
-                }
-                "max_wait" => {
-                    max_wait = Some(option.path.span());
-                    options.setters.push(quote_spanned!(value.span()=> .max_wait(#value)));
+                "timeout" | "retry_for" | "unique_for" | "debounce_for" | "max_wait" => {
+                    let path = &option.path;
+                    options.setters.push(quote_spanned!(value.span()=> .#path(#value)));
                 }
                 _ => {
                     return Err(syn::Error::new_spanned(
@@ -114,12 +94,19 @@ impl Parse for Options {
                     ));
                 }
             }
-            seen.push(key);
+        }
+
+        options.unique = seen.contains_key("unique") || seen.contains_key("unique_for");
+        options.debounce_for = seen.contains_key("debounce_for");
+        if seen.contains_key("unique")
+            && let Some(&span) = seen.get("unique_for")
+        {
+            return Err(syn::Error::new(span, "choose either `unique` or `unique_for`"));
         }
         if options.unique && options.debounce_for {
             return Err(input.error("choose either a unique job or `debounce_for`, which keeps the latest dispatch"));
         }
-        if let Some(max_wait) = max_wait.filter(|_| !options.debounce_for) {
+        if let Some(&max_wait) = seen.get("max_wait").filter(|_| !options.debounce_for) {
             return Err(syn::Error::new(
                 max_wait,
                 "`max_wait` limits how long a debounced dispatch waits: add `debounce_for`",
