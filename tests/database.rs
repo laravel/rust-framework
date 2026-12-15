@@ -1741,18 +1741,13 @@ async fn read_only_sqlite_transaction_uses_deferred_begin() -> laravel::Result<(
     ro_config.max_connections = 1;
     let ro = manager.connect(ro_config)?;
     let queries = Arc::new(Mutex::new(Vec::new()));
-    let _guard = ro.listen({
+    ro.listen({
         let queries = Arc::clone(&queries);
         move |query| queries.lock().unwrap().push(query.sql.clone())
     });
 
     let name = ro
-        .transaction(async |tx| {
-            Ok(tx
-                .query("SELECT name FROM items WHERE id = 1")
-                .scalar::<String>()
-                .await?)
-        })
+        .transaction(async |tx| tx.query("SELECT name FROM items WHERE id = 1").scalar::<String>().await)
         .await?;
     assert_eq!(name.as_deref(), Some("alpha"));
     let queries = queries.lock().unwrap().clone();
