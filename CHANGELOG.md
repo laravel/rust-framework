@@ -16,7 +16,7 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 
 ### Added
 
-* [`RequirePassword`](docs/authentication.md#confirming-a-password) asks users to confirm their password before sensitive pages. `auth.confirm_password` records the confirmation, and `password_timeout` sets how long it lasts (3 hours by default).
+* [`RequirePassword`](docs/authentication.md#confirming-a-password) asks users to confirm their password before sensitive pages. `auth.confirm_password` records the confirmation, and `password_timeout` sets how long it lasts (3 hours by default). [#1214](https://github.com/laravel/rust-framework/pull/1214)
 * [`chunk_by_id` and `lazy_by_id`](docs/queries.md#chunking-and-streaming) now support UUID, ULID, and string keys. If a page ends with a NULL key, the stream returns an error instead of silently skipping the remaining rows.
 * [Conditional validation rules](docs/validation.md#conditional-rules) now match any value in an array, vector, or slice. You may pass enum variants directly, as in `required_if(status, [Status::Shipped, Status::Delivered])`. To keep comparing an entire array, use `required_if(ids, json!([1, 2]))`. [#1201](https://github.com/laravel/rust-framework/pull/1201)
 * [`event::has_listeners::<OrderPlaced>()`](docs/events.md#dispatching-events) lets you skip work that only registered listeners need. [#1181](https://github.com/laravel/rust-framework/pull/1181)
