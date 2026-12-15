@@ -297,8 +297,9 @@ fn rejected(helper: &str, reject: Reject) -> ! {
              for work that outlives the handler"
         ),
         Reject::Unowned => panic!(
-            "`{helper}` can't be used while booting the application or building a singleton service; \
-             register callbacks while handling a request, command, job, or background task"
+            "`{helper}` can't be used while booting the application or building a service outside a \
+             request, command, job, or `Application::scope`; register callbacks while handling a \
+             request, command, job, or background task"
         ),
     }
 }
@@ -493,7 +494,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[should_panic(expected = "while booting the application or building a singleton service")]
+    #[should_panic(expected = "while booting the application or building a service outside")]
     async fn registering_in_an_unowned_context_panics() {
         Context::unowned(App::empty())
             .scope(async {

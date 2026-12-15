@@ -158,7 +158,7 @@ pub async fn import_contacts(working_dir: PathBuf) -> laravel::Result<()> {
 }
 ```
 
-Laravel awaits each callback in registration order in the same context, even when the handler returns an error. If a callback returns an error or panics, Laravel reports it and continues running the remaining callbacks without changing the response or exit code.
+Laravel awaits each callback in registration order in the same context, even when the handler returns an error. If a callback returns an error or panics, Laravel reports it and continues running the remaining callbacks without changing the response, session, or exit code.
 
 For HTTP requests, callbacks run **before the server sends the response**, including before the first chunk of a streamed response. Commands, queued jobs, scheduled tasks, background tasks, streamed response producers, and `Application::scope` each run their own callbacks before returning. If you don't want a callback to delay an HTTP response, start a [background task](tasks.md#managed-background-work) from inside it. Cancellation can interrupt a callback, so flush changes before dispatching a job if another process needs them right away.
 

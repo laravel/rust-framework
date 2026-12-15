@@ -306,7 +306,7 @@ async fn on_finish_fails_during_boot_and_in_singleton_factories() {
         .create();
     let boot_error = boot_app.boot().await.unwrap_err().to_string();
     assert!(
-        boot_error.contains("while booting the application or building a singleton service"),
+        boot_error.contains("while booting the application or building a service outside"),
         "unexpected boot error: {boot_error}"
     );
 
@@ -327,9 +327,53 @@ async fn on_finish_fails_during_boot_and_in_singleton_factories() {
         .expect("singleton factory should fail")
         .to_string();
     assert!(
-        resolve_error.contains("while booting the application or building a singleton service"),
+        resolve_error.contains("while booting the application or building a service outside"),
         "unexpected singleton error: {resolve_error}"
     );
+}
+
+#[tokio::test]
+async fn cancelling_an_http_request_closes_its_finish_queue_on_fast_and_slow_paths() {
+    for path in ["/api/cancel", "/api/cancel/"] {
+        let release = Arc::new(Notify::new());
+        let handle_slot: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>> = Arc::default();
+
+        let app = Application::configure()
+            .replace_env(Env::default())
+            .with_routing({
+                let release = Arc::clone(&release);
+                let handle_slot = Arc::clone(&handle_slot);
+                move |routing, _| {
+                    routing.api(move |route: &mut Router| {
+                        let release = Arc::clone(&release);
+                        let handle_slot = Arc::clone(&handle_slot);
+                        route.get("/cancel", move || {
+                            let release = Arc::clone(&release);
+                            let handle_slot = Arc::clone(&handle_slot);
+                            async move {
+                                context::on_finish(|| async { Ok(()) });
+                                let handle = laravel::task::spawn(async move {
+                                    release.notified().await;
+                                    context::on_finish(|| async { Ok(()) });
+                                });
+                                *handle_slot.lock().unwrap() = Some(handle);
+                                std::future::pending::<&'static str>().await
+                            }
+                        });
+                    });
+                }
+            })
+            .create();
+
+        let _ = tokio::time::timeout(Duration::from_millis(20), app.get(path)).await;
+        release.notify_one();
+        let handle = handle_slot.lock().unwrap().take().unwrap();
+        let err = handle.await.unwrap_err();
+        assert!(
+            err.is_panic(),
+            "late registration after cancelling {path} should panic, not silently drop"
+        );
+    }
 }
 
 #[tokio::test]

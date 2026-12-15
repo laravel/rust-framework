@@ -224,6 +224,7 @@ struct KernelService<S> {
 struct ScopedFuture<F> {
     context: Context,
     fut: ManuallyDrop<F>,
+    finish_handed_off: bool,
 }
 
 impl<F> ScopedFuture<F> {
@@ -231,6 +232,7 @@ impl<F> ScopedFuture<F> {
         Self {
             context,
             fut: ManuallyDrop::new(fut),
+            finish_handed_off: false,
         }
     }
 }
@@ -252,6 +254,9 @@ impl<F> Drop for ScopedFuture<F> {
         self.context
             .clone()
             .sync_scope(|| unsafe { ManuallyDrop::drop(&mut self.fut) });
+        if !self.finish_handed_off {
+            self.context.close_finish();
+        }
     }
 }
 
@@ -292,6 +297,7 @@ where
                         if let Some(finish) = context.finish() {
                             let context = context.clone();
                             let id = id();
+                            fut.finish_handed_off = true;
                             self.set(Self::Slow(Box::pin(async move {
                                 let response = race_cut_off(&context, async {
                                     finish.await;
