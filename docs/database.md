@@ -1130,7 +1130,7 @@ use laravel::time::ToSpan;
 })
 ```
 
-The listener receives a `QueryInfo` for every successful query across all connections, including the begins, commits, rollbacks, and savepoints of [transactions](#transactions), exposing `connection`, `sql`, `elapsed`, `location`, and `bindings`. Each entry in `query.bindings` provides the parameter's Rust `type_name` while leaving `value` as `None` by default so passwords and tokens stay out of your logs.
+The listener receives a `QueryInfo` for every successful query across all connections, including the begins, commits, rollbacks, and savepoints of [transactions](#transactions), exposing `connection`, `sql`, `elapsed`, `rows`, `location`, and `bindings`. The `rows` field holds the rows a read returned or a write changed. It is `None` for a cursor, because the listener runs at the first row. Each entry in `query.bindings` provides the parameter's Rust `type_name` while leaving `value` as `None` by default so passwords and tokens stay out of your logs.
 
 <a name="testing"></a>
 ## Testing

@@ -66,6 +66,28 @@ enum QueryOutput {
     Affected(u64),
 }
 
+impl QueryOutput {
+    fn rows(&self) -> u64 {
+        match self {
+            Self::Rows(rows) | Self::Returning { rows, .. } => rows.len() as u64,
+            Self::ColumnNames(_) => 0,
+            Self::Row(row) => u64::from(row.is_some()),
+            Self::ResultSets(sets) => sets
+                .iter()
+                .map(|set| {
+                    if set.rows.is_empty() {
+                        set.result.rows_affected()
+                    } else {
+                        set.rows.len() as u64
+                    }
+                })
+                .sum(),
+            Self::Result(result) => result.rows_affected(),
+            Self::Affected(count) => *count,
+        }
+    }
+}
+
 impl QueryOp {
     const fn is_read(&self) -> bool {
         matches!(
@@ -961,6 +983,7 @@ fn start(ready: &mut ReadyQuery<'_>, read: bool) -> Result<(QueryInfo, Arc<Entry
         read,
         joined_transaction: false,
         elapsed: crate::time::ExactDuration::default(),
+        rows: None,
         location: ready.location,
     };
     ready.source.resolve(&info.sql).map_err(|error| info.locate(error))?;
@@ -1039,6 +1062,7 @@ async fn run_query(mut ready: ReadyQuery<'_>, op: QueryOp) -> Result<QueryOutput
     };
 
     let value = result?;
+    info.rows = Some(value.rows());
     if let Some(modified) = op.marks_write_after(&value)
         && let Some(state) = state
     {

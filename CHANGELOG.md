@@ -46,6 +46,7 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 * [Social login](docs/social-login.md#dynamic-client-credentials) can use a different OAuth client and callback URL for each login, such as a client stored in your database. Pass it to `social::provider(..).client(..)` before `redirect()` and `user()`. [#1205](https://github.com/laravel/rust-framework/pull/1205)
 * `#[derive(laravel::Enum)]` exposes `VARIANTS` in declaration order. [#439](https://github.com/laravel/rust-framework/pull/439)
 * Packages can [register additional service providers](docs/packages.md#registering-additional-providers) without asking applications to register each one. [#976](https://github.com/laravel/rust-framework/pull/976)
+* [Database listeners](docs/database.md#listening-for-queries) receive `QueryInfo::rows`, the rows a query returned or changed.
 
 ### Changed
 

@@ -1936,6 +1936,67 @@ async fn retries_roll_back_busy_attempts_and_only_dispatch_successful_attempt_ca
 }
 
 #[tokio::test]
+async fn listeners_receive_the_rows_a_query_returned_or_changed() -> laravel::Result<()> {
+    use futures_util::TryStreamExt;
+    let app = application();
+    let connection = default_connection(&app).await?;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let listener = Arc::clone(&seen);
+    app.scope(async move || {
+        db::listen(move |query| listener.lock().unwrap().push((query.sql.clone(), query.rows)));
+        connection
+            .query("CREATE TABLE items (id INTEGER PRIMARY KEY)")
+            .statement()
+            .await?;
+        connection
+            .query("INSERT INTO items (id) VALUES (1), (2), (3)")
+            .statement()
+            .await?;
+        connection.query("SELECT id FROM items").select().await?;
+        connection
+            .query("SELECT id FROM items WHERE id = 1")
+            .select_one()
+            .await?;
+        connection
+            .query("SELECT id FROM items WHERE id = 9")
+            .select_one()
+            .await?;
+        connection
+            .query("UPDATE items SET id = id + 10 WHERE id > 1")
+            .update()
+            .await?;
+        connection
+            .query("SELECT id FROM items")
+            .cursor()
+            .try_collect::<Vec<_>>()
+            .await?;
+        Ok::<_, laravel::Error>(())
+    })
+    .await?;
+
+    let rows = |sql: &str| {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .find(|(seen, _)| seen == sql)
+            .map(|(_, rows)| *rows)
+    };
+    assert_eq!(rows("INSERT INTO items (id) VALUES (1), (2), (3)"), Some(Some(3)));
+    assert_eq!(rows("SELECT id FROM items WHERE id = 1"), Some(Some(1)));
+    assert_eq!(rows("SELECT id FROM items WHERE id = 9"), Some(Some(0)));
+    assert_eq!(rows("UPDATE items SET id = id + 10 WHERE id > 1"), Some(Some(2)));
+    let selects: Vec<_> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(sql, _)| sql == "SELECT id FROM items")
+        .map(|(_, rows)| *rows)
+        .collect();
+    assert_eq!(selects, vec![Some(3), None]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn module_helpers_run_transactions_and_listen_on_the_default_connection() -> laravel::Result<()> {
     let app = application();
     let queries = Arc::new(Mutex::new(Vec::new()));

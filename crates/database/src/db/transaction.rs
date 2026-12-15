@@ -747,6 +747,7 @@ impl Locked {
             read: false,
             joined_transaction: false,
             elapsed: elapsed.into(),
+            rows: Some(0),
             location: Location::caller(),
         })
     }

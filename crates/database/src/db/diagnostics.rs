@@ -44,6 +44,8 @@ pub struct QueryInfo {
     pub joined_transaction: bool,
     /// How long the database took to run the query, not counting the wait for a pooled connection.
     pub elapsed: ExactDuration,
+    /// The rows a read returned or a write changed, or `None` when the count is not known when listeners run, such as a cursor, which records at its first row.
+    pub rows: Option<u64>,
     /// Where the application built the query, such as its `db::query!` call. A transaction's begin,
     /// commit, rollback, or savepoint points inside Laravel.
     pub location: &'static Location<'static>,
