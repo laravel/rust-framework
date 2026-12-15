@@ -565,10 +565,10 @@ impl UpdateSearchIndex {
 }
 ```
 
+While `UpdateSearchIndex` is queued or running, Laravel silently ignores additional dispatches across all connections and queues. The lock is released automatically once the job finishes or fails permanently.
+
 > [!WARNING]
 > Unique jobs rely on [atomic cache locks](cache.md#atomic-locks), so all dispatchers and workers must share the same default cache store (like `database` or `redis`).
-
-While `UpdateSearchIndex` is queued or running, Laravel silently ignores additional dispatches across all connections and queues. The lock is released automatically once the job finishes or fails permanently.
 
 <a name="unique-id-and-lock-duration"></a>
 #### Unique ID and lock duration
