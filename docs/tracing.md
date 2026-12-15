@@ -62,6 +62,8 @@ OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://o123456.ingest.us.sentry.io/api/78910
 OTEL_EXPORTER_OTLP_TRACES_HEADERS="x-sentry-auth=sentry sentry_key=your-public-key"
 ```
 
+Traces and errors arrive in Sentry separately: a failed span doesn't create an issue, and an error reported by Sentry's SDK isn't linked to the trace of the request that raised it. Laravel only continues traces from the W3C `traceparent` header, so a service calling yours through a Sentry SDK only joins the trace when that SDK sends `traceparent`. To learn more, check out the [limitations](https://docs.sentry.io/platforms/rust/guides/laravel-rust/#limitations) in Sentry's Laravel for Rust guide.
+
 If you'd rather send traces, errors, and logs through Sentry's own SDK without enabling the `opentelemetry` feature, check out the logging guide's section on [Sentry](logging.md#sentry).
 
 <a name="sampling"></a>
