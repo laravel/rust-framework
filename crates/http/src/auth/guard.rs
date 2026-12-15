@@ -14,7 +14,9 @@ use super::events::{
     AttemptingLogin, CredentialsValidated, CurrentDeviceLoggedOut, LoggedIn, LoggedOut, LoginFailed, LoginThrottled,
     OtherDevicesLoggedOut, UserAuthenticated,
 };
-use super::{Ability, Authenticatable, ErasedGuard, Provider, Registry, ResolveProvider, SESSION_KEY};
+use super::{
+    Ability, Authenticatable, ErasedGuard, PASSWORD_CONFIRMED_AT, Provider, Registry, ResolveProvider, SESSION_KEY,
+};
 use crate::context::Internals;
 use crate::cookie::{Cookie, EncryptCookies, QueuedCookies, Removal};
 use crate::crypt::{Encrypter, hmac};
@@ -693,6 +695,40 @@ impl<U: Authenticatable> Auth<U> {
         Ok(hash::check(password, &hash).await)
     }
 
+    /// Checks the password as [`check_password`](Self::check_password) does and, when it matches,
+    /// records in the session that the user confirmed their password now.
+    /// [`RequirePassword`](super::RequirePassword) lets the user through until the
+    /// [password timeout](super::AuthConfig::password_timeout) passes. Returns whether the
+    /// password matched.
+    ///
+    /// ```no_run
+    /// # use laravel::auth::{Auth, Authenticatable};
+    /// # use laravel::http::Redirect;
+    /// # mod dashboard { pub async fn show() {} }
+    /// # async fn example<U: Authenticatable>(auth: Auth<U>, password: laravel::hash::Password) -> laravel::Result<Redirect> {
+    /// if !auth.confirm_password(&password).await? {
+    ///     laravel::validation::invalid!(password => "The password is incorrect.");
+    /// }
+    ///
+    /// Ok(Redirect::intended(dashboard::show, ()))
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails when [`user`](Self::user) fails. Fails with a `500` when the request has no session
+    /// guard for `U`, as [`validate`](Self::validate) does.
+    pub async fn confirm_password(&self, password: &Password) -> Result<bool> {
+        let state = self.stateful("confirm_password")?;
+        if !self.check_password(password).await? {
+            return Ok(false);
+        }
+
+        state.session.put(PASSWORD_CONFIRMED_AT, now());
+
+        Ok(true)
+    }
+
     /// Hashes a new password for the logged-in user and stores it through the provider. Sessions
     /// and remember cookies on the user's other devices stop working, and the current session
     /// continues with a new ID. The `database` and `memory` session drivers also delete the
@@ -1146,7 +1182,7 @@ fn password_hash<U: Authenticatable>(user: &U) -> &[u8] {
     user.auth_password().map_or("", |hash| hash.as_str()).as_bytes()
 }
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     crate::clock::system_now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
