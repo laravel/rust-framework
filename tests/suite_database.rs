@@ -2,6 +2,38 @@
 
 mod support;
 
+// The default soft limit is 8192. This suite opens a SQLite file, its journal, and a Tokio
+// runtime for hundreds of tests at once, and the later ones then fail with "Too many open files"
+// or SQLite's "unable to open database file". The hard limit is left as the system set it.
+#[cfg(unix)]
+#[used]
+#[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
+#[cfg_attr(not(target_os = "macos"), unsafe(link_section = ".init_array"))]
+static RAISE_OPEN_FILE_LIMIT: unsafe extern "C" fn() = raise_open_file_limit;
+
+#[cfg(unix)]
+unsafe extern "C" fn raise_open_file_limit() {
+    unsafe {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
+            return;
+        }
+        let desired = 65_536;
+        let cap = if limit.rlim_max == libc::RLIM_INFINITY {
+            desired
+        } else {
+            desired.min(limit.rlim_max)
+        };
+        if limit.rlim_cur < cap {
+            limit.rlim_cur = cap;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        }
+    }
+}
+
 #[cfg(feature = "database-sqlite")]
 mod database;
 #[cfg(feature = "database-sqlite")]
