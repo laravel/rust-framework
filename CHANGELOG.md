@@ -16,7 +16,8 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 
 ### Added
 
-* [`context::on_finish` and `context::on_finish_for`](docs/context.md#when-the-context-finishes) let handlers and packages run async cleanup or flush buffered changes once a request, command, job, scheduled task, background task, or streamed response producer finishes. [#1183](https://github.com/laravel/rust-framework/pull/1183)
+* [`context::on_finish` and `context::on_finish_for`](docs/context.md#finish-callbacks) let handlers and packages run async cleanup or flush buffered changes once a request, command, job, scheduled task, background task, or streamed response producer finishes. [#1183](https://github.com/laravel/rust-framework/pull/1183)
+* [`chunk_by_id` and `lazy_by_id`](docs/queries.md#chunking-and-streaming) now support UUID, ULID, and string keys. If a page ends with a NULL key, the stream returns an error instead of silently skipping the remaining rows.
 * [Conditional validation rules](docs/validation.md#conditional-rules) now match any value in an array, vector, or slice. You may pass enum variants directly, as in `required_if(status, [Status::Shipped, Status::Delivered])`. To keep comparing an entire array, use `required_if(ids, json!([1, 2]))`. [#1201](https://github.com/laravel/rust-framework/pull/1201)
 * [`event::has_listeners::<OrderPlaced>()`](docs/events.md#dispatching-events) lets you skip work that only registered listeners need. [#1181](https://github.com/laravel/rust-framework/pull/1181)
 * [Batch tests](docs/queues.md#testing-batches) can assert directly on batched jobs, including jobs inside chains within a batch, with `assert_batched_job`, `assert_batched_job_where`, `assert_batched_job_times`, and `batched_jobs`.
@@ -41,11 +42,13 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 * `assert_see_text`, `assert_dont_see_text`, and `assert_see_text_in_order` check response text while ignoring HTML tags and normalizing whitespace. [#717](https://github.com/laravel/rust-framework/pull/717)
 * `Disk::path` returns the filesystem path of a file on a local disk. [#698](https://github.com/laravel/rust-framework/pull/698)
 * [S3 disks](docs/filesystem.md#s3-compatible-disks) can share a bucket with separate path prefixes. Set `AWS_PREFIX` or call `S3Disk::prefix` to keep file paths relative to each disk. If you use an `S3Disk` struct literal, add `prefix: String::new()` to keep using the bucket root. [#1125](https://github.com/laravel/rust-framework/pull/1125)
+* [Social login](docs/social-login.md#dynamic-client-credentials) can use a different OAuth client and callback URL for each login, such as a client stored in your database. Pass it to `social::provider(..).client(..)` before `redirect()` and `user()`. [#1205](https://github.com/laravel/rust-framework/pull/1205)
 * `#[derive(laravel::Enum)]` exposes `VARIANTS` in declaration order. [#439](https://github.com/laravel/rust-framework/pull/439)
 * Packages can [register additional service providers](docs/packages.md#registering-additional-providers) without asking applications to register each one. [#976](https://github.com/laravel/rust-framework/pull/976)
 
 ### Changed
 
+* [Transactions](docs/database.md#transactions) on writable SQLite connections now use `BEGIN IMMEDIATE` so competing writers wait before reading data they plan to update. [#1208](https://github.com/laravel/rust-framework/pull/1208)
 * `one_of`, `not_one_of`, `contains`, and `doesnt_contain` now take an array in `#[validate]` attributes, including for a single value. You can pass [enum variants](docs/validation.md#enum-and-id-fields) directly. See the [upgrade guide](docs/upgrade.md#unreleased). [#1201](https://github.com/laravel/rust-framework/pull/1201)
 * `laravel::str::Ulid` now displays and stores lowercase values. Check the [upgrade guide](docs/upgrade.md#unreleased) before querying existing uppercase keys on case-sensitive databases. The guide also covers models that already use the name `load_where`. [#988](https://github.com/laravel/rust-framework/pull/988), [#1111](https://github.com/laravel/rust-framework/pull/1111)
 * `first_or_create` and `update_or_create` now require a lookup condition at compile time. [#1066](https://github.com/laravel/rust-framework/pull/1066)
@@ -54,6 +57,7 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 
 ### Fixed
 
+* `required_if`, `required_if_accepted`, `required_if_declined`, `prohibited_if_accepted`, and `prohibited_if_declined` now read an unchecked checkbox's `#[serde(default)]` value. For example, `required_if(same_as_shipping, false)` applies when a browser leaves the box out of the form. If Laravel can't decode a parent object, conditional rules ignore its nested fields.
 * `load`, `load_missing`, `load_count` and the other aggregate loaders now query each model's own connection when a list holds models from several connections. Before, the whole list read from the first model's connection, so models that shared a key could receive another connection's records. Nested relations in `load_missing` follow the same rule. [#1191](https://github.com/laravel/rust-framework/pull/1191)
 * On MySQL and MariaDB, writing a date, time, timestamp, or bytes into a JSON path now stores the same JSON as PostgreSQL and SQLite, such as `"2026-12-14T10:00:00Z"`, instead of a MySQL datetime without its offset or a base64 string. [#1200](https://github.com/laravel/rust-framework/pull/1200)
 * Closed several request and WebSocket memory amplification paths: Reverb now discards untrusted `channel_data` on public channels and defers parsing until authorization succeeds; `Precognition-Validate-Only` matches field patterns without compiling a regex; JSON parsing charges non-empty objects and arrays against `LimitBody`'s key budget; multipart uploads enforce per-part header size, part count, and field-name byte limits; validation redirects bound flashed `_old_input` (and oversized `cookie` session payloads skip encryption); `Rule::allowed_keys` and `Rule::required_keys` validate array indexes numerically with a capped unexpected-key list; and validation skips recording per-item presentation maps when there are no decode failures or conflicts.

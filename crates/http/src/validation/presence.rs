@@ -18,7 +18,7 @@ pub(super) fn expect(field: &Field<'_>, rule: &'static str, valid: fn(&Field<'_>
 }
 
 pub(super) fn required_if(field: &Field<'_>, other: &str, value: &RuleCondition) -> Option<Message> {
-    if field.is_filled() || !field.other_is_present(other) {
+    if field.is_filled() || !field.other_has_value(other) {
         return None;
     }
     equals_failure(field, "required_if", other, value, false)
@@ -72,7 +72,7 @@ pub(super) fn when_other(
     active: fn(&Decoded<'_>, bool) -> bool,
     valid: fn(&Field<'_>) -> bool,
 ) -> Option<Message> {
-    let other_present = field.other_is_present(other);
+    let other_present = field.other_has_value(other);
     let other_decoded = field.other_decoded(other);
     (active(&other_decoded, other_present) && !valid(field))
         .then(|| Message::rule(rule).with("other", field.other_label(other)))

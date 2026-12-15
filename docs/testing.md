@@ -483,7 +483,7 @@ assert!(response.bytes().starts_with(b"%PDF-"));
 
 | Method | Asserts |
 | --- | --- |
-| `assert_header(name, value)`, `assert_header_contains(name, text)` | A header's exact value, or a substring of it |
+| `assert_header(name, value)`, `assert_header_contains(name, text)` | A header's exact value, or a substring of any of its values |
 | `assert_header_present(name)`, `assert_header_missing(name)` | That a header is present, or absent |
 | `assert_download(name)` | That the response downloads a file with the given filename |
 

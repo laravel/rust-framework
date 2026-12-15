@@ -678,7 +678,12 @@ impl Locked {
             Lifecycle::Begin => {
                 let total = base + depth;
                 if total == 0 {
-                    ("BEGIN".into(), "BEGIN".into())
+                    let sql = if driver == Driver::Sqlite && !self.physical.connection.is_read_only_sqlite() {
+                        "BEGIN IMMEDIATE"
+                    } else {
+                        "BEGIN"
+                    };
+                    (sql.into(), sql.into())
                 } else {
                     let s = format!("SAVEPOINT laravel_savepoint_{total}");
                     (s.clone(), s)

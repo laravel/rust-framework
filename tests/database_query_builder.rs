@@ -1969,6 +1969,18 @@ async fn chunks_and_cursors() -> laravel::Result<()> {
     );
     assert_eq!(not_a_column.location().map(|location| location.file()), Some(file!()));
 
+    let error = db::table("qb_events")
+        .select(["due_on"])
+        .filter(col("name").eq("unscheduled"))
+        .chunk_by_id::<Option<laravel::time::civil::Date>>(1, "due_on")
+        .try_next()
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "`chunk_by_id` found NULL in `due_on`; use a non-null key column"
+    );
+
     Ok(())
 }
 

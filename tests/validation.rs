@@ -2327,6 +2327,47 @@ async fn standard_containers_validate_inner_types_and_scrub_passwords() {
 }
 
 #[tokio::test]
+async fn conditional_rules_distinguish_nested_defaults_from_decode_placeholders() {
+    #[derive(Deserialize, Validate)]
+    struct Delivery {
+        #[serde(default)]
+        express: bool,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    struct Order {
+        #[serde(alias = "shipping")]
+        delivery: Delivery,
+        #[validate(required_if(delivery.express, false))]
+        reason: Option<String>,
+        #[validate(required_if_declined(delivery.express))]
+        note: Option<String>,
+    }
+
+    let app = api_app(|route| {
+        route.post("/order", |Valid(_): Valid<Order>| async { "ok" });
+    });
+
+    for (body, field) in [
+        (json!({}), "delivery"),
+        (json!({"delivery": "bad"}), "delivery"),
+        (json!({"shipping": "bad"}), "shipping"),
+    ] {
+        app.post("/api/order")
+            .json(body)
+            .await
+            .assert_invalid(&[field])
+            .assert_valid(&["reason", "note"]);
+    }
+
+    app.post("/api/order")
+        .json(json!({"delivery": {}}))
+        .await
+        .assert_invalid(&["reason", "note"]);
+}
+
+#[tokio::test]
 async fn boolean_decoding_and_accepted_declined_rules_never_disagree() {
     #[derive(Debug, Deserialize, Validate)]
     #[validate(anyone)]
