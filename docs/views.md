@@ -8,6 +8,7 @@
 - [Passing data to views](#passing-data-to-views)
     - [Sharing data with all views](#sharing-data-with-all-views)
     - [Passing markup](#passing-markup)
+    - [Passing MiniJinja values](#passing-minijinja-values)
 - [Rendering fragments](#rendering-fragments)
 - [Reloading and deploying views](#reloading-views)
 - [Views from packages](#views-from-packages)
@@ -195,7 +196,7 @@ pub async fn show(post: Post) -> View {
 <a name="passing-minijinja-values"></a>
 ### Passing MiniJinja values
 
-View data is serialized to JSON, so a template sees plain maps and lists instead of your Rust types. When a template needs a value as it is, such as an object whose methods it calls, pass a [`minijinja::Value`](https://docs.rs/minijinja/latest/minijinja/value/struct.Value.html) with `with_value`:
+Normally, Laravel serializes view data to JSON so templates see plain maps, lists, and primitives. When you want a template to interact with a dynamic MiniJinja [`Object`](https://docs.rs/minijinja/latest/minijinja/value/trait.Object.html) (for example, a struct that computes properties or exposes methods on demand), you can pass a [`minijinja::Value`](https://docs.rs/minijinja/latest/minijinja/value/struct.Value.html) directly with `with_value`:
 
 ```rust
 use std::sync::Arc;
@@ -225,7 +226,7 @@ pub async fn show() -> View {
 }
 ```
 
-The template, its layout, and its includes can then read `{{ entry.url }}`. A value replaces any data or markup with the same name. Only MiniJinja templates read these values, and test assertions such as `assert_view_has` only see the view's data.
+Your template (along with its layout and includes) can then read `{{ entry.url }}`. Values passed with `with_value` take precedence over regular data or markup with the same name. Because these values are specific to MiniJinja, they aren't serialized into view data and won't be visible to assertions like `assert_view_has`.
 
 <a name="rendering-fragments"></a>
 ## Rendering fragments
