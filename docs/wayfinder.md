@@ -162,7 +162,29 @@ show("hello-world");
 
 Passing a post's `id` here is a type error, since the route expects a slug. A route that names another column, like `/posts/{post:id}`, accepts that field instead.
 
-For scalar parameters, `Params<u64>` expects a number and `Params<String>` expects a string. If your handler uses `Params` with a struct, derive `Wayfinder` alongside `Deserialize` so Wayfinder can inspect each field's type; for tuples or other types it can't describe, each parameter accepts a string or number. Optional parameters like `{year?}` in `/archive/{year?}` are optional in TypeScript too.
+For scalar parameters, `Params<u64>` expects a number and `Params<String>` expects a string. If your handler uses `Params` with a struct, derive `Wayfinder` alongside `Deserialize` so Wayfinder can inspect each field's type (and optional parameters like `{year?}` in `/archive/{year?}/{month?}` become optional in TypeScript too):
+
+```rust
+use laravel::wayfinder::Wayfinder;
+
+#[derive(Deserialize, Wayfinder)]
+pub struct ArchiveParams {
+    pub year: Option<u16>,
+    pub month: Option<u8>,
+}
+
+pub async fn archive(Params(params): Params<ArchiveParams>) -> Page {
+    // ...
+}
+```
+
+```ts
+archive({ year: 2026, month: 4 });
+archive({ year: 2026 });
+archive();
+```
+
+For tuples or other types Wayfinder can't describe, each parameter accepts a string or number.
 
 <a name="query-strings"></a>
 ### Query strings
@@ -476,9 +498,37 @@ useEcho(postChannel(post), "PostPublished", (event) => {
 
 Unlike HTTP route parameters, broadcast channel names can only contain ASCII letters, digits, and `_`, `-`, `=`, `@`, `,`, `;`, and `.`, and must stay within 200 bytes. The generated helper throws if a parameter breaks those rules. If a model's slug may contain other characters, key the channel by ID (`posts.{id}`) instead.
 
-Each event that lists its channels in `#[event(broadcast(..))]` gets a payload type next to your other types (for example, `@/wayfinder/events`). It mirrors the broadcast payload itself, including the event's `pub` fields, any `#[event(rename = "..")]` renames, and skipping `#[event(skip)]` fields.
+<a name="event-payloads"></a>
+#### Event payloads
 
-Wayfinder also writes `echo.d.ts` so Echo knows the payload type for each event name. If an event's broadcast name contains a dot (like `order.shipped`), listen for `.order.shipped` so Echo matches the exact name.
+Each event that lists its channels in `#[event(broadcast(..))]` gets a payload type next to your other types (for example, `@/wayfinder/events`). It mirrors the broadcast payload itself, including the event's `pub` fields, any `#[event(rename = "..")]` renames, and omitting `#[event(skip)]` fields:
+
+```rust
+use laravel::event::Event;
+
+use crate::models::PostStatus;
+
+#[derive(Event)]
+#[event(broadcast(private = "posts.{post_id}"))]
+pub struct PostPublished {
+    pub post_id: i64,
+    #[event(rename = "headline")]
+    pub title: String,
+    pub status: PostStatus,
+    #[event(skip)]
+    pub editor: String,
+}
+```
+
+```ts
+export type PostPublished = {
+    post_id: number;
+    headline: string;
+    status: PostStatus;
+};
+```
+
+Wayfinder also writes `echo.d.ts` so Echo knows the payload type for each event name automatically. If an event's broadcast name contains a dot (like `order.shipped`), listen for `.order.shipped` so Echo matches the exact name.
 
 Channels registered with closures and events that [build a custom payload](broadcasting.md#custom-broadcasts) are skipped since their shapes aren't known statically. If two events broadcast under the same name, `wayfinder:generate` fails and reports both of them.
 
