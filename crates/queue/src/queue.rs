@@ -393,6 +393,11 @@ impl QueueManagerInternals for QueueManager {
     }
 }
 
+fn log_queued(payload: &Payload, connection: &str, queue: &str, delay: Duration) {
+    let delay_ms = (!delay.is_zero()).then(|| u64::try_from(delay.as_millis()).unwrap_or(u64::MAX));
+    tracing::debug!(target: "laravel::queue", job = payload.name(), connection, queue, delay_ms, "Job queued");
+}
+
 impl QueueManager {
     /// The default connection's name, from `config.queue.default`.
     #[must_use]
@@ -436,12 +441,17 @@ impl QueueManager {
         let connection = self.target(connection)?;
         match self.connection(connection)? {
             ConnectionConfig::Discard => Ok(()),
-            ConnectionConfig::Sync => payload.run_once(connection, queue).await,
+            ConnectionConfig::Sync => {
+                log_queued(payload, connection, queue, Duration::ZERO);
+                payload.run_once(connection, queue).await
+            }
             _ => {
                 self.driver(connection)
                     .await?
                     .push(queue, payload.encode()?, delay)
-                    .await
+                    .await?;
+                log_queued(payload, connection, queue, delay);
+                Ok(())
             }
         }
     }
@@ -451,9 +461,13 @@ impl QueueManager {
         if matches!(self.connection(connection)?, ConnectionConfig::Discard) {
             return Ok(());
         }
-        let payloads = payloads.iter().map(Payload::encode).collect::<Result<Vec<_>>>()?;
+        let encoded = payloads.iter().map(Payload::encode).collect::<Result<Vec<_>>>()?;
 
-        self.driver(connection).await?.bulk(queue, payloads).await
+        self.driver(connection).await?.bulk(queue, encoded).await?;
+        for payload in payloads {
+            log_queued(payload, connection, queue, Duration::ZERO);
+        }
+        Ok(())
     }
 
     /// Count the jobs on a connection's queue by state.

@@ -262,7 +262,7 @@ LOG_LEVEL=info,laravel::cache=debug,laravel::http::client=debug
 | --- | --- | --- |
 | `laravel::request` | `info` locally, `debug` otherwise | Each completed request, including `status` and `duration_ms` |
 | `laravel::console` | `debug` | Each completed [console command](console.md), including `exit_code` and `duration_ms` |
-| `laravel::queue` | `debug` | Each processed [job](queues.md), including `outcome` and `duration_ms` |
+| `laravel::queue` | `debug` | Each [job](queues.md) queued, including `job`, `connection`, `queue`, and `delay_ms` when delayed, and each job processed, including `outcome` and `duration_ms` |
 | `laravel::workflow` | `warn` | Each failed [workflow](workflows.md) step attempt that will be retried, including `run`, `step`, and `error` |
 | `laravel::http::client` | `debug` | Each completed [outgoing request](http-client.md), including `status` or `error` and `duration_ms` |
 | `laravel::cache` | `debug` | Each key the [cache](cache.md#logging) reads, writes, or removes |

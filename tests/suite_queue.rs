@@ -17,6 +17,7 @@ mod queue_chains;
 mod queue_debounce;
 mod queue_drivers;
 mod queue_listeners;
+mod queue_logging;
 mod queue_middleware;
 #[cfg(feature = "database-sqlite")]
 mod queue_models;
