@@ -549,7 +549,7 @@ queue::bulk(jobs).on_queue("notifications").await?;
 <a name="unique-jobs"></a>
 ### Unique jobs
 
-To keep only one `UpdateSearchIndex` job on the queue at a time, add `unique` to the job's options:
+Sometimes you want to ensure that only one instance of a job is on the queue at any given time. Add `unique` to the `#[job]` attribute to prevent duplicate dispatches while an existing instance is waiting or running:
 
 ```rust
 use laravel::queue::{Queueable, job};
@@ -565,9 +565,15 @@ impl UpdateSearchIndex {
 }
 ```
 
-While `UpdateSearchIndex` is waiting or running, Laravel ignores further dispatches of the job across all connections and queues. The worker releases the lock when the job finishes or fails for good. If you clear the queue or lose the job, the lock can stay held indefinitely.
+> [!WARNING]
+> Unique jobs rely on [atomic cache locks](cache.md#atomic-locks), so all dispatchers and workers must share the same default cache store (like `database` or `redis`).
 
-To update different products independently, return the product ID from `unique_id`. The ID may be any type that implements `Display`. You can also set `unique_for` to limit how long Laravel holds the lock:
+While `UpdateSearchIndex` is queued or running, Laravel silently ignores additional dispatches across all connections and queues. The lock is released automatically once the job finishes or fails permanently.
+
+<a name="unique-id-and-lock-duration"></a>
+#### Unique ID and lock duration
+
+By default, uniqueness applies to the job type as a whole. If you want to allow concurrent jobs for different records (for example, updating search indexes for different products at the same time), define a `unique_id` method returning any type that implements `Display`. You can also pass `unique_for` instead of `unique` to cap how long the lock is held:
 
 ```rust
 use laravel::queue::{Queueable, job};
@@ -589,13 +595,9 @@ impl UpdateSearchIndex {
 }
 ```
 
-Laravel now ignores dispatches for the same product until the job finishes, fails for good, or an hour passes. The hour includes delays, processing, and waits between attempts. When the lock expires, another job for the same product can enter the queue. The earlier job can still run, but it can't release the newer job's lock.
+With `unique_for = 1.hours()`, Laravel ignores duplicate dispatches for the same product until the job finishes, fails permanently, or an hour passes (including delays and retries). Setting a lock duration also prevents a lost or cleared job from holding the lock indefinitely.
 
-All dispatchers and workers must use the same default [cache store](cache.md#atomic-locks), such as `database` or `redis`. Laravel waits for any database transaction to commit before taking the lock and pushing the job. A duplicate dispatch returns its own `JobId` without pushing a job. If the cache can't take locks or the queue refuses the push, dispatch returns an error.
-
-In a [chain](#job-chains), Laravel releases each job's lock before dispatching the next job. This lets consecutive jobs update the same product. If another dispatch already holds the next job's lock, Laravel skips that job and the rest of the chain.
-
-`queue::bulk` checks each job separately. Jobs in [batches](#job-batches) and direct `dispatch_sync` calls bypass uniqueness. To keep the latest dispatch instead of the first, use a [debounced job](#debounced-jobs).
+Jobs dispatched inside a [chain](#job-chains) release their lock before the next job in the chain is dispatched; if the next job's lock is already held, the remainder of the chain is skipped. Jobs in [batches](#job-batches) and direct `dispatch_sync` calls bypass uniqueness. If you want to keep the *latest* dispatch rather than the first, use a [debounced job](#debounced-jobs) instead.
 
 <a name="debounced-jobs"></a>
 ### Debounced jobs
