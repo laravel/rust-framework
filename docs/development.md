@@ -39,7 +39,7 @@ npm run dev:queue
 npm run dev:vite
 ```
 
-Run your application's [console commands](console.md) through the `laravel` CLI from any directory inside your project, such as `laravel migrate` or `laravel route:list`. In environments where the `laravel` CLI isn't installed, run commands through Cargo instead:
+Run your application's [console commands](console.md) through the `laravel` CLI from any directory inside your project, such as `laravel migrate` or `laravel route:list`. `laravel tinker` opens a session in the booted application. In environments where the `laravel` CLI isn't installed, run commands through Cargo instead:
 
 ```shell
 cargo run -- route:list

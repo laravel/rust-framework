@@ -1,0 +1,1296 @@
+//! `tinker`, an interactive session against the booted application.
+
+use std::io::ErrorKind;
+
+use comfy_table::Cell;
+
+use super::Application;
+use crate::console::markup::clean;
+use crate::console::{Console, ConsoleInternals as _, PromptError};
+use crate::time::ToSpan;
+use crate::{Error, Result};
+
+/// Open a session against the booted application.
+#[derive(clap::Parser)]
+#[command(name = "tinker", visible_alias = "console", alias = "c")]
+pub(super) struct Tinker {
+    /// Run this statement and exit. Repeat the option to run several, in order.
+    #[arg(short = 'e', long = "execute", value_name = "STATEMENT")]
+    execute: Vec<String>,
+    /// Roll back every change on this connection when the session ends.
+    #[cfg(feature = "database")]
+    #[arg(short, long)]
+    sandbox: bool,
+    /// The database connection to use.
+    #[cfg(feature = "database")]
+    #[arg(long, value_name = "NAME")]
+    connection: Option<String>,
+    /// Run without asking, including in production.
+    #[arg(long)]
+    force: bool,
+}
+
+#[crate::console::command(long_running)]
+impl Tinker {
+    /// The session reads from the terminal, so it stays open until the operator leaves.
+    async fn handle(self, app: &Application, console: &mut Console) -> Result<u8> {
+        if !console.confirm_to_proceed(self.skip_confirmation()).await? {
+            return Ok(1);
+        }
+
+        let execute = self.execute.clone();
+        let mut session = Session::new(&self);
+        #[cfg(feature = "database")]
+        if session.opens_immediately() {
+            session.ensure_open().await?;
+        }
+
+        if !execute.is_empty() {
+            return run_arguments(&mut session, app, console, &execute).await;
+        }
+        if console.no_interaction {
+            console.error("Pass a statement with `-e`, or run `tinker` in a terminal.");
+            return Ok(1);
+        }
+        if console.is_captured() || console.is_interactive() {
+            return prompt(&mut session, app, console).await;
+        }
+
+        // `spawn_blocking` keeps the piped script off the async worker. Tokio's stdin needs the
+        // `io-std` feature, which this crate does not enable.
+        let script = tokio::task::spawn_blocking(|| std::io::read_to_string(std::io::stdin()))
+            .await
+            .map_err(|error| std::io::Error::other(format!("failed to read stdin: {error}")))??;
+        if let Some(code) = feed_script(&mut session, app, console, &script).await? {
+            return Ok(code);
+        }
+        session.finish(console).await?;
+        Ok(0)
+    }
+
+    /// `--force` and `--sandbox` both skip the production confirmation.
+    fn skip_confirmation(&self) -> bool {
+        let skip = self.force;
+        #[cfg(feature = "database")]
+        let skip = skip || self.sandbox;
+        skip
+    }
+}
+
+const COMMANDS: &[&str] = &[
+    ".help",
+    ".exit",
+    ".quit",
+    ".tables",
+    ".schema ",
+    ".connection ",
+    ".config",
+    ".cache get ",
+    ".cache put ",
+    ".cache forget ",
+    ".routes",
+    ".abort",
+];
+
+fn suggestions(input: &str) -> Vec<String> {
+    if input.is_empty() || input.starts_with('.') {
+        COMMANDS
+            .iter()
+            .copied()
+            .filter(|command| command.starts_with(input))
+            .map(str::to_owned)
+            .collect()
+    } else {
+        Vec::new()
+    }
+}
+
+fn environment() -> String {
+    crate::config().app.env.as_str().to_owned()
+}
+
+fn greet(console: &mut Console, session: &Session) {
+    let env = environment();
+    #[cfg(feature = "database")]
+    console.info(format!(
+        "Laravel {} ({env}). Type SQL or a command. `.help` lists commands.",
+        crate::VERSION
+    ));
+    #[cfg(not(feature = "database"))]
+    console.info(format!(
+        "Laravel {} ({env}). Type a command. `.help` lists commands.",
+        crate::VERSION
+    ));
+    #[cfg(feature = "database")]
+    if session.sandbox {
+        let name = session
+            .connection
+            .clone()
+            .unwrap_or_else(|| crate::config().database.default.clone());
+        console.warn(format!("Changes on `{name}` roll back when you exit."));
+    }
+    #[cfg(not(feature = "database"))]
+    let _ = session;
+}
+
+enum Read {
+    Line(String),
+    End,
+    Cancelled,
+}
+
+async fn read_line(console: &mut Console, session: &Session) -> Result<Read> {
+    match console.ask(session.prompt()).autocomplete(suggestions).await {
+        Ok(line) => Ok(Read::Line(line)),
+        Err(PromptError::Cancelled) => Ok(Read::Cancelled),
+        Err(PromptError::Io(error)) if error.kind() == ErrorKind::UnexpectedEof => Ok(Read::End),
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn prompt(session: &mut Session, app: &Application, console: &mut Console) -> Result<u8> {
+    greet(console, session);
+    loop {
+        match read_line(console, session).await? {
+            Read::Line(line) => {
+                if session.feed(app, console, &line, true).await? == Step::Exit {
+                    return close(session, console).await;
+                }
+            }
+            Read::End => return close(session, console).await,
+            Read::Cancelled => {
+                session.finish(console).await?;
+                return Err(PromptError::Cancelled.into());
+            }
+        }
+    }
+}
+
+/// Each `-e` argument is its own script: a statement left without `;` runs before the next argument.
+async fn run_arguments(
+    session: &mut Session,
+    app: &Application,
+    console: &mut Console,
+    arguments: &[String],
+) -> Result<u8> {
+    for argument in arguments {
+        if let Some(code) = feed_script(session, app, console, argument).await? {
+            return Ok(code);
+        }
+    }
+    session.finish(console).await?;
+    Ok(0)
+}
+
+/// Feed `script` one line at a time. `Some` means the session already closed.
+async fn feed_script(
+    session: &mut Session,
+    app: &Application,
+    console: &mut Console,
+    script: &str,
+) -> Result<Option<u8>> {
+    for line in script.lines() {
+        match session.feed(app, console, line, false).await {
+            Ok(Step::Continue) => {}
+            Ok(Step::Exit) => {
+                close(session, console).await?;
+                return Ok(Some(0));
+            }
+            Err(error) => return Ok(Some(fail_fast(session, console, error).await?)),
+        }
+    }
+
+    if !session.pending.is_empty() {
+        let statement = std::mem::take(&mut session.pending);
+        if let Err(error) = session.run_statement(console, &statement).await {
+            return Ok(Some(fail_fast(session, console, error).await?));
+        }
+    }
+    Ok(None)
+}
+
+async fn close(session: &mut Session, console: &mut Console) -> Result<u8> {
+    if !session.pending.is_empty() {
+        session.pending.clear();
+        console.info("Discarded an unfinished statement.");
+    }
+    session.finish(console).await?;
+    Ok(0)
+}
+
+async fn fail_fast(session: &mut Session, console: &mut Console, error: Error) -> Result<u8> {
+    if let Err(rollback) = session.finish(console).await {
+        return Err(rollback.context(error));
+    }
+    console.error(clean(&format!("{error:#}")));
+    Ok(1)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Continue,
+    Exit,
+}
+
+struct Session {
+    pending: String,
+    #[cfg(feature = "database")]
+    connection: Option<String>,
+    #[cfg(feature = "database")]
+    sandbox: bool,
+    #[cfg(feature = "database")]
+    database: Option<OpenDatabase>,
+}
+
+#[cfg(feature = "database")]
+enum OpenDatabase {
+    Connection(crate::db::Connection),
+    Transaction(crate::db::Transaction<'static>),
+}
+
+impl Session {
+    fn new(command: &Tinker) -> Self {
+        #[cfg(not(feature = "database"))]
+        let _ = command;
+
+        Self {
+            pending: String::new(),
+            #[cfg(feature = "database")]
+            connection: command.connection.clone(),
+            #[cfg(feature = "database")]
+            sandbox: command.sandbox,
+            #[cfg(feature = "database")]
+            database: None,
+        }
+    }
+
+    #[cfg(feature = "database")]
+    fn opens_immediately(&self) -> bool {
+        self.sandbox || self.connection.is_some()
+    }
+
+    fn prompt(&self) -> String {
+        if !self.pending.is_empty() {
+            return "->".to_owned();
+        }
+        let env = environment();
+        #[cfg(feature = "database")]
+        if self.sandbox {
+            return format!("{env}*>");
+        }
+        format!("{env}>")
+    }
+
+    async fn feed(&mut self, app: &Application, console: &mut Console, line: &str, interactive: bool) -> Result<Step> {
+        match self.feed_line(app, console, line).await {
+            Ok(step) => Ok(step),
+            Err(error) if interactive => {
+                console.error(clean(&format!("{error:#}")));
+                Ok(Step::Continue)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn feed_line(&mut self, app: &Application, console: &mut Console, line: &str) -> Result<Step> {
+        let trimmed = line.trim();
+        if self.pending.is_empty() {
+            if let Some(step) = self.meta(app, console, trimmed).await? {
+                return Ok(step);
+            }
+        } else if is_abort(trimmed) {
+            self.pending.clear();
+            console.info("Input cancelled.");
+            return Ok(Step::Continue);
+        } else if is_dot_exit(trimmed) {
+            self.pending.clear();
+            console.info("Discarded an unfinished statement.");
+            return Ok(Step::Exit);
+        }
+
+        self.push_line(line);
+        let (statements, rest) = split_sql(&self.pending);
+        self.pending = rest;
+        for statement in statements {
+            self.run_statement(console, &statement).await?;
+        }
+        Ok(Step::Continue)
+    }
+
+    fn push_line(&mut self, line: &str) {
+        if !self.pending.is_empty() {
+            self.pending.push('\n');
+        }
+        self.pending.push_str(line);
+    }
+
+    async fn meta(&mut self, app: &Application, console: &mut Console, line: &str) -> Result<Option<Step>> {
+        if line.is_empty() {
+            return Ok(Some(Step::Continue));
+        }
+        if is_abort(line) {
+            console.info("Nothing to cancel.");
+            return Ok(Some(Step::Continue));
+        }
+        if is_exit(line) {
+            return Ok(Some(Step::Exit));
+        }
+        if is_help(line) {
+            print_help(console);
+            return Ok(Some(Step::Continue));
+        }
+        if is_dot_line(line) {
+            self.dot(app, console, line).await?;
+            return Ok(Some(Step::Continue));
+        }
+        Ok(None)
+    }
+
+    async fn dot(&mut self, app: &Application, console: &mut Console, line: &str) -> Result<()> {
+        let body = line.trim().strip_prefix('.').unwrap_or(line);
+        let (name, args) = split_first(body);
+        match name.to_ascii_lowercase().as_str() {
+            "config" => show_config(console, args),
+            "cache" => cache_command(console, args).await,
+            "routes" => {
+                show_routes(app, console);
+                Ok(())
+            }
+            "tables" => self.show_tables(console).await,
+            "schema" => self.show_schema(console, args).await,
+            "connection" => self.connection_command(console, args).await,
+            "help" | "exit" | "quit" | "abort" => Err(Error::msg(format!("`.{name}` takes no arguments."))),
+            _ => Err(Error::msg(format!(
+                "Unknown command `.{name}`. `.help` lists commands."
+            ))),
+        }
+    }
+
+    /// Roll back a sandbox transaction. A second call does nothing, so every exit path can call it.
+    async fn finish(&mut self, console: &mut Console) -> Result<()> {
+        #[cfg(feature = "database")]
+        if let Some(OpenDatabase::Transaction(transaction)) = self.database.take() {
+            transaction.rollback().await?;
+            console.info("Rolled back the sandbox transaction.");
+        }
+        #[cfg(not(feature = "database"))]
+        let _ = console;
+        Ok(())
+    }
+
+    async fn run_statement(&mut self, console: &mut Console, sql: &str) -> Result<()> {
+        #[cfg(feature = "database")]
+        {
+            return self.execute_sql(console, sql).await;
+        }
+        #[cfg(not(feature = "database"))]
+        {
+            let _ = (console, sql);
+            Err(database_required())
+        }
+    }
+}
+
+#[cfg(not(feature = "database"))]
+fn database_required() -> Error {
+    Error::msg("SQL needs a database driver feature such as `database-sqlite`.")
+}
+
+fn is_exit(line: &str) -> bool {
+    matches!(
+        line.trim().to_ascii_lowercase().as_str(),
+        ".exit" | ".quit" | "exit" | "quit" | "\\q"
+    )
+}
+
+fn is_dot_exit(line: &str) -> bool {
+    matches!(line.trim().to_ascii_lowercase().as_str(), ".exit" | ".quit")
+}
+
+fn is_abort(line: &str) -> bool {
+    let line = line.trim();
+    line.eq_ignore_ascii_case(".abort") || line.eq_ignore_ascii_case("\\c")
+}
+
+fn is_help(line: &str) -> bool {
+    matches!(line.trim().to_ascii_lowercase().as_str(), ".help" | "help" | "?")
+}
+
+fn is_dot_line(line: &str) -> bool {
+    let line = line.trim();
+    line.starts_with('.') && !line.ends_with(';')
+}
+
+fn split_first(line: &str) -> (&str, &str) {
+    let line = line.trim();
+    match line.find(char::is_whitespace) {
+        Some(index) => (&line[..index], line[index..].trim()),
+        None => (line, ""),
+    }
+}
+
+fn print_help(console: &mut Console) {
+    let lines = [
+        "Commands:",
+        "  .help                  Show this list. `help` and `?` do the same.",
+        "  .exit, .quit           Leave the session. `exit`, `quit`, and `\\q` do the same.",
+        "  .abort                 Discard the statement you're typing. `\\c` does the same.",
+        "  .config                Show configuration. `app.key` is `(set)` or `(not set)`.",
+        "  .config app.name       Show one value.",
+        "  .cache get KEY         Read a value from the default cache store.",
+        "  .cache put KEY VALUE   Store the rest of the line as a string for 60 minutes.",
+        "  .cache forget KEY      Remove a value.",
+        "  .routes                List routes.",
+        "  .tables                List tables on the current connection.",
+        "  .schema TABLE          List one table's columns.",
+        "  .connection            Show the connection name and driver.",
+        "  .connection NAME       Use another connection.",
+        "End each SQL statement with `;`. `.exit` discards a statement you haven't finished.",
+    ];
+    for line in lines {
+        console.line(line);
+    }
+}
+
+fn show_config(console: &mut Console, path: &str) -> Result<()> {
+    let values = config_values();
+    if path.is_empty() {
+        let rows = values
+            .iter()
+            .map(|(key, value)| vec![Cell::new(*key), Cell::new(value)])
+            .collect::<Vec<_>>();
+        console.listing(vec!["Path", "Value"], rows);
+        return Ok(());
+    }
+
+    match values.into_iter().find(|(key, _)| *key == path) {
+        Some((_, value)) => {
+            console.line(value);
+            Ok(())
+        }
+        None => Err(Error::msg(format!("Unknown configuration `{path}`."))),
+    }
+}
+
+fn config_values() -> Vec<(&'static str, String)> {
+    let config = crate::config();
+    #[cfg_attr(not(feature = "database"), allow(unused_mut))]
+    let mut values = vec![
+        ("app.name", config.app.name.clone()),
+        ("app.env", config.app.env.as_str().to_owned()),
+        ("app.debug", config.app.debug.to_string()),
+        ("app.url", config.app.url.clone()),
+        ("app.key", key_status(&config.app.key).to_owned()),
+        ("app.previous_keys", config.app.previous_keys.len().to_string()),
+        ("cache.default", config.cache.default.clone()),
+        ("session.driver", session_driver(&config.session.driver)),
+        ("queue.default", config.queue.default.clone()),
+        ("redis.default", config.redis.default.clone()),
+        ("mail.default", config.mail.default.clone()),
+        ("filesystems.default", config.filesystems.default.clone()),
+        ("broadcasting.default", config.broadcasting.default.clone()),
+    ];
+    #[cfg(feature = "database")]
+    values.push(("database.default", config.database.default.clone()));
+    values
+}
+
+fn key_status(key: &Option<String>) -> &'static str {
+    match key {
+        Some(key) if !key.is_empty() => "(set)",
+        _ => "(not set)",
+    }
+}
+
+fn session_driver(driver: &crate::config::session::Driver) -> String {
+    use crate::config::session::Driver;
+
+    match driver {
+        Driver::File => "file".to_owned(),
+        Driver::Database => "database".to_owned(),
+        Driver::Redis => "redis".to_owned(),
+        Driver::Cookie => "cookie".to_owned(),
+        Driver::Memory => "memory".to_owned(),
+        Driver::Custom(name) => name.clone(),
+    }
+}
+
+async fn cache_command(console: &mut Console, args: &str) -> Result<()> {
+    let (verb, rest) = split_first(args);
+    match verb.to_ascii_lowercase().as_str() {
+        "get" => cache_get(console, one_key(rest, "get")?).await,
+        "forget" => cache_forget(console, one_key(rest, "forget")?).await,
+        "put" => {
+            let (key, value) = split_first(rest);
+            if key.is_empty() || value.is_empty() {
+                return Err(Error::msg("Pass a key and a value, such as `.cache put name Taylor`."));
+            }
+            cache_put(console, key, value).await
+        }
+        _ => Err(Error::msg("Use `.cache get`, `.cache put`, or `.cache forget`.")),
+    }
+}
+
+fn one_key<'a>(rest: &'a str, verb: &str) -> Result<&'a str> {
+    let (key, extra) = split_first(rest);
+    if key.is_empty() || !extra.is_empty() {
+        return Err(Error::msg(format!("Pass one key, such as `.cache {verb} name`.")));
+    }
+    Ok(key)
+}
+
+async fn cache_get(console: &mut Console, key: &str) -> Result<()> {
+    let value = crate::cache::get::<serde_json::Value>(key).await?;
+    console.line(match value {
+        None => "(not set)".to_owned(),
+        Some(serde_json::Value::String(text)) => text,
+        Some(other) => other.to_string(),
+    });
+    Ok(())
+}
+
+async fn cache_put(console: &mut Console, key: &str, value: &str) -> Result<()> {
+    crate::cache::put(key, value, 60_i64.minutes()).await?;
+    console.info(format!("Stored `{key}` for 60 minutes."));
+    Ok(())
+}
+
+async fn cache_forget(console: &mut Console, key: &str) -> Result<()> {
+    if crate::cache::forget(key).await? {
+        console.info(format!("Forgot `{key}`."));
+    } else {
+        console.info(format!("Nothing stored for `{key}`."));
+    }
+    Ok(())
+}
+
+fn show_routes(app: &Application, console: &mut Console) {
+    let routes: Vec<_> = app.routes().iter().collect();
+    if routes.is_empty() {
+        console.info("No routes found.");
+        return;
+    }
+
+    let rows = routes
+        .iter()
+        .map(|route| {
+            let handler = if route.handler.contains("{{closure}}") {
+                "Closure".to_owned()
+            } else {
+                route.handler.clone()
+            };
+            vec![
+                Cell::new(route.methods.join("|")),
+                Cell::new(&route.uri),
+                Cell::new(handler),
+            ]
+        })
+        .collect::<Vec<_>>();
+    console.listing(vec!["Method", "URI", "Handler"], rows);
+}
+
+impl Session {
+    async fn show_tables(&mut self, console: &mut Console) -> Result<()> {
+        #[cfg(not(feature = "database"))]
+        {
+            let _ = console;
+            Err(database_required())
+        }
+        #[cfg(feature = "database")]
+        {
+            let tables = self.load_tables().await?;
+            if tables.is_empty() {
+                console.info("No tables found.");
+                return Ok(());
+            }
+            let rows = tables
+                .iter()
+                .map(|table| vec![Cell::new(&table.name), Cell::new(&table.schema)])
+                .collect::<Vec<_>>();
+            console.listing(vec!["Table", "Schema"], rows);
+            Ok(())
+        }
+    }
+
+    async fn show_schema(&mut self, console: &mut Console, table: &str) -> Result<()> {
+        #[cfg(not(feature = "database"))]
+        {
+            let _ = console;
+            let _ = table;
+            Err(database_required())
+        }
+        #[cfg(feature = "database")]
+        {
+            if table.is_empty() || table.split_whitespace().nth(1).is_some() {
+                return Err(Error::msg("Pass a table name, such as `.schema users`."));
+            }
+            let columns = self.load_columns(table).await?;
+            if columns.is_empty() {
+                console.info("No columns found.");
+                return Ok(());
+            }
+            let rows = columns
+                .iter()
+                .map(|column| {
+                    vec![
+                        Cell::new(&column.name),
+                        Cell::new(&column.type_name),
+                        Cell::new(if column.nullable { "yes" } else { "no" }),
+                        Cell::new(column.default.as_deref().unwrap_or("")),
+                    ]
+                })
+                .collect::<Vec<_>>();
+            console.listing(vec!["Column", "Type", "Nullable", "Default"], rows);
+            Ok(())
+        }
+    }
+
+    async fn connection_command(&mut self, console: &mut Console, args: &str) -> Result<()> {
+        #[cfg(not(feature = "database"))]
+        {
+            let _ = (console, args);
+            Err(database_required())
+        }
+        #[cfg(feature = "database")]
+        {
+            if args.is_empty() {
+                self.ensure_open().await?;
+                console.line(self.label());
+                return Ok(());
+            }
+            let (name, extra) = split_first(args);
+            if name.is_empty() || !extra.is_empty() {
+                return Err(Error::msg("Pass one connection name, such as `.connection reporting`."));
+            }
+            self.switch_connection(name)?;
+            self.ensure_open().await?;
+            console.line(self.label());
+            Ok(())
+        }
+    }
+}
+
+#[cfg(feature = "database")]
+impl Session {
+    async fn ensure_open(&mut self) -> Result<()> {
+        if self.database.is_some() {
+            return Ok(());
+        }
+
+        let connection = match &self.connection {
+            Some(name) => crate::db::connection(name)?,
+            None => crate::db::default_connection()?,
+        };
+        self.connection = Some(connection.name().to_owned());
+        // Each statement checks a connection out of the pool. Holding a leased connection for the
+        // session would pin a SQLite `:memory:` database that the next checkout cannot see.
+        if self.sandbox {
+            // Keep the transaction open so `.schema` sees uncommitted DDL. Dropping it would roll
+            // back too, and the console would have nothing to report.
+            let transaction = connection.begin().await?;
+            self.database = Some(OpenDatabase::Transaction(transaction));
+        } else {
+            self.database = Some(OpenDatabase::Connection(connection));
+        }
+        Ok(())
+    }
+
+    fn switch_connection(&mut self, name: &str) -> Result<()> {
+        if self.sandbox {
+            return Err(Error::msg("The sandbox stays on the connection it started with."));
+        }
+        // Resolve the name before replacing the handle, so a missing connection leaves the current one in place.
+        let connection = crate::db::connection(name)?;
+        self.connection = Some(connection.name().to_owned());
+        self.database = Some(OpenDatabase::Connection(connection));
+        Ok(())
+    }
+
+    fn label(&self) -> String {
+        let name = self.connection.as_deref().unwrap_or("default");
+        match &self.database {
+            Some(OpenDatabase::Connection(connection)) => {
+                format!("{} ({})", connection.name(), connection.driver_name())
+            }
+            Some(OpenDatabase::Transaction(transaction)) => format!("{name} ({})", transaction.driver()),
+            None => name.to_owned(),
+        }
+    }
+
+    async fn execute_sql(&mut self, console: &mut Console, sql: &str) -> Result<()> {
+        match classify(sql) {
+            StatementKind::Transaction => Err(Error::msg(transaction_message(self.sandbox))),
+            StatementKind::Query => {
+                let rows = self.select(sql).await?;
+                show_rows(console, &rows);
+                Ok(())
+            }
+            StatementKind::Returning => {
+                let rows = self.returning(sql).await?;
+                show_rows(console, &rows);
+                Ok(())
+            }
+            StatementKind::Done => {
+                self.statement(sql).await?;
+                console.info("Done.");
+                Ok(())
+            }
+            StatementKind::Affected => {
+                let result = self.statement(sql).await?;
+                console.info(affected(result.rows_affected()));
+                Ok(())
+            }
+        }
+    }
+
+    async fn select(&mut self, sql: &str) -> Result<Vec<crate::db::Row>> {
+        self.ensure_open().await?;
+        let sql = trusted_sql(sql);
+        match self.database.as_mut() {
+            Some(OpenDatabase::Connection(connection)) => connection.query(sql).select().await,
+            Some(OpenDatabase::Transaction(transaction)) => transaction.query(sql).select().await,
+            None => Err(Error::msg("the database is not open")),
+        }
+    }
+
+    async fn returning(&mut self, sql: &str) -> Result<Vec<crate::db::Row>> {
+        self.ensure_open().await?;
+        let sql = trusted_sql(sql);
+        match self.database.as_mut() {
+            Some(OpenDatabase::Connection(connection)) => connection.query(sql).insert_returning_all().await,
+            Some(OpenDatabase::Transaction(transaction)) => transaction.query(sql).insert_returning_all().await,
+            None => Err(Error::msg("the database is not open")),
+        }
+    }
+
+    async fn statement(&mut self, sql: &str) -> Result<crate::db::QueryResult> {
+        self.ensure_open().await?;
+        let sql = trusted_sql(sql);
+        match self.database.as_mut() {
+            Some(OpenDatabase::Connection(connection)) => connection.query(sql).statement().await,
+            Some(OpenDatabase::Transaction(transaction)) => transaction.query(sql).statement().await,
+            None => Err(Error::msg("the database is not open")),
+        }
+    }
+
+    async fn load_tables(&mut self) -> Result<Vec<crate::db::schema::Table>> {
+        self.ensure_open().await?;
+        match self.database.as_mut() {
+            Some(OpenDatabase::Connection(connection)) => connection.schema().tables().await,
+            Some(OpenDatabase::Transaction(transaction)) => transaction.schema().tables().await,
+            None => Err(Error::msg("the database is not open")),
+        }
+    }
+
+    async fn load_columns(&mut self, table: &str) -> Result<Vec<crate::db::schema::Column>> {
+        self.ensure_open().await?;
+        match self.database.as_mut() {
+            Some(OpenDatabase::Connection(connection)) => connection.schema().columns(table).await,
+            Some(OpenDatabase::Transaction(transaction)) => transaction.schema().columns(table).await,
+            None => Err(Error::msg("the database is not open")),
+        }
+    }
+}
+
+#[cfg(feature = "database")]
+fn trusted_sql(sql: &str) -> crate::db::AssertSqlSafe<String> {
+    // The operator typed this SQL. That is the same trust a database shell gives them.
+    // `AssertSqlSafe` must not wrap SQL that arrived on an HTTP request.
+    crate::db::AssertSqlSafe(sql.to_owned())
+}
+
+#[cfg(feature = "database")]
+fn transaction_message(sandbox: bool) -> &'static str {
+    if sandbox {
+        "Transaction statements stay out of the sandbox. This session rolls back when you exit."
+    } else {
+        "Each statement runs on its own. Use `tinker --sandbox` to roll the session back when you exit."
+    }
+}
+
+#[cfg(feature = "database")]
+fn affected(count: u64) -> String {
+    match count {
+        1 => "1 row affected.".to_owned(),
+        _ => format!("{count} rows affected."),
+    }
+}
+
+#[cfg(feature = "database")]
+const ROW_LIMIT: usize = 100;
+
+#[cfg(feature = "database")]
+fn show_rows(console: &mut Console, rows: &[crate::db::Row]) {
+    if rows.is_empty() {
+        console.info("0 rows.");
+        return;
+    }
+
+    let headers: Vec<String> = rows[0].column_names().iter().map(|name| (*name).to_owned()).collect();
+    let width = rows[0].len();
+    let shown = rows.len().min(ROW_LIMIT);
+    let body = rows
+        .iter()
+        .take(shown)
+        .map(|row| {
+            (0..width)
+                .map(|index| Cell::new(format_cell(row, index)))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let header_refs: Vec<&str> = headers.iter().map(String::as_str).collect();
+    console.listing(header_refs, body);
+    console.info(row_count(rows.len()));
+    if rows.len() > ROW_LIMIT {
+        console.warn(format!(
+            "Showing {ROW_LIMIT} of {} rows. The query loaded every row. Add LIMIT to fetch fewer.",
+            rows.len()
+        ));
+    }
+}
+
+#[cfg(feature = "database")]
+fn row_count(count: usize) -> String {
+    match count {
+        1 => "(1 row)".to_owned(),
+        _ => format!("({count} rows)"),
+    }
+}
+
+#[cfg(feature = "database")]
+fn format_cell(row: &crate::db::Row, index: usize) -> String {
+    // NULL of any column type decodes as `Ok(None)` before the inner type is tried.
+    match row.try_get::<Option<String>>(index) {
+        Ok(None) => return "NULL".to_owned(),
+        Ok(Some(text)) => return clip(&text),
+        Err(_) => {}
+    }
+
+    // SQLite stores booleans as integers and accepts any nonzero integer as `true`, so an integer
+    // column is read before `bool`. `select 1` then prints `1`.
+    if let Some(text) = try_cell::<i64>(row, index) {
+        return text;
+    }
+    if let Some(text) = try_cell::<f64>(row, index) {
+        return text;
+    }
+    if let Some(text) = try_cell::<bool>(row, index) {
+        return text;
+    }
+    if let Some(text) = try_cell::<crate::numeric::Decimal>(row, index) {
+        return text;
+    }
+    if let Some(text) = try_cell::<crate::time::Timestamp>(row, index) {
+        return text;
+    }
+    if let Some(text) = try_cell::<crate::time::civil::DateTime>(row, index) {
+        return text;
+    }
+    if let Some(text) = try_cell::<crate::time::civil::Date>(row, index) {
+        return text;
+    }
+    if let Some(text) = try_cell::<crate::time::civil::Time>(row, index) {
+        return text;
+    }
+    if let Some(text) = try_cell::<uuid::Uuid>(row, index) {
+        return text;
+    }
+    if let Some(text) = try_cell::<crate::str::Ulid>(row, index) {
+        return text;
+    }
+    if let Some(text) = try_cell::<std::net::IpAddr>(row, index) {
+        return text;
+    }
+    if let Some(text) = try_cell::<serde_json::Value>(row, index) {
+        return text;
+    }
+    match row.try_get::<Vec<u8>>(index) {
+        Ok(bytes) if bytes.len() <= 32 => clip(&hex::encode(bytes)),
+        Ok(bytes) => format!("<{} bytes>", bytes.len()),
+        Err(_) => "<unknown>".to_owned(),
+    }
+}
+
+#[cfg(feature = "database")]
+fn try_cell<T>(row: &crate::db::Row, index: usize) -> Option<String>
+where
+    T: crate::db::Decode + std::fmt::Display,
+{
+    row.try_get::<T>(index).ok().map(|value| clip(&value.to_string()))
+}
+
+#[cfg(feature = "database")]
+fn clip(text: &str) -> String {
+    const WIDTH: usize = 120;
+
+    if text.chars().count() <= WIDTH {
+        return text.to_owned();
+    }
+    let mut clipped: String = text.chars().take(WIDTH - 1).collect();
+    clipped.push('…');
+    clipped
+}
+
+#[cfg_attr(not(feature = "database"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StatementKind {
+    Query,
+    Returning,
+    Done,
+    Affected,
+    Transaction,
+}
+
+#[cfg_attr(not(feature = "database"), allow(dead_code))]
+fn classify(sql: &str) -> StatementKind {
+    let found = words(sql);
+    let leading = found.depth0.first().map(String::as_str).unwrap_or("");
+    if is_transaction(leading, &found.depth0) {
+        return StatementKind::Transaction;
+    }
+
+    let write = |word: &str| matches!(word, "insert" | "update" | "delete" | "replace");
+    let has_write = found.all.iter().any(|word| write(word));
+    let has_returning = found.all.iter().any(|word| word == "returning");
+    let reads = matches!(leading, "select" | "explain" | "show" | "pragma" | "values" | "table");
+    if reads || (leading == "with" && !has_write) {
+        return StatementKind::Query;
+    }
+    if has_returning && (write(leading) || (leading == "with" && has_write)) {
+        return StatementKind::Returning;
+    }
+    if matches!(
+        leading,
+        "create"
+            | "alter"
+            | "drop"
+            | "truncate"
+            | "comment"
+            | "grant"
+            | "revoke"
+            | "analyze"
+            | "vacuum"
+            | "reindex"
+            | "attach"
+            | "detach"
+    ) {
+        return StatementKind::Done;
+    }
+    StatementKind::Affected
+}
+
+#[cfg_attr(not(feature = "database"), allow(dead_code))]
+fn is_transaction(leading: &str, depth0: &[String]) -> bool {
+    matches!(
+        leading,
+        "begin" | "commit" | "rollback" | "savepoint" | "release" | "end"
+    ) || (leading == "start" && depth0.get(1).map(String::as_str) == Some("transaction"))
+}
+
+#[cfg_attr(not(feature = "database"), allow(dead_code))]
+struct Words {
+    depth0: Vec<String>,
+    all: Vec<String>,
+}
+
+#[cfg_attr(not(feature = "database"), allow(dead_code))]
+fn words(sql: &str) -> Words {
+    let mut walk = Walk::new(sql);
+    let mut depth = 0_i32;
+    let mut word = String::new();
+    let mut word_depth = 0_i32;
+    let mut found = Words {
+        depth0: Vec::new(),
+        all: Vec::new(),
+    };
+
+    while let Some(item) = walk.next_significant() {
+        match item {
+            Significant::Char(ch) if is_word_continue(ch, &word) => {
+                if word.is_empty() {
+                    word_depth = depth;
+                }
+                word.push(ch.to_ascii_lowercase());
+            }
+            Significant::Char(ch) => {
+                finish_word(&mut word, word_depth, &mut found);
+                match ch {
+                    '(' => depth += 1,
+                    ')' if depth > 0 => depth -= 1,
+                    _ => {}
+                }
+            }
+            Significant::Semi(_) => finish_word(&mut word, word_depth, &mut found),
+        }
+    }
+    finish_word(&mut word, word_depth, &mut found);
+    found
+}
+
+#[cfg_attr(not(feature = "database"), allow(dead_code))]
+fn is_word_continue(ch: char, word: &str) -> bool {
+    if word.is_empty() {
+        ch.is_ascii_alphabetic() || ch == '_'
+    } else {
+        ch.is_ascii_alphanumeric() || ch == '_'
+    }
+}
+
+#[cfg_attr(not(feature = "database"), allow(dead_code))]
+fn finish_word(word: &mut String, depth: i32, found: &mut Words) {
+    if word.is_empty() {
+        return;
+    }
+    let word = std::mem::take(word);
+    if depth == 0 {
+        found.depth0.push(word.clone());
+    }
+    found.all.push(word);
+}
+
+/// A finished statement, and the text that still has no terminating semicolon.
+fn split_sql(input: &str) -> (Vec<String>, String) {
+    let mut statements = Vec::new();
+    let mut start = 0;
+    let mut walk = Walk::new(input);
+    while let Some(item) = walk.next_significant() {
+        let Significant::Semi(at) = item else {
+            continue;
+        };
+        let statement = input[start..=at].trim();
+        if has_code(statement) {
+            statements.push(statement.to_owned());
+        }
+        start = at + 1;
+    }
+
+    let rest = input[start..].trim();
+    let remainder = if has_code(rest) { rest.to_owned() } else { String::new() };
+    (statements, remainder)
+}
+
+fn has_code(sql: &str) -> bool {
+    let mut walk = Walk::new(sql);
+    while let Some(item) = walk.next_significant() {
+        match item {
+            Significant::Char(ch) if !ch.is_whitespace() => return true,
+            Significant::Char(_) | Significant::Semi(_) => {}
+        }
+    }
+    false
+}
+
+enum Significant {
+    Char(char),
+    Semi(usize),
+}
+
+enum Mode {
+    Normal,
+    LineComment,
+    BlockComment,
+    Quote(char),
+    Dollar(String),
+}
+
+struct Walk<'a> {
+    input: &'a str,
+    index: usize,
+    mode: Mode,
+}
+
+impl<'a> Walk<'a> {
+    fn new(input: &'a str) -> Self {
+        Self {
+            input,
+            index: 0,
+            mode: Mode::Normal,
+        }
+    }
+
+    fn next_significant(&mut self) -> Option<Significant> {
+        loop {
+            if self.index >= self.input.len() {
+                return None;
+            }
+            if self.skip_closer() {
+                continue;
+            }
+            let (at, ch) = self.bump()?;
+            if let Some(item) = self.on_char(at, ch) {
+                return Some(item);
+            }
+        }
+    }
+
+    fn skip_closer(&mut self) -> bool {
+        match &self.mode {
+            Mode::Dollar(closer) if self.input[self.index..].starts_with(closer) => {
+                let len = closer.len();
+                self.index += len;
+                self.mode = Mode::Normal;
+                true
+            }
+            Mode::BlockComment if self.input[self.index..].starts_with("*/") => {
+                self.index += 2;
+                self.mode = Mode::Normal;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn bump(&mut self) -> Option<(usize, char)> {
+        let ch = self.input[self.index..].chars().next()?;
+        let at = self.index;
+        self.index += ch.len_utf8();
+        Some((at, ch))
+    }
+
+    fn on_char(&mut self, at: usize, ch: char) -> Option<Significant> {
+        match self.mode {
+            Mode::LineComment => {
+                if ch == '\n' {
+                    self.mode = Mode::Normal;
+                }
+                None
+            }
+            Mode::BlockComment | Mode::Dollar(_) => None,
+            Mode::Quote(quote) => {
+                if ch == quote {
+                    if self.input[self.index..].starts_with(quote) {
+                        self.index += quote.len_utf8();
+                    } else {
+                        self.mode = Mode::Normal;
+                    }
+                }
+                None
+            }
+            Mode::Normal => self.normal(at, ch),
+        }
+    }
+
+    fn normal(&mut self, at: usize, ch: char) -> Option<Significant> {
+        match ch {
+            ';' => Some(Significant::Semi(at)),
+            '\'' | '"' | '`' => {
+                self.mode = Mode::Quote(ch);
+                None
+            }
+            '-' if self.input[self.index..].starts_with('-') => {
+                self.index += 1;
+                self.mode = Mode::LineComment;
+                None
+            }
+            '/' if self.input[self.index..].starts_with('*') => {
+                self.index += 1;
+                self.mode = Mode::BlockComment;
+                None
+            }
+            '$' => {
+                if let Some(closer) = dollar_opener(self.input, at) {
+                    self.index = at + closer.len();
+                    self.mode = Mode::Dollar(closer);
+                    None
+                } else {
+                    Some(Significant::Char('$'))
+                }
+            }
+            other => Some(Significant::Char(other)),
+        }
+    }
+}
+
+/// The opening `$tag$` or `$$` at `index`, when the text starts a PostgreSQL dollar quote.
+fn dollar_opener(input: &str, index: usize) -> Option<String> {
+    let rest = input.get(index..)?;
+    let rest = rest.strip_prefix('$')?;
+    if rest.starts_with('$') {
+        return Some("$$".to_owned());
+    }
+
+    let tag_len = rest
+        .bytes()
+        .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        .count();
+    if tag_len == 0 || !rest[tag_len..].starts_with('$') {
+        return None;
+    }
+    Some(format!("${}$", &rest[..tag_len]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{StatementKind, classify, split_sql};
+
+    #[test]
+    fn split_sql_separates_finished_statements_and_keeps_the_remainder() {
+        let (done, rest) = split_sql("select 1; select 2");
+        assert_eq!(done, vec!["select 1;"]);
+        assert_eq!(rest, "select 2");
+    }
+
+    #[test]
+    fn split_sql_keeps_a_semicolon_inside_a_string() {
+        let (done, rest) = split_sql("select ';'; select 2;");
+        assert_eq!(done, vec!["select ';';", "select 2;"]);
+        assert!(rest.is_empty());
+    }
+
+    #[test]
+    fn split_sql_ignores_a_semicolon_in_comments_and_dollar_quotes() {
+        let (done, rest) = split_sql("select 1; -- comment;\nselect 2 /* ; */;");
+        assert_eq!(done.len(), 2, "{done:?}");
+        assert_eq!(done[0], "select 1;");
+        assert!(done[1].contains("select 2"), "{done:?}");
+        assert!(rest.is_empty());
+
+        let (done, rest) = split_sql("select $$;$$;");
+        assert_eq!(done, vec!["select $$;$$;"]);
+        assert!(rest.is_empty());
+
+        let (done, rest) = split_sql("select $tag$;$tag$;");
+        assert_eq!(done, vec!["select $tag$;$tag$;"]);
+        assert!(rest.is_empty());
+    }
+
+    #[test]
+    fn split_sql_drops_empty_and_comment_only_pieces() {
+        let (done, rest) = split_sql("  ; -- only\n; /* ; */");
+        assert!(done.is_empty());
+        assert!(rest.is_empty());
+        assert_eq!(split_sql(""), (Vec::new(), String::new()));
+    }
+
+    #[test]
+    fn split_sql_does_not_treat_a_backslash_as_an_escape() {
+        let (done, rest) = split_sql("select '\\'; select 2;");
+        assert_eq!(done.len(), 2, "{done:?} rest={rest:?}");
+        assert!(rest.is_empty());
+    }
+
+    #[test]
+    fn classify_reads_writes_and_transaction_control() {
+        assert_eq!(classify("select 1"), StatementKind::Query);
+        assert_eq!(classify("with x as (select 1) select * from x"), StatementKind::Query);
+        assert_eq!(classify("select 'insert' as verb"), StatementKind::Query);
+        assert_eq!(classify("insert into posts values (1)"), StatementKind::Affected);
+        assert_eq!(
+            classify("update posts set title = 'returning' where id = 1"),
+            StatementKind::Affected
+        );
+        assert_eq!(
+            classify("insert into posts (title) values ('a') returning id"),
+            StatementKind::Returning
+        );
+        assert_eq!(
+            classify("with written as (insert into posts (title) values ('a') returning id) select * from written"),
+            StatementKind::Returning
+        );
+        assert_eq!(classify("create table posts (id integer)"), StatementKind::Done);
+        assert_eq!(classify("commit"), StatementKind::Transaction);
+        assert_eq!(classify("START TRANSACTION"), StatementKind::Transaction);
+        assert_eq!(classify("start"), StatementKind::Affected);
+        assert_eq!(classify("/* note */ select 1"), StatementKind::Query);
+    }
+}

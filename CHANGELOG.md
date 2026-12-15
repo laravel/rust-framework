@@ -16,6 +16,7 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 
 ### Added
 
+* [`laravel tinker`](docs/console.md#the-interactive-console) opens a session in the booted application. Run SQL, read configuration, and inspect the cache and routes. `laravel console` and `laravel c` open the same session. `tinker --sandbox` rolls the database changes back when you exit.
 * [Conditional validation rules](docs/validation.md#conditional-rules) now match any value in an array, vector, or slice. You may pass enum variants directly, as in `required_if(status, [Status::Shipped, Status::Delivered])`. To keep comparing an entire array, use `required_if(ids, json!([1, 2]))`. [#1201](https://github.com/laravel/rust-framework/pull/1201)
 * [`event::has_listeners::<OrderPlaced>()`](docs/events.md#dispatching-events) lets you skip work that only registered listeners need. [#1181](https://github.com/laravel/rust-framework/pull/1181)
 * [Batch tests](docs/queues.md#testing-batches) can assert directly on batched jobs, including jobs inside chains within a batch, with `assert_batched_job`, `assert_batched_job_where`, `assert_batched_job_times`, and `batched_jobs`.

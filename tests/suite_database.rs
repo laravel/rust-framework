@@ -63,3 +63,5 @@ mod search_semantic;
 mod seeders;
 #[cfg(feature = "database-sqlite")]
 mod testing_database;
+#[cfg(feature = "database-sqlite")]
+mod tinker_database;

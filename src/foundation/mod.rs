@@ -21,6 +21,7 @@ pub(crate) mod logging;
 pub(crate) mod opentelemetry;
 mod provider;
 mod providers;
+mod tinker;
 
 use std::future::Future;
 use std::path::Path;

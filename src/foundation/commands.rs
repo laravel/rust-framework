@@ -26,6 +26,7 @@ impl ServiceProvider for ConsoleServiceProvider {
         commands.add::<KeyGenerate>();
         commands.add::<List>();
         commands.add::<Help>();
+        commands.add::<super::tinker::Tinker>();
         crate::schedule::commands::register(commands);
         crate::queue::commands::register(commands);
         crate::workflow::commands::register(commands);

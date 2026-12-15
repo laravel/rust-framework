@@ -42,5 +42,6 @@ mod once_attribute;
 mod redis;
 mod testing;
 mod time;
+mod tinker;
 mod vendor;
 mod workspace_layout;
