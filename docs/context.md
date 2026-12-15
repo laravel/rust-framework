@@ -6,8 +6,7 @@
 - [Memoizing with once](#memoizing-with-once)
     - [Keyed values](#keyed-values)
     - [Once closures](#once-closures)
-- [When the context finishes](#when-the-context-finishes)
-    - [Deduplicating callbacks with a key](#keyed-finish-callbacks)
+- [Finish callbacks](#finish-callbacks)
 - [Spawned tasks](#spawned-tasks)
 
 <a name="introduction"></a>
@@ -135,10 +134,10 @@ pub async fn find_user(id: i64) -> laravel::Result<Option<User>> {
 
 The closure can't capture variables, so pass whatever the value depends on as the key instead.
 
-<a name="when-the-context-finishes"></a>
-## When the context finishes
+<a name="finish-callbacks"></a>
+## Finish callbacks
 
-Sometimes a handler or package needs to run async cleanup or flush buffered work once a request, console command, or queued job finishes. For example, a file import might create a temporary working directory that you want removed even if an error stops the import partway through. Pass an async closure returning `laravel::Result<()>` to `context::on_finish`:
+Sometimes you need to run async cleanup or flush buffered work when a request, command, or queued job wraps up. For example, a file import might create a temporary directory that should be removed even if an error interrupts the import. Register a callback with `context::on_finish`:
 
 ```rust
 use std::path::PathBuf;
@@ -158,33 +157,26 @@ pub async fn import_contacts(working_dir: PathBuf) -> laravel::Result<()> {
 }
 ```
 
-Laravel awaits each callback in registration order in the same context, even when the handler returns an error. If a callback returns an error or panics, Laravel reports it and continues running the remaining callbacks without changing the response, session, or exit code.
+Laravel runs each callback in registration order within the same context, even if the handler returns an error. If a callback fails or panics, Laravel reports it and continues running the remaining callbacks without affecting the response or exit code.
 
-For HTTP requests, callbacks run **before the server sends the response**, including before the first chunk of a streamed response. Commands, queued jobs, scheduled tasks, background tasks, streamed response producers, and `Application::scope` each run their own callbacks before returning. If you don't want a callback to delay an HTTP response, start a [background task](tasks.md#managed-background-work) from inside it. Cancellation can interrupt a callback, so flush changes before dispatching a job if another process needs them right away.
+For HTTP requests, finish callbacks run before the response is sent. If you don't want a callback to delay the response, spawn a [background task](tasks.md#managed-background-work) instead.
 
-<a name="keyed-finish-callbacks"></a>
-### Deduplicating callbacks with a key
+<a name="deduplicating-callbacks"></a>
+#### Deduplicating callbacks
 
-When code runs many times during one request or job, such as a model listener that buffers changes during a bulk import, calling `on_finish` on every write would schedule the same flush repeatedly. Pass a key to `context::on_finish_for` so Laravel keeps at most one pending callback for that key:
+When code runs repeatedly within a single request or job (such as a model listener buffering writes during a bulk import), pass a key to `context::on_finish_for` so Laravel only keeps one pending callback for that key:
 
 ```rust
 use laravel::context;
 
-async fn flush_pending() -> laravel::Result<()> {
-    // Persist buffered changes...
+context::on_finish_for("bulk-ops", async || {
+    // Flush buffered changes...
 
     Ok(())
-}
-
-pub fn record_change() {
-    context::on_finish_for("bulk-ops", flush_pending);
-}
+});
 ```
 
-Calling `on_finish_for` again with the same key replaces the earlier pending callback in place, keeping its position in the order.
-
-> [!NOTE]
-> Register callbacks while handling work, not while a service provider boots or inside a singleton factory. Calling `on_finish` or `on_finish_for` outside an active unit of work, or from an unjoined `task::spawn` task after its caller has already finished, panics.
+Calling `on_finish_for` again with the same key replaces the earlier pending callback in place.
 
 <a name="spawned-tasks"></a>
 ## Spawned tasks
