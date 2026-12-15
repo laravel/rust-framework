@@ -24,7 +24,6 @@ async fn initialization_runs_on_each_physical_connection_and_replacement() -> la
         first.query("SELECT value FROM session_policy").scalar::<i64>().await?,
         Some(42)
     );
-    // While `first` holds one physical connection, a pooled query opens a second physical connection.
     assert_eq!(
         connection
             .query("SELECT value FROM session_policy")
@@ -32,14 +31,13 @@ async fn initialization_runs_on_each_physical_connection_and_replacement() -> la
             .await?,
         Some(42)
     );
-    // Drop `first` without committing so the pool closes that physical connection and creates a replacement.
+
     drop(first);
     let mut second = connection.begin().await?;
     assert_eq!(
         second.query("SELECT value FROM session_policy").scalar::<i64>().await?,
         Some(42)
     );
-    // While `second` holds the remaining connection, a pooled query opens the replacement for `first`.
     assert_eq!(
         connection
             .query("SELECT value FROM session_policy")

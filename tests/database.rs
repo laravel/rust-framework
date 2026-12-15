@@ -1668,12 +1668,6 @@ async fn sqlite_transactions_serialize_concurrent_read_then_write() -> laravel::
         .await?;
     first.query("INSERT INTO counters VALUES (1, 0)").insert().await?;
 
-    // Self-proving regression test for SQLite's deferred-BEGIN snapshot error (extended code 517):
-    // `first` starts a transaction, reads `value`, and pauses before writing so `second` enters its
-    // transaction while `first` is open. With deferred `BEGIN`, `second` also reads `0` and its
-    // subsequent `UPDATE` fails immediately with SQLITE_BUSY_SNAPSHOT (517) without waiting for
-    // `busy_timeout`. With `BEGIN IMMEDIATE`, `second` waits at `BEGIN IMMEDIATE` until `first`
-    // commits, reads `1`, writes `2`, and both transactions succeed.
     let first_entered = Arc::new(tokio::sync::Notify::new());
     let signal_entered = Arc::clone(&first_entered);
     let writer_one = tokio::spawn({
@@ -1807,8 +1801,6 @@ async fn retries_roll_back_busy_attempts_and_only_dispatch_successful_attempt_ca
                     .update()
                     .await?;
                 if attempt == 1 {
-                    // Produce a genuine SQLITE_BUSY error while this transaction holds the write
-                    // lock so attempt 1 rolls back its write and discards its after-commit hooks.
                     let busy = contester
                         .query("UPDATE records SET value = 99 WHERE id = 1")
                         .update()
@@ -1833,8 +1825,6 @@ async fn retries_roll_back_busy_attempts_and_only_dispatch_successful_attempt_ca
         1
     );
 
-    // A busy BEGIN IMMEDIATE retries across attempts when the holder releases the lock in time,
-    // and returns the busy error without entering the callback once attempts are exhausted.
     let mut short = ConnectionConfig::new(format!(
         "sqlite://{}?mode=rwc&busy_timeout=50",
         directory.path().join("retry.sqlite").display()
