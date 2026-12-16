@@ -314,7 +314,7 @@ Application::configure()
         app.singleton(|_| async {
             Ok(sentry::init(
                 sentry::ClientOptions::new()
-                    // Set the release to your crate's name and version, like `my-app@0.1.0`
+                    // Set the release to your crate's name and version, like `my-app@0.1.0`...
                     .maybe_release(sentry::release_name!())
                     .traces_sample_rate(1.0),
             ))
