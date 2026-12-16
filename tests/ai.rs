@@ -2212,6 +2212,32 @@ async fn database_conversations_persist_turns_and_enforce_ownership() {
             .await
             .unwrap();
         assert_eq!(remaining_messages, 0);
+
+        // Per-step durability: if step 0 succeeds (tool call + tool result) and step 1 fails,
+        // the user prompt, step 0 assistant message, and tool result are already persisted...
+        drop(_fake);
+        let _failing_fake = ai::fake()
+            .script::<AnonymousAgent>([Reply::call("lookup_user_name", json!({ "user_id": alice.id }))])
+            .prevent_stray_prompts();
+
+        let failed = ai::agent("Remember the user's name.")
+            .for_user(&alice)
+            .prompt("Crash on step 1")
+            .tool(lookup_user_name::tool())
+            .prepare_step(|step| async move {
+                if step.number == 1 {
+                    return Err(laravel::Error::msg("provider unavailable"));
+                }
+                Ok(step)
+            })
+            .await;
+        assert!(failed.is_err(), "step 1 should fail");
+
+        let persisted_after_crash = laravel::db::table("agent_conversation_messages").count().await.unwrap();
+        assert_eq!(
+            persisted_after_crash, 3,
+            "user prompt + step 0 assistant message + step 0 tool result should already be persisted"
+        );
     })
     .await;
 }

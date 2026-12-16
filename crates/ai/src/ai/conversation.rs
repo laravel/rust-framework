@@ -397,19 +397,17 @@ fn build_assistant_meta(record: &TurnRecord<'_>) -> Option<serde_json::Value> {
 }
 
 #[cfg(feature = "database")]
-pub(crate) async fn save_conversation_turn(
+pub(crate) async fn ensure_conversation(
     target: &ConversationTarget,
     id: &ConversationId,
     is_new: bool,
-    agent_name: &str,
     title: &str,
-    new_messages: &[Message],
-    record: &TurnRecord<'_>,
+    custom_meta: Option<&serde_json::Value>,
 ) -> Result<()> {
     let now = crate::now().timestamp();
     if is_new {
         let title_trimmed: String = title.chars().take(100).collect();
-        let conversation_meta = record.custom_meta.map(serde_json::to_string).transpose()?;
+        let conversation_meta = custom_meta.map(serde_json::to_string).transpose()?;
         crate::db::table("agent_conversations")
             .insert(crate::db::values! {
                 id: id.as_str(),
@@ -421,7 +419,7 @@ pub(crate) async fn save_conversation_turn(
                 updated_at: now,
             })
             .await?;
-    } else if let Some(custom_meta) = record.custom_meta {
+    } else if let Some(custom_meta) = custom_meta {
         #[derive(crate::db::FromRow)]
         struct MetaRow {
             meta: Option<String>,
@@ -452,51 +450,78 @@ pub(crate) async fn save_conversation_turn(
             .await?;
     }
 
-    let last_assistant_index = new_messages
-        .iter()
-        .rposition(|message| message.role == super::message::Role::Assistant);
-    let turn_status = record.status.unwrap_or(MessageStatus::Completed);
-    let assistant_usage = record.usage.map(serde_json::to_string).transpose()?;
-    let assistant_meta = build_assistant_meta(record)
-        .map(|value| serde_json::to_string(&value))
-        .transpose()?;
-    let custom_meta_json = record.custom_meta.map(serde_json::to_string).transpose()?;
+    Ok(())
+}
 
-    for (index, message) in new_messages.iter().enumerate() {
-        let payload = serde_json::to_string(message)?;
-        let role = match message.role {
-            super::message::Role::System => "system",
-            super::message::Role::User => "user",
-            super::message::Role::Assistant => "assistant",
-            super::message::Role::Tool => "tool",
-        };
-        let is_final_assistant = Some(index) == last_assistant_index;
-        let status = if is_final_assistant {
-            turn_status.as_str()
-        } else {
-            MessageStatus::Completed.as_str()
-        };
-        let usage = if is_final_assistant {
-            assistant_usage.as_deref()
-        } else {
-            None
-        };
-        let meta = if is_final_assistant {
-            assistant_meta.as_deref()
-        } else {
-            custom_meta_json.as_deref()
-        };
+#[cfg(feature = "database")]
+pub(crate) async fn append_conversation_message(
+    id: &ConversationId,
+    agent_name: &str,
+    message: &Message,
+    record: &TurnRecord<'_>,
+) -> Result<()> {
+    let now = crate::now().timestamp();
+    let payload = serde_json::to_string(message)?;
+    let role = match message.role {
+        super::message::Role::System => "system",
+        super::message::Role::User => "user",
+        super::message::Role::Assistant => "assistant",
+        super::message::Role::Tool => "tool",
+    };
+    let status = record.status.unwrap_or(MessageStatus::Completed).as_str();
+    let usage = record.usage.map(serde_json::to_string).transpose()?;
+    let meta = if message.role == super::message::Role::Assistant {
+        build_assistant_meta(record)
+            .map(|value| serde_json::to_string(&value))
+            .transpose()?
+    } else {
+        record.custom_meta.map(serde_json::to_string).transpose()?
+    };
+
+    crate::db::table("agent_conversation_messages")
+        .insert(crate::db::values! {
+            conversation_id: id.as_str(),
+            agent: agent_name,
+            role: role,
+            status: status,
+            content: message.text(),
+            payload: payload,
+            usage: usage,
+            meta: meta,
+            created_at: now,
+        })
+        .await?;
+
+    crate::db::table("agent_conversations")
+        .filter(crate::db::col("id").eq(id.as_str()))
+        .update(crate::db::values! {
+            updated_at: now,
+        })
+        .await?;
+
+    Ok(())
+}
+
+#[cfg(feature = "database")]
+pub(crate) async fn mark_latest_assistant_status(id: &ConversationId, status: MessageStatus) -> Result<()> {
+    #[derive(crate::db::FromRow)]
+    struct IdRow {
+        id: i64,
+    }
+
+    let latest = crate::db::table("agent_conversation_messages")
+        .select(["id"])
+        .filter(crate::db::col("conversation_id").eq(id.as_str()))
+        .filter(crate::db::col("role").eq("assistant"))
+        .order_by(crate::db::col("id").desc())
+        .first::<IdRow>()
+        .await?;
+
+    if let Some(row) = latest {
         crate::db::table("agent_conversation_messages")
-            .insert(crate::db::values! {
-                conversation_id: id.as_str(),
-                agent: agent_name,
-                role: role,
-                status: status,
-                content: message.text(),
-                payload: payload,
-                usage: usage,
-                meta: meta,
-                created_at: now,
+            .filter(crate::db::col("id").eq(row.id))
+            .update(crate::db::values! {
+                status: status.as_str(),
             })
             .await?;
     }
@@ -530,14 +555,27 @@ pub(crate) async fn load_conversation(
 }
 
 #[cfg(not(feature = "database"))]
-pub(crate) async fn save_conversation_turn(
+pub(crate) async fn ensure_conversation(
     _target: &ConversationTarget,
     _id: &ConversationId,
     _is_new: bool,
-    _agent_name: &str,
     _title: &str,
-    _new_messages: &[Message],
+    _custom_meta: Option<&serde_json::Value>,
+) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(not(feature = "database"))]
+pub(crate) async fn append_conversation_message(
+    _id: &ConversationId,
+    _agent_name: &str,
+    _message: &Message,
     _record: &TurnRecord<'_>,
 ) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(not(feature = "database"))]
+pub(crate) async fn mark_latest_assistant_status(_id: &ConversationId, _status: MessageStatus) -> Result<()> {
     Ok(())
 }

@@ -754,6 +754,8 @@ pub async fn chat(user: &User) -> laravel::Result<String> {
 
 Laravel verifies that the stored conversation's `(participant_type, participant_id)` matches the caller before loading any messages. If another user tries to resume someone else's conversation ID, Laravel aborts with `404 Not Found`.
 
+Laravel saves each message as soon as its step finishes rather than waiting until the entire turn completes. If a multi-step run fails partway through or the client disconnects, the user's prompt and any completed tool calls remain in the database.
+
 <a name="limiting-loaded-messages"></a>
 #### Limiting loaded messages
 
@@ -807,13 +809,33 @@ let reply = SupportAgent::default()
 <a name="conversation-tables"></a>
 #### Database tables
 
-The `laravel::ai::tables!()` migration creates two tables that you can also query directly (for example, to render a user's conversation sidebar, inspect token usage, or find turns awaiting approval):
+The `laravel::ai::tables!()` migration creates two tables that you can also query directly (for example, to render a user's conversation sidebar, inspect token usage, or find turns awaiting approval).
 
-- **`agent_conversations`**: Stores one row per conversation with `id` (a UUIDv7 string), `participant_type`, `participant_id`, `title`, `meta` (nullable JSON), `created_at`, and `updated_at`. Indexed on `(participant_type, participant_id, updated_at)` for listing a user's recent conversations and on `(updated_at)` for pruning.
-- **`agent_conversation_messages`**: Stores each turn's messages with `id`, `conversation_id`, `agent` (the agent's name), `role` (`"system"`, `"user"`, `"assistant"`, or `"tool"`), `status` (`"completed"`, `"awaiting_approval"`, or `"failed"`), `content` (plain text for display or search), `payload` (the full serialized `Message` JSON, preserving tool calls, tool results, reasoning, and attachments for replay), `usage` (nullable JSON token counts on assistant turns), `meta` (nullable JSON holding `provider`, `model`, `invocation_id`, `citations`, and any custom `.meta(...)` fields), and `created_at`. Indexed on `(conversation_id, id)` and `(conversation_id, status, created_at)`.
+**`agent_conversations`** (indexed on `(participant_type, participant_id, updated_at)` and `(updated_at)`):
 
-> [!NOTE]
-> Database-backed conversations require a database driver feature (like `database-sqlite`, `database-postgres`, or `database-mysql`) alongside `ai`.
+| Column | Description |
+| --- | --- |
+| `id` | UUIDv7 string primary key |
+| `participant_type` | Owning model's morph name (or custom type string) |
+| `participant_id` | Owning model's primary key (or custom ID string) |
+| `title` | Title derived from the opening prompt |
+| `meta` | Nullable JSON object for custom conversation metadata |
+| `created_at`, `updated_at` | Timestamps |
+
+**`agent_conversation_messages`** (indexed on `(conversation_id, id)` and `(conversation_id, status, created_at)`):
+
+| Column | Description |
+| --- | --- |
+| `id` | Auto-incrementing primary key |
+| `conversation_id` | Links to `agent_conversations.id` |
+| `agent` | Name of the agent that handled the turn |
+| `role` | `"system"`, `"user"`, `"assistant"`, or `"tool"` |
+| `status` | `"completed"`, `"awaiting_approval"`, or `"failed"` |
+| `content` | Plain text content for display or search |
+| `payload` | Full serialized `Message` JSON for replay (tool calls, results, reasoning, attachments) |
+| `usage` | Nullable JSON token counts on assistant turns |
+| `meta` | Nullable JSON with `provider`, `model`, `invocation_id`, `citations`, and custom `.meta(...)` fields |
+| `created_at` | Timestamp |
 
 <a name="structured-output"></a>
 ## Structured output

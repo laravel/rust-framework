@@ -11,8 +11,8 @@ use tokio::sync::mpsc;
 
 use super::agent::{Agent, PendingPrompt, Response};
 use super::conversation::{
-    ConversationId, DEFAULT_MAX_CONVERSATION_MESSAGES, MessageStatus, TurnRecord, load_conversation,
-    save_conversation_turn,
+    ConversationId, DEFAULT_MAX_CONVERSATION_MESSAGES, MessageStatus, TurnRecord, append_conversation_message,
+    ensure_conversation, load_conversation, mark_latest_assistant_status,
 };
 use super::error::{
     ApprovalMismatch, InvalidOutput, InvalidToolInput, NoSuchTool, is_failoverable, tool_error_for_model,
@@ -184,9 +184,11 @@ async fn execute_loop<A: Agent>(
     let prompt_text_snapshot = pending.prompt_text.clone().unwrap_or_default();
     let attachments_snapshot = pending.attachments.clone();
 
+    let mut user_prompt_index: Option<usize> = None;
     if pending.prompt_text.is_some() || !pending.attachments.is_empty() {
         let text = pending.prompt_text.take().unwrap_or_default();
         let attachments = std::mem::take(&mut pending.attachments);
+        user_prompt_index = Some(initial_messages.len());
         if attachments.is_empty() {
             initial_messages.push(Message::user(text));
         } else {
@@ -201,6 +203,29 @@ async fn execute_loop<A: Agent>(
                     attachment.resolve().await?;
                 }
             }
+        }
+    }
+
+    // Persist the conversation row and incoming user prompt immediately before step 0...
+    if let (Some(target), Some(conv_id)) = (&pending.conversation, conversation_id.as_ref()) {
+        ensure_conversation(
+            target,
+            conv_id,
+            conversation_is_new,
+            &prompt_text_snapshot,
+            pending.conversation_meta.as_ref(),
+        )
+        .await?;
+
+        if let Some(index) = user_prompt_index
+            && let Some(user_msg) = initial_messages.get(index)
+        {
+            let record = TurnRecord {
+                status: Some(MessageStatus::Completed),
+                custom_meta: pending.conversation_meta.as_ref(),
+                ..TurnRecord::default()
+            };
+            append_conversation_message(conv_id, &agent_name, user_msg, &record).await?;
         }
     }
 
@@ -283,9 +308,7 @@ async fn execute_loop<A: Agent>(
             &response_format,
             deadline,
             initial_messages,
-            &prompt_text_snapshot,
             conversation_id.as_ref(),
-            conversation_is_new,
             primary_provider,
             primary_model,
             target.as_ref().map(|t| Arc::clone(&t.provider)),
@@ -324,9 +347,7 @@ async fn execute_loop<A: Agent>(
             &response_format,
             deadline,
             initial_messages.clone(),
-            &prompt_text_snapshot,
             conversation_id.as_ref(),
-            conversation_is_new,
             target.provider_name.clone(),
             target.model.clone(),
             Some(Arc::clone(&target.provider)),
@@ -397,9 +418,7 @@ async fn run_single_target<A: Agent>(
     response_format: &ResponseFormat,
     deadline: Option<Instant>,
     initial_messages: Vec<Message>,
-    prompt_text_snapshot: &str,
     conversation_id: Option<&ConversationId>,
-    conversation_is_new: bool,
     provider_name: String,
     model_name: String,
     provider: Option<Arc<dyn ErasedTextProvider>>,
@@ -427,9 +446,7 @@ async fn run_single_target<A: Agent>(
         response_format,
         deadline,
         initial_messages,
-        prompt_text_snapshot,
         conversation_id,
-        conversation_is_new,
         provider_name,
         model_name,
         provider,
@@ -462,9 +479,7 @@ async fn run_single_target_with_emit_flag<A: Agent>(
     response_format: &ResponseFormat,
     deadline: Option<Instant>,
     initial_messages: Vec<Message>,
-    prompt_text_snapshot: &str,
     conversation_id: Option<&ConversationId>,
-    conversation_is_new: bool,
     default_provider: String,
     default_model: String,
     default_provider_impl: Option<Arc<dyn ErasedTextProvider>>,
@@ -485,7 +500,6 @@ async fn run_single_target_with_emit_flag<A: Agent>(
     }
 
     let base_instructions = pending.agent.instructions();
-    let initial_len = initial_messages.len();
     let mut all_messages = initial_messages.clone();
     let mut response_messages: Vec<Message> = Vec::new();
     let mut steps: Vec<Step> = Vec::new();
@@ -537,6 +551,14 @@ async fn run_single_target_with_emit_flag<A: Agent>(
 
         if !approval_results.is_empty() {
             let msg = Message::tool_results(approval_results);
+            if let Some(conv_id) = conversation_id {
+                let record = TurnRecord {
+                    status: Some(MessageStatus::Completed),
+                    custom_meta: pending.conversation_meta.as_ref(),
+                    ..TurnRecord::default()
+                };
+                append_conversation_message(conv_id, agent_name, &msg, &record).await?;
+            }
             all_messages.push(msg.clone());
             response_messages.push(msg);
         }
@@ -544,24 +566,6 @@ async fn run_single_target_with_emit_flag<A: Agent>(
         if !should_continue {
             let final_text = String::new();
             let output = parse_output::<A::Output>(&final_text)?;
-            let new_messages = compute_new_messages(&all_messages, initial_len, prompt_text_snapshot, true);
-            if let (Some(target), Some(conv_id)) = (&pending.conversation, conversation_id) {
-                let record = TurnRecord {
-                    status: Some(MessageStatus::Completed),
-                    custom_meta: pending.conversation_meta.as_ref(),
-                    ..TurnRecord::default()
-                };
-                save_conversation_turn(
-                    target,
-                    conv_id,
-                    conversation_is_new,
-                    agent_name,
-                    prompt_text_snapshot,
-                    &new_messages,
-                    &record,
-                )
-                .await?;
-            }
             return Ok(Response {
                 output,
                 text: final_text,
@@ -588,6 +592,14 @@ async fn run_single_target_with_emit_flag<A: Agent>(
         // Inject any live `steer()` messages arriving before this step...
         if let Some(steering) = pending.steering.as_mut() {
             for msg in steering.drain_immediate(step_number) {
+                if let Some(conv_id) = conversation_id {
+                    let record = TurnRecord {
+                        status: Some(MessageStatus::Completed),
+                        custom_meta: pending.conversation_meta.as_ref(),
+                        ..TurnRecord::default()
+                    };
+                    append_conversation_message(conv_id, agent_name, &msg, &record).await?;
+                }
                 all_messages.push(msg.clone());
                 response_messages.push(msg);
             }
@@ -999,6 +1011,18 @@ async fn run_single_target_with_emit_flag<A: Agent>(
             step_response.replay_blocks.clone(),
             Some(step_response.provider.clone()),
         );
+        if let Some(conv_id) = conversation_id {
+            let record = TurnRecord {
+                status: Some(MessageStatus::Completed),
+                usage: Some(&step_response.usage),
+                provider: Some(step_response.provider.as_str()),
+                model: Some(step_response.model.as_str()),
+                invocation_id: Some(invocation_id),
+                citations: step_response.citations.as_slice(),
+                custom_meta: pending.conversation_meta.as_ref(),
+            };
+            append_conversation_message(conv_id, agent_name, &assistant_msg, &record).await?;
+        }
         all_messages.push(assistant_msg.clone());
         response_messages.push(assistant_msg);
 
@@ -1058,6 +1082,14 @@ async fn run_single_target_with_emit_flag<A: Agent>(
 
         if !step_tool_results.is_empty() {
             let tool_msg = Message::tool_results(step_tool_results);
+            if let Some(conv_id) = conversation_id {
+                let record = TurnRecord {
+                    status: Some(MessageStatus::Completed),
+                    custom_meta: pending.conversation_meta.as_ref(),
+                    ..TurnRecord::default()
+                };
+                append_conversation_message(conv_id, agent_name, &tool_msg, &record).await?;
+            }
             all_messages.push(tool_msg.clone());
             response_messages.push(tool_msg);
         }
@@ -1068,6 +1100,9 @@ async fn run_single_target_with_emit_flag<A: Agent>(
 
         // Pause if any tool calls require human approval...
         if !pending_approvals.is_empty() {
+            if let Some(conv_id) = conversation_id {
+                mark_latest_assistant_status(conv_id, MessageStatus::AwaitingApproval).await?;
+            }
             stopped_by = StoppedBy::Approval;
             let _ = crate::event::dispatch(events::ToolApprovalRequested {
                 invocation_id: invocation_id.to_owned(),
@@ -1136,6 +1171,14 @@ async fn run_single_target_with_emit_flag<A: Agent>(
                 && step_number + 1 < max_steps
                 && let Some(queued_msg) = steering.promote_next_queued(step_number + 1)
             {
+                if let Some(conv_id) = conversation_id {
+                    let record = TurnRecord {
+                        status: Some(MessageStatus::Completed),
+                        custom_meta: pending.conversation_meta.as_ref(),
+                        ..TurnRecord::default()
+                    };
+                    append_conversation_message(conv_id, agent_name, &queued_msg, &record).await?;
+                }
                 all_messages.push(queued_msg.clone());
                 response_messages.push(queued_msg);
                 step_number += 1;
@@ -1191,35 +1234,6 @@ async fn run_single_target_with_emit_flag<A: Agent>(
         parse_output::<A::Output>(&final_text)?
     };
 
-    if let (Some(target), Some(conv_id)) = (&pending.conversation, conversation_id) {
-        let new_messages = compute_new_messages(&all_messages, initial_len, prompt_text_snapshot, false);
-        let last_step = steps.last();
-        let turn_status = if pending_approvals.is_empty() {
-            MessageStatus::Completed
-        } else {
-            MessageStatus::AwaitingApproval
-        };
-        let record = TurnRecord {
-            status: Some(turn_status),
-            usage: Some(&total_usage),
-            provider: last_step.map(|step| step.provider.as_str()),
-            model: last_step.map(|step| step.model.as_str()),
-            invocation_id: Some(invocation_id),
-            citations: last_step.map_or(&[], |step| step.citations.as_slice()),
-            custom_meta: pending.conversation_meta.as_ref(),
-        };
-        save_conversation_turn(
-            target,
-            conv_id,
-            conversation_is_new,
-            agent_name,
-            prompt_text_snapshot,
-            &new_messages,
-            &record,
-        )
-        .await?;
-    }
-
     let _ = crate::event::dispatch(events::AgentPrompted {
         invocation_id: invocation_id.to_owned(),
         agent: agent_name.to_owned(),
@@ -1252,25 +1266,6 @@ async fn run_single_target_with_emit_flag<A: Agent>(
 fn mark_emitted(flag: &Option<Arc<std::sync::atomic::AtomicBool>>) {
     if let Some(flag) = flag {
         flag.store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
-fn compute_new_messages(
-    all_messages: &[Message],
-    initial_len: usize,
-    prompt_text: &str,
-    was_approval_resume: bool,
-) -> Vec<Message> {
-    if was_approval_resume {
-        all_messages.get(initial_len..).unwrap_or_default().to_vec()
-    } else if !prompt_text.is_empty() && initial_len > 0 {
-        // Include the newly appended user prompt message plus all response messages...
-        all_messages
-            .get(initial_len.saturating_sub(1)..)
-            .unwrap_or_default()
-            .to_vec()
-    } else {
-        all_messages.get(initial_len..).unwrap_or_default().to_vec()
     }
 }
 
