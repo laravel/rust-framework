@@ -1,4 +1,4 @@
-# AI
+# AI SDK
 
 - [Introduction](#introduction)
 - [Configuration](#configuration)
