@@ -3,15 +3,18 @@
 use std::collections::{BTreeMap, HashSet};
 
 use futures_util::StreamExt;
+use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
 use super::map_gemini_http_error;
 use crate::ai::config::Gemini;
+use crate::ai::embeddings::{Embedding, EmbeddingInput, EmbeddingProviderResponse, EmbeddingPurpose, EmbeddingRequest};
 use crate::ai::error::ProviderError;
 use crate::ai::message::{
-    AttachmentSource, Citation, ContentPart, FinishReason, Message, ReasoningEffort, ReplayBlock, Role, Usage,
+    Attachment, AttachmentSource, Citation, ContentPart, FinishReason, Message, ReasoningEffort, ReplayBlock, Role,
+    Usage,
 };
-use crate::ai::provider::TextProvider;
+use crate::ai::provider::{EmbeddingProvider, TextProvider};
 use crate::ai::step::{ResponseFormat, StepEvent, StepRequest, StepResponse, StepStream};
 use crate::ai::tool::{ProviderTool, ToolCall, ToolChoice, ToolDefinition};
 use crate::http::client;
@@ -61,6 +64,135 @@ impl GeminiProvider {
         } else {
             format!("{base}/interactions")
         }
+    }
+
+    fn embed_endpoint(&self, model: &str, batch: bool) -> String {
+        let base = self.config.base_url.trim_end_matches('/');
+        let model_path = model.strip_prefix("models/").unwrap_or(model);
+        let action = if batch { "batchEmbedContents" } else { "embedContent" };
+        format!("{base}/models/{model_path}:{action}")
+    }
+
+    async fn generate_embeddings(&self, request: &EmbeddingRequest) -> Result<EmbeddingProviderResponse> {
+        let api_key = self.api_key()?;
+        let batch = request.inputs.len() > 1;
+        let model_name = if request.model.starts_with("models/") {
+            request.model.clone()
+        } else {
+            format!("models/{}", request.model)
+        };
+
+        let body = if batch {
+            let items: Vec<Value> = request
+                .inputs
+                .iter()
+                .map(|input| self.build_gemini_embed_entry(&model_name, input, request))
+                .collect::<Result<_>>()?;
+            json!({ "requests": items })
+        } else {
+            let Some(single) = request.inputs.first() else {
+                return Ok(EmbeddingProviderResponse {
+                    embeddings: Vec::new(),
+                    usage: Usage::default(),
+                    model: request.model.clone(),
+                });
+            };
+            self.build_gemini_embed_entry(&model_name, single, request)?
+        };
+
+        let mut req = client::post(self.embed_endpoint(&request.model, batch))
+            .header("x-goog-api-key", api_key)
+            .json(body);
+        for (name, value) in &self.config.headers {
+            req = req.header(name, value);
+        }
+        for (name, value) in &request.headers {
+            req = req.header(name, value);
+        }
+        if let Some(timeout) = request.timeout {
+            req = req.total_timeout(timeout);
+        }
+
+        let response = req.await?;
+        if !response.successful() {
+            return Err(map_gemini_http_error(&self.name, &response));
+        }
+
+        let payload: Value = response.json().map_err(|error| {
+            Error::from(ProviderError::new(
+                &self.name,
+                Some(response.status().as_u16()),
+                format!("invalid Gemini embeddings JSON: {error}"),
+                false,
+            ))
+        })?;
+
+        let embeddings = if batch {
+            let list = payload.get("embeddings").and_then(Value::as_array).ok_or_else(|| {
+                Error::from(ProviderError::new(
+                    &self.name,
+                    None,
+                    "Gemini batch embeddings response missing `embeddings` array",
+                    false,
+                ))
+            })?;
+            list.iter()
+                .map(|entry| parse_gemini_embedding_values(&self.name, entry))
+                .collect::<Result<Vec<_>>>()?
+        } else {
+            let entry = payload.get("embedding").ok_or_else(|| {
+                Error::from(ProviderError::new(
+                    &self.name,
+                    None,
+                    "Gemini embeddings response missing `embedding` object",
+                    false,
+                ))
+            })?;
+            vec![parse_gemini_embedding_values(&self.name, entry)?]
+        };
+
+        let input_tokens = payload
+            .pointer("/usageMetadata/promptTokenCount")
+            .or_else(|| payload.pointer("/usageMetadata/totalTokenCount"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+
+        Ok(EmbeddingProviderResponse {
+            embeddings,
+            usage: Usage {
+                input_tokens,
+                ..Usage::default()
+            },
+            model: request.model.clone(),
+        })
+    }
+
+    fn build_gemini_embed_entry(
+        &self,
+        model_name: &str,
+        input: &EmbeddingInput,
+        request: &EmbeddingRequest,
+    ) -> Result<Value> {
+        let parts = encode_gemini_embedding_parts(&self.name, input)?;
+        let mut entry = Map::new();
+        entry.insert("model".into(), json!(model_name));
+        entry.insert("content".into(), json!({ "parts": parts }));
+        if let Some(dimensions) = request.dimensions {
+            entry.insert("outputDimensionality".into(), json!(dimensions));
+        }
+        if let Some(task_type) = encode_gemini_task_type(request.purpose) {
+            entry.insert("taskType".into(), json!(task_type));
+        }
+        if let Some(extra) = request
+            .provider_options
+            .for_provider(&request.provider)
+            .or_else(|| request.provider_options.for_provider("gemini"))
+        {
+            for (k, v) in extra {
+                entry.insert(k.clone(), v.clone());
+            }
+        }
+        Ok(Value::Object(entry))
     }
 
     fn build_body(&self, request: &StepRequest, stream: bool) -> (Value, bool) {
@@ -172,6 +304,98 @@ impl GeminiProvider {
         }
         Ok(req)
     }
+}
+
+impl EmbeddingProvider for GeminiProvider {
+    fn embed<'a>(&'a self, request: &'a EmbeddingRequest) -> BoxFuture<'a, Result<EmbeddingProviderResponse>> {
+        Box::pin(self.generate_embeddings(request))
+    }
+
+    fn max_batch_size(&self) -> Option<usize> {
+        Some(100)
+    }
+}
+
+fn encode_gemini_task_type(purpose: EmbeddingPurpose) -> Option<&'static str> {
+    match purpose {
+        EmbeddingPurpose::Default => None,
+        EmbeddingPurpose::Query => Some("RETRIEVAL_QUERY"),
+        EmbeddingPurpose::Document => Some("RETRIEVAL_DOCUMENT"),
+        EmbeddingPurpose::SemanticSimilarity => Some("SEMANTIC_SIMILARITY"),
+        EmbeddingPurpose::Classification => Some("CLASSIFICATION"),
+        EmbeddingPurpose::Clustering => Some("CLUSTERING"),
+        EmbeddingPurpose::CodeQuery => Some("CODE_RETRIEVAL_QUERY"),
+    }
+}
+
+fn encode_gemini_embedding_parts(provider: &str, input: &EmbeddingInput) -> Result<Vec<Value>> {
+    let mut parts = Vec::new();
+    match input {
+        EmbeddingInput::Text { text } => {
+            parts.push(json!({ "text": text }));
+        }
+        EmbeddingInput::Attachment(attachment) => {
+            parts.push(encode_gemini_embedding_attachment(provider, attachment)?);
+        }
+        EmbeddingInput::Multimodal { text, attachments } => {
+            if let Some(text) = text
+                && !text.is_empty()
+            {
+                parts.push(json!({ "text": text }));
+            }
+            for attachment in attachments {
+                parts.push(encode_gemini_embedding_attachment(provider, attachment)?);
+            }
+        }
+    }
+    Ok(parts)
+}
+
+fn encode_gemini_embedding_attachment(provider: &str, attachment: &Attachment) -> Result<Value> {
+    match &attachment.source {
+        AttachmentSource::Base64 { data } => Ok(json!({
+            "inline_data": {
+                "mime_type": attachment.media_type,
+                "data": data,
+            }
+        })),
+        AttachmentSource::Url { url } => Ok(json!({
+            "file_data": {
+                "mime_type": attachment.media_type,
+                "file_uri": url,
+            }
+        })),
+        AttachmentSource::Path { .. } | AttachmentSource::Storage { .. } => Err(Error::from(ProviderError::new(
+            provider,
+            None,
+            "unresolved attachment source reached Gemini embeddings provider",
+            false,
+        ))),
+    }
+}
+
+fn parse_gemini_embedding_values(provider: &str, entry: &Value) -> Result<Embedding> {
+    let values = entry.get("values").and_then(Value::as_array).ok_or_else(|| {
+        Error::from(ProviderError::new(
+            provider,
+            None,
+            "Gemini embedding entry missing `values` array",
+            false,
+        ))
+    })?;
+    let mut out = Vec::with_capacity(values.len());
+    for num in values {
+        let v = num.as_f64().ok_or_else(|| {
+            Error::from(ProviderError::new(
+                provider,
+                None,
+                "Gemini embedding `values` contained a non-numeric element",
+                false,
+            ))
+        })?;
+        out.push(v as f32);
+    }
+    Ok(Embedding::new(out))
 }
 
 impl TextProvider for GeminiProvider {

@@ -546,6 +546,8 @@ let documents: Vec<Document> = db::table("documents")
 
 The embedding you search with must have as many dimensions as the column. For more control, `col("embedding").cosine_distance(&embedding)` is an expression you may select, filter, and order by. To read a stored vector back, decode it into `db::Vector`, which you may pass to `similar_to` as it is.
 
+If the `ai` feature is enabled, you may also pass a plain string directly to `similar_to`, `cosine_distance`, or `db::vector`, and Laravel generates and caches the embedding automatically when the query runs. To learn more about generating, caching, and querying embeddings, check out the [AI SDK guide](ai.md#querying-embeddings).
+
 <a name="ordering-grouping-limit-and-offset"></a>
 ## Ordering, grouping, limit, and offset
 

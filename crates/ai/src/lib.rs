@@ -9,6 +9,10 @@ extern crate self as laravel;
 pub mod ai;
 
 #[doc(hidden)]
+pub use laravel_cache::cache;
+#[doc(hidden)]
+pub use laravel_cache::rate_limit;
+#[doc(hidden)]
 pub use laravel_core::*;
 #[doc(hidden)]
 pub use laravel_database::crypt;
@@ -34,6 +38,7 @@ pub use laravel_http::errors;
 pub use laravel_http::head;
 #[doc(hidden)]
 pub use laravel_http::http;
+#[cfg(feature = "inertia")]
 #[doc(hidden)]
 pub use laravel_http::inertia;
 #[doc(hidden)]

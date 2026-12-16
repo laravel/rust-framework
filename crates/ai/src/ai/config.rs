@@ -2,8 +2,13 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::time::Duration;
 
+use jiff::ZonedDateTimeArithmetic;
+
+use crate::clock::exact_duration;
 use crate::config::{__Builtin, Config, DriverSettings, Env};
+use crate::time::ExactDuration;
 
 /// Model selection for an agent or prompt: a concrete model ID, or a provider tier.
 ///
@@ -39,11 +44,88 @@ impl From<String> for Model {
     }
 }
 
+/// Caching settings for embedding generation.
+///
+/// | Field | Variable | Default |
+/// | --- | --- | --- |
+/// | `enabled` | `AI_EMBEDDINGS_CACHE` | `false` |
+/// | `store` | `AI_EMBEDDINGS_CACHE_STORE` | `None` (default cache store) |
+/// | `ttl` | — | `30 days` |
+/// | `individually` | `AI_EMBEDDINGS_CACHE_INDIVIDUALLY` | `true` |
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddingsCache {
+    /// Whether embeddings are cached by default for every call.
+    pub enabled: bool,
+    /// Optional cache store name (`None` uses the application's default cache store).
+    pub store: Option<String>,
+    /// How long cached embeddings live. Defaults to 30 days.
+    pub ttl: ExactDuration,
+    /// Cache each input under its own key (`true`) rather than caching the whole batch as one key.
+    pub individually: bool,
+}
+
+impl Default for EmbeddingsCache {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            store: None,
+            ttl: Duration::from_secs(30 * 24 * 60 * 60).into(),
+            individually: true,
+        }
+    }
+}
+
+impl EmbeddingsCache {
+    /// Read embedding cache settings from `env`.
+    #[must_use]
+    pub fn from_env(env: &Env) -> Self {
+        let defaults = Self::default();
+        Self {
+            enabled: env.get::<bool>("AI_EMBEDDINGS_CACHE").unwrap_or(defaults.enabled),
+            store: env.get::<String>("AI_EMBEDDINGS_CACHE_STORE").filter(|s| !s.is_empty()),
+            ttl: defaults.ttl,
+            individually: env
+                .get::<bool>("AI_EMBEDDINGS_CACHE_INDIVIDUALLY")
+                .unwrap_or(defaults.individually),
+        }
+    }
+
+    /// Enable or disable global embedding caching.
+    #[must_use]
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// Set the cache store used for embeddings.
+    #[must_use]
+    pub fn store(mut self, store: impl Into<String>) -> Self {
+        self.store = Some(store.into());
+        self
+    }
+
+    /// Set how long cached embeddings live, such as `7.days()`.
+    #[must_use]
+    pub fn ttl(mut self, ttl: impl Into<ZonedDateTimeArithmetic>) -> Self {
+        self.ttl = exact_duration(ttl).into();
+        self
+    }
+
+    /// Cache each input individually (`true`) or as one key per batch (`false`).
+    #[must_use]
+    pub fn individually(mut self, individually: bool) -> Self {
+        self.individually = individually;
+        self
+    }
+}
+
 /// Configured AI providers and the default provider used when an agent or prompt names none.
 ///
 /// | Field | Variable | Default |
 /// | --- | --- | --- |
 /// | `default` | `AI_PROVIDER` | `"anthropic"` |
+/// | `default_embeddings` | `AI_EMBEDDINGS_PROVIDER` | `"openai"` |
+/// | `embeddings_cache` | `AI_EMBEDDINGS_CACHE`, `AI_EMBEDDINGS_CACHE_STORE`, `AI_EMBEDDINGS_CACHE_INDIVIDUALLY` | disabled, 30 days, individual |
 /// | `providers` | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY`, `OLLAMA_URL` | `anthropic`, `openai`, `gemini`, `laravel-cloud`, `ollama` |
 ///
 /// Read it as `laravel::config().section::<Ai>()`. To add providers or failover lists in code,
@@ -66,8 +148,12 @@ impl From<String> for Model {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ai {
-    /// The name of the default provider, read from `AI_PROVIDER`.
+    /// The name of the default text provider, read from `AI_PROVIDER`.
     pub default: String,
+    /// The name of the default embeddings provider, read from `AI_EMBEDDINGS_PROVIDER`.
+    pub default_embeddings: String,
+    /// Global caching settings for embeddings.
+    pub embeddings_cache: EmbeddingsCache,
     /// Named providers, keyed by the name passed to `.provider(..)`.
     pub providers: BTreeMap<String, ProviderConfig>,
 }
@@ -89,19 +175,27 @@ impl Default for Ai {
 
         Self {
             default: "anthropic".to_owned(),
+            default_embeddings: "openai".to_owned(),
+            embeddings_cache: EmbeddingsCache::default(),
             providers,
         }
     }
 }
 
 impl Ai {
-    /// Read `AI_PROVIDER` and each built-in provider's environment variables.
+    /// Read `AI_PROVIDER`, `AI_EMBEDDINGS_PROVIDER`, embedding cache settings, and each built-in
+    /// provider's environment variables.
     #[must_use]
     pub fn from_env(env: &Env) -> Self {
         let default = env
             .get::<String>("AI_PROVIDER")
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "anthropic".to_owned());
+        let default_embeddings = env
+            .get::<String>("AI_EMBEDDINGS_PROVIDER")
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "openai".to_owned());
+        let embeddings_cache = EmbeddingsCache::from_env(env);
 
         let mut providers = BTreeMap::new();
         providers.insert(
@@ -119,7 +213,12 @@ impl Ai {
             ProviderConfig::OpenAiCompatible(OpenAiCompatible::ollama_from_env(env)),
         );
 
-        Self { default, providers }
+        Self {
+            default,
+            default_embeddings,
+            embeddings_cache,
+            providers,
+        }
     }
 
     /// Add or replace a named provider.
@@ -268,6 +367,30 @@ impl ProviderConfig {
             Self::OpenAiCompatible(c) => Some(c.smartest_model.as_deref().unwrap_or(&c.default_model)),
             Self::Custom(c) => c.smartest_model.as_deref().or(c.default_model.as_deref()),
             Self::Failover(_) => None,
+        }
+    }
+
+    /// The provider's default embedding model, if it supports embeddings.
+    #[must_use]
+    pub fn embedding_model(&self) -> Option<&str> {
+        match self {
+            Self::OpenAi(c) => Some(&c.embedding_model),
+            Self::Gemini(c) => Some(&c.embedding_model),
+            Self::LaravelCloud(c) => Some(&c.embedding_model),
+            Self::OpenAiCompatible(c) => c.embedding_model.as_deref(),
+            Self::Anthropic(_) | Self::Failover(_) | Self::Custom(_) => None,
+        }
+    }
+
+    /// The provider's configured default embedding dimensions, if any.
+    #[must_use]
+    pub fn embedding_dimensions(&self) -> Option<u32> {
+        match self {
+            Self::OpenAi(c) => c.embedding_dimensions,
+            Self::Gemini(c) => c.embedding_dimensions,
+            Self::LaravelCloud(c) => c.embedding_dimensions,
+            Self::OpenAiCompatible(c) => c.embedding_dimensions,
+            Self::Anthropic(_) | Self::Failover(_) | Self::Custom(_) => None,
         }
     }
 }
@@ -424,6 +547,10 @@ pub struct OpenAi {
     pub cheapest_model: String,
     /// Model used for [`Model::Smartest`].
     pub smartest_model: String,
+    /// Default model used for embeddings (`OPENAI_EMBEDDING_MODEL`).
+    pub embedding_model: String,
+    /// Optional default dimensionality for embeddings (`None` uses the model's native dimensions).
+    pub embedding_dimensions: Option<u32>,
 }
 
 impl Default for OpenAi {
@@ -436,6 +563,8 @@ impl Default for OpenAi {
             default_model: "gpt-6.2-sol".to_owned(),
             cheapest_model: "gpt-6-luna".to_owned(),
             smartest_model: "gpt-6.2-astra".to_owned(),
+            embedding_model: "text-embedding-3-small".to_owned(),
+            embedding_dimensions: None,
         }
     }
 }
@@ -471,6 +600,11 @@ impl OpenAi {
                 .get::<String>("OPENAI_SMARTEST_MODEL")
                 .filter(|m| !m.is_empty())
                 .unwrap_or(defaults.smartest_model),
+            embedding_model: env
+                .get::<String>("OPENAI_EMBEDDING_MODEL")
+                .filter(|m| !m.is_empty())
+                .unwrap_or(defaults.embedding_model),
+            embedding_dimensions: env.get::<u32>("OPENAI_EMBEDDING_DIMENSIONS"),
         }
     }
 
@@ -522,6 +656,20 @@ impl OpenAi {
         self.smartest_model = model.into();
         self
     }
+
+    /// Set the default embedding model ID.
+    #[must_use]
+    pub fn embedding_model(mut self, model: impl Into<String>) -> Self {
+        self.embedding_model = model.into();
+        self
+    }
+
+    /// Set the default embedding vector dimensions.
+    #[must_use]
+    pub fn embedding_dimensions(mut self, dimensions: u32) -> Self {
+        self.embedding_dimensions = Some(dimensions);
+        self
+    }
 }
 
 impl fmt::Debug for OpenAi {
@@ -535,6 +683,8 @@ impl fmt::Debug for OpenAi {
             .field("default_model", &self.default_model)
             .field("cheapest_model", &self.cheapest_model)
             .field("smartest_model", &self.smartest_model)
+            .field("embedding_model", &self.embedding_model)
+            .field("embedding_dimensions", &self.embedding_dimensions)
             .finish()
     }
 }
@@ -566,6 +716,10 @@ pub struct Gemini {
     pub cheapest_model: String,
     /// Model used for [`Model::Smartest`].
     pub smartest_model: String,
+    /// Default model used for embeddings (`GEMINI_EMBEDDING_MODEL`).
+    pub embedding_model: String,
+    /// Optional default dimensionality for embeddings (`None` uses the model's native dimensions).
+    pub embedding_dimensions: Option<u32>,
 }
 
 impl Default for Gemini {
@@ -577,6 +731,8 @@ impl Default for Gemini {
             default_model: "gemini-4-hydrogen".to_owned(),
             cheapest_model: "gemini-3.5-flash-lite".to_owned(),
             smartest_model: "gemini-4-carbon".to_owned(),
+            embedding_model: "gemini-embedding-001".to_owned(),
+            embedding_dimensions: None,
         }
     }
 }
@@ -612,6 +768,11 @@ impl Gemini {
                 .get::<String>("GEMINI_SMARTEST_MODEL")
                 .filter(|m| !m.is_empty())
                 .unwrap_or(defaults.smartest_model),
+            embedding_model: env
+                .get::<String>("GEMINI_EMBEDDING_MODEL")
+                .filter(|m| !m.is_empty())
+                .unwrap_or(defaults.embedding_model),
+            embedding_dimensions: env.get::<u32>("GEMINI_EMBEDDING_DIMENSIONS"),
         }
     }
 
@@ -656,6 +817,20 @@ impl Gemini {
         self.headers.insert(name.into(), value.into());
         self
     }
+
+    /// Set the default embedding model ID.
+    #[must_use]
+    pub fn embedding_model(mut self, model: impl Into<String>) -> Self {
+        self.embedding_model = model.into();
+        self
+    }
+
+    /// Set the default embedding vector dimensions.
+    #[must_use]
+    pub fn embedding_dimensions(mut self, dimensions: u32) -> Self {
+        self.embedding_dimensions = Some(dimensions);
+        self
+    }
 }
 
 impl fmt::Debug for Gemini {
@@ -668,6 +843,8 @@ impl fmt::Debug for Gemini {
             .field("default_model", &self.default_model)
             .field("cheapest_model", &self.cheapest_model)
             .field("smartest_model", &self.smartest_model)
+            .field("embedding_model", &self.embedding_model)
+            .field("embedding_dimensions", &self.embedding_dimensions)
             .finish()
     }
 }
@@ -704,6 +881,10 @@ pub struct LaravelCloud {
     pub cheapest_model: String,
     /// Model used for [`Model::Smartest`].
     pub smartest_model: String,
+    /// Default model used for embeddings (`LARAVEL_CLOUD_EMBEDDING_MODEL`).
+    pub embedding_model: String,
+    /// Optional default dimensionality for embeddings (`None` uses the model's native dimensions).
+    pub embedding_dimensions: Option<u32>,
 }
 
 impl Default for LaravelCloud {
@@ -717,6 +898,8 @@ impl Default for LaravelCloud {
             default_model: "anthropic/claude-sonnet-5-5".to_owned(),
             cheapest_model: "anthropic/claude-haiku-5-5".to_owned(),
             smartest_model: "anthropic/claude-fable-5-2".to_owned(),
+            embedding_model: "amazon/nova-2-multimodal-embeddings".to_owned(),
+            embedding_dimensions: None,
         }
     }
 }
@@ -755,6 +938,11 @@ impl LaravelCloud {
                 .get::<String>("LARAVEL_CLOUD_SMARTEST_MODEL")
                 .filter(|m| !m.is_empty())
                 .unwrap_or(defaults.smartest_model),
+            embedding_model: env
+                .get::<String>("LARAVEL_CLOUD_EMBEDDING_MODEL")
+                .filter(|m| !m.is_empty())
+                .unwrap_or(defaults.embedding_model),
+            embedding_dimensions: env.get::<u32>("LARAVEL_CLOUD_EMBEDDING_DIMENSIONS"),
         }
     }
 
@@ -799,6 +987,20 @@ impl LaravelCloud {
         self.headers.insert(name.into(), value.into());
         self
     }
+
+    /// Set the default embedding model ID.
+    #[must_use]
+    pub fn embedding_model(mut self, model: impl Into<String>) -> Self {
+        self.embedding_model = model.into();
+        self
+    }
+
+    /// Set the default embedding vector dimensions.
+    #[must_use]
+    pub fn embedding_dimensions(mut self, dimensions: u32) -> Self {
+        self.embedding_dimensions = Some(dimensions);
+        self
+    }
 }
 
 impl fmt::Debug for LaravelCloud {
@@ -813,6 +1015,8 @@ impl fmt::Debug for LaravelCloud {
             .field("default_model", &self.default_model)
             .field("cheapest_model", &self.cheapest_model)
             .field("smartest_model", &self.smartest_model)
+            .field("embedding_model", &self.embedding_model)
+            .field("embedding_dimensions", &self.embedding_dimensions)
             .finish()
     }
 }
@@ -837,6 +1041,10 @@ pub struct OpenAiCompatible {
     pub cheapest_model: Option<String>,
     /// Optional model for [`Model::Smartest`].
     pub smartest_model: Option<String>,
+    /// Optional default embedding model ID.
+    pub embedding_model: Option<String>,
+    /// Optional default dimensionality for embeddings (`None` omits `dimensions` on the wire).
+    pub embedding_dimensions: Option<u32>,
     /// Extra HTTP headers sent on every request.
     pub headers: BTreeMap<String, String>,
 }
@@ -851,6 +1059,8 @@ impl OpenAiCompatible {
             default_model: "llama3.2".to_owned(),
             cheapest_model: None,
             smartest_model: None,
+            embedding_model: None,
+            embedding_dimensions: None,
             headers: BTreeMap::new(),
         }
     }
@@ -858,10 +1068,11 @@ impl OpenAiCompatible {
     /// Default settings for a local Ollama server at `http://localhost:11434/v1`.
     #[must_use]
     pub fn ollama() -> Self {
-        Self::new("http://localhost:11434/v1")
+        Self::new("http://localhost:11434/v1").embedding_model("nomic-embed-text")
     }
 
-    /// Read Ollama settings from `OLLAMA_URL`, `OLLAMA_API_KEY`, and `OLLAMA_MODEL`.
+    /// Read Ollama settings from `OLLAMA_URL`, `OLLAMA_API_KEY`, `OLLAMA_MODEL`,
+    /// `OLLAMA_EMBEDDING_MODEL`, and `OLLAMA_EMBEDDING_DIMENSIONS`.
     #[must_use]
     pub fn ollama_from_env(env: &Env) -> Self {
         let mut config = Self::ollama();
@@ -871,6 +1082,12 @@ impl OpenAiCompatible {
         config.api_key = env.get::<String>("OLLAMA_API_KEY").filter(|k| !k.is_empty());
         if let Some(model) = env.get::<String>("OLLAMA_MODEL").filter(|m| !m.is_empty()) {
             config.default_model = model;
+        }
+        if let Some(model) = env.get::<String>("OLLAMA_EMBEDDING_MODEL").filter(|m| !m.is_empty()) {
+            config.embedding_model = Some(model);
+        }
+        if let Some(dims) = env.get::<u32>("OLLAMA_EMBEDDING_DIMENSIONS") {
+            config.embedding_dimensions = Some(dims);
         }
         config
     }
@@ -909,6 +1126,20 @@ impl OpenAiCompatible {
         self.headers.insert(name.into(), value.into());
         self
     }
+
+    /// Set the default embedding model ID.
+    #[must_use]
+    pub fn embedding_model(mut self, model: impl Into<String>) -> Self {
+        self.embedding_model = Some(model.into());
+        self
+    }
+
+    /// Set the default embedding vector dimensions.
+    #[must_use]
+    pub fn embedding_dimensions(mut self, dimensions: u32) -> Self {
+        self.embedding_dimensions = Some(dimensions);
+        self
+    }
 }
 
 impl fmt::Debug for OpenAiCompatible {
@@ -920,6 +1151,8 @@ impl fmt::Debug for OpenAiCompatible {
             .field("default_model", &self.default_model)
             .field("cheapest_model", &self.cheapest_model)
             .field("smartest_model", &self.smartest_model)
+            .field("embedding_model", &self.embedding_model)
+            .field("embedding_dimensions", &self.embedding_dimensions)
             .field("headers", &self.headers.keys().collect::<Vec<_>>())
             .finish()
     }

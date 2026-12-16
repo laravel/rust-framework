@@ -37,6 +37,9 @@
 use crate::foundation::ServiceProvider;
 
 #[cfg(feature = "database")]
+#[doc(inline)]
+pub use laravel_ai::ai::SimilaritySearch;
+#[cfg(feature = "database")]
 /// Define a migration's `migrate` function to create the `agent_conversations` and
 /// `agent_conversation_messages` tables used by [`Agent::for_user`].
 ///
@@ -57,15 +60,17 @@ pub use laravel_ai::ai::{
 pub use laravel_ai::ai::{
     Agent, AgentFake, AgentOptions, AiFake, AnonymousAgent, Approval, ApprovalMismatch, Attachment, AttachmentSource,
     BoxedMiddleware, Cancelled, Citation, ContentPart, ConversationId, ConversationStore, Decision, Decisions, Drivers,
+    Embedding, EmbeddingBatch, EmbeddingInput, EmbeddingPurpose, EmbeddingResponse, EmbeddingsFake, EmbeddingsResponse,
     Event, FailedToolCall, FailedToolCallKind, FinishReason, ForUser, InsufficientCredits, IntoMiddlewareList,
     IntoProvider, IntoStops, IntoTool, InvalidOutput, Keep, Message, MessageStatus, Middleware, Model, Next,
-    NoSuchTool, Overloaded, Participant, PendingApproval, PendingPrompt, PendingStep, ProviderDefinition,
-    ProviderError, ProviderOptions, ProviderTarget, ProviderTool, Prune, RateLimited, ReasoningEffort, RecordedPrompt,
-    Registry, ReplayBlock, Reply, Response, ResponseFormat, Role, Schema, Steering, SteeringHandle, SteeringOutcome,
-    Step, StepEvent, StepRequest, StepResponse, StepResult, StepStream, Stop, StopContext, StoppedBy, Stream,
-    TextProvider, TooManySteps, Tool, ToolCall, ToolChoice, ToolContext, ToolDefinition, ToolOutput, ToolResult, Tools,
-    Usage, agent, custom_provider, events, failover, fake, middleware, middleware_fn, prompt, prune_conversations,
-    prune_messages, steering, tool, tools,
+    NoSuchTool, Overloaded, Participant, PendingApproval, PendingEmbedding, PendingEmbeddings, PendingPrompt,
+    PendingStep, ProviderDefinition, ProviderError, ProviderOptions, ProviderTarget, ProviderTool, Prune, RateLimited,
+    ReasoningEffort, RecordedEmbedding, RecordedPrompt, Registry, ReplayBlock, Reply, Response, ResponseFormat, Role,
+    Schema, Steering, SteeringHandle, SteeringOutcome, Step, StepEvent, StepRequest, StepResponse, StepResult,
+    StepStream, Stop, StopContext, StoppedBy, Stream, TextProvider, TooManySteps, Tool, ToolCall, ToolChoice,
+    ToolContext, ToolDefinition, ToolOutput, ToolResult, Tools, Usage, agent, custom_provider, embed, embeddings,
+    events, failover, fake, fake_embedding, fake_embedding_for, fake_embeddings, middleware, middleware_fn, prompt,
+    prune_conversations, prune_messages, rank_by_similarity, steering, tool, tools,
 };
 
 pub(crate) struct AiServiceProvider;

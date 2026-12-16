@@ -190,6 +190,7 @@ const GRAPH: &[(&str, &[&str])] = &[
         "laravel-rust-ai",
         &[
             "laravel-rust-ai-macros",
+            "laravel-rust-cache",
             "laravel-rust-client",
             "laravel-rust-core",
             "laravel-rust-database",

@@ -1102,6 +1102,8 @@ fn register(
         let registry = laravel_ai::ai::registry(std::mem::take(&mut registrar.ai), &settings)
             .map_err(|error| StartupError::Ai(error.to_string()))?;
         registrar.part(registry);
+        #[cfg(feature = "database")]
+        registrar.part(laravel_ai::ai::db_text_embedder());
     }
     let queue_drivers = std::mem::take(&mut registrar.queue)
         .register(&registrar.services)

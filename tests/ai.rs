@@ -3530,3 +3530,797 @@ async fn attachment_helpers_resolve_base_path_storage_disk_and_overrides() {
     })
     .await;
 }
+
+// ---------------------------------------------------------------------------
+// Embeddings
+// ---------------------------------------------------------------------------
+
+fn encode_f32_base64(values: &[f32]) -> String {
+    use base64::Engine as _;
+
+    let mut bytes = Vec::with_capacity(values.len() * 4);
+    for v in values {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+#[tokio::test]
+async fn embeddings_fake_deterministic_and_scripted_assertions() {
+    let app = test_app();
+    app.scope(async || {
+        let fake = ai::fake_embeddings();
+
+        let first = ai::embed("Napa Valley has great wine.").dimensions(64).await.unwrap();
+        let second = ai::embed("Napa Valley has great wine.").dimensions(64).await.unwrap();
+        let other = ai::embed("Rust async runtime.").dimensions(64).await.unwrap();
+
+        assert_eq!(first.embedding.dimensions(), 64);
+        assert_eq!(first.embedding, second.embedding);
+        assert!(first.embedding.cosine_similarity(&other) < 0.99);
+        assert!((first.embedding.l2_norm() - 1.0).abs() < 1e-4);
+        assert!(!first.cached);
+
+        fake.assert_generated(|req| req.contains("Napa Valley") && req.dimensions == Some(64));
+        fake.assert_generated_times(3);
+        fake.assert_not_generated(|req| req.contains("Unrelated"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn embeddings_fake_scripted_dynamic_and_prevent_stray() {
+    let app = test_app();
+    app.scope(async || {
+        let empty_fake = ai::fake_embeddings();
+        let empty = ai::embeddings::<_, &str>([]).await.unwrap();
+        assert!(empty.is_empty());
+        empty_fake.assert_nothing_generated();
+        drop(empty_fake);
+
+        let fake = ai::fake_embeddings()
+            .reply([[1.0_f32, 0.0, 0.0]])
+            .reply_with(|req| {
+                req.inputs
+                    .iter()
+                    .map(|input| {
+                        if input.contains("wine") {
+                            ai::Embedding::from([0.0, 1.0, 0.0])
+                        } else {
+                            ai::Embedding::from([0.0, 0.0, 1.0])
+                        }
+                    })
+                    .collect()
+            })
+            .prevent_stray_embeddings();
+
+        let one = ai::embed("first").await.unwrap();
+        assert_eq!(one.as_ref(), &[1.0, 0.0, 0.0]);
+
+        let batch = ai::embeddings(["wine country", "rust framework"]).await.unwrap();
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch.embeddings[0].as_slice(), &[0.0, 1.0, 0.0]);
+        assert_eq!(batch.embeddings[1].as_slice(), &[0.0, 0.0, 1.0]);
+        fake.assert_generated_times(2);
+        drop(fake);
+
+        let strict = ai::fake_embeddings().prevent_stray_embeddings();
+        let err = ai::embed("unscripted").await.unwrap_err();
+        assert!(err.to_string().contains("prevent_stray_embeddings"), "err: {err}");
+        strict.assert_generated_times(1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn embedding_vector_math_matryoshka_truncate_and_ranking() {
+    let a = ai::Embedding::from([3.0_f32, 4.0, 0.0, 0.0]);
+    let b = ai::Embedding::from([0.0_f32, 5.0, 0.0, 0.0]);
+
+    assert!((a.l2_norm() - 5.0).abs() < 1e-5);
+    assert!((a.dot_product(&b) - 20.0).abs() < 1e-5);
+    assert!((a.cosine_similarity(&b) - 0.8).abs() < 1e-5);
+    assert!((a.cosine_distance(&b) - 0.2).abs() < 1e-5);
+    assert!((a.l2_distance(&b) - 10.0_f32.sqrt()).abs() < 1e-5);
+
+    let norm = a.normalize();
+    assert!((norm.l2_norm() - 1.0).abs() < 1e-5);
+
+    let truncated = a.truncate(2);
+    assert_eq!(truncated.dimensions(), 2);
+    assert!((truncated.l2_norm() - 1.0).abs() < 1e-5);
+    assert!((truncated[0] - 0.6).abs() < 1e-5);
+    assert!((truncated[1] - 0.8).abs() < 1e-5);
+
+    let items = [
+        ("wine", ai::Embedding::from([0.0_f32, 1.0])),
+        ("rust", ai::Embedding::from([1.0_f32, 0.0])),
+        ("both", ai::Embedding::from([0.7_f32, 0.7])),
+    ];
+    let ranked = ai::rank_by_similarity(&[0.95, 0.05], &items, |(_, emb)| emb.as_slice());
+    assert_eq!(ranked[0].0, 1);
+    assert_eq!(ranked[1].0, 2);
+    assert_eq!(ranked[2].0, 0);
+}
+
+#[tokio::test]
+async fn openai_embeddings_base64_wire_ordering_headers_and_options() {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|config, _| {
+            let mut ai_cfg = Ai::default();
+            ai_cfg.add_provider(
+                "openai",
+                OpenAi::with_api_key("sk-openai-embed")
+                    .base_url("https://api.openai.test/v1")
+                    .organization("org-123"),
+            );
+            config.set(ai_cfg);
+        })
+        .create();
+
+    app.scope(async || {
+        // Deliberately return index 1 before index 0 to verify sorting by `index`...
+        let payload = json!({
+            "object": "list",
+            "model": "text-embedding-3-small",
+            "data": [
+                { "object": "embedding", "index": 1, "embedding": encode_f32_base64(&[0.5, 0.6, 0.7]) },
+                { "object": "embedding", "index": 0, "embedding": encode_f32_base64(&[0.1, 0.2, 0.3]) }
+            ],
+            "usage": { "prompt_tokens": 14, "total_tokens": 14 }
+        });
+
+        let http_fake = client::fake()
+            .with(
+                "https://api.openai.test/v1/embeddings",
+                client::response().json(&payload),
+            )
+            .prevent_stray_requests();
+
+        let response = ai::embeddings(["first input", "second input"])
+            .dimensions(3)
+            .header("X-Tenant-Id", "tenant-42")
+            .provider_option("openai", "user", json!("user-9"))
+            .await
+            .unwrap();
+
+        assert_eq!(response.provider, "openai");
+        assert_eq!(response.model, "text-embedding-3-small");
+        assert_eq!(response.usage.input_tokens, 14);
+        assert_eq!(response.embeddings[0].as_slice(), &[0.1, 0.2, 0.3]);
+        assert_eq!(response.embeddings[1].as_slice(), &[0.5, 0.6, 0.7]);
+
+        http_fake.assert_sent(|req| {
+            let body: Value = serde_json::from_slice(req.body()).unwrap_or(Value::Null);
+            req.url() == "https://api.openai.test/v1/embeddings"
+                && req.header("authorization") == Some("Bearer sk-openai-embed")
+                && req.header("openai-organization") == Some("org-123")
+                && req.header("x-tenant-id") == Some("tenant-42")
+                && body["model"] == "text-embedding-3-small"
+                && body["dimensions"] == 3
+                && body["encoding_format"] == "base64"
+                && body["user"] == "user-9"
+                && body["input"] == json!(["first input", "second input"])
+        });
+
+        // OpenAI rejects multimodal attachments with a clear error...
+        let err = ai::embed(ai::Attachment::from_bytes(b"png", "image/png"))
+            .provider("openai")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("only supports text embeddings"), "err: {err}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn openai_compatible_embeddings_omits_dimensions_by_default() {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|config, _| {
+            let mut ai_cfg = Ai::default();
+            ai_cfg.add_provider(
+                "local",
+                OpenAiCompatible::new("https://local.embed.test/v1")
+                    .embedding_model("qwen3-embedding-0.6b")
+                    .header("X-Gateway", "local"),
+            );
+            config.set(ai_cfg);
+        })
+        .create();
+
+    app.scope(async || {
+        let payload = json!({
+            "model": "qwen3-embedding-0.6b",
+            "data": [{ "index": 0, "embedding": [0.25, -0.5, 0.75] }],
+            "usage": { "prompt_tokens": 5 }
+        });
+
+        let http_fake = client::fake()
+            .with(
+                "https://local.embed.test/v1/embeddings",
+                client::response().json(&payload),
+            )
+            .prevent_stray_requests();
+
+        let res = ai::embed("hello local").provider("local").await.unwrap();
+        assert_eq!(res.as_ref(), &[0.25, -0.5, 0.75]);
+        assert_eq!(res.model, "qwen3-embedding-0.6b");
+
+        http_fake.assert_sent(|req| {
+            let body: Value = serde_json::from_slice(req.body()).unwrap_or(Value::Null);
+            req.header("x-gateway") == Some("local")
+                && body["model"] == "qwen3-embedding-0.6b"
+                && body.get("dimensions").is_none()
+                && body.get("encoding_format").is_none()
+        });
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn gemini_embeddings_single_batch_multimodal_and_purpose() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let app = Application::configure()
+        .for_testing(dir.path())
+        .with_config(|config, _| {
+            let mut ai_cfg = Ai::default();
+            ai_cfg.add_provider(
+                "gemini",
+                Gemini::with_api_key("gem-key").base_url("https://gemini.embed.test/v1beta"),
+            );
+            config.set(ai_cfg);
+        })
+        .create();
+
+    app.scope(async || {
+        laravel::storage::disk("local")
+            .unwrap()
+            .put("vineyard.jpg", b"fake-jpeg-bytes")
+            .await
+            .unwrap();
+
+        let single_payload = json!({
+            "embedding": { "values": [0.1, 0.2, 0.3] }
+        });
+        let batch_payload = json!({
+            "embeddings": [
+                { "values": [1.0, 0.0] },
+                { "values": [0.0, 1.0] },
+                { "values": [0.7, 0.7] }
+            ]
+        });
+
+        let http_fake = client::fake()
+            .with(
+                "https://gemini.embed.test/v1beta/models/gemini-embedding-001:embedContent",
+                client::response().json(&single_payload),
+            )
+            .with(
+                "https://gemini.embed.test/v1beta/models/gemini-embedding-001:batchEmbedContents",
+                client::response().json(&batch_payload),
+            )
+            .prevent_stray_requests();
+
+        let query = ai::embed("best wineries")
+            .provider("gemini")
+            .dimensions(3)
+            .for_query()
+            .await
+            .unwrap();
+        assert_eq!(query.as_ref(), &[0.1, 0.2, 0.3]);
+
+        // Mixed batch: text + lazy storage attachment + fused multimodal input...
+        let batch = ai::embeddings(["A vineyard at sunset."])
+            .input(ai::Attachment::from_storage_disk("local", "vineyard.jpg"))
+            .input(ai::EmbeddingInput::multimodal(
+                "Vineyard caption",
+                [ai::Attachment::from_url("https://example.com/photo.jpg", "image/jpeg")],
+            ))
+            .provider("gemini")
+            .for_document()
+            .await
+            .unwrap();
+
+        assert_eq!(batch.len(), 3);
+        assert_eq!(batch.embeddings[2].as_slice(), &[0.7, 0.7]);
+
+        http_fake.assert_sent(|req| {
+            if !req.url().ends_with(":embedContent") {
+                return false;
+            }
+            let body: Value = serde_json::from_slice(req.body()).unwrap_or(Value::Null);
+            req.header("x-goog-api-key") == Some("gem-key")
+                && body["taskType"] == "RETRIEVAL_QUERY"
+                && body["outputDimensionality"] == 3
+        });
+
+        http_fake.assert_sent(|req| {
+            if !req.url().ends_with(":batchEmbedContents") {
+                return false;
+            }
+            let body: Value = serde_json::from_slice(req.body()).unwrap_or(Value::Null);
+            let reqs = body["requests"].as_array().unwrap();
+            reqs.len() == 3
+                && reqs[0]["taskType"] == "RETRIEVAL_DOCUMENT"
+                && reqs[1]["content"]["parts"][0]["inline_data"]["mime_type"] == "image/jpeg"
+                && reqs[2]["content"]["parts"].as_array().unwrap().len() == 2
+                && reqs[2]["content"]["parts"][0]["text"] == "Vineyard caption"
+                && reqs[2]["content"]["parts"][1]["file_data"]["file_uri"] == "https://example.com/photo.jpg"
+        });
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn laravel_cloud_embeddings_and_anthropic_rejection() {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|config, _| {
+            let mut ai_cfg = Ai::default();
+            ai_cfg.add_provider(
+                "laravel-cloud",
+                LaravelCloud::with_api_key("lc-gw-key").url("https://gateway.laravel.test"),
+            );
+            config.set(ai_cfg);
+        })
+        .create();
+
+    app.scope(async || {
+        let payload = json!({
+            "model": "amazon/nova-2-multimodal-embeddings",
+            "data": [{ "index": 0, "embedding": [0.4, 0.5] }],
+            "usage": { "prompt_tokens": 3 }
+        });
+
+        let http_fake = client::fake()
+            .with(
+                "https://gateway.laravel.test/v1/openai/v1/embeddings",
+                client::response().json(&payload),
+            )
+            .prevent_stray_requests();
+
+        let res = ai::embed("cloud gateway test").provider("laravel-cloud").await.unwrap();
+        assert_eq!(res.model, "amazon/nova-2-multimodal-embeddings");
+        assert_eq!(res.as_ref(), &[0.4, 0.5]);
+
+        http_fake.assert_sent(|req| {
+            let body: Value = serde_json::from_slice(req.body()).unwrap_or(Value::Null);
+            req.header("authorization") == Some("Bearer lc-gw-key")
+                && body["model"] == "amazon/nova-2-multimodal-embeddings"
+        });
+
+        // Anthropic doesn't offer embeddings...
+        let err = ai::embed("no anthropic embeddings")
+            .provider("anthropic")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("doesn't support embeddings"), "err: {err}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn embeddings_failover_and_events() {
+    let generating_count = Arc::new(AtomicUsize::new(0));
+    let generated_count = Arc::new(AtomicUsize::new(0));
+    let failover_count = Arc::new(AtomicUsize::new(0));
+    let g1 = Arc::clone(&generating_count);
+    let g2 = Arc::clone(&generated_count);
+    let f1 = Arc::clone(&failover_count);
+
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|config, _| {
+            let mut ai_cfg = Ai::default();
+            ai_cfg.add_provider(
+                "openai",
+                OpenAi::with_api_key("sk-1").base_url("https://primary.embed.test/v1"),
+            );
+            ai_cfg.add_provider(
+                "backup",
+                OpenAiCompatible::new("https://backup.embed.test/v1").embedding_model("backup-embed"),
+            );
+            config.set(ai_cfg);
+        })
+        .with_events(move |events, _| {
+            events.listen(move |_e: laravel::event::Event<ai::events::GeneratingEmbeddings>| {
+                let g1 = Arc::clone(&g1);
+                async move {
+                    g1.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+            events.listen(move |e: laravel::event::Event<ai::events::EmbeddingsGenerated>| {
+                let g2 = Arc::clone(&g2);
+                async move {
+                    assert_eq!(e.provider, "backup");
+                    assert_eq!(e.input_count, 1);
+                    g2.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+            events.listen(move |e: laravel::event::Event<ai::events::EmbeddingsFailedOver>| {
+                let f1 = Arc::clone(&f1);
+                async move {
+                    assert_eq!(e.from_provider, "openai");
+                    assert_eq!(e.to_provider, "backup");
+                    f1.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+        })
+        .create();
+
+    app.scope(async || {
+        let backup_payload = json!({
+            "model": "backup-embed",
+            "data": [{ "index": 0, "embedding": [0.9, 0.1] }],
+            "usage": { "prompt_tokens": 4 }
+        });
+
+        let _http_fake = client::fake()
+            .with(
+                "https://primary.embed.test/v1/embeddings",
+                client::response()
+                    .status(429)
+                    .body(r#"{"error":{"message":"rate limit exceeded"}}"#),
+            )
+            .with(
+                "https://backup.embed.test/v1/embeddings",
+                client::response().json(&backup_payload),
+            )
+            .prevent_stray_requests();
+
+        let res = ai::embed("resilient text")
+            .provider("openai")
+            .fallback("backup")
+            .await
+            .unwrap();
+        assert_eq!(res.provider, "backup");
+        assert_eq!(res.as_ref(), &[0.9, 0.1]);
+
+        assert_eq!(generating_count.load(Ordering::SeqCst), 1);
+        assert_eq!(generated_count.load(Ordering::SeqCst), 1);
+        assert_eq!(failover_count.load(Ordering::SeqCst), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn embeddings_individual_and_batch_caching_and_header_exclusion() {
+    use laravel::time::ToSpan;
+
+    let app = test_app();
+    app.scope(async || {
+        let fake = ai::fake_embeddings();
+
+        // 1. Seed cache with ["alpha", "beta"]...
+        let first = ai::embeddings(["alpha", "beta"])
+            .dimensions(16)
+            .header("X-Trace", "req-1")
+            .cache()
+            .await
+            .unwrap();
+        assert_eq!(first.cache_hits, 0);
+        assert_eq!(first.cache_misses, 2);
+        assert!(first.usage.input_tokens > 0);
+        fake.assert_generated_times(1);
+
+        // 2. Partial hit: "beta" is cached (even with a different header!), only "gamma" is fetched...
+        let second = ai::embeddings(["beta", "gamma"])
+            .dimensions(16)
+            .header("X-Trace", "req-2")
+            .cache_for(1.hour())
+            .await
+            .unwrap();
+        assert_eq!(second.cache_hits, 1);
+        assert_eq!(second.cache_misses, 1);
+        assert_eq!(second.embeddings[0], first.embeddings[1]);
+        fake.assert_generated_times(2);
+        assert_eq!(fake.recorded()[1].texts(), vec!["gamma"]);
+
+        // 3. Full cache hit reports 0 tokens and makes no provider call...
+        let third = ai::embeddings(["alpha", "gamma"]).dimensions(16).cache().await.unwrap();
+        assert_eq!(third.cache_hits, 2);
+        assert_eq!(third.cache_misses, 0);
+        assert_eq!(third.usage.input_tokens, 0);
+        assert_eq!(third.embeddings[0], first.embeddings[0]);
+        assert_eq!(third.embeddings[1], second.embeddings[1]);
+        fake.assert_generated_times(2);
+
+        // 4. Different purpose partitions the cache key...
+        let query_purpose = ai::embed("alpha").dimensions(16).for_query().cache().await.unwrap();
+        assert!(!query_purpose.cached);
+        fake.assert_generated_times(3);
+    })
+    .await;
+
+    // 5. Batch caching mode (`individually = false`) and `.without_cache()`...
+    let batch_cache_app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|config, _| {
+            let mut ai_cfg = Ai::default();
+            ai_cfg.embeddings_cache = ai_cfg.embeddings_cache.enabled(true).individually(false);
+            config.set(ai_cfg);
+        })
+        .create();
+
+    batch_cache_app
+        .scope(async || {
+            let fake = ai::fake_embeddings();
+
+            let first = ai::embeddings(["one", "two"]).dimensions(8).await.unwrap();
+            assert_eq!(first.cache_hits, 0);
+            fake.assert_generated_times(1);
+
+            // Same batch hits the single batch key...
+            let second = ai::embeddings(["one", "two"]).dimensions(8).await.unwrap();
+            assert_eq!(second.cache_hits, 2);
+            assert_eq!(second.embeddings, first.embeddings);
+            fake.assert_generated_times(1);
+
+            // Reordered batch misses in batch mode...
+            let third = ai::embeddings(["two", "one"]).dimensions(8).await.unwrap();
+            assert_eq!(third.cache_hits, 0);
+            fake.assert_generated_times(2);
+
+            // `.without_cache()` bypasses global caching...
+            let bypassed = ai::embeddings(["one", "two"])
+                .dimensions(8)
+                .without_cache()
+                .await
+                .unwrap();
+            assert_eq!(bypassed.cache_hits, 0);
+            fake.assert_generated_times(3);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn embeddings_deduplication_chunked_concurrency_and_streaming() {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|config, _| {
+            let mut ai_cfg = Ai::default();
+            ai_cfg.add_provider(
+                "local",
+                OpenAiCompatible::new("https://chunk.embed.test/v1").embedding_model("embed-1"),
+            );
+            config.set(ai_cfg);
+        })
+        .create();
+
+    app.scope(async || {
+        // Deduplication within a batch...
+        let fake = ai::fake_embeddings();
+        let deduped = ai::embeddings(["alpha", "beta", "alpha"]).dimensions(8).await.unwrap();
+        assert_eq!(deduped.len(), 3);
+        assert_eq!(deduped.embeddings[0], deduped.embeddings[2]);
+        assert_eq!(fake.recorded()[0].texts(), vec!["alpha", "beta"]);
+
+        let raw = ai::embeddings(["alpha", "beta", "alpha"])
+            .dimensions(8)
+            .deduplicate(false)
+            .await
+            .unwrap();
+        assert_eq!(raw.len(), 3);
+        assert_eq!(fake.recorded()[1].texts(), vec!["alpha", "beta", "alpha"]);
+        drop(fake);
+
+        // Chunked concurrent HTTP execution preserving exact order...
+        let http_fake = client::fake()
+            .with(
+                "https://chunk.embed.test/v1/embeddings",
+                client::sequence()
+                    .push(client::response().json(json!({
+                        "model": "embed-1",
+                        "data": [
+                            { "index": 0, "embedding": [1.0] },
+                            { "index": 1, "embedding": [2.0] }
+                        ],
+                        "usage": { "prompt_tokens": 2 }
+                    })))
+                    .push(client::response().json(json!({
+                        "model": "embed-1",
+                        "data": [
+                            { "index": 0, "embedding": [3.0] },
+                            { "index": 1, "embedding": [4.0] }
+                        ],
+                        "usage": { "prompt_tokens": 2 }
+                    })))
+                    .push(client::response().json(json!({
+                        "model": "embed-1",
+                        "data": [
+                            { "index": 0, "embedding": [5.0] }
+                        ],
+                        "usage": { "prompt_tokens": 1 }
+                    }))),
+            )
+            .prevent_stray_requests();
+
+        let batch = ai::embeddings(["a", "b", "c", "d", "e"])
+            .provider("local")
+            .batch(2)
+            .concurrency(3)
+            .await
+            .unwrap();
+        assert_eq!(batch.len(), 5);
+        assert_eq!(batch.usage.input_tokens, 5);
+        assert_eq!(http_fake.recorded().len(), 3);
+        drop(http_fake);
+
+        // Streaming chunks yields ordered offsets...
+        let fake = ai::fake_embeddings();
+        let mut stream = ai::embeddings(["c0", "c1", "c2", "c3", "c4"])
+            .dimensions(4)
+            .batch(2)
+            .concurrency(2)
+            .stream();
+
+        let mut chunks = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            chunks.push(chunk.unwrap());
+        }
+        assert_eq!(chunks.len(), 3);
+        assert_eq!(chunks[0].offset, 0);
+        assert_eq!(chunks[0].embeddings.len(), 2);
+        assert_eq!(chunks[1].offset, 2);
+        assert_eq!(chunks[1].embeddings.len(), 2);
+        assert_eq!(chunks[2].offset, 4);
+        assert_eq!(chunks[2].embeddings.len(), 1);
+        fake.assert_generated_times(3);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn similarity_search_tool_and_into_vector_sql_compilation() {
+    #[cfg(feature = "database")]
+    {
+        use laravel::db::{self, Vector, col};
+        use laravel::model::model;
+
+        #[model(table = "knowledge_docs")]
+        struct KnowledgeDoc {
+            id: i64,
+            title: String,
+            published: bool,
+            embedding: Vector,
+        }
+
+        // Verify IntoVector accepts slices, Vec, Embedding, EmbeddingResponse, &str, String, and typed Columns...
+        let emb = ai::Embedding::from([0.1_f32, 0.2, 0.3]);
+        let _e1 = db::vector(&emb);
+        let _e2 = db::vector(emb.clone());
+        let _e3 = db::vector("best wineries in Napa Valley");
+        let _q1 = db::table("documents").similar_to("embedding", &emb, 0.4);
+        let _q2 = db::table("documents").similar_to("embedding", "best wineries in Napa Valley", 0.4);
+        let _q3 = KnowledgeDoc::query().similar_to(KnowledgeDoc::embedding, "best wineries in Napa Valley", 0.4);
+        let _d1 = col("embedding").cosine_distance("best wineries in Napa Valley");
+        let _d2 = KnowledgeDoc::embedding.cosine_distance("best wineries in Napa Valley");
+
+        // Verify typed model `tools::similarity_search` infers model from column const and converts to Tool...
+        let typed_tool: Tool<AnonymousAgent> = ai::tools::similarity_search(KnowledgeDoc::embedding)
+            .min_similarity(0.5)
+            .limit(5)
+            .query(|q| q.filter(KnowledgeDoc::published.eq(true)))
+            .description("Search published knowledge documents.")
+            .into();
+        let _ = Tools::<AnonymousAgent>::new().with(typed_tool);
+    }
+
+    let app = test_app();
+    app.scope(async || {
+        let embed_fake = ai::fake_embeddings();
+
+        // Custom closure similarity search tool inside an Agent tool loop...
+        let search_tool = ai::tools::similarity_search_fn(
+            "search_docs",
+            "Search knowledge base articles by semantic similarity.",
+            |query| async move {
+                let query_vec = ai::embed(query).dimensions(8).for_query().await?;
+                let corpus = [
+                    ("Napa Guide", ai::fake_embedding_for("Napa wineries", 8)),
+                    ("Rust Async", ai::fake_embedding_for("Rust async runtime", 8)),
+                ];
+                let ranked = ai::rank_by_similarity(&query_vec, &corpus, |(_, v)| v.as_slice());
+                Ok(vec![corpus[ranked[0].0].0])
+            },
+        );
+
+        let agent_fake = ai::fake().script::<AnonymousAgent>([
+            Reply::call("search_docs", json!({ "query": "Napa wineries" })),
+            Reply::text("Found Napa Guide."),
+        ]);
+
+        let reply = ai::agent("Search the knowledge base.")
+            .tool(search_tool)
+            .prompt("Find guides about Napa wineries")
+            .await
+            .unwrap();
+
+        assert_eq!(reply.output, "Found Napa Guide.");
+        agent_fake.assert_tool_called::<AnonymousAgent>("search_docs");
+        embed_fake.assert_generated(|req| req.contains("Napa wineries") && req.purpose == ai::EmbeddingPurpose::Query);
+    })
+    .await;
+}
+
+#[cfg(feature = "database")]
+#[tokio::test]
+async fn database_text_vector_query_auto_embeds_with_caching_and_deduplication() {
+    let url = match std::env::var("LARAVEL_TEST_POSTGRES_URL") {
+        Ok(url) if !url.is_empty() => url,
+        _ => return,
+    };
+
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_env("DATABASE_URL", &url)
+        .with_config(|config, _| {
+            let mut ai_cfg = Ai::default();
+            ai_cfg.add_provider("openai", OpenAi::default().embedding_dimensions(8));
+            config.set(ai_cfg);
+        })
+        .create();
+
+    app.scope(async || {
+        let fake = ai::fake_embeddings();
+
+        // Ensure pgvector and a temporary test table exist...
+        let _ = laravel::db::query!("CREATE EXTENSION IF NOT EXISTS vector")
+            .statement()
+            .await;
+        laravel::db::query!("DROP TABLE IF EXISTS ai_embedding_test_docs")
+            .statement()
+            .await
+            .unwrap();
+        laravel::db::query!(
+            "CREATE TABLE ai_embedding_test_docs (id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, embedding vector(8))"
+        )
+        .statement()
+        .await
+        .unwrap();
+
+        // Insert with automatic text embedding via `db::vector("...")`...
+        let wine_vec = ai::fake_embedding_for("Napa Valley wineries", 8);
+        let rust_vec = ai::fake_embedding_for("Rust web framework", 8);
+        laravel::db::table("ai_embedding_test_docs")
+            .insert([
+                laravel::db::values! { title: "Napa Guide", embedding: laravel::db::vector(&wine_vec) },
+                laravel::db::values! { title: "Rust Guide", embedding: laravel::db::vector(&rust_vec) },
+            ])
+            .await
+            .unwrap();
+
+        // Query by plain string using `similar_to` — auto-embeds once with `.for_query()` + cache...
+        let titles: Vec<String> = laravel::db::table("ai_embedding_test_docs")
+            .select(["title"])
+            .similar_to("embedding", "Napa Valley wineries", 0.9)
+            .limit(5)
+            .get()
+            .await
+            .unwrap();
+
+        assert_eq!(titles, vec!["Napa Guide".to_owned()]);
+        // Even though `similar_to` uses the distance in both WHERE and ORDER BY, deduplication...
+        // ensures only ONE embedding call was made...
+        fake.assert_generated_times(1);
+        fake.assert_generated(|req| req.contains("Napa Valley wineries") && req.purpose == ai::EmbeddingPurpose::Query);
+
+        // Running the same query again hits the embedding cache (still 1 provider call)...
+        let cached_titles: Vec<String> = laravel::db::table("ai_embedding_test_docs")
+            .select(["title"])
+            .similar_to("embedding", "Napa Valley wineries", 0.9)
+            .limit(5)
+            .get()
+            .await
+            .unwrap();
+        assert_eq!(cached_titles, vec!["Napa Guide".to_owned()]);
+        fake.assert_generated_times(1);
+
+        let _ = laravel::db::query!("DROP TABLE IF EXISTS ai_embedding_test_docs")
+            .statement()
+            .await;
+    })
+    .await;
+}

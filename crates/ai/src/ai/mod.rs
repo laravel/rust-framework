@@ -5,6 +5,8 @@ pub mod events;
 
 mod agent;
 mod conversation;
+mod embedding_fake;
+mod embeddings;
 mod error;
 mod fake;
 mod loop_runner;
@@ -26,6 +28,13 @@ pub use agent::{
 };
 pub use config::Model;
 pub use conversation::{ConversationId, ConversationStore, ForUser, MessageStatus, Participant, prune_conversations};
+pub use embedding_fake::{EmbeddingsFake, RecordedEmbedding, fake_embedding, fake_embedding_for, fake_embeddings};
+#[cfg(feature = "database")]
+pub use embeddings::db_text_embedder;
+pub use embeddings::{
+    Embedding, EmbeddingBatch, EmbeddingInput, EmbeddingPurpose, EmbeddingResponse, EmbeddingsResponse,
+    PendingEmbedding, PendingEmbeddings, embed, embeddings, rank_by_similarity,
+};
 pub use error::{
     ApprovalMismatch, Cancelled, InsufficientCredits, InvalidOutput, NoSuchTool, Overloaded, ProviderError,
     RateLimited, TooManySteps,
@@ -48,6 +57,8 @@ pub use step::{
     Step, StepEvent, StepRequest, StepResponse, StepResult, StepStream, Stop, StopContext, middleware_fn,
 };
 pub use stream::{Event, Stream};
+#[cfg(feature = "database")]
+pub use tool::SimilaritySearch;
 pub use tool::tools_helpers as tools;
 #[doc(hidden)]
 pub use tool::{

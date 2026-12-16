@@ -5,12 +5,14 @@
 //! `<url>/v1/openai/v1/responses` using stateless OpenAI Responses.
 
 use futures_util::StreamExt;
+use futures_util::future::BoxFuture;
 use serde_json::Value;
 
 use super::{AnthropicProvider, OpenAiProvider};
 use crate::ai::config::{Anthropic, LaravelCloud, OpenAi};
+use crate::ai::embeddings::{EmbeddingProviderResponse, EmbeddingRequest};
 use crate::ai::message::{AttachmentSource, ContentPart, Message, Role};
-use crate::ai::provider::TextProvider;
+use crate::ai::provider::{EmbeddingProvider, TextProvider};
 use crate::ai::step::{ProviderOptions, StepEvent, StepRequest, StepResponse, StepStream};
 use crate::{Error, Result};
 
@@ -40,6 +42,8 @@ impl LaravelCloudProvider {
             default_model: config.default_model,
             cheapest_model: config.cheapest_model,
             smartest_model: config.smartest_model,
+            embedding_model: config.embedding_model,
+            embedding_dimensions: config.embedding_dimensions,
         };
 
         let anthropic =
@@ -50,6 +54,19 @@ impl LaravelCloudProvider {
             anthropic,
             open_responses,
         }
+    }
+}
+
+impl EmbeddingProvider for LaravelCloudProvider {
+    fn embed<'a>(&'a self, request: &'a EmbeddingRequest) -> BoxFuture<'a, Result<EmbeddingProviderResponse>> {
+        // Stubbed to `{url}/v1/openai/v1/embeddings` until the Laravel Cloud Model Gateway...
+        // embeddings route and multimodal payload format are finalized...
+        Box::pin(async move {
+            let requested_model = request.model.clone();
+            let mut response = self.open_responses.generate_embeddings(request).await?;
+            response.model = requested_model;
+            Ok(response)
+        })
     }
 }
 

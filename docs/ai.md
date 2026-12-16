@@ -37,13 +37,23 @@
     - [Inspecting and resuming approvals](#resuming-after-approval)
     - [Complete approval flow](#complete-approval-flow)
     - [Combining approvals with workflows](#combining-approvals-with-workflows)
+- [Embeddings](#embeddings)
+    - [Generating embeddings](#generating-embeddings)
+    - [Multimodal embeddings](#multimodal-embeddings)
+    - [Querying embeddings](#querying-embeddings)
+    - [Similarity search tool](#similarity-search-tool)
+    - [Caching embeddings](#caching-embeddings)
+    - [Batching and streaming](#batching-and-streaming)
+    - [Vector math and ranking](#vector-math-and-ranking)
 - [Events and tracing](#events-and-tracing)
 - [Testing](#testing)
+    - [Testing agents](#testing-agents)
+    - [Testing embeddings](#testing-embeddings)
 
 <a name="introduction"></a>
 ## Introduction
 
-The `laravel::ai` module gives your application a unified interface for text generation, structured output, tool calling, streaming, and multi-step agents across AI providers like OpenAI, Anthropic, and Google Gemini. For example, a customer support application can define an agent with instructions and tools, then prompt it anywhere in your application:
+The `laravel::ai` module gives your application a unified interface for text generation, structured output, tool calling, streaming, multi-step agents, and vector embeddings across AI providers like OpenAI, Anthropic, and Google Gemini. For example, a customer support application can define an agent with instructions and tools, then prompt it anywhere in your application:
 
 ```rust
 use laravel::ai;
@@ -90,10 +100,11 @@ AI support is an optional Cargo feature so applications that do not use it pay z
 laravel-rust = { version = "1", features = ["ai"] }
 ```
 
-Laravel reads provider settings from your `.env` file. Set `AI_PROVIDER` to choose the default provider (`anthropic`, `openai`, `gemini`, `laravel-cloud`, `ollama`, or a custom name you register in configuration). When `AI_PROVIDER` isn't set, Laravel defaults to `anthropic`:
+Laravel reads provider settings from your `.env` file. Set `AI_PROVIDER` to choose the default text provider (`anthropic`, `openai`, `gemini`, `laravel-cloud`, `ollama`, or a custom name you register in configuration), and `AI_EMBEDDINGS_PROVIDER` to choose the default embeddings provider. When unset, `AI_PROVIDER` defaults to `anthropic` and `AI_EMBEDDINGS_PROVIDER` defaults to `openai`:
 
 ```ini
 AI_PROVIDER=anthropic
+AI_EMBEDDINGS_PROVIDER=openai
 ```
 
 <a name="laravel-cloud"></a>
@@ -114,7 +125,7 @@ LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY=your-gateway-key
 
 Model IDs use a `provider/model` format, like `anthropic/claude-sonnet-5-5` or `openai/gpt-6.2-sol`. Laravel routes Claude models through the gateway's Anthropic Messages endpoint and other models through stateless Open Responses automatically.
 
-Requests go to `https://gateway.laravel.cloud` by default (`LARAVEL_CLOUD_MODEL_GATEWAY_URL`), and you can override the default and tier models with `LARAVEL_CLOUD_MODEL`, `LARAVEL_CLOUD_CHEAPEST_MODEL`, and `LARAVEL_CLOUD_SMARTEST_MODEL`.
+Requests go to `https://gateway.laravel.cloud` by default (`LARAVEL_CLOUD_MODEL_GATEWAY_URL`), and you can override the default and tier models with `LARAVEL_CLOUD_MODEL`, `LARAVEL_CLOUD_CHEAPEST_MODEL`, `LARAVEL_CLOUD_SMARTEST_MODEL`, and `LARAVEL_CLOUD_EMBEDDING_MODEL` (which defaults to `amazon/nova-2-multimodal-embeddings`).
 
 <a name="anthropic"></a>
 ### Anthropic
@@ -140,7 +151,7 @@ OPENAI_API_KEY=your-api-key
 OPENAI_MODEL=gpt-6.2-sol
 ```
 
-Override the tier models with `OPENAI_CHEAPEST_MODEL` and `OPENAI_SMARTEST_MODEL`.
+Override the tier models with `OPENAI_CHEAPEST_MODEL` and `OPENAI_SMARTEST_MODEL`, or set the default embeddings model and dimensions with `OPENAI_EMBEDDING_MODEL` (defaults to `text-embedding-3-small`) and `OPENAI_EMBEDDING_DIMENSIONS`.
 
 <a name="gemini"></a>
 ### Gemini
@@ -153,7 +164,7 @@ GEMINI_API_KEY=your-api-key
 GEMINI_MODEL=gemini-4-neon
 ```
 
-Override the tier models with `GEMINI_CHEAPEST_MODEL` and `GEMINI_SMARTEST_MODEL`, or set `GEMINI_URL` to use a custom base URL.
+Override the tier models with `GEMINI_CHEAPEST_MODEL` and `GEMINI_SMARTEST_MODEL`, override the embeddings model with `GEMINI_EMBEDDING_MODEL` (defaults to `gemini-embedding-001`), or set `GEMINI_URL` to use a custom base URL.
 
 <a name="ollama"></a>
 ### Ollama
@@ -164,6 +175,7 @@ To run local models with Ollama through its OpenAI-compatible Chat Completions A
 AI_PROVIDER=ollama
 OLLAMA_URL=http://localhost:11434/v1
 OLLAMA_MODEL=llama3.2
+OLLAMA_EMBEDDING_MODEL=nomic-embed-text
 ```
 
 <a name="providers-and-failover"></a>
@@ -1673,21 +1685,398 @@ pub async fn approve_refund(
 
 Because a wait token is an identifier rather than a secret, protect the approval route with [authorization](authorization.md) or a [signed URL](urls.md#signed-urls). Once `workflow::resume` delivers the decisions, Laravel wakes the workflow, replays the stored `"draft refund"` result without calling the model again, and runs `"finish refund"` to complete the agent turn.
 
+<a name="embeddings"></a>
+## Embeddings
+
+Vector embeddings turn text, images, audio, and documents into dense numeric arrays that capture semantic meaning, powering semantic search, recommendations, and retrieval-augmented generation (RAG). You can generate embeddings for a single input or thousands of chunks, cache them automatically, store them in PostgreSQL or MariaDB vector columns, and search them directly from your models or agents.
+
+<a name="generating-embeddings"></a>
+### Generating embeddings
+
+When you need a single vector, such as embedding a search query in a route handler, call `ai::embed` and await it. The returned `EmbeddingResponse` holds the `embedding`, `usage`, `provider`, `model`, and `cached` flag, and derefs straight to `&[f32]`:
+
+```rust
+use laravel::ai;
+
+pub async fn embed_query(query: &str) -> laravel::Result<Vec<f32>> {
+    let response = ai::embed(query).await?;
+
+    Ok(response.embedding.into_vec())
+}
+```
+
+When you are indexing multiple paragraphs or documents at once, pass any iterator of strings to `ai::embeddings`. Laravel sends them together and returns an `EmbeddingsResponse` whose `embeddings` field matches your input order:
+
+```rust
+use laravel::ai;
+
+pub async fn index_snippets() -> laravel::Result<()> {
+    let response = ai::embeddings([
+        "Napa Valley has great wine.",
+        "Laravel is a Rust web framework.",
+    ])
+    .dimensions(1536)
+    .provider("openai")
+    .model("text-embedding-3-small")
+    .await?;
+
+    for embedding in &response.embeddings {
+        let components: &[f32] = embedding;
+        let _ = components;
+    }
+
+    Ok(())
+}
+```
+
+Asymmetric retrieval models (such as Gemini) produce better search results when they know whether an input is a search query or an indexed document. Chain `.for_query()`, `.for_document()`, or `.purpose(EmbeddingPurpose::...)` on any call:
+
+```rust
+use laravel::ai;
+
+let doc_embedding = ai::embed("Full article body...").for_document().await?;
+let query_embedding = ai::embed("best wineries in Napa").for_query().await?;
+```
+
+You may also attach per-request HTTP headers, provider-specific options, a timeout, and runtime BYOK or failover providers on any embedding call:
+
+```rust
+use laravel::ai;
+use laravel::config::ai::{Gemini, OpenAi};
+use laravel::time::ToSpan;
+use serde_json::json;
+
+let response = ai::embed("Summarize quarterly revenue trends.")
+    .provider(OpenAi::with_api_key("user-openai-key"))
+    .fallback(Gemini::with_api_key("user-gemini-key"))
+    .fallback("ollama")
+    .timeout(30.seconds())
+    .header("X-Tenant-Id", "acme")
+    .provider_option("openai", "user", json!("user-42"))
+    .await?;
+```
+
+For OpenAI-compatible endpoints (such as LM Studio, vLLM, Mistral, or OpenRouter), configure an `embedding_model` on `OpenAiCompatible` in `src/app.rs`. If you leave `embedding_dimensions` unset and omit `.dimensions(..)`, Laravel omits the `dimensions` parameter so the endpoint uses the model's native dimensions:
+
+```rust
+use laravel::config::ai::{Ai, OpenAiCompatible};
+
+.with_config(|config, env| {
+    let mut ai = Ai::from_env(env);
+
+    ai.add_provider(
+        "local",
+        OpenAiCompatible::new("http://localhost:1234/v1")
+            .embedding_model("text-embedding-qwen3-embedding-0.6b")
+            .embedding_dimensions(1024),
+    );
+
+    config.set(ai);
+})
+```
+
+> [!NOTE]
+> Anthropic does not offer an embeddings endpoint, so `AI_EMBEDDINGS_PROVIDER` defaults to `openai` even when `AI_PROVIDER` is `anthropic`. Set `AI_EMBEDDINGS_PROVIDER` to `openai`, `gemini`, `laravel-cloud`, `ollama`, or another embedding-capable provider in `.env`.
+
+<a name="multimodal-embeddings"></a>
+### Multimodal embeddings
+
+In addition to text, Gemini supports embedding images, audio, PDFs, and video using the same `ai::Attachment` type used for [prompt attachments](#attachments). Pass an attachment directly to `ai::embed`, or chain `.input(...)` on `ai::embeddings` when a batch mixes text and media:
+
+```rust
+use laravel::ai::{self, Attachment, EmbeddingInput};
+
+// Embed a single image from your storage disk...
+let photo = ai::embed(Attachment::from_storage("vineyard.jpg"))
+    .provider("gemini")
+    .await?;
+
+// Mix text and media attachments in one batch...
+let batch = ai::embeddings(["A vineyard at sunset."])
+    .input(Attachment::from_storage("vineyard.jpg"))
+    .input(Attachment::from_path("resources/tour.mp4"))
+    .provider("gemini")
+    .await?;
+
+// Fuse a caption and image into a single joint vector...
+let joint = ai::embed(EmbeddingInput::multimodal(
+    "A vineyard at sunset.",
+    [Attachment::from_storage("vineyard.jpg")],
+))
+.provider("gemini")
+.await?;
+```
+
+Attachments created from a local path or storage disk are read when the call runs, and their file bytes are hashed into the cache key when [embedding caching](#caching-embeddings) is enabled.
+
+<a name="querying-embeddings"></a>
+### Querying embeddings
+
+Once you generate embeddings, store them in a `vector` column in PostgreSQL (with `pgvector`) or MariaDB 11.7+. Define the column and its cosine-distance index in a [migration](migrations.md):
+
+```rust
+use laravel::db::schema;
+
+schema::create("documents", |table| {
+    table.id();
+    table.string("title");
+    table.text("content");
+    table.vector("embedding", 1536).index();
+    table.timestamps();
+})
+.await?;
+```
+
+Declare the column as `laravel::db::Vector` on your [model](models.md):
+
+```rust
+use laravel::db::Vector;
+use laravel::model::model;
+
+#[model]
+pub struct Document {
+    pub id: i64,
+    pub title: String,
+    pub content: String,
+    pub published: bool,
+    pub embedding: Vector,
+}
+```
+
+When you pass a plain string directly to `similar_to` or `cosine_distance`, Laravel embeds the query text automatically with caching enabled and runs the vector search in one call:
+
+```rust
+use crate::models::Document;
+
+let documents = Document::query()
+    .similar_to(Document::embedding, "best wineries in Napa Valley", 0.4)
+    .limit(10)
+    .get()
+    .await?;
+```
+
+You may also pass a pre-computed `Embedding`, `EmbeddingResponse`, `db::Vector`, or `&[f32]` slice to `similar_to` or `cosine_distance`. When you reuse the same `cosine_distance` expression across `select`, `filter`, and `order_by`, Laravel deduplicates the text and makes a single embedding request:
+
+```rust
+use crate::models::Document;
+
+let distance = Document::embedding.cosine_distance("best wineries in Napa Valley");
+
+let documents = Document::query()
+    .select((Document::title, distance.clone().alias("distance")))
+    .filter(distance.clone().le(0.3))
+    .order_by(distance)
+    .limit(10)
+    .get()
+    .await?;
+```
+
+To store an embedding when inserting rows with the [query builder](queries.md), pass `response.embedding` or `db::vector(&article.content)` directly inside `values!`:
+
+```rust
+use laravel::db::{self, values};
+
+db::table("documents")
+    .insert(values! {
+        title: "Napa Valley Guide",
+        content: "Napa Valley has great wine.",
+        embedding: db::vector("Napa Valley has great wine."),
+    })
+    .await?;
+```
+
+<a name="similarity-search-tool"></a>
+### Similarity search tool
+
+To let an agent search your application's vector columns on demand during a conversation, pass a model's typed vector column (such as `Document::embedding`) to `ai::tools::similarity_search`. Because `Document::embedding` carries both the model and column type, passing a non-vector column is caught at compile time:
+
+```rust
+use laravel::ai::{self, Agent, Tools, tools};
+
+use crate::models::Document;
+
+#[ai::agent(model = "claude-sonnet-5-5")]
+pub struct DocsAgent;
+
+impl Agent for DocsAgent {
+    type Output = String;
+
+    fn instructions(&self) -> String {
+        "Answer questions using the documentation search tool.".into()
+    }
+
+    fn tools(&self) -> Tools<Self> {
+        ai::tools![
+            tools::similarity_search(Document::embedding)
+                .min_similarity(0.5)
+                .limit(10)
+                .query(|q| q.filter(Document::published.eq(true)))
+                .description("Search published documentation articles."),
+        ]
+    }
+}
+```
+
+When you need custom search logic, such as combining vector similarity with full-text search or querying an external index, pass an async closure to `ai::tools::similarity_search_fn`:
+
+```rust
+use laravel::ai::{self, Tools, tools};
+
+use crate::models::Document;
+
+let search = tools::similarity_search_fn(
+    "search_docs",
+    "Search documentation articles by semantic meaning.",
+    |query| async move {
+        Document::query()
+            .similar_to(Document::embedding, query, 0.5)
+            .limit(5)
+            .get()
+            .await
+    },
+);
+
+let reply = ai::agent("Answer questions about our docs.")
+    .tools(Tools::new().with(search))
+    .prompt("How do I configure Redis?")
+    .await?;
+```
+
+<a name="caching-embeddings"></a>
+### Caching embeddings
+
+Repeatedly embedding identical queries or unchanged paragraphs wastes latency and API spend. You can enable global embedding caching through environment variables in `.env`:
+
+```ini
+AI_EMBEDDINGS_CACHE=true
+AI_EMBEDDINGS_CACHE_STORE=redis
+AI_EMBEDDINGS_CACHE_INDIVIDUALLY=true
+```
+
+When caching is enabled, embeddings are stored for 30 days by default under a key derived from the provider, model, dimensions, purpose, provider options, and input content (per-request HTTP headers are excluded). With `AI_EMBEDDINGS_CACHE_INDIVIDUALLY=true` (the default), each input in a batch is cached under its own key: if a batch contains inputs you have already embedded, Laravel loads those hits from the cache in one round trip, requests only the cache misses from the provider, and stitches the final vectors back into your original order.
+
+You may also enable caching for a single call, pick a custom TTL or cache store, or opt out when global caching is on:
+
+```rust
+use laravel::ai;
+use laravel::time::ToSpan;
+
+// Cache with the default 30-day TTL...
+let cached = ai::embeddings(["Napa Valley has great wine."])
+    .cache()
+    .await?;
+
+// Cache for a custom duration on a specific cache store...
+let query = ai::embed("best wineries in Napa Valley")
+    .cache_for(1.hour())
+    .cache_store("redis")
+    .await?;
+
+// Bypass caching when global caching is enabled...
+let fresh = ai::embed("live breaking update")
+    .without_cache()
+    .await?;
+```
+
+To customize the default TTL in code, adjust `ai.embeddings_cache` in `src/app.rs`:
+
+```rust
+use laravel::config::ai::Ai;
+use laravel::time::ToSpan;
+
+.with_config(|config, env| {
+    let mut ai = Ai::from_env(env);
+    ai.embeddings_cache = ai.embeddings_cache.enabled(true).ttl(7.days());
+    config.set(ai);
+})
+```
+
+<a name="batching-and-streaming"></a>
+### Batching and streaming
+
+Embedding providers enforce per-request input caps (for example, 100 inputs per batch on Gemini and 2,048 on OpenAI). When indexing large corpora inside a [queued job](queues.md) or console command, chain `.batch(...)` and `.concurrency(...)` so Laravel splits your inputs into chunks, runs requests concurrently, and returns the vectors in your original input order:
+
+```rust
+use laravel::ai;
+
+let response = ai::embeddings(document_chunks)
+    .batch(256)
+    .concurrency(4)
+    .await?;
+```
+
+Laravel also deduplicates identical inputs within a single batch by default, embedding each unique input once and fanning the vector out to every matching position. Pass `.deduplicate(false)` if you want every element sent verbatim.
+
+When indexing tens of thousands of chunks, holding every vector in memory until the job finishes can use unnecessary RAM. Call `.stream()` instead to process each completed `EmbeddingBatch` (carrying its starting `offset` and `embeddings`) as soon as it arrives:
+
+```rust
+use futures_util::StreamExt;
+use laravel::ai;
+
+let mut stream = ai::embeddings(document_chunks)
+    .batch(256)
+    .concurrency(4)
+    .stream();
+
+while let Some(chunk) = stream.next().await {
+    let chunk = chunk?;
+
+    // Persist chunk.embeddings starting at index chunk.offset...
+    let _ = (chunk.offset, chunk.embeddings.len());
+}
+```
+
+Because `Embedding`, `EmbeddingResponse`, and `EmbeddingsResponse` implement `Serialize` and `Deserialize`, you can also return embeddings directly from durable [workflow](workflows.md) steps so retries never re-bill completed embedding work.
+
+<a name="vector-math-and-ranking"></a>
+### Vector math and ranking
+
+For small in-memory datasets, semantic routing, deduplication, or tests without a vector database, `Embedding` includes cosine similarity, distance, normalization, and Matryoshka truncation methods:
+
+```rust
+use laravel::ai;
+
+let docs = ai::embeddings([
+    "Napa Valley Cabernet Sauvignon",
+    "Tokio async runtime in Rust",
+])
+.await?;
+
+let query = ai::embed("California wine tasting").await?;
+
+// Cosine similarity between two vectors...
+let score = query.embedding.cosine_similarity(&docs.embeddings[0]);
+
+// Truncate a 3072-dim Matryoshka vector down to 512 dims and L2-normalize...
+let compact = query.embedding.truncate(512);
+
+// Rank a batch by descending cosine similarity -> Vec<(index, score)>...
+let ranked = docs.rank_by_similarity(&query);
+let _ = (score, compact, ranked);
+```
+
+You may also call `ai::rank_by_similarity(&query, &items, |item| &item.embedding)` to rank any slice of application structs by their stored vectors.
+
 <a name="events-and-tracing"></a>
 ## Events and tracing
 
-Laravel dispatches typed [events](events.md) in `laravel::ai::events` across every agent run so you can log usage, bill tokens, or alert on failovers without adding middleware to every agent:
+Laravel dispatches typed [events](events.md) in `laravel::ai::events` across every agent run and embedding request so you can log usage, bill tokens, or alert on failovers without adding middleware to every call:
 
 - `AgentPrompted`: dispatched when an agent run finishes, carrying step count, total `Usage`, and `StoppedBy`.
 - `StepCompleted` and `StepFailed`: dispatched after each provider step succeeds or fails.
 - `ToolInvoked` and `ToolFailed`: dispatched after each tool finishes.
 - `ToolApprovalRequested`: dispatched whenever a run pauses awaiting approval.
-- `AgentFailedOver`: dispatched when a failover provider switches from one target to the next.
+- `AgentFailedOver`: dispatched when a failover provider switches from one target to the next during text generation.
+- `GeneratingEmbeddings` and `EmbeddingsGenerated`: dispatched before and after embedding generation, carrying input count, dimensions, `Usage`, `cache_hits`, and `cache_misses`.
+- `EmbeddingsFailed` and `EmbeddingsFailedOver`: dispatched when an embedding request fails or fails over to another provider.
 
-Every run also emits `tracing` spans (`ai.prompt`, `ai.step`, and `ai.tool`) tagged with OpenTelemetry semantic attributes (`gen_ai.agent.name`, `gen_ai.system`, `gen_ai.request.model`, and `gen_ai.tool.name`). To export them, see the [tracing guide](tracing.md).
+Every run also emits `tracing` spans (`ai.prompt`, `ai.step`, `ai.tool`, and `ai.embed`) tagged with OpenTelemetry semantic attributes (`gen_ai.agent.name`, `gen_ai.system`, `gen_ai.request.model`, `gen_ai.tool.name`, and `gen_ai.embeddings.dimension.count`). To export them, see the [tracing guide](tracing.md).
 
 <a name="testing"></a>
 ## Testing
+
+<a name="testing-agents"></a>
+### Testing agents
 
 Call `MyAgent::fake()` in your tests to replace real provider calls for that agent with deterministic replies and inspect what your application prompted. Multiple typed agent fakes can be active in the same test, and each stays active until its guard drops.
 
@@ -1801,3 +2190,53 @@ fake.assert_prompted::<SupportAgent>(|prompt| prompt.text().contains("order"));
 ```
 
 You can also assert that no agent was prompted at all with `fake.assert_nothing_prompted()`.
+
+<a name="testing-embeddings"></a>
+### Testing embeddings
+
+Call `ai::fake_embeddings()` in your tests to intercept every `ai::embed`, `ai::embeddings`, and string-based `similar_to` database query until the returned guard drops. By default, the fake generates deterministic, L2-normalized vectors hashed from each input's content and sized to the requested dimensions (defaulting to 1536), so identical strings produce identical vectors and cosine similarity works in tests without writing float arrays by hand:
+
+```rust
+use laravel::ai;
+use laravel::testing::prelude::*;
+
+#[laravel::test]
+async fn indexes_articles_with_embeddings(app: Application) {
+    let fake = ai::fake_embeddings();
+
+    let first = ai::embed("Napa Valley has great wine.")
+        .dimensions(1536)
+        .await
+        .unwrap();
+
+    assert_eq!(first.embedding.dimensions(), 1536);
+
+    fake.assert_generated(|req| {
+        req.contains("Napa Valley") && req.dimensions == Some(1536)
+    });
+
+    fake.assert_generated_times(1);
+    fake.assert_not_generated(|req| req.contains("Other"));
+}
+```
+
+When a test needs specific vectors or wants to reject unexpected embedding calls, queue responses with `.reply(...)`, compute them dynamically with `.reply_with(...)`, and chain `.prevent_stray_embeddings()`. Use `ai::fake_embedding(dimensions)` or `ai::fake_embedding_for(seed, dimensions)` to build deterministic unit vectors for fixtures:
+
+```rust
+use laravel::ai;
+
+let fake = ai::fake_embeddings()
+    .reply([ai::fake_embedding(1536)])
+    .reply_with(|req| {
+        req.inputs
+            .iter()
+            .map(|input| ai::fake_embedding_for(
+                input.as_text().unwrap_or_default(),
+                req.dimensions.unwrap_or(1536),
+            ))
+            .collect()
+    })
+    .prevent_stray_embeddings();
+```
+
+You can also assert that no embeddings were generated at all with `fake.assert_nothing_generated()`.

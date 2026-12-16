@@ -4,13 +4,15 @@
 use std::collections::BTreeMap;
 
 use futures_util::StreamExt;
+use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
-use super::map_http_error;
+use super::{map_http_error, parse_openai_embeddings_response, require_text_embedding_inputs};
 use crate::ai::config::OpenAiCompatible;
+use crate::ai::embeddings::{EmbeddingProviderResponse, EmbeddingRequest};
 use crate::ai::error::ProviderError;
 use crate::ai::message::{AttachmentSource, ContentPart, FinishReason, Message, Role, Usage};
-use crate::ai::provider::TextProvider;
+use crate::ai::provider::{EmbeddingProvider, TextProvider};
 use crate::ai::step::{ResponseFormat, StepEvent, StepRequest, StepResponse, StepStream};
 use crate::ai::tool::{ToolCall, ToolChoice, ToolDefinition};
 use crate::http::client;
@@ -31,6 +33,59 @@ impl OpenAiCompatibleProvider {
 
     fn endpoint(&self) -> String {
         format!("{}/chat/completions", self.config.base_url.trim_end_matches('/'))
+    }
+
+    fn embeddings_endpoint(&self) -> String {
+        format!("{}/embeddings", self.config.base_url.trim_end_matches('/'))
+    }
+
+    async fn generate_embeddings(&self, request: &EmbeddingRequest) -> Result<EmbeddingProviderResponse> {
+        let texts = require_text_embedding_inputs(&self.name, &request.inputs)?;
+        let mut body = Map::new();
+        body.insert("model".into(), json!(request.model));
+        body.insert("input".into(), json!(texts));
+        // Only send `dimensions` when explicitly set so arbitrary endpoints use native dimensions...
+        if let Some(dimensions) = request.dimensions {
+            body.insert("dimensions".into(), json!(dimensions));
+        }
+        if let Some(extra) = request
+            .provider_options
+            .for_provider(&request.provider)
+            .or_else(|| request.provider_options.for_provider("openai_compatible"))
+        {
+            for (k, v) in extra {
+                body.insert(k.clone(), v.clone());
+            }
+        }
+
+        let mut req = client::post(self.embeddings_endpoint()).json(Value::Object(body));
+        if let Some(api_key) = self.config.api_key.as_deref().filter(|k| !k.is_empty()) {
+            req = req.token(api_key);
+        }
+        for (name, value) in &self.config.headers {
+            req = req.header(name, value);
+        }
+        for (name, value) in &request.headers {
+            req = req.header(name, value);
+        }
+        if let Some(timeout) = request.timeout {
+            req = req.total_timeout(timeout);
+        }
+
+        let response = req.await?;
+        if !response.successful() {
+            return Err(map_http_error(&self.name, &response));
+        }
+
+        let payload: Value = response.json().map_err(|error| {
+            Error::from(ProviderError::new(
+                &self.name,
+                Some(response.status().as_u16()),
+                format!("invalid OpenAI-compatible embeddings JSON: {error}"),
+                false,
+            ))
+        })?;
+        parse_openai_embeddings_response(&self.name, &request.model, &payload)
     }
 
     fn build_body(&self, request: &StepRequest, stream: bool) -> Value {
@@ -151,6 +206,12 @@ impl OpenAiCompatibleProvider {
             req = req.total_timeout(timeout);
         }
         req
+    }
+}
+
+impl EmbeddingProvider for OpenAiCompatibleProvider {
+    fn embed<'a>(&'a self, request: &'a EmbeddingRequest) -> BoxFuture<'a, Result<EmbeddingProviderResponse>> {
+        Box::pin(self.generate_embeddings(request))
     }
 }
 

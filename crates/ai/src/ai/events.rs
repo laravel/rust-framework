@@ -115,3 +115,65 @@ pub struct ToolApprovalRequested {
     /// Pending approval items.
     pub pending_approvals: Vec<PendingApproval>,
 }
+
+/// Dispatched before generating embeddings for one or more inputs.
+#[derive(Debug, Clone)]
+pub struct GeneratingEmbeddings {
+    /// Unique identifier for the embedding request.
+    pub invocation_id: String,
+    /// Primary provider name resolved for the request.
+    pub provider: String,
+    /// Model ID resolved for the request.
+    pub model: String,
+    /// Number of inputs in the request.
+    pub input_count: usize,
+    /// Requested output dimensionality, if specified.
+    pub dimensions: Option<u32>,
+}
+
+/// Dispatched after embeddings finish generating.
+#[derive(Debug, Clone)]
+pub struct EmbeddingsGenerated {
+    /// Unique identifier for the embedding request.
+    pub invocation_id: String,
+    /// Provider name that fulfilled the request.
+    pub provider: String,
+    /// Model ID that produced the embeddings.
+    pub model: String,
+    /// Number of inputs embedded.
+    pub input_count: usize,
+    /// Output dimensionality of the returned vectors, if non-empty.
+    pub dimensions: Option<u32>,
+    /// Token usage reported by the provider across uncached inputs.
+    pub usage: Usage,
+    /// Number of inputs served from cache.
+    pub cache_hits: usize,
+    /// Number of inputs fetched from the provider.
+    pub cache_misses: usize,
+}
+
+/// Dispatched when an embedding request fails.
+#[derive(Debug, Clone)]
+pub struct EmbeddingsFailed {
+    /// Unique identifier for the embedding request.
+    pub invocation_id: String,
+    /// Provider name that failed.
+    pub provider: String,
+    /// Model ID that failed.
+    pub model: String,
+    /// Failure description.
+    pub error: String,
+}
+
+/// Dispatched when embedding failover moves from one provider to the next.
+#[derive(Debug, Clone)]
+pub struct EmbeddingsFailedOver {
+    /// Unique identifier for the embedding request.
+    pub invocation_id: String,
+    /// Provider that failed.
+    pub from_provider: String,
+    /// Next provider being tried.
+    pub to_provider: String,
+    /// Error that triggered failover.
+    pub error: String,
+}

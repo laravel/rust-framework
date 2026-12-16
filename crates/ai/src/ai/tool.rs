@@ -868,11 +868,129 @@ impl<A: ?Sized> From<ProviderTool> for Tool<A> {
     }
 }
 
-/// Helper constructors for provider-native tools and sub-agent tools.
+#[cfg(feature = "database")]
+type SimilarityQueryHook<M> = Arc<dyn Fn(crate::db::Builder<M>) -> crate::db::Builder<M> + Send + Sync>;
+
+/// Builder for a typed model similarity search tool created by [`tools::similarity_search`].
+#[cfg(feature = "database")]
+pub struct SimilaritySearch<M: crate::model::Model, T: crate::model::__Vector> {
+    column: crate::model::Column<M, T>,
+    name: String,
+    description: String,
+    min_similarity: f64,
+    limit: u64,
+    query_hook: Option<SimilarityQueryHook<M>>,
+}
+
+#[cfg(feature = "database")]
+impl<M: crate::model::Model, T: crate::model::__Vector> fmt::Debug for SimilaritySearch<M, T> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SimilaritySearch")
+            .field("name", &self.name)
+            .field("min_similarity", &self.min_similarity)
+            .field("limit", &self.limit)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "database")]
+impl<M: crate::model::Model, T: crate::model::__Vector> SimilaritySearch<M, T> {
+    /// Override the tool's name exposed to the model (defaults to `"similarity_search"`).
+    #[must_use]
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = name.into();
+        self
+    }
+
+    /// Override the tool description shown to the model.
+    #[must_use]
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = description.into();
+        self
+    }
+
+    /// Set the minimum cosine similarity threshold (between `0.0` and `1.0`, defaults to `0.6`).
+    #[must_use]
+    pub fn min_similarity(mut self, min_similarity: f64) -> Self {
+        self.min_similarity = min_similarity;
+        self
+    }
+
+    /// Set the maximum number of matching records returned (defaults to `10`).
+    #[must_use]
+    pub fn limit(mut self, limit: u64) -> Self {
+        self.limit = limit;
+        self
+    }
+
+    /// Customize the underlying model query (for example, to scope results to a tenant or
+    /// published records).
+    #[must_use]
+    pub fn query<F>(mut self, customize: F) -> Self
+    where
+        F: Fn(crate::db::Builder<M>) -> crate::db::Builder<M> + Send + Sync + 'static,
+    {
+        self.query_hook = Some(Arc::new(customize));
+        self
+    }
+}
+
+#[cfg(feature = "database")]
+impl<A: ?Sized, M, T> From<SimilaritySearch<M, T>> for Tool<A>
+where
+    M: crate::model::Model + Serialize + Send + Sync + 'static,
+    T: crate::model::__Vector + Send + Sync + 'static,
+{
+    fn from(search: SimilaritySearch<M, T>) -> Self {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "The search query to match against stored embeddings."
+                }
+            },
+            "required": ["query"],
+            "additionalProperties": false
+        });
+        let column = search.column;
+        let min_similarity = search.min_similarity;
+        let limit = search.limit;
+        let query_hook = search.query_hook;
+
+        Tool::dynamic(search.name, search.description, schema, move |_ctx, input| {
+            let query_hook = query_hook.clone();
+            async move {
+                let query = input
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                let mut builder = crate::model::__query::<M>()
+                    .similar_to(column, query, min_similarity)
+                    .limit(limit);
+                if let Some(hook) = &query_hook {
+                    builder = hook(builder);
+                }
+                let rows = builder.get().await?;
+                Ok(ToolOutput::Json(serde_json::to_value(&rows)?))
+            }
+        })
+    }
+}
+
+/// Helper constructors for provider-native tools, sub-agent tools, and similarity search tools.
 pub mod tools_helpers {
+    use std::future::Future;
+
+    use serde::Serialize;
     use serde_json::json;
 
+    #[cfg(feature = "database")]
+    use super::SimilaritySearch;
     use super::{ProviderTool, Tool, ToolOutput};
+    use crate::Result;
     use crate::ai::agent::Agent;
 
     /// A provider-native web search tool.
@@ -933,6 +1051,68 @@ pub mod tools_helpers {
                     .to_owned();
                 let response = child.prompt(prompt).await?;
                 let value = serde_json::to_value(&response.output)?;
+                Ok(match value {
+                    serde_json::Value::String(text) => ToolOutput::Text(text),
+                    other => ToolOutput::Json(other),
+                })
+            }
+        })
+    }
+
+    /// Build a similarity search tool backed by a typed model's vector column (such as
+    /// `Document::embedding`).
+    #[cfg(feature = "database")]
+    #[must_use]
+    pub fn similarity_search<M, T>(column: crate::model::Column<M, T>) -> SimilaritySearch<M, T>
+    where
+        M: crate::model::Model + Serialize + Send + Sync + 'static,
+        T: crate::model::__Vector + Send + Sync + 'static,
+    {
+        SimilaritySearch {
+            column,
+            name: "similarity_search".to_owned(),
+            description: "Search for records similar to the given query.".to_owned(),
+            min_similarity: 0.6,
+            limit: 10,
+            query_hook: None,
+        }
+    }
+
+    /// Build a similarity search tool backed by a custom async search closure.
+    pub fn similarity_search_fn<A, F, Fut, R>(
+        name: impl Into<String>,
+        description: impl Into<String>,
+        search: F,
+    ) -> Tool<A>
+    where
+        A: ?Sized,
+        F: Fn(String) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<R>> + Send + 'static,
+        R: Serialize,
+    {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "The search query to match against stored embeddings."
+                }
+            },
+            "required": ["query"],
+            "additionalProperties": false
+        });
+        let search = std::sync::Arc::new(search);
+
+        Tool::dynamic(name, description, schema, move |_ctx, input| {
+            let search = std::sync::Arc::clone(&search);
+            async move {
+                let query = input
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                let results = search(query).await?;
+                let value = serde_json::to_value(&results)?;
                 Ok(match value {
                     serde_json::Value::String(text) => ToolOutput::Text(text),
                     other => ToolOutput::Json(other),

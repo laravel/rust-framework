@@ -85,11 +85,149 @@ fn make_nullable(schema: Value) -> Value {
     serde_json::json!({ "anyOf": [schema, { "type": "null" }] })
 }
 
+use base64::Engine as _;
 use serde_json::Value;
 
+use super::embeddings::{Embedding, EmbeddingInput, EmbeddingProviderResponse};
 use super::error::{InsufficientCredits, Overloaded, ProviderError, RateLimited, parse_retry_after};
-use crate::Error;
+use super::message::Usage;
 use crate::http::client::Response;
+use crate::{Error, Result};
+
+/// Extract plain-text inputs for text-only embedding providers, returning a clear error if any
+/// multimodal attachment was included.
+pub(crate) fn require_text_embedding_inputs<'a>(provider: &str, inputs: &'a [EmbeddingInput]) -> Result<Vec<&'a str>> {
+    let mut texts = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        match input {
+            EmbeddingInput::Text { text } => texts.push(text.as_str()),
+            EmbeddingInput::Attachment(_) | EmbeddingInput::Multimodal { .. } => {
+                return Err(Error::from(ProviderError::new(
+                    provider,
+                    None,
+                    format!(
+                        "AI provider `{provider}` only supports text embeddings; use `gemini` for multimodal inputs"
+                    ),
+                    false,
+                )));
+            }
+        }
+    }
+    Ok(texts)
+}
+
+/// Parse an OpenAI-format `/v1/embeddings` JSON payload, supporting both `base64` little-endian
+/// `f32` vectors and plain JSON float arrays, sorted by `data[i].index`.
+pub(crate) fn parse_openai_embeddings_response(
+    provider: &str,
+    requested_model: &str,
+    payload: &Value,
+) -> Result<EmbeddingProviderResponse> {
+    let items = payload.get("data").and_then(Value::as_array).ok_or_else(|| {
+        Error::from(ProviderError::new(
+            provider,
+            None,
+            "embeddings response missing `data` array",
+            false,
+        ))
+    })?;
+
+    let mut indexed: Vec<(usize, Embedding)> = Vec::with_capacity(items.len());
+    for (fallback_idx, item) in items.iter().enumerate() {
+        let index = item
+            .get("index")
+            .and_then(Value::as_u64)
+            .map_or(fallback_idx, |i| i as usize);
+        let raw_embedding = item.get("embedding").ok_or_else(|| {
+            Error::from(ProviderError::new(
+                provider,
+                None,
+                "embeddings response item missing `embedding` field",
+                false,
+            ))
+        })?;
+
+        let vector = decode_embedding_value(provider, raw_embedding)?;
+        indexed.push((index, Embedding::new(vector)));
+    }
+
+    indexed.sort_by_key(|(idx, _)| *idx);
+    let embeddings = indexed.into_iter().map(|(_, emb)| emb).collect();
+
+    let usage_obj = payload.get("usage");
+    let input_tokens = usage_obj
+        .and_then(|u| u.get("prompt_tokens").or_else(|| u.get("total_tokens")))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let model = payload
+        .get("model")
+        .and_then(Value::as_str)
+        .filter(|m| !m.is_empty())
+        .unwrap_or(requested_model)
+        .to_owned();
+
+    Ok(EmbeddingProviderResponse {
+        embeddings,
+        usage: Usage {
+            input_tokens,
+            ..Usage::default()
+        },
+        model,
+    })
+}
+
+fn decode_embedding_value(provider: &str, value: &Value) -> Result<Vec<f32>> {
+    if let Some(encoded) = value.as_str() {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .map_err(|error| {
+                Error::from(ProviderError::new(
+                    provider,
+                    None,
+                    format!("invalid base64 embedding payload: {error}"),
+                    false,
+                ))
+            })?;
+        if bytes.len() % 4 != 0 {
+            return Err(Error::from(ProviderError::new(
+                provider,
+                None,
+                "base64 embedding byte length isn't a multiple of 4",
+                false,
+            )));
+        }
+        let floats = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|chunk| f32::from_le_bytes(*chunk))
+            .collect();
+        return Ok(floats);
+    }
+
+    if let Some(array) = value.as_array() {
+        let mut floats = Vec::with_capacity(array.len());
+        for num in array {
+            let v = num.as_f64().ok_or_else(|| {
+                Error::from(ProviderError::new(
+                    provider,
+                    None,
+                    "embedding array contained a non-numeric value",
+                    false,
+                ))
+            })?;
+            floats.push(v as f32);
+        }
+        return Ok(floats);
+    }
+
+    Err(Error::from(ProviderError::new(
+        provider,
+        None,
+        "embedding field must be a float array or base64 string",
+        false,
+    )))
+}
 
 /// Map an unsuccessful HTTP response from a provider into a typed AI error.
 pub(crate) fn map_http_error(provider: &str, response: &Response) -> Error {

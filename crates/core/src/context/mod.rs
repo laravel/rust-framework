@@ -587,6 +587,9 @@ pub trait Internals: Sized {
     /// Panics when the application wasn't built with a `T`, which is a bug in the framework.
     fn part<T: Send + Sync + 'static>(&self) -> &T;
 
+    /// Look up an optional framework part `T` (such as one registered by an optional Cargo feature).
+    fn try_part<T: Send + Sync + 'static>(&self) -> Option<&T>;
+
     /// Reports `error` to the application's reporter, and records it for the request's test response.
     fn report(&self, error: crate::Error);
 
@@ -715,6 +718,10 @@ impl Internals for Context {
         self.state.app.part()
     }
 
+    fn try_part<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.state.app.try_part()
+    }
+
     fn report(&self, error: crate::Error) {
         let reported = self.state.app.reporter.report(&error);
 
@@ -793,6 +800,10 @@ impl Internals for Context {
 impl App {
     pub fn part<T: Send + Sync + 'static>(&self) -> &T {
         self.parts.get().unwrap_or_else(|| Self::missing::<T>())
+    }
+
+    pub fn try_part<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.parts.get()
     }
 
     #[cold]

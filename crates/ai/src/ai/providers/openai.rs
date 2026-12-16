@@ -3,15 +3,19 @@
 use std::collections::BTreeMap;
 
 use futures_util::StreamExt;
+use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
-use super::{map_http_error, map_laravel_cloud_http_error};
+use super::{
+    map_http_error, map_laravel_cloud_http_error, parse_openai_embeddings_response, require_text_embedding_inputs,
+};
 use crate::ai::config::OpenAi;
+use crate::ai::embeddings::{EmbeddingProviderResponse, EmbeddingRequest};
 use crate::ai::error::ProviderError;
 use crate::ai::message::{
     AttachmentSource, Citation, ContentPart, FinishReason, Message, ReasoningEffort, ReplayBlock, Role, Usage,
 };
-use crate::ai::provider::TextProvider;
+use crate::ai::provider::{EmbeddingProvider, TextProvider};
 use crate::ai::step::{ResponseFormat, StepEvent, StepRequest, StepResponse, StepStream};
 use crate::ai::tool::{ProviderTool, ToolCall, ToolChoice, ToolDefinition};
 use crate::http::client;
@@ -69,6 +73,68 @@ impl OpenAiProvider {
 
     fn endpoint(&self) -> String {
         format!("{}/responses", self.config.base_url.trim_end_matches('/'))
+    }
+
+    fn embeddings_endpoint(&self) -> String {
+        format!("{}/embeddings", self.config.base_url.trim_end_matches('/'))
+    }
+
+    pub(crate) async fn generate_embeddings(&self, request: &EmbeddingRequest) -> Result<EmbeddingProviderResponse> {
+        let texts = require_text_embedding_inputs(&self.name, &request.inputs)?;
+        let mut body = Map::new();
+        body.insert("model".into(), json!(request.model));
+        body.insert("input".into(), json!(texts));
+        if let Some(dimensions) = request.dimensions {
+            body.insert("dimensions".into(), json!(dimensions));
+        }
+        // Use compact base64 float encoding on native OpenAI unless overridden by provider options...
+        if !self.laravel_cloud_errors {
+            body.insert("encoding_format".into(), json!("base64"));
+        }
+        if let Some(extra) = request
+            .provider_options
+            .for_provider(&request.provider)
+            .or_else(|| request.provider_options.for_provider("openai"))
+        {
+            for (k, v) in extra {
+                body.insert(k.clone(), v.clone());
+            }
+        }
+
+        let api_key = self.api_key()?;
+        let mut req = client::post(self.embeddings_endpoint())
+            .token(api_key)
+            .json(Value::Object(body));
+        if let Some(org) = &self.config.organization {
+            req = req.header("openai-organization", org);
+        }
+        if let Some(project) = &self.config.project {
+            req = req.header("openai-project", project);
+        }
+        for (name, value) in &self.extra_headers {
+            req = req.header(name, value);
+        }
+        for (name, value) in &request.headers {
+            req = req.header(name, value);
+        }
+        if let Some(timeout) = request.timeout {
+            req = req.total_timeout(timeout);
+        }
+
+        let response = req.await?;
+        if !response.successful() {
+            return Err(self.map_error(&response));
+        }
+
+        let payload: Value = response.json().map_err(|error| {
+            Error::from(ProviderError::new(
+                &self.name,
+                Some(response.status().as_u16()),
+                format!("invalid OpenAI embeddings JSON: {error}"),
+                false,
+            ))
+        })?;
+        parse_openai_embeddings_response(&self.name, &request.model, &payload)
     }
 
     fn build_body(&self, request: &StepRequest, stream: bool) -> Value {
@@ -170,6 +236,16 @@ impl OpenAiProvider {
             req = req.total_timeout(timeout);
         }
         Ok(req)
+    }
+}
+
+impl EmbeddingProvider for OpenAiProvider {
+    fn embed<'a>(&'a self, request: &'a EmbeddingRequest) -> BoxFuture<'a, Result<EmbeddingProviderResponse>> {
+        Box::pin(self.generate_embeddings(request))
+    }
+
+    fn max_batch_size(&self) -> Option<usize> {
+        Some(2048)
     }
 }
 
