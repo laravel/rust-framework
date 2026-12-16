@@ -940,7 +940,7 @@ impl<M: crate::model::Model, T: crate::model::__Vector> SimilaritySearch<M, T> {
 impl<A: ?Sized, M, T> From<SimilaritySearch<M, T>> for Tool<A>
 where
     M: crate::model::Model + Serialize + Send + Sync + 'static,
-    T: crate::model::__Vector + Send + Sync + 'static,
+    T: crate::model::__Vector + Default + Send + Sync + 'static,
 {
     fn from(search: SimilaritySearch<M, T>) -> Self {
         let schema = serde_json::json!({
@@ -973,8 +973,17 @@ where
                 if let Some(hook) = &query_hook {
                     builder = hook(builder);
                 }
-                let rows = builder.get().await?;
-                Ok(ToolOutput::Json(serde_json::to_value(&rows)?))
+                let mut results = Vec::new();
+                for mut row in builder.get().await? {
+                    // Clear the vector before serialization, even if Serde renames the field.
+                    *column.__get_mut(&mut row) = T::default();
+                    let mut result = serde_json::to_value(row)?;
+                    if let Some(fields) = result.as_object_mut() {
+                        fields.remove(column.name());
+                    }
+                    results.push(result);
+                }
+                Ok(ToolOutput::Json(serde_json::Value::Array(results)))
             }
         })
     }
@@ -1059,8 +1068,8 @@ pub mod tools_helpers {
         })
     }
 
-    /// Build a similarity search tool backed by a typed model's vector column (such as
-    /// `Document::embedding`).
+    /// Search a model's vector column, such as `Document::embedding`. The tool omits that
+    /// column from the records it sends to the agent.
     #[cfg(feature = "database")]
     #[must_use]
     pub fn similarity_search<M, T>(column: crate::model::Column<M, T>) -> SimilaritySearch<M, T>

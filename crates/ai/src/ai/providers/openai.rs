@@ -91,15 +91,7 @@ impl OpenAiProvider {
         if !self.laravel_cloud_errors {
             body.insert("encoding_format".into(), json!("base64"));
         }
-        if let Some(extra) = request
-            .provider_options
-            .for_provider(&request.provider)
-            .or_else(|| request.provider_options.for_provider("openai"))
-        {
-            for (k, v) in extra {
-                body.insert(k.clone(), v.clone());
-            }
-        }
+        body.extend(request.provider_options.clone());
 
         let api_key = self.api_key()?;
         let mut req = client::post(self.embeddings_endpoint())

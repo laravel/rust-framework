@@ -164,16 +164,3 @@ pub struct EmbeddingsFailed {
     /// Failure description.
     pub error: String,
 }
-
-/// Dispatched when embedding failover moves from one provider to the next.
-#[derive(Debug, Clone)]
-pub struct EmbeddingsFailedOver {
-    /// Unique identifier for the embedding request.
-    pub invocation_id: String,
-    /// Provider that failed.
-    pub from_provider: String,
-    /// Next provider being tried.
-    pub to_provider: String,
-    /// Error that triggered failover.
-    pub error: String,
-}

@@ -173,24 +173,39 @@ impl GeminiProvider {
         input: &EmbeddingInput,
         request: &EmbeddingRequest,
     ) -> Result<Value> {
-        let parts = encode_gemini_embedding_parts(&self.name, input)?;
-        let mut entry = Map::new();
+        let mut entry = request.provider_options.clone();
+        let parts = match model_name {
+            "models/gemini-embedding-2" | "models/gemini-embedding-2-preview" => {
+                let title = entry.remove("title");
+                entry.remove("taskType");
+                match input {
+                    EmbeddingInput::Text { text } => {
+                        let title = title.as_ref().and_then(Value::as_str).unwrap_or("none");
+                        let text = gemini_embedding_prompt(request.purpose, text, title);
+                        vec![json!({ "text": text })]
+                    }
+                    _ => encode_gemini_embedding_parts(&self.name, input)?,
+                }
+            }
+            "models/gemini-embedding-001" if !matches!(input, EmbeddingInput::Text { .. }) => {
+                return Err(Error::from(ProviderError::new(
+                    &self.name,
+                    None,
+                    "gemini-embedding-001 only supports text; use gemini-embedding-2 for attachments",
+                    false,
+                )));
+            }
+            _ => {
+                if let Some(task_type) = encode_gemini_task_type(request.purpose) {
+                    entry.entry("taskType").or_insert(json!(task_type));
+                }
+                encode_gemini_embedding_parts(&self.name, input)?
+            }
+        };
         entry.insert("model".into(), json!(model_name));
         entry.insert("content".into(), json!({ "parts": parts }));
         if let Some(dimensions) = request.dimensions {
             entry.insert("outputDimensionality".into(), json!(dimensions));
-        }
-        if let Some(task_type) = encode_gemini_task_type(request.purpose) {
-            entry.insert("taskType".into(), json!(task_type));
-        }
-        if let Some(extra) = request
-            .provider_options
-            .for_provider(&request.provider)
-            .or_else(|| request.provider_options.for_provider("gemini"))
-        {
-            for (k, v) in extra {
-                entry.insert(k.clone(), v.clone());
-            }
         }
         Ok(Value::Object(entry))
     }
@@ -314,6 +329,19 @@ impl EmbeddingProvider for GeminiProvider {
     fn max_batch_size(&self) -> Option<usize> {
         Some(100)
     }
+}
+
+fn gemini_embedding_prompt(purpose: EmbeddingPurpose, text: &str, title: &str) -> String {
+    let task = match purpose {
+        EmbeddingPurpose::Default => return text.to_owned(),
+        EmbeddingPurpose::Document => return format!("title: {title} | text: {text}"),
+        EmbeddingPurpose::Query => "search result",
+        EmbeddingPurpose::CodeQuery => "code retrieval",
+        EmbeddingPurpose::SemanticSimilarity => "sentence similarity",
+        EmbeddingPurpose::Classification => "classification",
+        EmbeddingPurpose::Clustering => "clustering",
+    };
+    format!("task: {task} | query: {text}")
 }
 
 fn encode_gemini_task_type(purpose: EmbeddingPurpose) -> Option<&'static str> {

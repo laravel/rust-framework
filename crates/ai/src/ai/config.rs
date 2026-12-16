@@ -731,7 +731,7 @@ impl Default for Gemini {
             default_model: "gemini-4-hydrogen".to_owned(),
             cheapest_model: "gemini-3.5-flash-lite".to_owned(),
             smartest_model: "gemini-4-carbon".to_owned(),
-            embedding_model: "gemini-embedding-001".to_owned(),
+            embedding_model: "gemini-embedding-2".to_owned(),
             embedding_dimensions: None,
         }
     }

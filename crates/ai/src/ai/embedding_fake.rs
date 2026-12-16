@@ -59,12 +59,23 @@ pub(crate) struct EmbeddingRecording {
 
 #[derive(Default)]
 struct FakeState {
+    caches: BTreeMap<String, crate::cache::Repository>,
     replies: VecDeque<FakeReply>,
     recorded: Vec<RecordedEmbedding>,
     prevent_stray: bool,
 }
 
 impl EmbeddingRecording {
+    pub(crate) fn cache(&self, store: &str) -> crate::cache::Repository {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .caches
+            .entry(store.to_owned())
+            .or_insert_with(|| crate::cache::memory_repository(store))
+            .clone()
+    }
+
     pub(crate) fn respond(&self, request: &RecordedEmbedding) -> Result<(Vec<Embedding>, Usage)> {
         // Extract the next scripted reply or dynamic callback before dropping the lock so user...
         // closures never run while holding the mutex...
@@ -97,7 +108,10 @@ impl EmbeddingRecording {
                 request
                     .inputs
                     .iter()
-                    .map(|input| fake_embedding_for(input.cache_fingerprint(), dims))
+                    .map(|input| match input {
+                        EmbeddingInput::Text { text } => fake_embedding_for(text, dims),
+                        _ => fake_embedding_for(input.cache_fingerprint(), dims),
+                    })
                     .collect()
             }
         };
@@ -185,7 +199,8 @@ pub fn fake_embedding_for(seed: impl AsRef<[u8]>, dimensions: usize) -> Embeddin
 /// Intercept every embedding call in this application until the returned guard drops.
 ///
 /// Without explicit replies, generates deterministic L2-normalized vectors matching the requested
-/// dimensions (defaulting to 1536) seeded by each input's content.
+/// dimensions (defaulting to 1536) seeded by each input's content. Cached embeddings live
+/// in memory for the lifetime of this fake and never touch the application's cache.
 ///
 /// # Panics
 ///

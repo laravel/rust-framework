@@ -523,6 +523,7 @@ pub(crate) struct ResolvedTarget {
 pub(crate) struct ResolvedEmbeddingTarget {
     pub(crate) provider_name: String,
     pub(crate) model: String,
+    pub(crate) options_key: String,
     pub(crate) default_dimensions: Option<u32>,
     pub(crate) provider: Arc<dyn EmbeddingProvider>,
 }
@@ -553,164 +554,54 @@ impl Registry {
         &self.inner.settings.default
     }
 
-    pub(crate) fn default_embeddings_provider_name(&self) -> &str {
-        &self.inner.settings.default_embeddings
-    }
-
-    /// Resolve the primary provider display name and model ID for recording/faking without
-    /// constructing HTTP providers.
-    pub(crate) fn preview_embedding_target(
-        &self,
-        target: Option<&ProviderTarget>,
-        model: Option<&str>,
-    ) -> (String, String, Option<u32>) {
-        match target.map(|t| &t.0) {
-            None => self.preview_named_embedding(&self.inner.settings.default_embeddings, model),
-            Some(ProviderTargetKind::Named(name)) => self.preview_named_embedding(name, model),
-            Some(ProviderTargetKind::Config { name, config }) => {
-                let display = name.clone().unwrap_or_else(|| config.driver().to_owned());
-                let resolved_model = model
-                    .map(str::to_owned)
-                    .or_else(|| config.embedding_model().map(str::to_owned))
-                    .unwrap_or_else(|| "default".to_owned());
-                (display, resolved_model, config.embedding_dimensions())
-            }
-            Some(ProviderTargetKind::Failover(list)) => list.first().map_or_else(
-                || ("failover".to_owned(), model.unwrap_or("default").to_owned(), None),
-                |first| self.preview_embedding_target(Some(first), model),
-            ),
-            Some(ProviderTargetKind::Instance {
-                name, default_model, ..
-            }) => (
-                name.clone(),
-                model
-                    .map(str::to_owned)
-                    .or_else(|| default_model.clone())
-                    .unwrap_or_else(|| "default".to_owned()),
-                None,
-            ),
-        }
-    }
-
-    fn preview_named_embedding(&self, name: &str, model: Option<&str>) -> (String, String, Option<u32>) {
-        if let Some(config) = self.inner.settings.provider(name) {
-            if let ProviderConfig::Failover(failover) = config
-                && let Some(first) = failover.providers.first()
-            {
-                return self.preview_named_embedding(first, model);
-            }
-            let resolved_model = model
-                .map(str::to_owned)
-                .or_else(|| config.embedding_model().map(str::to_owned))
-                .unwrap_or_else(|| "default".to_owned());
-            return (name.to_owned(), resolved_model, config.embedding_dimensions());
-        }
-        (name.to_owned(), model.unwrap_or("default").to_owned(), None)
-    }
-
-    /// Resolve a [`ProviderTarget`] into concrete embedding provider attempts in failover order.
     pub(crate) fn resolve_embedding_target(
         &self,
         target: Option<&ProviderTarget>,
         model: Option<&str>,
-    ) -> Result<Vec<ResolvedEmbeddingTarget>> {
-        match target.map(|t| &t.0) {
-            None => self.resolve_named_embedding(&self.inner.settings.default_embeddings, model),
-            Some(ProviderTargetKind::Named(name)) => self.resolve_named_embedding(name, model),
+    ) -> Result<ResolvedEmbeddingTarget> {
+        let named = |name: &str| {
+            let config = self
+                .inner
+                .settings
+                .provider(name)
+                .ok_or_else(|| Error::msg(format!("AI provider `{name}` isn't defined in `config::ai::Ai`")))?;
+            Ok::<_, Error>((name.to_owned(), config, self.get_or_build_embedding(name, config)?))
+        };
+        let (name, config, provider) = match target.map(|t| &t.0) {
+            None => named(&self.inner.settings.default_embeddings)?,
+            Some(ProviderTargetKind::Named(name)) => named(name)?,
             Some(ProviderTargetKind::Config { name, config }) => {
-                self.resolve_ephemeral_embedding_config(name.as_deref(), config, model)
+                let name = name.as_deref().unwrap_or_else(|| config.driver());
+                (
+                    name.to_owned(),
+                    config.as_ref(),
+                    build_embedding_provider(name, config)?,
+                )
             }
-            Some(ProviderTargetKind::Failover(list)) => {
-                if list.is_empty() {
-                    return Err(Error::msg(
-                        "runtime AI failover list must contain at least one provider",
-                    ));
-                }
-                let mut resolved = Vec::with_capacity(list.len());
-                for (index, item) in list.iter().enumerate() {
-                    let item_model = if index == 0 { model } else { None };
-                    let mut nested = self.resolve_embedding_target(Some(item), item_model)?;
-                    resolved.append(&mut nested);
-                }
-                Ok(resolved)
+            Some(ProviderTargetKind::Failover(_)) => return Err(embedding_failover_error()),
+            Some(ProviderTargetKind::Instance { name, .. }) => {
+                return Err(Error::from(ProviderError::new(
+                    name,
+                    None,
+                    format!("custom text provider `{name}` doesn't support embeddings"),
+                    false,
+                )));
             }
-            Some(ProviderTargetKind::Instance { name, .. }) => Err(Error::from(ProviderError::new(
-                name,
-                None,
-                format!("custom text provider `{name}` doesn't support embeddings"),
-                false,
-            ))),
-        }
-    }
-
-    fn resolve_named_embedding(
-        &self,
-        provider_name: &str,
-        model: Option<&str>,
-    ) -> Result<Vec<ResolvedEmbeddingTarget>> {
-        let config = self.inner.settings.provider(provider_name).ok_or_else(|| {
-            Error::msg(format!(
-                "AI provider `{provider_name}` isn't defined in `config::ai::Ai`"
-            ))
-        })?;
-
-        match config {
-            ProviderConfig::Failover(failover) => {
-                let mut targets = Vec::with_capacity(failover.providers.len());
-                for (index, target_name) in failover.providers.iter().enumerate() {
-                    let target_model = if index == 0 { model } else { None };
-                    targets.push(self.resolve_single_embedding(target_name, target_model)?);
-                }
-                Ok(targets)
-            }
-            _ => Ok(vec![self.resolve_single_embedding(provider_name, model)?]),
-        }
-    }
-
-    fn resolve_ephemeral_embedding_config(
-        &self,
-        name_override: Option<&str>,
-        config: &ProviderConfig,
-        model: Option<&str>,
-    ) -> Result<Vec<ResolvedEmbeddingTarget>> {
-        if let ProviderConfig::Failover(failover) = config {
-            if failover.providers.is_empty() {
-                return Err(Error::msg(
-                    "runtime AI failover list must contain at least one provider",
-                ));
-            }
-            let mut targets = Vec::with_capacity(failover.providers.len());
-            for (index, target_name) in failover.providers.iter().enumerate() {
-                let target_model = if index == 0 { model } else { None };
-                targets.push(self.resolve_single_embedding(target_name, target_model)?);
-            }
-            return Ok(targets);
-        }
-
-        let name = name_override.unwrap_or_else(|| config.driver());
-        let resolved_model = resolve_embedding_model_id(name, config, model)?;
-        let provider = build_embedding_provider(name, config)?;
-        Ok(vec![ResolvedEmbeddingTarget {
-            provider_name: name.to_owned(),
-            model: resolved_model,
-            default_dimensions: config.embedding_dimensions(),
-            provider,
-        }])
-    }
-
-    fn resolve_single_embedding(&self, provider_name: &str, model: Option<&str>) -> Result<ResolvedEmbeddingTarget> {
-        let config = self.inner.settings.provider(provider_name).ok_or_else(|| {
-            Error::msg(format!(
-                "AI provider `{provider_name}` isn't defined in `config::ai::Ai`"
-            ))
-        })?;
-
-        let resolved_model = resolve_embedding_model_id(provider_name, config, model)?;
-        let provider = self.get_or_build_embedding(provider_name, config)?;
-
+        };
+        let model = model.filter(|id| !id.is_empty())
+            .or_else(|| config.embedding_model())
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| Error::msg(format!(
+                "AI provider `{name}` has no default embedding model configured; set `.embedding_model(..)` or pass `.model(..)`"
+            )))?;
+        let options_key = match config {
+            ProviderConfig::LaravelCloud(_) => "openai",
+            _ => config.driver(),
+        };
         Ok(ResolvedEmbeddingTarget {
-            provider_name: provider_name.to_owned(),
-            model: resolved_model,
+            provider_name: name,
+            model: model.to_owned(),
+            options_key: options_key.to_owned(),
             default_dimensions: config.embedding_dimensions(),
             provider,
         })
@@ -916,30 +807,10 @@ impl Registry {
     }
 }
 
-fn resolve_embedding_model_id(name: &str, config: &ProviderConfig, model: Option<&str>) -> Result<String> {
-    if let Some(model) = model
-        && !model.is_empty()
-    {
-        return Ok(model.to_owned());
-    }
-    if let Some(default_model) = config.embedding_model()
-        && !default_model.is_empty()
-    {
-        return Ok(default_model.to_owned());
-    }
-    match config {
-        ProviderConfig::Anthropic(_) => Err(Error::from(ProviderError::new(
-            name,
-            None,
-            format!(
-                "AI provider `{name}` doesn't support embeddings; configure `AI_EMBEDDINGS_PROVIDER` or select `openai`, `gemini`, `laravel-cloud`, or `ollama`"
-            ),
-            false,
-        ))),
-        _ => Err(Error::msg(format!(
-            "AI provider `{name}` has no default embedding model configured; set `.embedding_model(..)` or pass `.model(..)`"
-        ))),
-    }
+fn embedding_failover_error() -> Error {
+    Error::msg(
+        "embeddings require a single provider, not a failover list; use the same model for documents and queries",
+    )
 }
 
 fn build_embedding_provider(name: &str, config: &ProviderConfig) -> Result<Arc<dyn EmbeddingProvider>> {
@@ -966,8 +837,6 @@ fn build_embedding_provider(name: &str, config: &ProviderConfig) -> Result<Arc<d
             ),
             false,
         ))),
-        ProviderConfig::Failover(_) => Err(Error::msg(format!(
-            "`{name}` is a failover list, not a concrete provider"
-        ))),
+        ProviderConfig::Failover(_) => Err(embedding_failover_error()),
     }
 }

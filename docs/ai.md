@@ -164,7 +164,7 @@ GEMINI_API_KEY=your-api-key
 GEMINI_MODEL=gemini-4-neon
 ```
 
-Override the tier models with `GEMINI_CHEAPEST_MODEL` and `GEMINI_SMARTEST_MODEL`, override the embeddings model with `GEMINI_EMBEDDING_MODEL` (defaults to `gemini-embedding-001`), or set `GEMINI_URL` to use a custom base URL.
+Override the tier models with `GEMINI_CHEAPEST_MODEL` and `GEMINI_SMARTEST_MODEL`, override the embeddings model with `GEMINI_EMBEDDING_MODEL` (defaults to `gemini-embedding-2`), or set `GEMINI_URL` to use a custom base URL.
 
 <a name="ollama"></a>
 ### Ollama
@@ -1729,27 +1729,38 @@ pub async fn index_snippets() -> laravel::Result<()> {
 }
 ```
 
-Asymmetric retrieval models (such as Gemini) produce better search results when they know whether an input is a search query or an indexed document. Chain `.for_query()`, `.for_document()`, or `.purpose(EmbeddingPurpose::...)` on any call:
+When indexing articles for search, call `for_document` on the article and `for_query` on the search term. Laravel formats the text for models such as Gemini that distinguish between documents and queries:
 
 ```rust
 use laravel::ai;
 
-let doc_embedding = ai::embed("Full article body...").for_document().await?;
+let doc_embedding = ai::embed("Napa Valley has great wine.").for_document().await?;
 let query_embedding = ai::embed("best wineries in Napa").for_query().await?;
 ```
 
-You may also attach per-request HTTP headers, provider-specific options, a timeout, and runtime BYOK or failover providers on any embedding call:
+Use the same model and dimensions for your documents and queries. You can't reliably compare embeddings from different models, even if the vectors have the same length. For this reason, embedding requests accept a single provider. If you change models, generate new embeddings for your existing documents before searching them.
+
+If you're grouping articles by topic instead of searching them, you may tell Gemini how you plan to use the embeddings with `purpose`:
+
+```rust
+use laravel::ai::{self, EmbeddingPurpose};
+
+let articles = ai::embeddings(["Growing wine grapes", "Choosing a vineyard"])
+    .provider("gemini")
+    .purpose(EmbeddingPurpose::Clustering)
+    .await?;
+```
+
+If your customers supply their own API keys, you may configure the provider for a single request. You may also set a timeout, HTTP headers, and provider options:
 
 ```rust
 use laravel::ai;
-use laravel::config::ai::{Gemini, OpenAi};
+use laravel::config::ai::OpenAi;
 use laravel::time::ToSpan;
 use serde_json::json;
 
 let response = ai::embed("Summarize quarterly revenue trends.")
     .provider(OpenAi::with_api_key("user-openai-key"))
-    .fallback(Gemini::with_api_key("user-gemini-key"))
-    .fallback("ollama")
     .timeout(30.seconds())
     .header("X-Tenant-Id", "acme")
     .provider_option("openai", "user", json!("user-42"))
@@ -1781,7 +1792,9 @@ use laravel::config::ai::{Ai, OpenAiCompatible};
 <a name="multimodal-embeddings"></a>
 ### Multimodal embeddings
 
-In addition to text, Gemini supports embedding images, audio, PDFs, and video using the same `ai::Attachment` type used for [prompt attachments](#attachments). Pass an attachment directly to `ai::embed`, or chain `.input(...)` on `ai::embeddings` when a batch mixes text and media:
+Gemini's default embedding model, `gemini-embedding-2`, lets you search images, audio, PDFs, and video using text. If you indexed documents with the text-only `gemini-embedding-001` model, set `GEMINI_EMBEDDING_MODEL=gemini-embedding-001` until you're ready to reindex them.
+
+To embed a photo, pass an [attachment](#attachments) to `ai::embed`. If you'd like a separate vector for each item in a batch, call `input` for each attachment. To generate one vector for a photo and its caption together, use `EmbeddingInput::multimodal`:
 
 ```rust
 use laravel::ai::{self, Attachment, EmbeddingInput};
@@ -1812,19 +1825,29 @@ Attachments created from a local path or storage disk are read when the call run
 <a name="querying-embeddings"></a>
 ### Querying embeddings
 
-Once you generate embeddings, store them in a `vector` column in PostgreSQL (with `pgvector`) or MariaDB 11.7+. Define the column and its cosine-distance index in a [migration](migrations.md):
+You may store embeddings in a [vector column](schema.md#vector-columns) on PostgreSQL or MariaDB 11.7 and later. If you're using PostgreSQL, install `pgvector` on your server. Then, enable the extension in your [migration](migrations.md) before creating the table. MariaDB supports vectors without an extension.
+
+The column's dimensions must match the vectors your model returns. For example, OpenAI's `text-embedding-3-small` returns 1,536 dimensions by default:
 
 ```rust
-use laravel::db::schema;
+use laravel::db::{Driver, Transaction};
 
-schema::create("documents", |table| {
-    table.id();
-    table.string("title");
-    table.text("content");
-    table.vector("embedding", 1536).index();
-    table.timestamps();
-})
-.await?;
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
+    if tx.driver() == Driver::Postgres {
+        tx.schema().ensure_vector_extension().await?;
+    }
+
+    tx.schema()
+        .create("documents", |table| {
+            table.id();
+            table.string("title");
+            table.text("content");
+            table.boolean("published").default(false);
+            table.vector("embedding", 1536).index();
+            table.timestamps();
+        })
+        .await
+}
 ```
 
 Declare the column as `laravel::db::Vector` on your [model](models.md):
@@ -1843,7 +1866,22 @@ pub struct Document {
 }
 ```
 
-When you pass a plain string directly to `similar_to` or `cosine_distance`, Laravel embeds the query text automatically with caching enabled and runs the vector search in one call:
+When inserting a document with the [query builder](queries.md), pass its text to `db::vector`. Laravel generates the embedding before inserting the row. If you've already generated the embedding, you may pass `response.embedding` directly to `values!` instead:
+
+```rust
+use laravel::db::{self, values};
+
+db::table("documents")
+    .insert(values! {
+        title: "Napa Valley Guide",
+        content: "Napa Valley has great wine.",
+        published: true,
+        embedding: db::vector("Napa Valley has great wine."),
+    })
+    .await?;
+```
+
+When you pass a string to `similar_to` or `cosine_distance`, Laravel generates and caches the query embedding for you:
 
 ```rust
 use crate::models::Document;
@@ -1855,15 +1893,17 @@ let documents = Document::query()
     .await?;
 ```
 
-You may also pass a pre-computed `Embedding`, `EmbeddingResponse`, `db::Vector`, or `&[f32]` slice to `similar_to` or `cosine_distance`. When you reuse the same `cosine_distance` expression across `select`, `filter`, and `order_by`, Laravel deduplicates the text and makes a single embedding request:
+You may also pass an `Embedding`, `EmbeddingResponse`, `db::Vector`, or `&[f32]` to either method. To retrieve the distance alongside each title, use the query builder. Laravel embeds the search term only once, even though the query uses the distance three times:
 
 ```rust
+use laravel::db;
+
 use crate::models::Document;
 
 let distance = Document::embedding.cosine_distance("best wineries in Napa Valley");
 
-let documents = Document::query()
-    .select((Document::title, distance.clone().alias("distance")))
+let documents: Vec<(String, f64)> = db::table("documents")
+    .select(("title", distance.clone().alias("distance")))
     .filter(distance.clone().le(0.3))
     .order_by(distance)
     .limit(10)
@@ -1871,33 +1911,19 @@ let documents = Document::query()
     .await?;
 ```
 
-To store an embedding when inserting rows with the [query builder](queries.md), pass `response.embedding` or `db::vector(&article.content)` directly inside `values!`:
-
-```rust
-use laravel::db::{self, values};
-
-db::table("documents")
-    .insert(values! {
-        title: "Napa Valley Guide",
-        content: "Napa Valley has great wine.",
-        embedding: db::vector("Napa Valley has great wine."),
-    })
-    .await?;
-```
-
 <a name="similarity-search-tool"></a>
 ### Similarity search tool
 
-To let an agent search your application's vector columns on demand during a conversation, pass a model's typed vector column (such as `Document::embedding`) to `ai::tools::similarity_search`. Because `Document::embedding` carries both the model and column type, passing a non-vector column is caught at compile time:
+To let an agent search your documentation, pass the model's vector column to `tools::similarity_search`. The tool returns the matching records to the agent without the vector column. Use `query` to restrict which records the agent may read. For example, you might only want to include published articles:
 
 ```rust
 use laravel::ai::{self, Agent, Tools, tools};
 
 use crate::models::Document;
 
-#[ai::agent(model = "claude-sonnet-5-5")]
 pub struct DocsAgent;
 
+#[ai::agent(model = "claude-sonnet-5-5")]
 impl Agent for DocsAgent {
     type Output = String;
 
@@ -1917,7 +1943,7 @@ impl Agent for DocsAgent {
 }
 ```
 
-When you need custom search logic, such as combining vector similarity with full-text search or querying an external index, pass an async closure to `ai::tools::similarity_search_fn`:
+If you'd like to choose which fields the agent receives, pass a closure to `tools::similarity_search_fn`. For example, a tool that recommends articles may only need to return their titles:
 
 ```rust
 use laravel::ai::{self, Tools, tools};
@@ -1926,19 +1952,20 @@ use crate::models::Document;
 
 let search = tools::similarity_search_fn(
     "search_docs",
-    "Search documentation articles by semantic meaning.",
+    "Find published articles to recommend.",
     |query| async move {
         Document::query()
+            .filter(Document::published.eq(true))
             .similar_to(Document::embedding, query, 0.5)
             .limit(5)
-            .get()
+            .pluck(Document::title)
             .await
     },
 );
 
 let reply = ai::agent("Answer questions about our docs.")
     .tools(Tools::new().with(search))
-    .prompt("How do I configure Redis?")
+    .prompt("Which articles cover Redis configuration?")
     .await?;
 ```
 
@@ -2007,7 +2034,7 @@ let response = ai::embeddings(document_chunks)
 
 Laravel also deduplicates identical inputs within a single batch by default, embedding each unique input once and fanning the vector out to every matching position. Pass `.deduplicate(false)` if you want every element sent verbatim.
 
-When indexing tens of thousands of chunks, holding every vector in memory until the job finishes can use unnecessary RAM. Call `.stream()` instead to process each completed `EmbeddingBatch` (carrying its starting `offset` and `embeddings`) as soon as it arrives:
+If you'd like to store each batch as soon as it finishes, call `stream`. Concurrent batches may finish out of order. Each `EmbeddingBatch` includes the `offset` of its first input so you can match the embeddings to the original documents:
 
 ```rust
 use futures_util::StreamExt;
@@ -2047,7 +2074,7 @@ let query = ai::embed("California wine tasting").await?;
 // Cosine similarity between two vectors...
 let score = query.embedding.cosine_similarity(&docs.embeddings[0]);
 
-// Truncate a 3072-dim Matryoshka vector down to 512 dims and L2-normalize...
+// Keep the first 512 dimensions and normalize the result...
 let compact = query.embedding.truncate(512);
 
 // Rank a batch by descending cosine similarity -> Vec<(index, score)>...
@@ -2068,7 +2095,7 @@ Laravel dispatches typed [events](events.md) in `laravel::ai::events` across eve
 - `ToolApprovalRequested`: dispatched whenever a run pauses awaiting approval.
 - `AgentFailedOver`: dispatched when a failover provider switches from one target to the next during text generation.
 - `GeneratingEmbeddings` and `EmbeddingsGenerated`: dispatched before and after embedding generation, carrying input count, dimensions, `Usage`, `cache_hits`, and `cache_misses`.
-- `EmbeddingsFailed` and `EmbeddingsFailedOver`: dispatched when an embedding request fails or fails over to another provider.
+- `EmbeddingsFailed`: dispatched when the embedding provider returns an error.
 
 Every run also emits `tracing` spans (`ai.prompt`, `ai.step`, `ai.tool`, and `ai.embed`) tagged with OpenTelemetry semantic attributes (`gen_ai.agent.name`, `gen_ai.system`, `gen_ai.request.model`, `gen_ai.tool.name`, and `gen_ai.embeddings.dimension.count`). To export them, see the [tracing guide](tracing.md).
 
@@ -2194,7 +2221,7 @@ You can also assert that no agent was prompted at all with `fake.assert_nothing_
 <a name="testing-embeddings"></a>
 ### Testing embeddings
 
-Call `ai::fake_embeddings()` in your tests to intercept every `ai::embed`, `ai::embeddings`, and string-based `similar_to` database query until the returned guard drops. By default, the fake generates deterministic, L2-normalized vectors hashed from each input's content and sized to the requested dimensions (defaulting to 1536), so identical strings produce identical vectors and cosine similarity works in tests without writing float arrays by hand:
+Call `ai::fake_embeddings()` to test code that calls `ai::embed`, `ai::embeddings`, or `similar_to` with a search term. The fake uses its own in-memory cache until the guard drops, so your tests won't read or replace real embeddings. By default, the fake returns the same vector as `ai::fake_embedding_for` for the same text and dimensions:
 
 ```rust
 use laravel::ai;
@@ -2232,7 +2259,7 @@ let fake = ai::fake_embeddings()
             .iter()
             .map(|input| ai::fake_embedding_for(
                 input.as_text().unwrap_or_default(),
-                req.dimensions.unwrap_or(1536),
+                req.dimensions.unwrap_or(1536) as usize,
             ))
             .collect()
     })

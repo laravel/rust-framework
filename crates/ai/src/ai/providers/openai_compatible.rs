@@ -48,15 +48,7 @@ impl OpenAiCompatibleProvider {
         if let Some(dimensions) = request.dimensions {
             body.insert("dimensions".into(), json!(dimensions));
         }
-        if let Some(extra) = request
-            .provider_options
-            .for_provider(&request.provider)
-            .or_else(|| request.provider_options.for_provider("openai_compatible"))
-        {
-            for (k, v) in extra {
-                body.insert(k.clone(), v.clone());
-            }
-        }
+        body.extend(request.provider_options.clone());
 
         let mut req = client::post(self.embeddings_endpoint()).json(Value::Object(body));
         if let Some(api_key) = self.config.api_key.as_deref().filter(|k| !k.is_empty()) {

@@ -1,11 +1,10 @@
 //! Vector embeddings: single and batch generation, multimodal inputs, caching, concurrent
-//! batching, failover, and pure-Rust vector math.
+//! batching, and pure-Rust vector math.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::future::IntoFuture;
 use std::ops::Deref;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt as _;
@@ -13,13 +12,12 @@ use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 use jiff::ZonedDateTimeArithmetic;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 use tracing::Instrument as _;
 
 use super::config::EmbeddingsCache;
 use super::embedding_fake::{EmbeddingRecording, RecordedEmbedding};
-use super::error::is_failoverable;
 use super::events;
 use super::message::{Attachment, AttachmentSource, Usage};
 use super::provider::{IntoProvider, ProviderTarget, Registry, ResolvedEmbeddingTarget};
@@ -28,7 +26,7 @@ use crate::clock::exact_duration;
 use crate::context::Context;
 use crate::{Error, Result};
 
-const CACHE_KEY_PREFIX: &str = "ai:embeddings:v1:";
+const CACHE_KEY_PREFIX: &str = "ai:embeddings:v2:";
 
 /// A dense floating-point embedding vector produced by an AI embedding model.
 ///
@@ -194,7 +192,14 @@ impl From<crate::db::Vector> for Embedding {
 #[cfg(feature = "database")]
 impl From<Embedding> for crate::db::Expr {
     fn from(embedding: Embedding) -> Self {
-        crate::db::vector(embedding.as_slice())
+        crate::db::Vector::from(embedding).into()
+    }
+}
+
+#[cfg(feature = "database")]
+impl From<Embedding> for crate::db::Value<'_> {
+    fn from(embedding: Embedding) -> Self {
+        crate::db::Vector::from(embedding).into()
     }
 }
 
@@ -483,14 +488,13 @@ impl EmbeddingPurpose {
 /// Internal request passed to a built-in [`EmbeddingProvider`](super::provider::EmbeddingProvider).
 #[derive(Debug, Clone)]
 pub(crate) struct EmbeddingRequest {
-    pub(crate) provider: String,
     pub(crate) model: String,
     pub(crate) inputs: Vec<EmbeddingInput>,
     pub(crate) dimensions: Option<u32>,
     pub(crate) purpose: EmbeddingPurpose,
     pub(crate) timeout: Option<Duration>,
     pub(crate) headers: BTreeMap<String, String>,
-    pub(crate) provider_options: ProviderOptions,
+    pub(crate) provider_options: Map<String, Value>,
 }
 
 /// Internal response returned by a built-in [`EmbeddingProvider`](super::provider::EmbeddingProvider).
@@ -656,7 +660,6 @@ enum CacheMode {
 #[derive(Debug, Clone)]
 struct EmbeddingCallOptions {
     provider: Option<ProviderTarget>,
-    fallbacks: Vec<ProviderTarget>,
     model: Option<String>,
     dimensions: Option<u32>,
     purpose: EmbeddingPurpose,
@@ -674,7 +677,6 @@ impl Default for EmbeddingCallOptions {
     fn default() -> Self {
         Self {
             provider: None,
-            fallbacks: Vec::new(),
             model: None,
             dimensions: None,
             purpose: EmbeddingPurpose::Default,
@@ -752,17 +754,9 @@ impl fmt::Debug for PendingEmbedding {
 }
 
 impl PendingEmbedding {
-    /// Override the provider for this call with a configured name (e.g. `"openai"`, `"gemini"`,
-    /// `"laravel-cloud"`, `"ollama"`), a runtime provider config (e.g. `OpenAi::with_api_key(..)`),
-    /// or a runtime [`failover`](super::failover) list.
+    /// Choose a single provider by name or pass a runtime configuration such as `OpenAi::with_api_key(..)`.
     pub fn provider(mut self, provider: impl IntoProvider) -> Self {
         self.inner = self.inner.provider(provider);
-        self
-    }
-
-    /// Append a fallback provider to try if the primary provider fails with a failoverable error.
-    pub fn fallback(mut self, provider: impl IntoProvider) -> Self {
-        self.inner = self.inner.fallback(provider);
         self
     }
 
@@ -906,16 +900,9 @@ impl PendingEmbeddings {
         self
     }
 
-    /// Override the provider for this call with a configured name, runtime provider config, or
-    /// failover list.
+    /// Choose a single provider by name or pass a runtime configuration for the entire batch.
     pub fn provider(mut self, provider: impl IntoProvider) -> Self {
         self.options.provider = Some(provider.into_provider());
-        self
-    }
-
-    /// Append a fallback provider to try if the primary provider fails with a failoverable error.
-    pub fn fallback(mut self, provider: impl IntoProvider) -> Self {
-        self.options.fallbacks.push(provider.into_provider());
         self
     }
 
@@ -1038,22 +1025,18 @@ impl PendingEmbeddings {
         self
     }
 
-    /// Stream completed chunks as they finish so bulk indexing pipelines can persist embeddings
-    /// incrementally with bounded memory.
+    /// Yield batches in completion order. Use [`EmbeddingBatch::offset`] to match each batch
+    /// to the original inputs when requests run concurrently.
     pub fn stream(self) -> BoxStream<'static, Result<EmbeddingBatch>> {
         let PendingEmbeddings { inputs, options } = self;
         let context = Context::current();
-        let batch_size = options.batch.unwrap_or(100).max(1);
-        let concurrency = options.concurrency.max(1);
+        let batch_size = options.batch.unwrap_or(100).min(inputs.len()).max(1);
+        let concurrency = options.concurrency;
 
-        let chunks: Vec<(usize, Vec<EmbeddingInput>)> = inputs
+        let stream = futures_util::stream::iter(inputs)
             .chunks(batch_size)
             .enumerate()
-            .map(|(idx, slice)| (idx * batch_size, slice.to_vec()))
-            .collect();
-
-        let stream = futures_util::stream::iter(chunks)
-            .map(move |(offset, chunk_inputs)| {
+            .map(move |(index, chunk_inputs)| {
                 let mut chunk_options = options.clone();
                 chunk_options.concurrency = 1;
                 let context = context.clone();
@@ -1064,7 +1047,7 @@ impl PendingEmbeddings {
                         None => run.await?,
                     };
                     Ok(EmbeddingBatch {
-                        offset,
+                        offset: index * batch_size,
                         embeddings: response.embeddings,
                         usage: response.usage,
                         provider: response.provider,
@@ -1074,7 +1057,7 @@ impl PendingEmbeddings {
                     })
                 }
             })
-            .buffered(concurrency);
+            .buffer_unordered(concurrency);
 
         Box::pin(stream)
     }
@@ -1122,39 +1105,22 @@ fn resolve_cache_settings(config: &EmbeddingsCache, options: &EmbeddingCallOptio
     }
 }
 
-fn combined_target(options: &EmbeddingCallOptions) -> Option<ProviderTarget> {
-    if options.fallbacks.is_empty() {
-        return options.provider.clone();
-    }
-    let mut target = options.provider.clone().unwrap_or_else(|| {
-        ProviderTarget::from(Registry::current().map_or_else(
-            || "openai".to_owned(),
-            |reg| reg.default_embeddings_provider_name().to_owned(),
-        ))
-    });
-    for fallback in &options.fallbacks {
-        target = target.or(fallback.clone());
-    }
-    Some(target)
-}
-
 async fn execute_embeddings(
     mut inputs: Vec<EmbeddingInput>,
     options: EmbeddingCallOptions,
 ) -> Result<EmbeddingsResponse> {
     let invocation_id = ulid::Ulid::new().to_string().to_ascii_lowercase();
     let registry = Registry::expect("laravel::ai::embeddings()");
-    let target = combined_target(&options);
+    let target = registry.resolve_embedding_target(options.provider.as_ref(), options.model.as_deref())?;
     let active_fake = registry.embedding_fakes().active();
 
     // Fast path for empty input batches...
     if inputs.is_empty() {
-        let (provider, model, _) = registry.preview_embedding_target(target.as_ref(), options.model.as_deref());
         return Ok(EmbeddingsResponse {
             embeddings: Vec::new(),
             usage: Usage::default(),
-            provider,
-            model,
+            provider: target.provider_name,
+            model: target.model,
             cache_hits: 0,
             cache_misses: 0,
         });
@@ -1165,52 +1131,49 @@ async fn execute_embeddings(
         input.resolve().await?;
     }
 
-    // Resolve targets (or preview names when faked so tests don't require live provider config)...
-    let (primary_provider, primary_model, primary_dims, targets) = if active_fake.is_some() {
-        let (provider, model, default_dims) =
-            registry.preview_embedding_target(target.as_ref(), options.model.as_deref());
-        (provider, model, options.dimensions.or(default_dims), None)
-    } else {
-        let resolved = registry.resolve_embedding_target(target.as_ref(), options.model.as_deref())?;
-        let first = resolved
-            .first()
-            .ok_or_else(|| Error::msg("no AI embedding providers resolved"))?;
-        (
-            first.provider_name.clone(),
-            first.model.clone(),
-            options.dimensions.or(first.default_dimensions),
-            Some(Arc::new(resolved)),
-        )
-    };
-
     let cache_settings = resolve_cache_settings(registry.embeddings_cache(), &options);
+    let provider_options = options
+        .provider_options
+        .for_provider(&target.provider_name)
+        .or_else(|| options.provider_options.for_provider(&target.options_key))
+        .cloned()
+        .unwrap_or_default();
+    let dimensions = options.dimensions.or(target.default_dimensions);
     let span = tracing::info_span!(
         "ai.embed",
         "gen_ai.operation.name" = "embeddings",
-        "gen_ai.system" = %primary_provider,
-        "gen_ai.request.model" = %primary_model,
+        "gen_ai.system" = %target.provider_name,
+        "gen_ai.request.model" = %target.model,
         "ai.embeddings.input_count" = inputs.len() as u64,
         "gen_ai.embeddings.dimension.count" = tracing::field::Empty,
         "gen_ai.usage.input_tokens" = tracing::field::Empty,
         "ai.embeddings.cache_hits" = tracing::field::Empty,
     );
-    if let Some(dims) = primary_dims {
+    if let Some(dims) = dimensions {
         span.record("gen_ai.embeddings.dimension.count", u64::from(dims));
     }
 
     async move {
         dispatch_event(events::GeneratingEmbeddings {
             invocation_id: invocation_id.clone(),
-            provider: primary_provider.clone(),
-            model: primary_model.clone(),
+            provider: target.provider_name.clone(),
+            model: target.model.clone(),
             input_count: inputs.len(),
-            dimensions: primary_dims,
+            dimensions,
         })
         .await;
 
         let deadline = options.timeout.map(|d| Instant::now() + d);
         let cache_repo = if cache_settings.enabled {
-            Some(resolve_cache_repo(cache_settings.store.as_deref())?)
+            let manager = crate::cache::manager();
+            let store = cache_settings
+                .store
+                .as_deref()
+                .unwrap_or_else(|| manager.default_store_name());
+            Some(match &active_fake {
+                Some(fake) => fake.cache(store),
+                None => manager.store(store)?,
+            })
         } else {
             None
         };
@@ -1218,11 +1181,11 @@ async fn execute_embeddings(
         // Batch-level cache lookup (`individually == false`)...
         let batch_cache_key = if cache_settings.enabled && !cache_settings.individually {
             let key = build_batch_cache_key(
-                &primary_provider,
-                &primary_model,
-                primary_dims,
+                &target.provider_name,
+                &target.model,
+                dimensions,
                 options.purpose,
-                &options.provider_options,
+                &provider_options,
                 &inputs,
             );
             if let Some(repo) = &cache_repo
@@ -1238,8 +1201,8 @@ async fn execute_embeddings(
                 }
                 dispatch_event(events::EmbeddingsGenerated {
                     invocation_id,
-                    provider: primary_provider.clone(),
-                    model: primary_model.clone(),
+                    provider: target.provider_name.clone(),
+                    model: target.model.clone(),
                     input_count: count,
                     dimensions: reported_dims,
                     usage: Usage::default(),
@@ -1250,8 +1213,8 @@ async fn execute_embeddings(
                 return Ok(EmbeddingsResponse {
                     embeddings: cached_vectors,
                     usage: Usage::default(),
-                    provider: primary_provider,
-                    model: primary_model,
+                    provider: target.provider_name,
+                    model: target.model,
                     cache_hits: count,
                     cache_misses: 0,
                 });
@@ -1271,11 +1234,11 @@ async fn execute_embeddings(
                 .iter()
                 .map(|input| {
                     build_input_cache_key(
-                        &primary_provider,
-                        &primary_model,
-                        primary_dims,
+                        &target.provider_name,
+                        &target.model,
+                        dimensions,
                         options.purpose,
-                        &options.provider_options,
+                        &provider_options,
                         input,
                     )
                 })
@@ -1310,8 +1273,8 @@ async fn execute_embeddings(
             }
             dispatch_event(events::EmbeddingsGenerated {
                 invocation_id,
-                provider: primary_provider.clone(),
-                model: primary_model.clone(),
+                provider: target.provider_name.clone(),
+                model: target.model.clone(),
                 input_count: embeddings.len(),
                 dimensions: reported_dims,
                 usage: Usage::default(),
@@ -1322,8 +1285,8 @@ async fn execute_embeddings(
             return Ok(EmbeddingsResponse {
                 embeddings,
                 usage: Usage::default(),
-                provider: primary_provider,
-                model: primary_model,
+                provider: target.provider_name,
+                model: target.model,
                 cache_hits,
                 cache_misses: 0,
             });
@@ -1351,31 +1314,30 @@ async fn execute_embeddings(
             }
         }
 
-        // Dispatch to active fake or live providers (with automatic chunking + concurrency)...
-        let (unique_embeddings, total_usage, used_provider, used_model) = if let Some(fake) = active_fake {
-            run_with_fake(
-                &fake,
-                &unique_inputs,
-                &primary_provider,
-                &primary_model,
-                primary_dims,
-                &options,
-            )?
-        } else {
-            let targets = targets.expect("targets resolved when no fake active");
-            let outcome = run_with_providers(&invocation_id, targets, unique_inputs, &options, deadline).await;
-            match outcome {
-                Ok(ok) => ok,
-                Err((error, failed_provider, failed_model)) => {
-                    dispatch_event(events::EmbeddingsFailed {
-                        invocation_id,
-                        provider: failed_provider,
-                        model: failed_model,
-                        error: error.to_string(),
-                    })
-                    .await;
-                    return Err(error);
-                }
+        let outcome = generate_batches(
+            &target,
+            active_fake.as_deref(),
+            unique_inputs,
+            &options,
+            &provider_options,
+            deadline,
+        )
+        .await;
+        let EmbeddingProviderResponse {
+            embeddings: unique_embeddings,
+            usage: total_usage,
+            model: used_model,
+        } = match outcome {
+            Ok(response) => response,
+            Err(error) => {
+                dispatch_event(events::EmbeddingsFailed {
+                    invocation_id,
+                    provider: target.provider_name,
+                    model: target.model,
+                    error: error.to_string(),
+                })
+                .await;
+                return Err(error);
             }
         };
 
@@ -1422,7 +1384,7 @@ async fn execute_embeddings(
 
         dispatch_event(events::EmbeddingsGenerated {
             invocation_id,
-            provider: used_provider.clone(),
+            provider: target.provider_name.clone(),
             model: used_model.clone(),
             input_count: embeddings.len(),
             dimensions: reported_dims,
@@ -1435,7 +1397,7 @@ async fn execute_embeddings(
         Ok(EmbeddingsResponse {
             embeddings,
             usage: total_usage,
-            provider: used_provider,
+            provider: target.provider_name,
             model: used_model,
             cache_hits,
             cache_misses,
@@ -1445,197 +1407,81 @@ async fn execute_embeddings(
     .await
 }
 
-fn run_with_fake(
-    fake: &EmbeddingRecording,
-    unique_inputs: &[EmbeddingInput],
-    provider: &str,
-    model: &str,
-    dimensions: Option<u32>,
-    options: &EmbeddingCallOptions,
-) -> Result<(Vec<Embedding>, Usage, String, String)> {
-    let chunk_size = options.batch.unwrap_or(unique_inputs.len()).max(1);
-    let mut all_embeddings = Vec::with_capacity(unique_inputs.len());
-    let mut total_usage = Usage::default();
-
-    for chunk in unique_inputs.chunks(chunk_size) {
-        let recorded = RecordedEmbedding {
-            inputs: chunk.to_vec(),
-            provider: provider.to_owned(),
-            model: model.to_owned(),
-            dimensions,
-            purpose: options.purpose,
-            headers: options.headers.clone(),
-        };
-        let (vecs, usage) = fake.respond(&recorded)?;
-        if vecs.len() != chunk.len() {
-            return Err(Error::msg(format!(
-                "faked embeddings reply returned {} vector(s) for {} input(s)",
-                vecs.len(),
-                chunk.len()
-            )));
-        }
-        all_embeddings.extend(vecs);
-        total_usage = total_usage.merge(&usage);
-    }
-
-    Ok((all_embeddings, total_usage, provider.to_owned(), model.to_owned()))
-}
-
-async fn run_with_providers(
-    invocation_id: &str,
-    targets: Arc<Vec<ResolvedEmbeddingTarget>>,
+async fn generate_batches(
+    target: &ResolvedEmbeddingTarget,
+    fake: Option<&EmbeddingRecording>,
     unique_inputs: Vec<EmbeddingInput>,
     options: &EmbeddingCallOptions,
+    provider_options: &Map<String, Value>,
     deadline: Option<Instant>,
-) -> std::result::Result<(Vec<Embedding>, Usage, String, String), (Error, String, String)> {
-    let provider_max = targets.first().and_then(|t| t.provider.max_batch_size());
-    let chunk_size = match (options.batch, provider_max) {
-        (Some(user), Some(max)) => user.min(max).max(1),
-        (Some(user), None) => user.max(1),
-        (None, Some(max)) => max.max(1),
-        (None, None) => unique_inputs.len().max(1),
-    };
-
-    let chunks: Vec<Vec<EmbeddingInput>> = unique_inputs
+) -> Result<EmbeddingProviderResponse> {
+    let count = unique_inputs.len();
+    let max = target.provider.max_batch_size().unwrap_or(count).min(count);
+    let chunk_size = options.batch.unwrap_or(max).min(max).max(1);
+    let dimensions = options.dimensions.or(target.default_dimensions);
+    let mut results = futures_util::stream::iter(unique_inputs)
         .chunks(chunk_size)
-        .map(<[EmbeddingInput]>::to_vec)
-        .collect();
-    let concurrency = options.concurrency.max(1);
-    let context = Context::current();
-    let options = Arc::new(options.clone());
-    let invocation_id = invocation_id.to_owned();
-
-    let mut results = futures_util::stream::iter(chunks)
-        .map(|chunk| {
-            let targets = Arc::clone(&targets);
-            let options = Arc::clone(&options);
-            let invocation_id = invocation_id.clone();
-            let context = context.clone();
-            async move {
-                let fut = execute_chunk_with_failover(&invocation_id, &targets, chunk, &options, deadline);
-                match context {
-                    Some(ctx) => ctx.scope(fut).await,
-                    None => fut.await,
+        .map(|chunk| async move {
+            let input_count = chunk.len();
+            let response = if let Some(fake) = fake {
+                let (embeddings, usage) = fake.respond(&RecordedEmbedding {
+                    inputs: chunk,
+                    provider: target.provider_name.clone(),
+                    model: target.model.clone(),
+                    dimensions,
+                    purpose: options.purpose,
+                    headers: options.headers.clone(),
+                })?;
+                EmbeddingProviderResponse {
+                    embeddings,
+                    usage,
+                    model: target.model.clone(),
                 }
+            } else {
+                let timeout = deadline.map(|end| end.saturating_duration_since(Instant::now()));
+                if timeout == Some(Duration::ZERO) {
+                    return Err(Error::msg("AI embeddings request timed out"));
+                }
+                let request = EmbeddingRequest {
+                    model: target.model.clone(),
+                    inputs: chunk,
+                    dimensions,
+                    purpose: options.purpose,
+                    timeout,
+                    headers: options.headers.clone(),
+                    provider_options: provider_options.clone(),
+                };
+                let call = target.provider.embed(&request);
+                match timeout {
+                    Some(duration) => tokio::time::timeout(duration, call)
+                        .await
+                        .map_err(|_| Error::msg("AI embeddings request timed out"))??,
+                    None => call.await?,
+                }
+            };
+            if response.embeddings.len() != input_count {
+                return Err(Error::msg(format!(
+                    "AI provider `{}` returned {} embedding(s) for {input_count} input(s)",
+                    target.provider_name,
+                    response.embeddings.len()
+                )));
             }
+            Ok(response)
         })
-        .buffered(concurrency);
+        .buffered(options.concurrency.max(1));
 
-    let mut all_embeddings = Vec::with_capacity(unique_inputs.len());
-    let mut total_usage = Usage::default();
-    let mut used_provider = targets[0].provider_name.clone();
-    let mut used_model = targets[0].model.clone();
-
-    while let Some(chunk_outcome) = results.next().await {
-        let (embeddings, usage, provider, model) = chunk_outcome?;
-        all_embeddings.extend(embeddings);
-        total_usage = total_usage.merge(&usage);
-        used_provider = provider;
-        used_model = model;
+    let mut batch = EmbeddingProviderResponse {
+        embeddings: Vec::with_capacity(count),
+        usage: Usage::default(),
+        model: target.model.clone(),
+    };
+    while let Some(result) = results.next().await {
+        let response = result?;
+        batch.embeddings.extend(response.embeddings);
+        batch.usage = batch.usage.merge(&response.usage);
+        batch.model = response.model;
     }
-
-    Ok((all_embeddings, total_usage, used_provider, used_model))
-}
-
-async fn execute_chunk_with_failover(
-    invocation_id: &str,
-    targets: &[ResolvedEmbeddingTarget],
-    inputs: Vec<EmbeddingInput>,
-    options: &EmbeddingCallOptions,
-    deadline: Option<Instant>,
-) -> std::result::Result<(Vec<Embedding>, Usage, String, String), (Error, String, String)> {
-    let mut last_error: Option<(Error, String, String)> = None;
-
-    for (index, target) in targets.iter().enumerate() {
-        let remaining_timeout = match deadline {
-            Some(dl) => match dl.checked_duration_since(Instant::now()) {
-                Some(rem) if !rem.is_zero() => Some(rem),
-                _ => {
-                    return Err((
-                        Error::msg("AI embeddings request timed out"),
-                        target.provider_name.clone(),
-                        target.model.clone(),
-                    ));
-                }
-            },
-            None => None,
-        };
-
-        let request = EmbeddingRequest {
-            provider: target.provider_name.clone(),
-            model: target.model.clone(),
-            inputs: inputs.clone(),
-            dimensions: options.dimensions.or(target.default_dimensions),
-            purpose: options.purpose,
-            timeout: remaining_timeout,
-            headers: options.headers.clone(),
-            provider_options: options.provider_options.clone(),
-        };
-
-        let call = target.provider.embed(&request);
-        let outcome = match remaining_timeout {
-            Some(dur) => match tokio::time::timeout(dur, call).await {
-                Ok(res) => res,
-                Err(_) => Err(Error::msg("AI embeddings request timed out")),
-            },
-            None => call.await,
-        };
-
-        match outcome {
-            Ok(response) => {
-                if response.embeddings.len() != inputs.len() {
-                    return Err((
-                        Error::msg(format!(
-                            "AI provider `{}` returned {} embedding(s) for {} input(s)",
-                            target.provider_name,
-                            response.embeddings.len(),
-                            inputs.len()
-                        )),
-                        target.provider_name.clone(),
-                        response.model,
-                    ));
-                }
-                return Ok((
-                    response.embeddings,
-                    response.usage,
-                    target.provider_name.clone(),
-                    response.model,
-                ));
-            }
-            Err(error) => {
-                let next_target = targets.get(index + 1);
-                if let Some(next) = next_target
-                    && is_failoverable(&error)
-                {
-                    dispatch_event(events::EmbeddingsFailedOver {
-                        invocation_id: invocation_id.to_owned(),
-                        from_provider: target.provider_name.clone(),
-                        to_provider: next.provider_name.clone(),
-                        error: error.to_string(),
-                    })
-                    .await;
-                    last_error = Some((error, target.provider_name.clone(), target.model.clone()));
-                    continue;
-                }
-                return Err((error, target.provider_name.clone(), target.model.clone()));
-            }
-        }
-    }
-
-    Err(last_error.unwrap_or_else(|| {
-        (
-            Error::msg("no AI embedding providers available"),
-            String::new(),
-            String::new(),
-        )
-    }))
-}
-
-fn resolve_cache_repo(store: Option<&str>) -> Result<crate::cache::Repository> {
-    match store {
-        Some(name) => crate::cache::store(name),
-        None => crate::cache::manager().default_store(),
-    }
+    Ok(batch)
 }
 
 fn build_input_cache_key(
@@ -1643,7 +1489,7 @@ fn build_input_cache_key(
     model: &str,
     dimensions: Option<u32>,
     purpose: EmbeddingPurpose,
-    provider_options: &ProviderOptions,
+    provider_options: &Map<String, Value>,
     input: &EmbeddingInput,
 ) -> String {
     let mut hasher = Sha256::new();
@@ -1658,7 +1504,7 @@ fn build_batch_cache_key(
     model: &str,
     dimensions: Option<u32>,
     purpose: EmbeddingPurpose,
-    provider_options: &ProviderOptions,
+    provider_options: &Map<String, Value>,
     inputs: &[EmbeddingInput],
 ) -> String {
     let mut hasher = Sha256::new();
@@ -1677,7 +1523,7 @@ fn hash_cache_header(
     model: &str,
     dimensions: Option<u32>,
     purpose: EmbeddingPurpose,
-    provider_options: &ProviderOptions,
+    provider_options: &Map<String, Value>,
 ) {
     hasher.update(b"p:");
     hasher.update((provider.len() as u64).to_le_bytes());
@@ -1694,9 +1540,8 @@ fn hash_cache_header(
     hasher.update(b"|u:");
     hasher.update(purpose.as_str().as_bytes());
     hasher.update(b"|o:");
-    if let Some(opts) = provider_options.for_provider(provider)
-        && let Ok(serialized) = serde_json::to_vec(opts)
-    {
+    if !provider_options.is_empty() {
+        let serialized = serde_json::to_vec(provider_options).expect("provider options are JSON values");
         hasher.update((serialized.len() as u64).to_le_bytes());
         hasher.update(serialized);
     }
