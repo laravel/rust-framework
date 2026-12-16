@@ -2,6 +2,10 @@
 
 ## [Unreleased](https://github.com/laravel/rust-framework/compare/v0.3.0...0.x)
 
+### Unique jobs
+
+Use `#[job(unique)]` to [ignore duplicate dispatches](docs/queues.md#unique-jobs) while a job is waiting or running. Return a `unique_id` to keep one job per record, or use `#[job(unique_for = 1.hours())]` to limit how long the lock lasts. [#1124](https://github.com/laravel/rust-framework/pull/1124)
+
 ### Relationship queries
 
 You can now [filter an eager load](docs/model-relationships.md#constraining-eager-loads) and decide whether to keep users who have no matching posts. [#1111](https://github.com/laravel/rust-framework/pull/1111)
@@ -17,10 +21,13 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 ### Added
 
 * [`RequirePassword`](docs/authentication.md#confirming-a-password) asks users to confirm their password before sensitive pages. `auth.confirm_password` records the confirmation, and `password_timeout` sets how long it lasts (3 hours by default). [#1214](https://github.com/laravel/rust-framework/pull/1214)
+* [Transaction observers](docs/database.md#observing-a-transaction) (`db::observe_transaction` and `Transaction::observe`) let you check or await whether a transaction or savepoint committed, rolled back, or ended with an unknown outcome, even if an after-commit callback fails.
+* [`context::on_finish` and `context::on_finish_for`](docs/context.md#finish-callbacks) let handlers and packages run async cleanup or flush buffered changes once a request, command, job, scheduled task, background task, or streamed response producer finishes. [#1183](https://github.com/laravel/rust-framework/pull/1183)
 * [`chunk_by_id` and `lazy_by_id`](docs/queries.md#chunking-and-streaming) now support UUID, ULID, and string keys. If a page ends with a NULL key, the stream returns an error instead of silently skipping the remaining rows.
 * [Conditional validation rules](docs/validation.md#conditional-rules) now match any value in an array, vector, or slice. You may pass enum variants directly, as in `required_if(status, [Status::Shipped, Status::Delivered])`. To keep comparing an entire array, use `required_if(ids, json!([1, 2]))`. [#1201](https://github.com/laravel/rust-framework/pull/1201)
 * [`event::has_listeners::<OrderPlaced>()`](docs/events.md#dispatching-events) lets you skip work that only registered listeners need. [#1181](https://github.com/laravel/rust-framework/pull/1181)
 * [Batch tests](docs/queues.md#testing-batches) can assert directly on batched jobs, including jobs inside chains within a batch, with `assert_batched_job`, `assert_batched_job_where`, `assert_batched_job_times`, and `batched_jobs`.
+* [`View::with_value`](docs/views.md#passing-minijinja-values) passes a `minijinja::Value`, such as an object with methods, to a template without serializing it to JSON. [#1206](https://github.com/laravel/rust-framework/pull/1206)
 * [Laravel Precognition](docs/validation.md#precognition) lets Inertia validate fields as users fill out a form. Call `precognitive()` on a route or group to check the rules on `Valid<T>` without running the handler. [#1127](https://github.com/laravel/rust-framework/pull/1127)
 * [Optional filters](docs/queries.md#combining-conditions) skip missing values with `eq_if_some` and `contains_if_some`. `db::any_present` joins conditions with `or` and skips the group when none apply.
 * [Isolatable commands](docs/console.md#isolatable-commands) let callers pass `--isolated` to skip a command when another instance holds the lock. Use `#[command("reports:generate", isolated)]` to take the lock on every run. [#1123](https://github.com/laravel/rust-framework/pull/1123)
@@ -45,6 +52,7 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 * [Social login](docs/social-login.md#dynamic-client-credentials) can use a different OAuth client and callback URL for each login, such as a client stored in your database. Pass it to `social::provider(..).client(..)` before `redirect()` and `user()`. [#1205](https://github.com/laravel/rust-framework/pull/1205)
 * `#[derive(laravel::Enum)]` exposes `VARIANTS` in declaration order. [#439](https://github.com/laravel/rust-framework/pull/439)
 * Packages can [register additional service providers](docs/packages.md#registering-additional-providers) without asking applications to register each one. [#976](https://github.com/laravel/rust-framework/pull/976)
+* [`console.search`](docs/console.md#searching) runs a query each time the user types and returns the value of the result they pick, such as a user's ID. Commands no longer need to load every record into a `choice` menu. Tests answer it with `expects_search`.
 
 ### Changed
 
@@ -54,9 +62,11 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 * `first_or_create` and `update_or_create` now require a lookup condition at compile time. [#1066](https://github.com/laravel/rust-framework/pull/1066)
 * `queue:clear` asks for confirmation in production. Pass `--force` in unattended scripts. [#826](https://github.com/laravel/rust-framework/pull/826)
 * `Decimal::round` rounds halfway values away from zero. [#386](https://github.com/laravel/rust-framework/pull/386)
+* Multipart bodies not read as a Laravel form, such as with Axum's `Multipart`, are now held to `LimitBody` instead of `LimitUploads`.
 
 ### Fixed
 
+* On PostgreSQL and SQLite, `cursor_paginate` now uses a row comparison when every ordered column sorts in the same direction, and bounds the first column when sort directions are mixed, so deep pages seek into a composite index instead of scanning every row before the cursor.
 * `required_if`, `required_if_accepted`, `required_if_declined`, `prohibited_if_accepted`, and `prohibited_if_declined` now read an unchecked checkbox's `#[serde(default)]` value. For example, `required_if(same_as_shipping, false)` applies when a browser leaves the box out of the form. If Laravel can't decode a parent object, conditional rules ignore its nested fields.
 * `load`, `load_missing`, `load_count` and the other aggregate loaders now query each model's own connection when a list holds models from several connections. Before, the whole list read from the first model's connection, so models that shared a key could receive another connection's records. Nested relations in `load_missing` follow the same rule. [#1191](https://github.com/laravel/rust-framework/pull/1191)
 * On MySQL and MariaDB, writing a date, time, timestamp, or bytes into a JSON path now stores the same JSON as PostgreSQL and SQLite, such as `"2026-12-14T10:00:00Z"`, instead of a MySQL datetime without its offset or a base64 string. [#1200](https://github.com/laravel/rust-framework/pull/1200)

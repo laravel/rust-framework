@@ -14,7 +14,7 @@ use std::{sync::Arc, time::SystemTime};
 
 #[derive(Clone)]
 pub(crate) struct S3 {
-    pub config: S3Disk,
+    pub config: Arc<S3Disk>,
     client: Arc<tokio::sync::OnceCell<Client>>,
 }
 
@@ -25,7 +25,7 @@ impl S3 {
             config.prefix.push('/');
         }
         Ok(Self {
-            config,
+            config: Arc::new(config),
             client: Arc::new(tokio::sync::OnceCell::new()),
         })
     }
@@ -419,7 +419,7 @@ mod tests {
         #[case] connect: Option<Duration>,
         #[case] attempt: Option<Duration>,
     ) {
-        let s3 = S3::new(disk.credentials("storage-test", "storage-test-secret"));
+        let s3 = S3::new(disk.credentials("storage-test", "storage-test-secret")).unwrap();
         let timeouts = s3.client().await.config().timeout_config().unwrap();
 
         assert_eq!(timeouts.connect_timeout(), connect);
