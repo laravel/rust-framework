@@ -1689,7 +1689,58 @@ Every run also emits `tracing` spans (`ai.prompt`, `ai.step`, and `ai.tool`) tag
 <a name="testing"></a>
 ## Testing
 
-Call `MyAgent::fake()` in your tests to replace real provider calls for that agent with deterministic replies and inspect what your application prompted. Multiple typed agent fakes can be active in the same test, and each stays active until its guard drops:
+Call `MyAgent::fake()` in your tests to replace real provider calls for that agent with deterministic replies and inspect what your application prompted. Multiple typed agent fakes can be active in the same test, and each stays active until its guard drops.
+
+For straightforward prompts, chain `.reply(...)` with a fixed reply (either a string or the agent's structured `Output` type), or `.reply_with(...)` to compute a reply dynamically from the incoming prompt:
+
+```rust
+use laravel::ai::Agent;
+use laravel::testing::prelude::*;
+use serde_json::json;
+
+use crate::ai::agents::SupportAgent;
+
+#[laravel::test]
+async fn support_endpoint_prompts_the_agent(app: Application) {
+    let fake = SupportAgent::fake()
+        .reply("Your subscription renews on the 1st of each month.")
+        .prevent_stray_prompts();
+
+    app.post("/support/ask")
+        .json(json!({ "question": "When does my subscription renew?" }))
+        .await
+        .assert_ok();
+
+    fake.assert_prompted(|prompt| prompt.text().contains("subscription"));
+    fake.assert_prompted_times(1);
+}
+```
+
+Calling `.prevent_stray_prompts()` fails any prompt that does not have a scripted reply, ensuring your test suite never accidentally reaches a live AI provider. You can also assert that an agent was never invoked with `fake.assert_not_prompted()`.
+
+To compute a reply dynamically based on what your application sent, pass a closure to `.reply_with(...)`:
+
+```rust
+let fake = SupportAgent::fake().reply_with(|prompt| {
+    if prompt.text().contains("refund") {
+        "Please contact billing for refunds.".into()
+    } else {
+        "How can I help?".into()
+    }
+});
+```
+
+<a name="scripting-multi-step-tool-runs"></a>
+#### Scripting multi-step tool runs
+
+When an agent uses tools, a single prompt spans multiple steps: on the first step the model asks to call a tool, Laravel executes your real `#[ai::tool]` function and feeds its result back, and on the next step the model produces its final answer.
+
+Use `.script([...])` with `Reply` builders to script each step in order:
+
+- `Reply::call(tool_name, arguments)` makes the fake request a single tool call on that step, causing Laravel to run your actual tool function with those JSON arguments.
+- `Reply::calls(vec![(name, args), ...])` requests multiple parallel tool calls in a single step.
+- `Reply::text("...")` returns a final plain-text reply and finishes the loop.
+- `Reply::output(value)` returns a serialized [structured output](#structured-output) value and finishes the loop.
 
 ```rust
 use laravel::ai::{Agent, Reply};
@@ -1699,7 +1750,7 @@ use serde_json::json;
 use crate::ai::agents::SupportAgent;
 
 #[laravel::test]
-async fn support_agent_looks_up_orders(_app: Application) {
+async fn support_agent_looks_up_orders(app: Application) {
     let fake = SupportAgent::fake()
         .script([
             Reply::call("lookup_order", json!({ "order_id": 42 })),
@@ -1707,17 +1758,46 @@ async fn support_agent_looks_up_orders(_app: Application) {
         ])
         .prevent_stray_prompts();
 
-    let response = SupportAgent::default()
-        .prompt("Where is order #42?")
+    app.post("/support/ask")
+        .json(json!({ "question": "Where is order #42?" }))
         .await
-        .unwrap();
+        .assert_ok();
 
-    assert_eq!(response.as_ref(), "Order #42 is out for delivery.");
     fake.assert_prompted(|prompt| prompt.text().contains("#42"));
     fake.assert_tool_called("lookup_order");
 }
 ```
 
-Use `.reply(value)` for a single typed reply (including structured `Output` types), `.reply_with(|prompt| ...)` to compute replies dynamically, and `.script([...])` for multi-step sequences with `Reply::call`, `Reply::calls`, `Reply::text`, and `Reply::output`. Calling `.prevent_stray_prompts()` fails any prompt that does not have a scripted reply, keeping tests offline.
+For an agent with structured output, end the script with `Reply::output(...)`:
 
-When a test needs a single fake covering every agent in the application, call `ai::fake()` instead and pass the agent type to `.reply::<MyAgent>(...)`, `.script::<MyAgent>([...])`, and `.assert_prompted::<MyAgent>(...)`.
+```rust
+let fake = TriageAgent::fake().script([
+    Reply::call("lookup_order", json!({ "order_id": 42 })),
+    Reply::output(TicketTriage {
+        summary: "Customer asked about order #42.".into(),
+        confidence: 95,
+        assignee: Some("shipping".into()),
+    }),
+]);
+```
+
+<a name="faking-all-agents"></a>
+#### Faking all agents
+
+When a test needs a single fake covering multiple agents (or one-off `ai::prompt` calls), call `ai::fake()` and pass each agent's type to `.reply::<MyAgent>(...)`, `.script::<MyAgent>([...])`, and `.assert_prompted::<MyAgent>(...)`:
+
+```rust
+use laravel::ai::{self, Agent};
+use laravel::testing::prelude::*;
+
+let fake = ai::fake()
+    .reply::<SupportAgent>("I've checked your order.")
+    .reply::<BillingSpecialist>("No duplicate charges found.")
+    .prevent_stray_prompts();
+
+// Run code that invokes one or both agents...
+
+fake.assert_prompted::<SupportAgent>(|prompt| prompt.text().contains("order"));
+```
+
+You can also assert that no agent was prompted at all with `fake.assert_nothing_prompted()`.
