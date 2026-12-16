@@ -25,7 +25,7 @@ pub use agent::{
     Agent, AgentOptions, AnonymousAgent, PendingPrompt, Response, Steering, SteeringHandle, SteeringOutcome, steering,
 };
 pub use config::Model;
-pub use conversation::{ConversationId, ConversationStore, ForUser, Participant};
+pub use conversation::{ConversationId, ConversationStore, ForUser, MessageStatus, Participant, prune_conversations};
 pub use error::{
     ApprovalMismatch, Cancelled, InsufficientCredits, InvalidOutput, NoSuchTool, Overloaded, ProviderError,
     RateLimited, TooManySteps,

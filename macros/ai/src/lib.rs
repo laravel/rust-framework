@@ -84,10 +84,12 @@ fn expand_tables() -> proc_macro2::TokenStream {
                     table.string("participant_type");
                     table.string("participant_id");
                     table.string("title");
+                    table.long_text("meta").nullable();
                     table.timestamp("created_at");
                     table.timestamp("updated_at");
 
                     table.index(["participant_type", "participant_id", "updated_at"]);
+                    table.index(["updated_at"]);
                 })
                 .await?;
 
@@ -97,11 +99,15 @@ fn expand_tables() -> proc_macro2::TokenStream {
                     table.string("conversation_id").length(36);
                     table.string("agent");
                     table.string("role").length(32);
+                    table.string("status").length(32);
                     table.long_text("content");
                     table.long_text("payload");
+                    table.long_text("usage").nullable();
+                    table.long_text("meta").nullable();
                     table.timestamp("created_at");
 
                     table.index(["conversation_id", "id"]);
+                    table.index(["conversation_id", "status", "created_at"]);
                 })
                 .await
         }

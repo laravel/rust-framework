@@ -54,6 +54,8 @@ pub struct AgentOptions {
     pub tool_choice: Option<ToolChoice>,
     /// Maximum concurrent tool calls per step (`None` = unlimited, `Some(1)` = sequential).
     pub tool_call_concurrency: Option<usize>,
+    /// Maximum number of prior messages loaded when resuming a stored conversation (defaults to 100).
+    pub max_conversation_messages: Option<usize>,
     /// When enabled, calling an unknown tool returns the list of available tools to the model
     /// instead of failing the run and adds 1 to the default step budget.
     pub repair_unknown_tools: bool,
@@ -138,6 +140,13 @@ impl AgentOptions {
     #[must_use]
     pub fn tool_call_concurrency(mut self, concurrency: usize) -> Self {
         self.tool_call_concurrency = Some(concurrency.max(1));
+        self
+    }
+
+    /// Limit how many prior messages are loaded when resuming a stored conversation.
+    #[must_use]
+    pub fn max_conversation_messages(mut self, limit: usize) -> Self {
+        self.max_conversation_messages = Some(limit.max(1));
         self
     }
 
@@ -334,6 +343,8 @@ pub struct PendingPrompt<A: Agent> {
     pub(crate) reasoning: Option<ReasoningEffort>,
     pub(crate) tool_choice: Option<ToolChoice>,
     pub(crate) tool_call_concurrency: Option<usize>,
+    pub(crate) max_conversation_messages: Option<usize>,
+    pub(crate) conversation_meta: Option<serde_json::Value>,
     pub(crate) repair_unknown_tools: Option<bool>,
     pub(crate) cache_instructions: Option<bool>,
     pub(crate) cache_tool_definitions: Option<bool>,
@@ -381,6 +392,8 @@ impl<A: Agent> PendingPrompt<A> {
             reasoning: None,
             tool_choice: None,
             tool_call_concurrency: None,
+            max_conversation_messages: None,
+            conversation_meta: None,
             repair_unknown_tools: None,
             cache_instructions: None,
             cache_tool_definitions: None,
@@ -512,6 +525,18 @@ impl<A: Agent> PendingPrompt<A> {
     /// Limit concurrent tool calls per step (`1` for sequential).
     pub fn tool_call_concurrency(mut self, concurrency: usize) -> Self {
         self.tool_call_concurrency = Some(concurrency.max(1));
+        self
+    }
+
+    /// Limit how many prior messages are loaded when resuming a stored conversation.
+    pub fn max_conversation_messages(mut self, limit: usize) -> Self {
+        self.max_conversation_messages = Some(limit.max(1));
+        self
+    }
+
+    /// Attach custom JSON metadata to persist on the conversation and its messages.
+    pub fn meta(mut self, meta: serde_json::Value) -> Self {
+        self.conversation_meta = Some(meta);
         self
     }
 
@@ -715,6 +740,8 @@ impl PendingPrompt<AnonymousAgent<String>> {
             reasoning: self.reasoning,
             tool_choice: self.tool_choice,
             tool_call_concurrency: self.tool_call_concurrency,
+            max_conversation_messages: self.max_conversation_messages,
+            conversation_meta: self.conversation_meta,
             repair_unknown_tools: self.repair_unknown_tools,
             cache_instructions: self.cache_instructions,
             cache_tool_definitions: self.cache_tool_definitions,

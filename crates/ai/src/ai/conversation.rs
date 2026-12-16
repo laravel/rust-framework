@@ -4,9 +4,45 @@ use std::fmt;
 use std::future::Future;
 
 use super::agent::{Agent, PendingPrompt};
-use super::message::Message;
+use super::message::{Citation, Message, Usage};
 use super::tool::Decisions;
 use crate::{Error, Result};
+
+/// Status recorded on a stored conversation message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageStatus {
+    /// The turn completed normally.
+    Completed,
+    /// The turn paused waiting for human tool approval.
+    AwaitingApproval,
+    /// The turn failed before completing.
+    Failed,
+}
+
+impl MessageStatus {
+    /// Wire/database string representation.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::AwaitingApproval => "awaiting_approval",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// Turn-level metadata persisted alongside conversation messages.
+#[derive(Default)]
+pub(crate) struct TurnRecord<'a> {
+    pub(crate) status: Option<MessageStatus>,
+    pub(crate) usage: Option<&'a Usage>,
+    pub(crate) provider: Option<&'a str>,
+    pub(crate) model: Option<&'a str>,
+    pub(crate) invocation_id: Option<&'a str>,
+    pub(crate) citations: &'a [Citation],
+    pub(crate) custom_meta: Option<&'a serde_json::Value>,
+}
 
 /// Unique identifier for a stored conversation.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -19,10 +55,10 @@ impl ConversationId {
         Self(id.into())
     }
 
-    /// Generate a fresh ULID conversation ID.
+    /// Generate a fresh UUIDv7 conversation ID.
     #[must_use]
     pub fn generate() -> Self {
-        Self(ulid::Ulid::new().to_string().to_ascii_lowercase())
+        Self(crate::str::uuid7().to_string())
     }
 
     /// The underlying ID string.
@@ -126,12 +162,17 @@ pub(crate) struct ConversationTarget {
     pub(crate) conversation_id: Option<ConversationId>,
 }
 
+/// Default number of prior messages loaded when resuming a stored conversation.
+pub(crate) const DEFAULT_MAX_CONVERSATION_MESSAGES: usize = 100;
+
 /// Builder returned by [`Agent::for_user`] to start or ownership-checked resume a conversation.
 pub struct ForUser<A: Agent> {
     agent: A,
     participant_type: String,
     participant_id: String,
     conversation_id: Option<ConversationId>,
+    max_conversation_messages: Option<usize>,
+    meta: Option<serde_json::Value>,
 }
 
 impl<A: Agent> fmt::Debug for ForUser<A> {
@@ -152,6 +193,8 @@ impl<A: Agent> ForUser<A> {
             participant_type,
             participant_id,
             conversation_id: None,
+            max_conversation_messages: None,
+            meta: None,
         }
     }
 
@@ -163,6 +206,20 @@ impl<A: Agent> ForUser<A> {
         self
     }
 
+    /// Limit how many prior messages are loaded when resuming this conversation (defaults to 100).
+    #[must_use]
+    pub fn max_conversation_messages(mut self, limit: usize) -> Self {
+        self.max_conversation_messages = Some(limit.max(1));
+        self
+    }
+
+    /// Attach custom JSON metadata to persist on the conversation and its messages.
+    #[must_use]
+    pub fn meta(mut self, meta: serde_json::Value) -> Self {
+        self.meta = Some(meta);
+        self
+    }
+
     /// Send a prompt in this conversation.
     pub fn prompt(self, prompt: impl Into<String>) -> PendingPrompt<A> {
         let mut pending = PendingPrompt::new(self.agent).prompt(prompt);
@@ -171,6 +228,8 @@ impl<A: Agent> ForUser<A> {
             participant_id: self.participant_id,
             conversation_id: self.conversation_id,
         });
+        pending.max_conversation_messages = self.max_conversation_messages;
+        pending.conversation_meta = self.meta;
         pending
     }
 
@@ -182,12 +241,17 @@ impl<A: Agent> ForUser<A> {
             participant_id: self.participant_id,
             conversation_id: self.conversation_id,
         });
+        pending.max_conversation_messages = self.max_conversation_messages;
+        pending.conversation_meta = self.meta;
         pending
     }
 }
 
 #[cfg(feature = "database")]
-pub(crate) async fn load_conversation(target: &ConversationTarget) -> Result<(ConversationId, Vec<Message>)> {
+pub(crate) async fn load_conversation(
+    target: &ConversationTarget,
+    max_messages: usize,
+) -> Result<(ConversationId, Vec<Message>)> {
     if let Some(id) = &target.conversation_id {
         let rows = crate::db::table("agent_conversations")
             .select(["id", "participant_type", "participant_id"])
@@ -203,12 +267,14 @@ pub(crate) async fn load_conversation(target: &ConversationTarget) -> Result<(Co
             return Err(crate::abort_with(404, "Conversation not found."));
         }
 
-        let stored = crate::db::table("agent_conversation_messages")
+        let mut stored = crate::db::table("agent_conversation_messages")
             .select(["payload"])
             .filter(crate::db::col("conversation_id").eq(id.as_str()))
-            .order_by("id")
+            .order_by(crate::db::col("id").desc())
+            .limit(max_messages.max(1) as u64)
             .get::<StoredMessageRow>()
             .await?;
+        stored.reverse();
 
         let mut messages = Vec::with_capacity(stored.len());
         for row in stored {
@@ -217,10 +283,117 @@ pub(crate) async fn load_conversation(target: &ConversationTarget) -> Result<(Co
             messages.push(msg);
         }
 
+        // If the window boundary landed between an assistant tool call and its tool result,
+        // drop the leading orphaned tool result messages so providers accept the history...
+        let first_non_tool = messages
+            .iter()
+            .position(|message| message.role != super::message::Role::Tool)
+            .unwrap_or(messages.len());
+        if first_non_tool > 0 {
+            messages.drain(..first_non_tool);
+        }
+
         Ok((id.clone(), messages))
     } else {
         Ok((ConversationId::generate(), Vec::new()))
     }
+}
+
+/// Delete stored conversations (and their messages) whose `updated_at` timestamp is older than
+/// `older_than`, returning the number of conversations removed.
+///
+/// # Errors
+///
+/// Returns an error if the database query fails, or if no database feature is enabled.
+#[cfg(feature = "database")]
+pub async fn prune_conversations(older_than: impl Into<jiff::ZonedDateTimeArithmetic>) -> Result<u64> {
+    let duration = crate::clock::exact_duration(older_than);
+    let cutoff = crate::now()
+        .timestamp()
+        .checked_sub(jiff::SignedDuration::try_from(duration).unwrap_or_default())
+        .map_err(|error| Error::msg(format!("invalid prune duration: {error}")))?;
+
+    #[derive(crate::db::FromRow)]
+    struct IdRow {
+        id: String,
+    }
+
+    let expired: Vec<IdRow> = crate::db::table("agent_conversations")
+        .select(["id"])
+        .filter(crate::db::col("updated_at").lt(cutoff))
+        .get()
+        .await?;
+
+    if expired.is_empty() {
+        return Ok(0);
+    }
+
+    let ids: Vec<&str> = expired.iter().map(|row| row.id.as_str()).collect();
+
+    crate::db::table("agent_conversation_messages")
+        .filter(crate::db::col("conversation_id").is_in(ids.clone()))
+        .delete()
+        .await?;
+
+    let deleted = crate::db::table("agent_conversations")
+        .filter(crate::db::col("id").is_in(ids))
+        .delete()
+        .await?;
+
+    Ok(deleted)
+}
+
+/// Delete stored conversations older than `older_than`.
+///
+/// # Errors
+///
+/// Always returns an error when compiled without a database feature.
+#[cfg(not(feature = "database"))]
+pub async fn prune_conversations(_older_than: impl Into<jiff::ZonedDateTimeArithmetic>) -> Result<u64> {
+    Err(Error::msg(
+        "stored conversations require a database feature (such as `database-sqlite` or `database-postgres`)",
+    ))
+}
+
+#[cfg(feature = "database")]
+fn merge_meta(base: Option<serde_json::Value>, extra: Option<&serde_json::Value>) -> Option<serde_json::Value> {
+    match (base, extra) {
+        (None, None) => None,
+        (Some(value), None) => Some(value),
+        (None, Some(value)) => Some(value.clone()),
+        (Some(serde_json::Value::Object(mut target)), Some(serde_json::Value::Object(source))) => {
+            for (key, value) in source {
+                target.insert(key.clone(), value.clone());
+            }
+            Some(serde_json::Value::Object(target))
+        }
+        (Some(_), Some(value)) => Some(value.clone()),
+    }
+}
+
+#[cfg(feature = "database")]
+fn build_assistant_meta(record: &TurnRecord<'_>) -> Option<serde_json::Value> {
+    let mut map = serde_json::Map::new();
+    if let Some(provider) = record.provider {
+        map.insert("provider".into(), serde_json::Value::String(provider.to_owned()));
+    }
+    if let Some(model) = record.model {
+        map.insert("model".into(), serde_json::Value::String(model.to_owned()));
+    }
+    if let Some(invocation_id) = record.invocation_id {
+        map.insert(
+            "invocation_id".into(),
+            serde_json::Value::String(invocation_id.to_owned()),
+        );
+    }
+    if !record.citations.is_empty()
+        && let Ok(citations) = serde_json::to_value(record.citations)
+    {
+        map.insert("citations".into(), citations);
+    }
+
+    let framework_meta = (!map.is_empty()).then_some(serde_json::Value::Object(map));
+    merge_meta(framework_meta, record.custom_meta)
 }
 
 #[cfg(feature = "database")]
@@ -231,17 +404,42 @@ pub(crate) async fn save_conversation_turn(
     agent_name: &str,
     title: &str,
     new_messages: &[Message],
+    record: &TurnRecord<'_>,
 ) -> Result<()> {
     let now = crate::now().timestamp();
     if is_new {
         let title_trimmed: String = title.chars().take(100).collect();
+        let conversation_meta = record.custom_meta.map(serde_json::to_string).transpose()?;
         crate::db::table("agent_conversations")
             .insert(crate::db::values! {
                 id: id.as_str(),
                 participant_type: target.participant_type.as_str(),
                 participant_id: target.participant_id.as_str(),
                 title: title_trimmed.as_str(),
+                meta: conversation_meta,
                 created_at: now,
+                updated_at: now,
+            })
+            .await?;
+    } else if let Some(custom_meta) = record.custom_meta {
+        #[derive(crate::db::FromRow)]
+        struct MetaRow {
+            meta: Option<String>,
+        }
+        let existing = crate::db::table("agent_conversations")
+            .select(["meta"])
+            .filter(crate::db::col("id").eq(id.as_str()))
+            .first::<MetaRow>()
+            .await?
+            .and_then(|row| row.meta)
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+        let merged = merge_meta(existing, Some(custom_meta))
+            .map(|value| serde_json::to_string(&value))
+            .transpose()?;
+        crate::db::table("agent_conversations")
+            .filter(crate::db::col("id").eq(id.as_str()))
+            .update(crate::db::values! {
+                meta: merged,
                 updated_at: now,
             })
             .await?;
@@ -254,7 +452,17 @@ pub(crate) async fn save_conversation_turn(
             .await?;
     }
 
-    for message in new_messages {
+    let last_assistant_index = new_messages
+        .iter()
+        .rposition(|message| message.role == super::message::Role::Assistant);
+    let turn_status = record.status.unwrap_or(MessageStatus::Completed);
+    let assistant_usage = record.usage.map(serde_json::to_string).transpose()?;
+    let assistant_meta = build_assistant_meta(record)
+        .map(|value| serde_json::to_string(&value))
+        .transpose()?;
+    let custom_meta_json = record.custom_meta.map(serde_json::to_string).transpose()?;
+
+    for (index, message) in new_messages.iter().enumerate() {
         let payload = serde_json::to_string(message)?;
         let role = match message.role {
             super::message::Role::System => "system",
@@ -262,13 +470,32 @@ pub(crate) async fn save_conversation_turn(
             super::message::Role::Assistant => "assistant",
             super::message::Role::Tool => "tool",
         };
+        let is_final_assistant = Some(index) == last_assistant_index;
+        let status = if is_final_assistant {
+            turn_status.as_str()
+        } else {
+            MessageStatus::Completed.as_str()
+        };
+        let usage = if is_final_assistant {
+            assistant_usage.as_deref()
+        } else {
+            None
+        };
+        let meta = if is_final_assistant {
+            assistant_meta.as_deref()
+        } else {
+            custom_meta_json.as_deref()
+        };
         crate::db::table("agent_conversation_messages")
             .insert(crate::db::values! {
                 conversation_id: id.as_str(),
                 agent: agent_name,
                 role: role,
+                status: status,
                 content: message.text(),
                 payload: payload,
+                usage: usage,
+                meta: meta,
                 created_at: now,
             })
             .await?;
@@ -293,7 +520,10 @@ struct StoredMessageRow {
 }
 
 #[cfg(not(feature = "database"))]
-pub(crate) async fn load_conversation(_target: &ConversationTarget) -> Result<(ConversationId, Vec<Message>)> {
+pub(crate) async fn load_conversation(
+    _target: &ConversationTarget,
+    _max_messages: usize,
+) -> Result<(ConversationId, Vec<Message>)> {
     Err(Error::msg(
         "stored conversations require a database feature (such as `database-sqlite` or `database-postgres`)",
     ))
@@ -307,6 +537,7 @@ pub(crate) async fn save_conversation_turn(
     _agent_name: &str,
     _title: &str,
     _new_messages: &[Message],
+    _record: &TurnRecord<'_>,
 ) -> Result<()> {
     Ok(())
 }

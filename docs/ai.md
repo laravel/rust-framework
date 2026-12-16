@@ -16,6 +16,11 @@
     - [Invoking agents](#invoking-agents)
     - [Attachments](#attachments)
     - [Prompt caching](#prompt-caching)
+- [Streaming](#streaming)
+    - [HTTP streams](#http-streams)
+    - [Consuming streams in Rust](#consuming-streams-in-rust)
+    - [Broadcasting streams](#broadcasting-streams)
+- [Storing conversations](#conversations)
 - [Structured output](#structured-output)
 - [Tools](#tools)
     - [Defining tools](#defining-tools)
@@ -27,16 +32,11 @@
     - [Preparing steps and stop conditions](#preparing-steps-and-stop-conditions)
     - [Pruning messages](#pruning-messages)
     - [Step middleware](#step-middleware)
-    - [Live steering](#live-steering)
 - [Tool approvals](#tool-approvals)
     - [Requiring approval](#requiring-approval)
-    - [Resuming after approval](#resuming-after-approval)
+    - [Inspecting and resuming approvals](#resuming-after-approval)
+    - [Complete approval flow](#complete-approval-flow)
     - [Combining approvals with workflows](#combining-approvals-with-workflows)
-- [Streaming](#streaming)
-    - [HTTP streams](#http-streams)
-    - [Consuming streams in Rust](#consuming-streams-in-rust)
-    - [Broadcasting streams](#broadcasting-streams)
-- [Conversations](#conversations)
 - [Events and tracing](#events-and-tracing)
 - [Testing](#testing)
 
@@ -608,6 +608,213 @@ impl Agent for DocsAgent {
 
 Anthropic translates these flags into ephemeral `cache_control` breakpoints, and `response.usage` reports `cache_write_input_tokens` and `cache_read_input_tokens` when the provider returns them.
 
+<a name="streaming"></a>
+## Streaming
+
+<a name="http-streams"></a>
+### HTTP streams
+
+`PendingPrompt::stream()` returns a `Stream<T>` that implements `IntoResponse`, so you can return it directly from any route handler as server-sent events:
+
+```rust
+use laravel::ai::{self, Stream};
+use laravel::prelude::*;
+
+pub async fn chat(message: String) -> Stream<String> {
+    ai::agent("You are a helpful assistant.")
+        .prompt(message)
+        .stream()
+}
+```
+
+By default, Laravel emits named SSE events (`stream_start`, `text_delta`, `tool_call`, `tool_result`, `step_finish`, `finished`) with JSON payloads:
+
+```text
+event: stream_start
+data: {"type":"stream_start","invocation_id":"...","provider":"anthropic","model":"claude-sonnet-5-5"}
+
+event: text_delta
+data: {"type":"text_delta","id":"text-0","delta":"Hello"}
+
+event: text_delta
+data: {"type":"text_delta","id":"text-0","delta":", world!"}
+
+event: finished
+data: {"type":"finished","output":"Hello, world!","usage":{"input_tokens":18,"output_tokens":4}}
+```
+
+To integrate with an existing frontend chat library without writing a custom SSE parser, switch the wire format to the [Vercel AI SDK stream protocol](https://ai-sdk.dev/docs/ai-sdk-ui/stream-protocol) with `.vercel()` (compatible with `useChat`) or the [Agent User Interaction (AG-UI) protocol](https://docs.ag-ui.com) with `.ag_ui()` (compatible with AG-UI clients like CopilotKit):
+
+```rust
+// Vercel AI SDK stream protocol (sets `x-vercel-ai-ui-message-stream: v1`)...
+pub async fn vercel_chat(message: String) -> Stream<String> {
+    ai::agent("You are a helpful assistant.")
+        .prompt(message)
+        .stream()
+        .vercel()
+}
+
+// Agent User Interaction (AG-UI) protocol...
+pub async fn ag_ui_chat(message: String) -> Stream<String> {
+    ai::agent("You are a helpful assistant.")
+        .prompt(message)
+        .stream()
+        .ag_ui()
+}
+```
+
+When a browser disconnects mid-stream, Laravel drops the stream receiver and cancels the upstream provider request immediately so you stop paying for unused tokens.
+
+<a name="consuming-streams-in-rust"></a>
+### Consuming streams in Rust
+
+`Stream<T>` implements `futures_util::Stream<Item = laravel::Result<Event<T>>>`, so you can iterate over events in Rust, attach `on_finish` or `on_abort` callbacks, or call `.finish().await` to collect the final `Response<T>`:
+
+```rust
+use futures_util::StreamExt;
+use laravel::ai::{self, Event};
+
+let mut stream = ai::prompt("Write a haiku about Rust.")
+    .stream()
+    .on_finish(|response| async move {
+        tracing::info!(tokens = response.usage.total_tokens(), "stream finished");
+        Ok(())
+    });
+
+while let Some(event) = stream.next().await {
+    if let Event::TextDelta { delta, .. } = event? {
+        print!("{delta}");
+    }
+}
+```
+
+A stream yields the following `Event<T>` variants:
+
+- **Lifecycle**: `StreamStart`, `StepStart`, `StepFinish(Step)`, `Finished(Response<T>)`
+- **Text**: `TextStart`, `TextDelta { id, delta }`, `TextEnd`
+- **Reasoning**: `ReasoningStart`, `ReasoningDelta { id, delta }`, `ReasoningEnd`
+- **Tools**: `ToolInputStart`, `ToolInputDelta`, `ToolInputError`, `ToolCall(ToolCall)`, `ToolResult { result, preliminary }`, `ToolApprovalRequest { pending_approvals }`
+- **Provider metadata**: `ProviderTool`, `Citation(Citation)`
+
+<a name="broadcasting-streams"></a>
+### Broadcasting streams
+
+To stream an agent's output from a [queued job](queues.md) to connected browsers over WebSockets, call `broadcast` with a [broadcast channel](broadcasting.md):
+
+```rust
+use laravel::ai;
+use laravel::broadcast::Channel;
+
+let response = ai::prompt("Generate the quarterly summary.")
+    .broadcast(Channel::private("reports.42")?)
+    .await?;
+```
+
+Each stream event is published immediately to the channel under its event name (such as `text_delta` and `finished`), and `broadcast` resolves to the final `Response<T>` once generation completes.
+
+<a name="conversations"></a>
+## Storing conversations
+
+By default, agent calls are stateless and don't write anything to your database. To persist multi-turn chat history automatically, you don't need an extra trait or attribute on your agent: create the conversation tables and call `.for_user(...)` when invoking the agent.
+
+First, create the `agent_conversations` and `agent_conversation_messages` tables by placing `laravel::ai::tables!()` in a [migration](migrations.md) file:
+
+```rust
+// database/migrations/0001_01_01_000004_create_agent_conversations_tables.rs
+laravel::ai::tables!();
+```
+
+Next, scope an agent to an owner by passing a [model](models.md) reference (like `&user`) or a `(type, id)` tuple (like `("users", user_id)`) to `for_user`. The first turn creates a new conversation row, derives a `title` from the opening prompt, and returns the generated UUIDv7 on `response.conversation_id`. On subsequent turns, pass that ID to `resume` so Laravel loads the prior messages and appends the new turn:
+
+```rust
+use laravel::ai::Agent;
+
+use crate::ai::agents::SupportAgent;
+use crate::models::User;
+
+pub async fn chat(user: &User) -> laravel::Result<String> {
+    // Start a new conversation for this user...
+    let first = SupportAgent::default()
+        .for_user(user)
+        .prompt("Hi, my name is Taylor.")
+        .await?;
+
+    let conversation_id = first.conversation_id.expect("conversation created");
+
+    // Continue the same conversation later...
+    let second = SupportAgent::default()
+        .for_user(user)
+        .resume(&conversation_id)
+        .prompt("What is my name?")
+        .await?;
+
+    Ok(second.output)
+}
+```
+
+Laravel verifies that the stored conversation's `(participant_type, participant_id)` matches the caller before loading any messages. If another user tries to resume someone else's conversation ID, Laravel aborts with `404 Not Found`.
+
+<a name="limiting-loaded-messages"></a>
+#### Limiting loaded messages
+
+When resuming a conversation, Laravel loads the most recent 100 messages by default (and trims any leading orphaned tool-result message if the cutoff splits a tool call pair). To change that window, set `max_conversation_messages` in `#[ai::agent(...)]` or chain `.max_conversation_messages(...)` on a call:
+
+```rust
+#[ai::agent(
+    model = "claude-sonnet-5-5",
+    max_conversation_messages = 50,
+)]
+impl Agent for SupportAgent {
+    // ...
+}
+
+// Or override it for a single turn...
+let reply = SupportAgent::default()
+    .for_user(user)
+    .resume(&conversation_id)
+    .max_conversation_messages(25)
+    .prompt("What did we decide?")
+    .await?;
+```
+
+<a name="pruning-old-conversations"></a>
+#### Pruning old conversations
+
+To remove inactive conversations and their messages from your database, call `ai::prune_conversations` with a retention window (for example, inside a [scheduled task](scheduling.md)). It returns the number of conversations deleted:
+
+```rust
+use laravel::ai;
+use laravel::time::ToSpan;
+
+let deleted = ai::prune_conversations(30.days()).await?;
+```
+
+<a name="attaching-metadata"></a>
+#### Attaching metadata
+
+To store application-specific metadata (like a `ticket_id` or `source`) on a conversation and its messages, chain `.meta(...)` onto `for_user` or the prompt. Laravel merges your keys into `agent_conversations.meta` and into `agent_conversation_messages.meta` alongside the framework's `provider`, `model`, `invocation_id`, and `citations` fields:
+
+```rust
+use serde_json::json;
+
+let reply = SupportAgent::default()
+    .for_user(user)
+    .meta(json!({ "ticket_id": ticket.id, "source": "web" }))
+    .prompt("Where is my order?")
+    .await?;
+```
+
+<a name="conversation-tables"></a>
+#### Database tables
+
+The `laravel::ai::tables!()` migration creates two tables that you can also query directly (for example, to render a user's conversation sidebar, inspect token usage, or find turns awaiting approval):
+
+- **`agent_conversations`**: Stores one row per conversation with `id` (a UUIDv7 string), `participant_type`, `participant_id`, `title`, `meta` (nullable JSON), `created_at`, and `updated_at`. Indexed on `(participant_type, participant_id, updated_at)` for listing a user's recent conversations and on `(updated_at)` for pruning.
+- **`agent_conversation_messages`**: Stores each turn's messages with `id`, `conversation_id`, `agent` (the agent's name), `role` (`"system"`, `"user"`, `"assistant"`, or `"tool"`), `status` (`"completed"`, `"awaiting_approval"`, or `"failed"`), `content` (plain text for display or search), `payload` (the full serialized `Message` JSON, preserving tool calls, tool results, reasoning, and attachments for replay), `usage` (nullable JSON token counts on assistant turns), `meta` (nullable JSON holding `provider`, `model`, `invocation_id`, `citations`, and any custom `.meta(...)` fields), and `created_at`. Indexed on `(conversation_id, id)` and `(conversation_id, status, created_at)`.
+
+> [!NOTE]
+> Database-backed conversations require a database driver feature (like `database-sqlite`, `database-postgres`, or `database-mysql`) alongside `ai`.
+
 <a name="structured-output"></a>
 ## Structured output
 
@@ -863,7 +1070,7 @@ To force a specific tool to run alone without overlapping other tool calls in th
 ```rust
 /// Append an entry to the account ledger.
 #[ai::tool(sequential)]
-async fn record_ledger_entry(amount_cents: i64, memo: String) -> laravel::Result<String> {
+async fn record_ledger_entry(amount: i64, memo: String) -> laravel::Result<String> {
     // Write the entry...
     Ok("Recorded.".into())
 }
@@ -1169,36 +1376,28 @@ pub struct BudgetedSupportAgent;
 
 A middleware can return `next.run(step).await?` to proceed, `StepResult::respond(response)` to short-circuit the provider with a cached or synthetic step response, or `StepResult::stop()` to end the loop cleanly with `StoppedBy::Middleware`. Use `prepare_step` and `stop_when` for rules specific to one agent; reach for `Middleware` when you need to wrap the provider call, cache responses, or reuse one policy across agents.
 
-<a name="live-steering"></a>
-### Live steering
-
-To redirect an agent while it is still running (for example, when a user sends a follow-up message before a multi-step tool run finishes), create a steering pair with `ai::steering()` and attach the `Steering` receiver to the prompt:
-
-```rust
-use laravel::ai;
-
-let (steering, handle) = ai::steering();
-
-// Inject before the next step boundary, or queue after the current task finishes...
-let followup = handle.queue("Keep the final answer under three sentences.");
-
-let response = SupportAgent::default()
-    .prompt("Audit my last five invoices.")
-    .steering(steering)
-    .await?;
-
-let outcome = followup.await;
-```
-
-`handle.steer(message)` injects the message at the next step boundary once the current step's tools finish. `handle.queue(message)` waits until the model finishes its current task and then promotes the queued message into a new turn. Awaiting the returned future tells you whether the message was `SteeringOutcome::Delivered { step_number }` or `SteeringOutcome::NotDelivered` if the run ended first.
-
 <a name="tool-approvals"></a>
 ## Tool approvals
 
 <a name="requiring-approval"></a>
 ### Requiring approval
 
-Some tools perform irreversible actions, such as issuing a refund or deleting a record, and should pause for human confirmation before running. Add `approve` to `#[ai::tool]` to always gate the tool, or `approve = predicate` to require approval only when the arguments meet a condition:
+Some tools perform sensitive or irreversible actions, such as deleting files, sending emails, or issuing refunds, and should pause for human confirmation before running. Add `approve` to `#[ai::tool]` to always require approval before the tool executes:
+
+```rust
+use laravel::ai;
+use laravel::storage;
+
+/// Delete a file from storage.
+#[ai::tool(approve)]
+async fn delete_file(path: String) -> laravel::Result<String> {
+    storage::delete(&path).await?;
+
+    Ok(format!("Deleted {path}."))
+}
+```
+
+When blanket approval is too strict, pass a predicate with `approve = predicate` to inspect the proposed arguments and decide dynamically whether confirmation is needed. Predicate parameters receive shared references (`&u64`, `&String`) so checking approval never clones arguments. Returning `None` runs the tool immediately, while returning `Some(Approval::required(..))` pauses the step loop and attaches a reason for the reviewer:
 
 ```rust
 use laravel::ai::{self, Approval};
@@ -1208,201 +1407,249 @@ use laravel::ai::{self, Approval};
 async fn issue_refund(
     agent: &BillingAgent,
     order_id: u64,
-    amount_cents: u64,
+    amount: u64,
 ) -> laravel::Result<String> {
     // Process the refund...
-    Ok(format!("Refunded {amount_cents} cents on order #{order_id}."))
+    Ok(format!("Refunded {amount} cents on order #{order_id}."))
 }
 
 fn requires_manager_approval(
     _agent: &BillingAgent,
     order_id: &u64,
-    amount_cents: &u64,
+    amount: &u64,
 ) -> Option<Approval> {
-    (*amount_cents > 5_000).then(|| {
+    (*amount > 5_000).then(|| {
         Approval::required(format!(
             "Refund of ${:.2} on order #{order_id} exceeds the $50 limit.",
-            *amount_cents as f64 / 100.0
+            *amount as f64 / 100.0
         ))
     })
 }
 ```
 
-Predicate parameters receive shared references (`&u64`, `&String`) so checking approval never clones arguments. Returning `None` executes the tool immediately; returning `Some(Approval::required(..))` pauses the step loop without running the tool.
+You can also override a tool's approval setting per agent in `fn tools(&self)` using `.without_approval()` or `.require_approval(...)`:
+
+```rust
+fn tools(&self) -> Tools<Self> {
+    Tools::new()
+        .with(send_notification::tool().without_approval())
+        .with(delete_file::tool().require_approval("Deletion review required."))
+}
+```
 
 <a name="resuming-after-approval"></a>
-### Resuming after approval
+### Inspecting and resuming approvals
 
-When a gated tool is called, `prompt().await` resolves cleanly with `response.is_awaiting_approval() == true` and populates `response.pending_approvals`. Persist `response.messages` (or let [conversations](#conversations) persist them automatically), present the pending calls to your user, and resume the agent with `resume_approvals`:
+When a gated tool is called, `prompt().await` pauses cleanly without executing the tool, sets `response.is_awaiting_approval()` to `true`, and populates `response.pending_approvals`. Each `PendingApproval` gives you the tool call's `id`, `tool` name, proposed `arguments`, and optional `reason`:
+
+```rust
+let response = BillingAgent { account_id: user.account_id }
+    .for_user(&user)
+    .prompt("Refund $120 on order #99.")
+    .await?;
+
+if response.is_awaiting_approval() {
+    for approval in &response.pending_approvals {
+        // approval.id, approval.tool, approval.arguments, approval.reason...
+    }
+}
+```
+
+To resume a paused [conversation](#conversations), call `.for_user(&user).resume(conversation_id).approvals(decisions)` with a `Decisions` value covering every pending tool call. Because `resume` scopes the lookup to `user`, Laravel automatically enforces conversation ownership and returns `404` if another user owns the conversation:
+
+```rust
+use laravel::ai::{Decision, Decisions};
+
+let decisions = Decisions::new()
+    .with("call_abc", Decision::approve())
+    .with("call_def", Decision::reject(Some("The invoice must be retained.".into())));
+
+let response = BillingAgent { account_id: user.account_id }
+    .for_user(&user)
+    .resume(conversation_id)
+    .approvals(decisions)
+    .await?;
+```
+
+You can also edit the model's proposed arguments before running the tool, or supply a fallback for any remaining pending calls with `.approve_remaining()` or `.reject_remaining(...)`:
 
 ```rust
 use laravel::ai::Decisions;
 use serde_json::json;
 
-let paused = BillingAgent { account_id: 42 }
-    .prompt("Refund $120 on order #99.")
+// Approve with edited arguments...
+let decisions = Decisions::edit("call_abc", json!({ "order_id": 99, "amount": 5_000 }));
+
+// Or approve one call and reject the rest...
+let decisions = Decisions::approve("call_abc")
+    .reject_remaining(Some("Not approved.".into()));
+```
+
+For single-call or bulk cases, `Decisions::approve(id)`, `Decisions::approve_all()`, `Decisions::reject(id, reason)`, and `Decisions::reject_all(reason)` provide concise shorthands.
+
+If you aren't using database conversations, store `paused.messages` yourself (for example, in the session or cache) and pass them back to `resume_approvals`:
+
+```rust
+let final_response = BillingAgent { account_id: user.account_id }
+    .resume_approvals(paused.messages, decisions)
     .await?;
-
-if paused.is_awaiting_approval() {
-    let call_id = &paused.pending_approvals[0].id;
-
-    // Approve as-is, edit arguments, or reject with a reason...
-    let decisions = Decisions::edit(call_id, json!({ "order_id": 99, "amount_cents": 5_000 }));
-
-    let final_response = BillingAgent { account_id: 42 }
-        .resume_approvals(paused.messages, decisions)
-        .await?;
-}
 ```
 
-Use `Decisions::approve(id)`, `Decisions::approve_all()`, `Decisions::edit(id, args)`, `Decisions::reject(id, Some("reason".into()))`, or `Decisions::reject_all(None)`. A rejection with a reason continues the loop so the model can adjust its plan, while a bare rejection (`None`) stops cleanly without calling the model again. Submitting stale, missing, or unknown call IDs fails with a `409` `ApprovalMismatch` error.
+A rejection with a reason (`Some("...")`) is sent back to the model as a tool result so it can adjust its plan and reply. A bare rejection (`None`) stops the loop cleanly without calling the model again. Every pending tool call must receive a decision; submitting stale, missing, or unknown call IDs fails with a `409` `ApprovalMismatch` error.
 
-<a name="combining-approvals-with-workflows"></a>
-### Combining approvals with workflows
+During [streaming](#streaming), a pause emits a `tool_approval_request` event on Laravel's default SSE stream, native tool approval parts on `.vercel()` streams, and interrupts on `.ag_ui()` streams.
 
-Text-layer approvals compose directly with durable [workflows](workflows.md). Because `Response` and `Message` are `Serialize` and `Deserialize`, a workflow can run an agent inside an activity, pause on a durable signal if `response.is_awaiting_approval()`, and resume the agent inside the next activity once a reviewer approves hours or days later:
+<a name="complete-approval-flow"></a>
+### Complete approval flow
 
-```rust
-use laravel::ai::Decisions;
-use laravel::workflow::WorkflowContext;
-
-let paused = ctx.activity("draft_refund", || async {
-    BillingAgent { account_id }.prompt("Refund order #99").await
-}).await?;
-
-if paused.is_awaiting_approval() {
-    let decisions: Decisions = ctx.wait_for_signal("refund_approval").await?;
-
-    let final_response = ctx.activity("finish_refund", || async {
-        BillingAgent { account_id }
-            .resume_approvals(paused.messages, decisions)
-            .await
-    }).await?;
-}
-```
-
-<a name="streaming"></a>
-## Streaming
-
-<a name="http-streams"></a>
-### HTTP streams
-
-`PendingPrompt::stream()` returns a `Stream<T>` that implements `IntoResponse`, so you can return it directly from any route handler as server-sent events:
+In a web application, a single chat endpoint can handle both new user messages and approval decisions for an existing conversation. The handler below loads the authenticated user's conversation, submits either the new message or the user's approval decisions, and returns the updated state to your frontend:
 
 ```rust
-use laravel::ai::{self, Stream};
+use std::collections::HashMap;
+
+use laravel::ai::{Agent, Decision, Decisions};
+use laravel::auth::Authenticated;
 use laravel::prelude::*;
+use serde_json::json;
 
-pub async fn chat(message: String) -> Stream<String> {
-    ai::agent("You are a helpful assistant.")
-        .prompt(message)
-        .stream()
+use crate::ai::BillingAgent;
+use crate::models::User;
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct ChatInput {
+    pub message: Option<String>,
+    pub decisions: Option<HashMap<String, Decision>>,
+}
+
+pub async fn chat(
+    Authenticated(user): Authenticated<User>,
+    Params(conversation_id): Params<String>,
+    Valid(input): Valid<ChatInput>,
+) -> laravel::Result<Json<serde_json::Value>> {
+    let agent = BillingAgent { account_id: user.account_id }
+        .for_user(&user)
+        .resume(conversation_id);
+
+    let response = if let Some(entries) = input.decisions {
+        let mut decisions = Decisions::new();
+
+        for (call_id, decision) in entries {
+            decisions = decisions.with(call_id, decision);
+        }
+
+        agent.approvals(decisions).await?
+    } else if let Some(message) = input.message {
+        agent.prompt(message).await?
+    } else {
+        return Err(laravel::abort_with(422, "Provide either a message or decisions."));
+    };
+
+    Ok(Json(json!({
+        "conversation_id": response.conversation_id,
+        "status": if response.is_awaiting_approval() { "awaiting_approval" } else { "complete" },
+        "message": response.output,
+        "approvals": response.pending_approvals,
+    })))
 }
 ```
 
-By default, Laravel emits named SSE events (`stream_start`, `text_delta`, `tool_call`, `tool_result`, `step_finish`, `finished`). To integrate with a frontend SDK without writing a custom parser, switch the wire format with `.vercel()` or `.ag_ui()`:
+When the response status is `awaiting_approval`, your frontend renders the pending calls in `approvals` and posts the user's choices back to the same endpoint keyed by tool call ID:
 
-```rust
-// Compatible with Vercel AI SDK `useChat` (sets `x-vercel-ai-ui-message-stream: v1`)...
-pub async fn vercel_chat(message: String) -> Stream<String> {
-    ai::agent("You are a helpful assistant.")
-        .prompt(message)
-        .stream()
-        .vercel()
-}
-
-// Compatible with AG-UI clients...
-pub async fn ag_ui_chat(message: String) -> Stream<String> {
-    ai::agent("You are a helpful assistant.")
-        .prompt(message)
-        .stream()
-        .ag_ui()
-}
-```
-
-When a browser disconnects mid-stream, Laravel drops the stream receiver and cancels the upstream provider request immediately so you stop paying for unused tokens.
-
-<a name="consuming-streams-in-rust"></a>
-### Consuming streams in Rust
-
-`Stream<T>` implements `futures_util::Stream<Item = laravel::Result<Event<T>>>`, so you can iterate over events in Rust, attach `on_finish` or `on_abort` callbacks, or call `.finish().await` to collect the final `Response<T>`:
-
-```rust
-use futures_util::StreamExt;
-use laravel::ai::{self, Event};
-
-let mut stream = ai::prompt("Write a haiku about Rust.")
-    .stream()
-    .on_finish(|response| async move {
-        tracing::info!(tokens = response.usage.total_tokens(), "stream finished");
-        Ok(())
-    });
-
-while let Some(event) = stream.next().await {
-    if let Event::TextDelta { delta, .. } = event? {
-        print!("{delta}");
+```json
+{
+    "decisions": {
+        "call_abc": {
+            "action": "approve"
+        },
+        "call_def": {
+            "action": "reject",
+            "reason": "The invoice must be retained."
+        }
     }
 }
 ```
 
-<a name="broadcasting-streams"></a>
-### Broadcasting streams
+<a name="combining-approvals-with-workflows"></a>
+### Combining approvals with workflows
 
-To stream an agent's output from a [queued job](queues.md) to connected browsers over WebSockets, call `broadcast` with a [broadcast channel](broadcasting.md):
-
-```rust
-use laravel::ai;
-use laravel::broadcast::Channel;
-
-let response = ai::prompt("Generate the quarterly summary.")
-    .broadcast(Channel::private("reports.42")?)
-    .await?;
-```
-
-Each stream event is published immediately to the channel under its event name (such as `text_delta` and `finished`), and `broadcast` resolves to the final `Response<T>` once generation completes.
-
-<a name="conversations"></a>
-## Conversations
-
-To persist multi-turn chat history in your database automatically, create the `agent_conversations` and `agent_conversation_messages` tables by placing `laravel::ai::tables!()` in a [migration](migrations.md) file:
+When a tool approval might take hours or days (for example, waiting for a finance manager to review a large refund), you can pair tool approvals with durable [workflows](workflows.md). Because `Response`, `Message`, and `Decisions` all implement `Serialize` and `Deserialize`, a workflow can run the agent in one step, suspend durably with `run.wait_for` until a reviewer responds, and resume the agent in the next step without holding a queue worker open in the meantime:
 
 ```rust
-// database/migrations/0001_01_01_000004_create_agent_conversations_tables.rs
-laravel::ai::tables!();
-```
+use laravel::ai::{Agent, Decisions};
+use laravel::queue::Queueable;
+use laravel::workflow::{Run, workflow};
 
-Scope an agent or prompt to an owner by passing a [model](models.md) reference (or a `(type, id)` tuple such as `("users", user_id)`) to `for_user`. The first turn creates a new conversation and returns its ID on `response.conversation_id`, and subsequent turns pass that ID to `resume` (or `continue_conversation` on a `PendingPrompt`):
+use crate::ai::BillingAgent;
 
-```rust
-use laravel::ai::Agent;
+#[derive(Queueable)]
+pub struct ProcessRefund {
+    pub account_id: i64,
+    pub order_id: u64,
+}
 
-use crate::ai::agents::SupportAgent;
-use crate::models::User;
+#[workflow(name = "billing.process_refund")]
+impl ProcessRefund {
+    async fn handle(self, run: &Run) -> laravel::Result<()> {
+        let paused = run
+            .step(
+                "draft refund",
+                BillingAgent { account_id: self.account_id }
+                    .prompt(format!("Refund order #{}", self.order_id)),
+            )
+            .await?;
 
-pub async fn chat(user: &User) -> laravel::Result<String> {
-    // Start a new conversation for this user...
-    let first = SupportAgent::default()
-        .for_user(user)
-        .prompt("Hi, my name is Taylor.")
-        .await?;
+        if paused.is_awaiting_approval() {
+            let token = format!("refunds.{}.approval", self.order_id);
 
-    let conversation_id = first.conversation_id.expect("conversation created");
+            run.step(
+                "notify manager",
+                self.notify_manager(&paused.pending_approvals),
+            )
+            .await?;
 
-    // Continue the same conversation later...
-    let second = SupportAgent::default()
-        .for_user(user)
-        .resume(&conversation_id)
-        .prompt("What is my name?")
-        .await?;
+            let decisions = run.wait_for::<Decisions>(token).await?;
 
-    Ok(second.output)
+            run.step(
+                "finish refund",
+                BillingAgent { account_id: self.account_id }
+                    .resume_approvals(paused.messages, decisions),
+            )
+            .await?;
+        }
+
+        Ok(())
+    }
 }
 ```
 
-Laravel verifies that the stored conversation's `(participant_type, participant_id)` matches the caller before loading any messages. If another user tries to resume someone else's conversation ID, Laravel aborts with `404 Not Found`.
+When a manager reviews the pending refund in your application, your route handler delivers their `Decisions` to the waiting workflow with `workflow::resume`:
 
-> [!NOTE]
-> Database-backed conversations require a database driver feature (such as `database-sqlite`, `database-postgres`, or `database-mysql`) alongside `ai`.
+```rust
+use laravel::ai::Decisions;
+use laravel::auth::Authenticated;
+use laravel::prelude::*;
+use laravel::workflow;
+
+use crate::models::User;
+
+pub async fn approve_refund(
+    Authenticated(user): Authenticated<User>,
+    Params(order_id): Params<u64>,
+) -> laravel::Result<Redirect> {
+    laravel::abort_unless(user.is_manager, 403)?;
+
+    workflow::resume(
+        format!("refunds.{order_id}.approval"),
+        Decisions::approve_all(),
+    )
+    .await?;
+
+    Ok(Redirect::back())
+}
+```
+
+Because a wait token is an identifier rather than a secret, protect the approval route with [authorization](authorization.md) or a [signed URL](urls.md#signed-urls). Once `workflow::resume` delivers the decisions, Laravel wakes the workflow, replays the stored `"draft refund"` result without calling the model again, and runs `"finish refund"` to complete the agent turn.
 
 <a name="events-and-tracing"></a>
 ## Events and tracing

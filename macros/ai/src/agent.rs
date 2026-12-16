@@ -22,6 +22,7 @@ pub(crate) struct AgentArgs {
     reasoning: Option<Expr>,
     tool_choice: Option<Expr>,
     tool_call_concurrency: Option<Expr>,
+    max_conversation_messages: Option<Expr>,
     repair_unknown_tools: Option<Expr>,
     cache_instructions: Option<Expr>,
     cache_tool_definitions: Option<Expr>,
@@ -73,6 +74,7 @@ impl Parse for AgentArgs {
             reasoning: None,
             tool_choice: None,
             tool_call_concurrency: None,
+            max_conversation_messages: None,
             repair_unknown_tools: None,
             cache_instructions: None,
             cache_tool_definitions: None,
@@ -155,6 +157,7 @@ fn assign_expr_arg(args: &mut AgentArgs, key: Ident, value: Expr) -> syn::Result
         "reasoning" => &mut args.reasoning,
         "tool_choice" => &mut args.tool_choice,
         "tool_call_concurrency" => &mut args.tool_call_concurrency,
+        "max_conversation_messages" => &mut args.max_conversation_messages,
         "repair_unknown_tools" => &mut args.repair_unknown_tools,
         "cache_instructions" => &mut args.cache_instructions,
         "cache_tool_definitions" => &mut args.cache_tool_definitions,
@@ -164,8 +167,8 @@ fn assign_expr_arg(args: &mut AgentArgs, key: Ident, value: Expr) -> syn::Result
                 format!(
                     "unknown `#[agent]` option `{name}`; supported options are `instructions`, `output`, `tools`, \
                      `middleware`, `provider`, `model`, `max_steps`, `max_tokens`, `temperature`, `top_p`, \
-                     `timeout`, `reasoning`, `tool_choice`, `tool_call_concurrency`, `repair_unknown_tools`, \
-                     `cache_instructions`, and `cache_tool_definitions`"
+                     `timeout`, `reasoning`, `tool_choice`, `tool_call_concurrency`, `max_conversation_messages`, \
+                     `repair_unknown_tools`, `cache_instructions`, and `cache_tool_definitions`"
                 ),
             ));
         }
@@ -218,6 +221,7 @@ fn expand_struct(args: AgentArgs, item: ItemStruct) -> syn::Result<TokenStream> 
         args.reasoning,
         args.tool_choice,
         args.tool_call_concurrency,
+        args.max_conversation_messages,
         args.repair_unknown_tools,
         args.cache_instructions,
         args.cache_tool_definitions,
@@ -362,6 +366,7 @@ fn expand_impl(args: AgentArgs, mut item: ItemImpl) -> syn::Result<TokenStream> 
         args.reasoning,
         args.tool_choice,
         args.tool_call_concurrency,
+        args.max_conversation_messages,
         args.repair_unknown_tools,
         args.cache_instructions,
         args.cache_tool_definitions,
@@ -431,6 +436,7 @@ fn collect_option_setters(
     reasoning: Option<Expr>,
     tool_choice: Option<Expr>,
     tool_call_concurrency: Option<Expr>,
+    max_conversation_messages: Option<Expr>,
     repair_unknown_tools: Option<Expr>,
     cache_instructions: Option<Expr>,
     cache_tool_definitions: Option<Expr>,
@@ -465,6 +471,9 @@ fn collect_option_setters(
     }
     if let Some(concurrency) = tool_call_concurrency {
         option_setters.push(quote! { options = options.tool_call_concurrency(#concurrency); });
+    }
+    if let Some(limit) = max_conversation_messages {
+        option_setters.push(quote! { options = options.max_conversation_messages(#limit); });
     }
     if let Some(repair) = repair_unknown_tools {
         option_setters.push(quote! { options = options.repair_unknown_tools(#repair); });

@@ -10,7 +10,10 @@ use serde::de::DeserializeOwned;
 use tokio::sync::mpsc;
 
 use super::agent::{Agent, PendingPrompt, Response};
-use super::conversation::{ConversationId, load_conversation, save_conversation_turn};
+use super::conversation::{
+    ConversationId, DEFAULT_MAX_CONVERSATION_MESSAGES, MessageStatus, TurnRecord, load_conversation,
+    save_conversation_turn,
+};
 use super::error::{
     ApprovalMismatch, InvalidOutput, InvalidToolInput, NoSuchTool, is_failoverable, tool_error_for_model,
 };
@@ -165,7 +168,11 @@ async fn execute_loop<A: Agent>(
 
     if let Some(target) = &pending.conversation {
         conversation_is_new = target.conversation_id.is_none();
-        let (id, stored) = load_conversation(target).await?;
+        let max_messages = pending
+            .max_conversation_messages
+            .or(agent_options.max_conversation_messages)
+            .unwrap_or(DEFAULT_MAX_CONVERSATION_MESSAGES);
+        let (id, stored) = load_conversation(target, max_messages).await?;
         conversation_id = Some(id);
         initial_messages.extend(stored);
     }
@@ -539,6 +546,11 @@ async fn run_single_target_with_emit_flag<A: Agent>(
             let output = parse_output::<A::Output>(&final_text)?;
             let new_messages = compute_new_messages(&all_messages, initial_len, prompt_text_snapshot, true);
             if let (Some(target), Some(conv_id)) = (&pending.conversation, conversation_id) {
+                let record = TurnRecord {
+                    status: Some(MessageStatus::Completed),
+                    custom_meta: pending.conversation_meta.as_ref(),
+                    ..TurnRecord::default()
+                };
                 save_conversation_turn(
                     target,
                     conv_id,
@@ -546,6 +558,7 @@ async fn run_single_target_with_emit_flag<A: Agent>(
                     agent_name,
                     prompt_text_snapshot,
                     &new_messages,
+                    &record,
                 )
                 .await?;
             }
@@ -1180,6 +1193,21 @@ async fn run_single_target_with_emit_flag<A: Agent>(
 
     if let (Some(target), Some(conv_id)) = (&pending.conversation, conversation_id) {
         let new_messages = compute_new_messages(&all_messages, initial_len, prompt_text_snapshot, false);
+        let last_step = steps.last();
+        let turn_status = if pending_approvals.is_empty() {
+            MessageStatus::Completed
+        } else {
+            MessageStatus::AwaitingApproval
+        };
+        let record = TurnRecord {
+            status: Some(turn_status),
+            usage: Some(&total_usage),
+            provider: last_step.map(|step| step.provider.as_str()),
+            model: last_step.map(|step| step.model.as_str()),
+            invocation_id: Some(invocation_id),
+            citations: last_step.map_or(&[], |step| step.citations.as_slice()),
+            custom_meta: pending.conversation_meta.as_ref(),
+        };
         save_conversation_turn(
             target,
             conv_id,
@@ -1187,6 +1215,7 @@ async fn run_single_target_with_emit_flag<A: Agent>(
             agent_name,
             prompt_text_snapshot,
             &new_messages,
+            &record,
         )
         .await?;
     }

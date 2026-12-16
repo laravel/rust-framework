@@ -2060,6 +2060,7 @@ async fn custom_provider_driver_registered_via_app_ai_extend() {
 #[tokio::test]
 async fn database_conversations_persist_turns_and_enforce_ownership() {
     use laravel::config::database::ConnectionConfig;
+    use laravel::time::ToSpan;
 
     let app = Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
@@ -2115,12 +2116,35 @@ async fn database_conversations_persist_turns_and_enforce_ownership() {
         // Turn 1: start a new conversation by passing `&alice` directly and query the DB from a tool...
         let turn1 = ai::agent("Remember the user's name.")
             .for_user(&alice)
+            .meta(json!({ "ticket_id": 42 }))
             .prompt("Hi, I'm Alice.")
             .tool(lookup_user_name::tool())
             .await
             .unwrap();
         assert_eq!(turn1.steps[0].tool_results[0].output, ToolOutput::Text("Alice".into()));
         let conv_id = turn1.conversation_id.clone().expect("conversation ID returned");
+
+        #[derive(laravel::db::FromRow)]
+        struct StoredTurnMeta {
+            status: String,
+            usage: Option<String>,
+            meta: Option<String>,
+        }
+        let assistant_row = laravel::db::table("agent_conversation_messages")
+            .select(["status", "usage", "meta"])
+            .filter(laravel::db::col("conversation_id").eq(conv_id.as_str()))
+            .filter(laravel::db::col("role").eq("assistant"))
+            .order_by(laravel::db::col("id").desc())
+            .first::<StoredTurnMeta>()
+            .await
+            .unwrap()
+            .expect("assistant message stored");
+        assert_eq!(assistant_row.status, "completed");
+        assert!(assistant_row.usage.is_some());
+        let assistant_meta: serde_json::Value = serde_json::from_str(assistant_row.meta.as_deref().unwrap()).unwrap();
+        assert_eq!(assistant_meta["ticket_id"], 42);
+        assert!(assistant_meta["provider"].is_string());
+        assert!(assistant_meta["model"].is_string());
 
         // Turn 2: continue the same conversation and verify prior messages were loaded...
         let turn2 = ai::agent("Remember the user's name.")
@@ -2152,6 +2176,42 @@ async fn database_conversations_persist_turns_and_enforce_ownership() {
             .await
             .unwrap_err();
         assert_eq!(tuple_err.status(), StatusCode::NOT_FOUND);
+        assert_eq!(conv_id.len(), 36, "conversation ID should be a UUIDv7 string");
+
+        // Turn 3: `max_conversation_messages(2)` limits loaded history to the latest 2 messages...
+        let turn3 = ai::agent("Remember the user's name.")
+            .for_user(&alice)
+            .continue_conversation(&conv_id)
+            .max_conversation_messages(2)
+            .prompt("Follow-up")
+            .await
+            .unwrap();
+        assert!(
+            !turn3.messages.iter().any(|m| m.text().contains("Hi, I'm Alice.")),
+            "expected old turn 1 message to be excluded by max_conversation_messages: {:?}",
+            turn3.messages
+        );
+        assert!(
+            turn3.messages.iter().any(|m| m.text().contains("What is my name?")),
+            "expected recent turn 2 message to be included: {:?}",
+            turn3.messages
+        );
+
+        // Pruning: recent conversation is kept; backdated conversation + messages are deleted...
+        assert_eq!(ai::prune_conversations(30.days()).await.unwrap(), 0);
+        let old = laravel::now().timestamp() - jiff::SignedDuration::from_hours(40 * 24);
+        laravel::db::table("agent_conversations")
+            .filter(laravel::db::col("id").eq(conv_id.as_str()))
+            .update(laravel::db::values! { updated_at: old })
+            .await
+            .unwrap();
+        assert_eq!(ai::prune_conversations(30.days()).await.unwrap(), 1);
+        let remaining_messages = laravel::db::table("agent_conversation_messages")
+            .filter(laravel::db::col("conversation_id").eq(conv_id.as_str()))
+            .count()
+            .await
+            .unwrap();
+        assert_eq!(remaining_messages, 0);
     })
     .await;
 }
