@@ -488,7 +488,7 @@ impl PendingStep {
 
     /// Remove all tools from this step so the model produces a final reply with no tool calls.
     #[must_use]
-    pub fn clear_tools(mut self) -> Self {
+    pub fn without_any_tools(mut self) -> Self {
         self.tools.clear();
         self
     }

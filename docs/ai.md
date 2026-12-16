@@ -20,11 +20,12 @@
 - [Tools](#tools)
     - [Defining tools](#defining-tools)
     - [Concurrency and errors](#concurrency-and-errors)
-    - [Dynamic, client, and provider tools](#dynamic-client-and-provider-tools)
+    - [Sub-agents](#sub-agents)
+    - [Dynamic and provider tools](#dynamic-and-provider-tools)
     - [Tool choice and repair](#tool-choice-and-repair)
 - [Controlling the step loop](#controlling-the-step-loop)
     - [Preparing steps and stop conditions](#preparing-steps-and-stop-conditions)
-    - [Pruning conversation history](#pruning-conversation-history)
+    - [Pruning messages](#pruning-messages)
     - [Step middleware](#step-middleware)
     - [Live steering](#live-steering)
 - [Tool approvals](#tool-approvals)
@@ -709,12 +710,76 @@ If the model returns malformed JSON or violates a `#[validate(..)]` constraint, 
 <a name="defining-tools"></a>
 ### Defining tools
 
-Tools let an agent read application data or take actions during a run. Every `#[ai::tool]` function runs inside the active Laravel application context, so it can query your database and models directly, read `cache` or `storage`, and inject services from the container.
+Tools give an agent the ability to look up data from your application or perform actions while generating a response. Every `#[ai::tool]` function runs inside the active Laravel application context, so it can query your database and models directly, read from `cache` or `storage`, and inject services from the container.
 
-Mark an `async fn` with `#[ai::tool]`, document the function and its parameters with doc comments, and attach it with `#[ai::agent(tools = [...])]` or `Agent::tools`:
+Mark an `async fn` with `#[ai::tool]`, document the function and its parameters with doc comments, and return it from your agent's `tools` method:
 
 ```rust
-use laravel::ai::{self, Agent, ToolContext};
+use laravel::ai::{self, Agent, Tools};
+use serde_json::{Value, json};
+
+use crate::models::Order;
+
+pub struct SupportAgent;
+
+/// Look up an order's current status.
+#[ai::tool]
+async fn lookup_order(
+    /// Numeric order ID to inspect.
+    #[validate(min = 1)]
+    order_id: u64,
+) -> laravel::Result<Value> {
+    let order = Order::find_or_fail(order_id as i64).await?;
+
+    Ok(json!({ "order_id": order.id, "status": order.status }))
+}
+
+#[ai::agent(model = "claude-sonnet-5-5")]
+impl Agent for SupportAgent {
+    fn instructions(&self) -> String {
+        "Answer questions about customer orders.".into()
+    }
+
+    fn tools(&self) -> Tools<Self> {
+        ai::tools![lookup_order]
+    }
+}
+```
+
+Each parameter's type, doc comment, and `#[validate(..)]` rules become the JSON Schema sent to the model. Tools that cannot fail may omit `laravel::Result` and return any `Serialize` value or `ToolOutput` directly:
+
+```rust
+/// Return the current UTC timestamp.
+#[ai::tool]
+async fn current_time() -> String {
+    laravel::now().to_string()
+}
+```
+
+You can mix `#[ai::tool]` functions with [provider tools](#provider-tools) in your agent's `tools` method, or attach a tool to an individual prompt call with `.tool(...)`:
+
+```rust
+// Combine custom tools and provider tools on an agent...
+fn tools(&self) -> Tools<Self> {
+    ai::tools![lookup_order, ai::tools::web_search()]
+}
+
+// Or attach a tool for a single prompt...
+let reply = SupportAgent
+    .prompt("What is the latest shipping policy for order #42?")
+    .tool(ai::tools::web_search())
+    .await?;
+```
+
+Because `#[ai::tool]` leaves your original `async fn` intact, you can also call `lookup_order(42).await` directly in a unit test without involving a model.
+
+<a name="injecting-the-agent-and-services"></a>
+#### Injecting the agent and services
+
+Tool functions can borrow the running agent instance as a leading `&MyAgent` parameter and resolve `Inject<T>` or `Section<T>` parameters from the [service container](container.md). None of these injected parameters appear in the JSON Schema sent to the model. Because tools may run concurrently, the agent parameter must be a shared reference:
+
+```rust
+use laravel::ai;
 use laravel::container::Inject;
 use serde_json::{Value, json};
 
@@ -729,51 +794,71 @@ pub struct SupportAgent {
 async fn lookup_order(
     agent: &SupportAgent,
     billing: Inject<BillingClient>,
-    ctx: ToolContext,
     /// Numeric order ID to inspect.
     #[validate(min = 1)]
     order_id: u64,
 ) -> laravel::Result<Value> {
-    ctx.emit_preliminary(ai::ToolOutput::text(format!("Looking up order #{order_id}...")));
-
     let status = billing.order_status(agent.tenant_id, order_id).await?;
 
     Ok(json!({ "order_id": order_id, "status": status }))
 }
-
-#[ai::agent(model = "claude-sonnet-5-5", tools = [lookup_order, ai::tools::web_search()])]
-impl Agent for SupportAgent {
-    fn instructions(&self) -> String {
-        "Answer questions about customer orders.".into()
-    }
-}
 ```
 
-Parameters are classified automatically:
+<a name="tool-context"></a>
+#### Tool context
 
-- A leading `&MyAgent` parameter borrows the running agent instance. It must be a shared reference because tools may run concurrently.
-- `Inject<T>` and `Section<T>` parameters resolve from the [service container](container.md) and never appear in the schema sent to the model.
-- `ToolContext` carries `invocation_id`, `tool_call_id`, `step_number`, and `emit_preliminary` for streaming progress updates, and never appears in the schema.
-- Every remaining parameter becomes a JSON Schema property using its type, doc comment, and `#[validate(..)]` rules.
+If a tool needs metadata about the current invocation or wants to stream progress updates while it runs, add a `ToolContext` parameter. Like injected services, `ToolContext` never appears in the model's JSON Schema.
 
-Tools that cannot fail may omit `laravel::Result` and return any `Serialize` value or `ToolOutput` directly:
+`ToolContext` exposes `invocation_id`, `tool_call_id`, and `step_number` for logging or correlation, along with `progress` to emit intermediate progress updates while a slow tool is still working:
 
 ```rust
-/// Return the current UTC timestamp.
+use laravel::ai::{self, ToolContext};
+use serde_json::{Value, json};
+
+/// Generate a sales report for the given month.
 #[ai::tool]
-async fn current_time() -> String {
-    laravel::now().to_string()
+async fn build_sales_report(
+    ctx: ToolContext,
+    /// Month in YYYY-MM format.
+    month: String,
+) -> laravel::Result<Value> {
+    tracing::info!(
+        invocation_id = %ctx.invocation_id,
+        tool_call_id = %ctx.tool_call_id,
+        step = ctx.step_number,
+        "Building sales report",
+    );
+
+    ctx.progress(format!("Compiling {month} report..."));
+
+    // Run the report query...
+
+    Ok(json!({ "month": month, "total_cents": 482_500 }))
 }
 ```
 
-You can also mix `#[ai::tool]` functions with provider tools in `ai::tools![lookup_order, ai::tools::web_search()]`, or add a single tool on one prompt call with `.tool(lookup_order::tool())` or `.tool(ai::tools::web_search())`.
-
-`#[ai::tool]` keeps your original `async fn` intact, so you can call `lookup_order(&agent, Inject::from(billing), ToolContext::default(), 42).await` directly in a unit test without involving a model.
+Progress updates are streamed live to your client while the tool is still running and are never sent to the AI provider, so they work identically with every provider. On Laravel's default SSE stream, each update arrives as a `tool_result` event with `preliminary: true`; on `.vercel()` streams, it emits a `tool-output-available` chunk with `preliminary: true`; and on `.ag_ui()` streams, it emits an `ACTIVITY_SNAPSHOT` event (`activityType: "TOOL_OUTPUT"`). When the agent is invoked without streaming (for example, in a queued job or with `.await`), `ctx.progress` is a silent no-op.
 
 <a name="concurrency-and-errors"></a>
 ### Concurrency and errors
 
-When a model requests several tool calls in one step, Laravel runs them concurrently and returns their results in the order the model requested them. To cap concurrency on an agent or prompt, set `tool_call_concurrency`. To force a specific tool to run alone without overlapping other tool calls in the same step, mark it `sequential`:
+When a model requests several tool calls in one step, Laravel runs them concurrently and returns their results in the order the model requested them. To cap how many tool calls can run at the same time, set `tool_call_concurrency` on an agent or on an individual prompt:
+
+```rust
+// On an agent...
+#[ai::agent(model = "claude-sonnet-5-5", tool_call_concurrency = 4)]
+impl Agent for SupportAgent {
+    // ...
+}
+
+// Or on an individual prompt...
+let reply = SupportAgent
+    .prompt("Check the status of my recent orders.")
+    .tool_call_concurrency(4)
+    .await?;
+```
+
+To force a specific tool to run alone without overlapping other tool calls in the same step, mark it `sequential`:
 
 ```rust
 /// Append an entry to the account ledger.
@@ -786,13 +871,81 @@ async fn record_ledger_entry(amount_cents: i64, memo: String) -> laravel::Result
 
 Tool errors follow a safe default so internal failures do not leak into model prompts. Errors with a `4xx` HTTP status, such as `laravel::abort_with(404, "Order #999 does not exist.")`, and argument validation errors are returned to the model as a failed tool result so the model can recover. Any `5xx` or unexpected error is reported through `laravel::report` and returned to the model as `"The tool call failed."`.
 
-<a name="dynamic-client-and-provider-tools"></a>
-### Dynamic, client, and provider tools
+<a name="sub-agents"></a>
+### Sub-agents
 
-When a tool's schema is only known at runtime, such as an MCP tool or a database-defined webhook, build it with `Tool::dynamic`:
+Complex workflows often work better when split across focused specialists rather than stuffing every instruction and tool into a single prompt. With `laravel::ai::tools::agent`, you can expose any `Agent` as a tool that a parent agent can delegate work to.
+
+When the parent model decides to delegate, it invokes the sub-agent tool with a `prompt` string. The sub-agent runs with its own model, instructions, and tools, and returns its final output back to the parent agent. For example, a customer support agent can delegate deep billing investigations to a dedicated `BillingSpecialist` agent:
 
 ```rust
-use laravel::ai::{Tool, ToolOutput, Tools};
+use laravel::ai::{self, Agent, Tools, tools};
+
+#[derive(Default)]
+pub struct BillingSpecialist;
+
+#[ai::agent(model = "claude-opus-5-5")]
+impl Agent for BillingSpecialist {
+    fn instructions(&self) -> String {
+        "Investigate billing discrepancies, refunds, and invoice history.".into()
+    }
+
+    fn tools(&self) -> Tools<Self> {
+        ai::tools![lookup_invoice, calculate_proration]
+    }
+}
+
+pub struct SupportAgent;
+
+#[ai::agent(model = "claude-sonnet-5-5")]
+impl Agent for SupportAgent {
+    fn instructions(&self) -> String {
+        "Help customers with general questions and delegate billing issues.".into()
+    }
+
+    fn tools(&self) -> Tools<Self> {
+        ai::tools![
+            lookup_order,
+            tools::agent(
+                "billing_specialist",
+                "Investigate billing discrepancies, refunds, and invoice history.",
+                BillingSpecialist::default,
+            ),
+        ]
+    }
+}
+```
+
+Because `tools::agent` accepts any closure that constructs the sub-agent, you can capture context from the parent agent (such as a `tenant_id` or `user_id`) and forward it to the specialist:
+
+```rust
+fn tools(&self) -> Tools<Self> {
+    let tenant_id = self.tenant_id;
+
+    ai::tools![
+        tools::agent(
+            "billing_specialist",
+            "Investigate billing discrepancies for the current tenant.",
+            move || BillingSpecialist { tenant_id },
+        ),
+    ]
+}
+```
+
+If the sub-agent defines a [structured output](#structured-output) type, Laravel serializes its output to JSON automatically before returning it to the parent agent.
+
+<a name="dynamic-and-provider-tools"></a>
+### Dynamic and provider tools
+
+Beyond compile-time `#[ai::tool]` functions, Laravel supports tools whose schemas are built at runtime as well as built-in tools hosted by the AI provider.
+
+<a name="dynamic-tools"></a>
+#### Dynamic tools
+
+When a tool's schema is only known at runtime (like an MCP tool or a database-defined webhook), build it with `Tool::dynamic`:
+
+```rust
+use laravel::ai::{self, Tool, ToolOutput, Tools};
 use serde_json::json;
 
 let ping = Tool::dynamic(
@@ -805,16 +958,21 @@ let ping = Tool::dynamic(
     }),
     |_ctx, args| async move {
         let host = args["host"].as_str().unwrap_or_default();
+
         Ok(ToolOutput::text(format!("{host} is reachable.")))
     },
 );
 
-let tools = Tools::new().with(ping);
+let reply = ai::agent("Check service health.")
+    .tools(Tools::new().with(ping))
+    .prompt("Is api.example.com reachable?")
+    .await?;
 ```
 
-If a tool executes in the browser or a mobile client rather than on the server, register it with `Tool::client(name, description, schema)`. When the model invokes a client tool, the loop pauses with `StoppedBy::ToolWithoutExecute` so your application can return the pending tool call to the client.
+<a name="provider-tools"></a>
+#### Provider tools
 
-Built-in provider tools and sub-agent delegation live in `laravel::ai::tools`:
+Built-in tools executed on the AI provider's infrastructure live in `laravel::ai::tools`:
 
 ```rust
 use laravel::ai::{Tools, tools};
@@ -822,19 +980,33 @@ use laravel::ai::{Tools, tools};
 let tools = Tools::new()
     .with(tools::web_search().max_uses(3))
     .with(tools::web_fetch())
-    .with(tools::agent(
-        "research",
-        "Delegate deep research questions to a specialist agent.",
-        ResearchAgent::default,
-    ));
+    .with(tools::code_execution());
 ```
 
-`ai::tools` provides `web_search()`, `web_fetch()`, `code_execution()`, `file_search(store_ids)`, and `agent(name, description, factory)`.
+`ai::tools` provides `web_search()`, `web_fetch()`, `code_execution()`, and `file_search(store_ids)`.
 
 <a name="tool-choice-and-repair"></a>
 ### Tool choice and repair
 
-To force the model to call a tool on the first step, set `tool_choice(ToolChoice::Required)` or `tool_choice(ToolChoice::tool("lookup_order"))`. After step 0 completes, Laravel automatically releases a forced tool choice back to automatic selection so the model can write its final answer instead of looping forever.
+To force the model to call a tool on the first step, pass `ToolChoice::Required` or `ToolChoice::tool("...")` to `.tool_choice(...)` (or `ToolChoice::None` to disable tools for a prompt):
+
+```rust
+use laravel::ai::ToolChoice;
+
+// Require the model to call at least one tool on the first step...
+let response = SupportAgent { tenant_id: 7 }
+    .prompt("Check order #42")
+    .tool_choice(ToolChoice::Required)
+    .await?;
+
+// Or require a specific tool by name...
+let response = SupportAgent { tenant_id: 7 }
+    .prompt("Check order #42")
+    .tool_choice(ToolChoice::tool("lookup_order"))
+    .await?;
+```
+
+After the first step completes, Laravel automatically releases a forced tool choice back to automatic selection so the model can write its final answer instead of looping forever.
 
 If a model hallucinates a tool name or emits malformed arguments, you can enable `repair_unknown_tools(true)` so unknown tool names become a recoverable tool error listing the available tools. For custom repair logic, such as mapping an alias or fixing a JSON shape, attach `repair_tool_call`:
 
@@ -875,29 +1047,63 @@ impl Agent for ResearchAgent {
         "Gather facts first, then synthesize a clear report.".into()
     }
 
+    async fn prepare_step(&self, step: PendingStep) -> laravel::Result<PendingStep> {
+        if step.number >= 3 {
+            return Ok(step.with_model("claude-opus-5-5").without_any_tools());
+        }
+
+        Ok(step)
+    }
+
     fn stop_when(&self) -> Vec<Stop> {
         vec![
             Stop::after_steps(8),
             Stop::on_token_budget(40_000),
         ]
     }
-
-    async fn prepare_step(&self, step: PendingStep) -> laravel::Result<PendingStep> {
-        if step.number >= 3 {
-            return Ok(step.with_model("claude-opus-5-5").clear_tools());
-        }
-
-        Ok(step)
-    }
 }
 ```
 
-You may also attach `prepare_step` and `stop_when` on a single `PendingPrompt`, passing either one `Stop` condition or a list such as `.stop_when(Stop::on_tool_call("finish"))`. Available `Stop` constructors include `Stop::after_steps(n)`, `Stop::on_tool_call("name")`, `Stop::on_any_tool_call(["a", "b"])`, `Stop::on_token_budget(max_tokens)`, and `Stop::when(|ctx| ...)`. Inspect `response.stopped_by` afterwards to see whether the loop ended because of `StoppedBy::Model`, `StoppedBy::MaxSteps`, `StoppedBy::StopCondition`, `StoppedBy::Middleware`, `StoppedBy::Approval`, or `StoppedBy::ToolWithoutExecute`.
+You may also attach `prepare_step` and `stop_when` to a single prompt call, passing either one `Stop` condition or a list of them:
 
-<a name="pruning-conversation-history"></a>
-### Pruning conversation history
+```rust
+use laravel::ai::Stop;
 
-Long tool-calling loops accumulate bulky tool outputs and reasoning blocks. Inside `prepare_step`, call `ai::prune_messages` to strip old reasoning or tool payloads while keeping every surviving tool call paired with its result, then pass those pruned messages to `with_messages` (for this step only) or `replace_history` (to carry the compacted history forward into later steps):
+let response = ResearchAgent
+    .prompt("Summarize Q3 churn drivers.")
+    .prepare_step(|step| async move {
+        Ok(step.with_max_tokens(1_024))
+    })
+    .stop_when([
+        Stop::after_steps(6),
+        Stop::on_tool_call("finish"),
+        Stop::on_token_budget(25_000),
+    ])
+    .await?;
+```
+
+In addition to `after_steps`, `on_tool_call`, and `on_token_budget`, `Stop` also provides `Stop::on_any_tool_call(["a", "b"])` and `Stop::when(|ctx| ...)` for custom predicates.
+
+After the prompt finishes, inspect `response.stopped_by` to see why the loop ended:
+
+```rust
+use laravel::ai::StoppedBy;
+
+match response.stopped_by {
+    StoppedBy::Model => { /* The model finished normally... */ }
+    StoppedBy::MaxSteps | StoppedBy::StopCondition => { /* Hit a step or stop condition limit... */ }
+    StoppedBy::Middleware => { /* Halted by step middleware... */ }
+    StoppedBy::Approval => { /* Paused waiting for tool approval... */ }
+    _ => {}
+}
+```
+
+<a name="pruning-messages"></a>
+### Pruning messages
+
+Long tool-calling loops can accumulate bulky tool outputs and reasoning blocks that inflate input token costs or crowd the model's context window. Inside `prepare_step`, call `ai::prune_messages` to trim old reasoning or tool payloads from the in-memory messages sent to the model while keeping every surviving tool call paired with its result. This only affects what is sent to the provider and never deletes messages from a persisted [conversation](#conversations).
+
+Pass the pruned messages to `with_messages` (for the current step only) or `replace_history` (to carry the compacted message list forward into later steps of the loop):
 
 ```rust
 use laravel::ai::{self, Keep, PendingStep, Prune};

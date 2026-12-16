@@ -214,7 +214,7 @@ async fn lookup_order(
     note: Option<String>,
 ) -> Result<Value> {
     agent.counter.fetch_add(1, Ordering::SeqCst);
-    ctx.emit_preliminary(ToolOutput::text(format!("Checking order {order_id}...")));
+    ctx.progress(format!("Checking order {order_id}..."));
     Ok(json!({
         "tenant": agent.tenant,
         "prefix": billing.prefix,
@@ -2159,7 +2159,7 @@ async fn database_conversations_persist_turns_and_enforce_ownership() {
 // ---------------------------------------------------------------------------
 // 8b. Ergonomics: declarative struct `#[ai::agent]`, infallible `#[ai::tool]`,
 //     mixed `ai::tools![...]`, single-item `.tool`/`.stop_when`/`.middleware`/
-//     `clear_tools()`, `Response` Display/AsRef/IntoResponse, typed `Agent::fake()`
+//     `without_any_tools()`, `Response` Display/AsRef/IntoResponse, typed `Agent::fake()`
 // ---------------------------------------------------------------------------
 
 /// Multiply two integers without returning a `Result`.
@@ -2261,7 +2261,7 @@ async fn ergonomics_declarative_agent_infallible_tools_single_items_and_typed_fa
         assert_eq!(format!("{plain}"), "Hello from Laravel!");
         plain_fake.assert_prompted(|p| p.text().contains("Hi"));
 
-        // 3. Single-item `.tool(..)`, `.stop_when(Stop::..)`, `.middleware(Single)`, and `step.clear_tools()`...
+        // 3. Single-item `.tool(..)`, `.stop_when(Stop::..)`, `.middleware(Single)`, and `step.without_any_tools()`...
         let _anon_fake = AnonymousAgent::<String>::fake().script([
             Reply::call("multiply_infallible", json!({ "a": 3, "b": 4 })),
             Reply::text("Done"),
@@ -2272,7 +2272,7 @@ async fn ergonomics_declarative_agent_infallible_tools_single_items_and_typed_fa
             .middleware(TagModelMiddleware)
             .prepare_step(|step| async move {
                 if step.number >= 1 {
-                    return Ok(step.clear_tools());
+                    return Ok(step.without_any_tools());
                 }
                 Ok(step)
             })

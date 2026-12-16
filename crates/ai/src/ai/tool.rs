@@ -107,6 +107,24 @@ impl ToolOutput {
     }
 }
 
+impl From<String> for ToolOutput {
+    fn from(value: String) -> Self {
+        Self::Text(value)
+    }
+}
+
+impl From<&str> for ToolOutput {
+    fn from(value: &str) -> Self {
+        Self::Text(value.to_owned())
+    }
+}
+
+impl From<Value> for ToolOutput {
+    fn from(value: Value) -> Self {
+        Self::Json(value)
+    }
+}
+
 /// Runtime context optionally taken as a parameter by a `#[tool]` function.
 #[derive(Debug, Clone, Default)]
 pub struct ToolContext {
@@ -134,10 +152,13 @@ impl ToolContext {
         }
     }
 
-    /// Emit a preliminary tool output chunk while the tool is still running (forwarded on streams).
-    pub fn emit_preliminary(&self, output: ToolOutput) {
+    /// Emit an intermediate progress update while the tool is still running.
+    ///
+    /// When streaming an agent response, the update is forwarded immediately to the client.
+    /// On non-streaming calls, this is a no-op.
+    pub fn progress(&self, output: impl Into<ToolOutput>) {
         if let Some(tx) = &self.preliminary {
-            let _ = tx.send(output);
+            let _ = tx.send(output.into());
         }
     }
 }

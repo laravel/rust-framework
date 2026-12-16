@@ -1489,10 +1489,34 @@ async fn execute_one_tool<A: Agent>(
     };
 
     let ctx = ToolContext::new(invocation_id.to_owned(), call.id.clone(), step_number, prelim_tx);
-    let mut attempt_result = tool.execute(agent, ctx.clone(), call.arguments.clone()).await;
+    let mut attempt_result = if let (Some(rx), Some(tx)) = (prelim_rx.as_mut(), stream_tx) {
+        let execute = tool.execute(agent, ctx.clone(), call.arguments.clone());
+        tokio::pin!(execute);
 
-    // Drain any preliminary progress outputs emitted during tool execution...
-    if let (Some(rx), Some(tx)) = (prelim_rx.as_mut(), stream_tx) {
+        let result = loop {
+            tokio::select! {
+                biased;
+                Some(prelim) = rx.recv() => {
+                    let _ = tx
+                        .send(Ok(Event::ToolResult {
+                            result: ToolResult {
+                                id: call.id.clone(),
+                                name: call.name.clone(),
+                                arguments: call.arguments.clone(),
+                                output: prelim,
+                                result_id: call.result_id.clone(),
+                                failed: false,
+                                denied: false,
+                            },
+                            preliminary: true,
+                        }))
+                        .await;
+                }
+                result = &mut execute => break result,
+            }
+        };
+
+        // Drain any progress updates sent right before `execute` completed...
         while let Ok(prelim) = rx.try_recv() {
             let _ = tx
                 .send(Ok(Event::ToolResult {
@@ -1509,7 +1533,11 @@ async fn execute_one_tool<A: Agent>(
                 }))
                 .await;
         }
-    }
+
+        result
+    } else {
+        tool.execute(agent, ctx.clone(), call.arguments.clone()).await
+    };
 
     // If tool arguments failed to parse, try `repair_tool_call` once before returning error to model...
     if let Err(ref error) = attempt_result
