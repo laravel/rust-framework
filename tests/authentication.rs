@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use laravel::OrAbort;
 use laravel::auth::{
     self, Auth, Authenticatable, Authenticate, Authenticated, EmailVerification, MustVerifyEmail, Passwords,
-    RedirectIfAuthenticated, RememberToken, RequestGuard, RequireVerifiedEmail, ResetPasswordEmail, UserProvider,
-    VerificationEmail, events,
+    RedirectIfAuthenticated, RememberToken, RequestGuard, RequirePassword, RequireVerifiedEmail, ResetPasswordEmail,
+    UserProvider, VerificationEmail, events,
 };
 use laravel::axum::extract::FromRequestParts;
 use laravel::axum::http::request::Parts;
@@ -133,6 +133,13 @@ struct UpdatePassword {
 }
 
 #[derive(Deserialize, Validate)]
+#[validate(authenticated)]
+struct ConfirmPassword {
+    #[validate(required)]
+    password: Password,
+}
+
+#[derive(Deserialize, Validate)]
 #[validate(anyone)]
 struct ForgotPassword {
     #[validate(required, email)]
@@ -253,6 +260,19 @@ async fn settings(user: Authenticated<User>) -> String {
 #[auth::page(verification_notice)]
 async fn verification_notice(user: Authenticated<User>) -> String {
     format!("Check {} for a verification link", user.email)
+}
+
+#[auth::page(confirm_password)]
+async fn show_confirm_password() -> &'static str {
+    "Confirm your password"
+}
+
+async fn confirm_password(auth: Auth<User>, Valid(form): Valid<ConfirmPassword>) -> laravel::Result<Redirect> {
+    if !auth.confirm_password(&form.password).await? {
+        laravel::validation::invalid!(password => "The password is incorrect.");
+    }
+
+    Ok(Redirect::intended(dashboard, ()))
 }
 
 async fn resend_verification(
@@ -503,6 +523,11 @@ fn configure(users: &Arc<Users>) -> ApplicationBuilder {
                 route.post("/logout-current-device", logout_current_device);
                 route.post("/sessions/{email}", log_in_by_email);
                 route.post("/password", update_password).middleware(Authenticate);
+                route.middleware(Authenticate).group(|route| {
+                    route.get("/confirm-password", show_confirm_password);
+                    route.post("/confirm-password", confirm_password);
+                    route.get("/security", settings).middleware(RequirePassword);
+                });
                 route.post("/password/default", reset_to_a_default_password);
                 route.put("/teams/{team}", rename_team);
                 route.get("/projects/{project}/edit", edit_project);
@@ -1066,6 +1091,105 @@ fn remember_for_rejects_lifetimes_shorter_than_a_second() {
             auth.remember_for(0.seconds());
         })
         .create();
+}
+
+#[tokio::test]
+async fn confirming_the_password_opens_protected_pages_until_the_timeout_passes() {
+    let (app, _) = with_taylor().await;
+    app.freeze_time();
+
+    app.get("/security").await.assert_redirect_to("http://localhost/login");
+
+    // Logging in doesn't confirm the password...
+    let session = log_in(&app, "secret-password", false).await;
+    app.get("/security")
+        .with_cookies_from(&session)
+        .await
+        .assert_redirect_to("http://localhost/confirm-password");
+    app.get("/security")
+        .with_cookies_from(&session)
+        .header("accept", "application/json")
+        .await
+        .assert_status(423);
+
+    let wrong = app
+        .post("/confirm-password")
+        .with_cookies_from(&session)
+        .form(json!({ "password": "wrong-password" }))
+        .await;
+    wrong.assert_invalid(&["password"]);
+    app.get("/security")
+        .with_cookies_from(&wrong)
+        .await
+        .assert_redirect_to("http://localhost/confirm-password");
+
+    // A confirmation sends the user back to the page they wanted...
+    let confirmed = app
+        .post("/confirm-password")
+        .with_cookies_from(&session)
+        .form(json!({ "password": "secret-password" }))
+        .await;
+    confirmed.assert_redirect_to("http://localhost/security");
+
+    // Visit every hour, so the session outlives its 2-hour idle lifetime...
+    let mut latest = confirmed;
+    for _ in 0..3 {
+        app.travel(1.hour());
+        latest = app.get("/security").with_cookies_from(&latest).await;
+        latest.assert_ok().assert_see("Settings for taylor@example.com");
+    }
+
+    app.travel(1.second());
+    app.get("/security")
+        .with_cookies_from(&latest)
+        .await
+        .assert_redirect_to("http://localhost/confirm-password");
+
+    // Logging out forgets the confirmation...
+    let confirmed = app
+        .post("/confirm-password")
+        .with_cookies_from(&latest)
+        .form(json!({ "password": "secret-password" }))
+        .await;
+    confirmed.assert_redirect();
+    let logged_out = app.post("/logout").with_cookies_from(&confirmed).await;
+    let logged_in = app
+        .post("/login")
+        .with_cookies_from(&logged_out)
+        .form(json!({ "email": "taylor@example.com", "password": "secret-password" }))
+        .await;
+    app.get("/security")
+        .with_cookies_from(&logged_in)
+        .await
+        .assert_redirect_to("http://localhost/confirm-password");
+}
+
+#[tokio::test]
+async fn the_password_timeout_is_configurable() {
+    let users = Arc::new(Users::default());
+    let app = configure(&users)
+        .with_auth(|auth, _| {
+            auth.password_timeout(15.minutes());
+        })
+        .create();
+    let password = app.scope(async || hash::make("secret-password").await).await.unwrap();
+    users.add("taylor@example.com", Some(password));
+    app.freeze_time();
+    let session = log_in(&app, "secret-password", false).await;
+    let confirmed = app
+        .post("/confirm-password")
+        .with_cookies_from(&session)
+        .form(json!({ "password": "secret-password" }))
+        .await;
+
+    app.travel(15.minutes());
+    app.get("/security").with_cookies_from(&confirmed).await.assert_ok();
+
+    app.travel(1.second());
+    app.get("/security")
+        .with_cookies_from(&confirmed)
+        .await
+        .assert_redirect_to("http://localhost/confirm-password");
 }
 
 #[tokio::test]
@@ -2698,6 +2822,7 @@ async fn verification_pages_and_the_derive_need_each_other_to_serve_requests() {
                 route.get("/reset-password/{token}", show_reset_password);
                 route.get("/verify-email", verification_notice);
                 route.get(verify_route, verify_email);
+                route.get("/confirm-password", show_confirm_password);
             });
         }
     };

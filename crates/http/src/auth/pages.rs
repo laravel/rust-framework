@@ -19,6 +19,8 @@ pub enum __PageKind {
     VerificationNotice,
     /// Where verification emails link to, with the user's ID and a hash of their email in its path.
     VerifyEmail,
+    /// Where [`RequirePassword`](super::RequirePassword) sends users to confirm their password.
+    ConfirmPassword,
 }
 
 impl __PageKind {
@@ -29,6 +31,7 @@ impl __PageKind {
             Self::Home => "#[laravel::auth::page(home)]",
             Self::VerificationNotice => "#[laravel::auth::page(verification_notice)]",
             Self::VerifyEmail => "#[laravel::auth::page(verify_email)]",
+            Self::ConfirmPassword => "#[laravel::auth::page(confirm_password)]",
         }
     }
 
@@ -37,7 +40,7 @@ impl __PageKind {
         match self {
             Self::ResetPassword => (&["token"], "/reset-password/{token}"),
             Self::VerifyEmail => (&["id", "hash"], "/verify-email/{id}/{hash}"),
-            Self::Login | Self::Home | Self::VerificationNotice => (&[], ""),
+            Self::Login | Self::Home | Self::VerificationNotice | Self::ConfirmPassword => (&[], ""),
         }
     }
 }
@@ -79,6 +82,7 @@ pub struct Pages {
     pub(crate) home: Option<Page>,
     pub(crate) verification_notice: Option<Page>,
     pub verify_email: Option<Page>,
+    pub(crate) confirm_password: Option<Page>,
 }
 
 impl Pages {
@@ -89,6 +93,7 @@ impl Pages {
             __PageKind::Home => &mut self.home,
             __PageKind::VerificationNotice => &mut self.verification_notice,
             __PageKind::VerifyEmail => &mut self.verify_email,
+            __PageKind::ConfirmPassword => &mut self.confirm_password,
         }
     }
 
@@ -99,6 +104,7 @@ impl Pages {
             (__PageKind::Home, self.home),
             (__PageKind::VerificationNotice, self.verification_notice),
             (__PageKind::VerifyEmail, self.verify_email),
+            (__PageKind::ConfirmPassword, self.confirm_password),
         ]
         .into_iter()
         .filter_map(|(kind, page)| Some((kind, page?)))

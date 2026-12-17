@@ -27,7 +27,9 @@ pub use self::guard::{AuthCache, RequestUser};
 use self::guard::{ErasedGuestUser, ErasedRequestUser};
 #[doc(hidden)]
 pub use self::middleware::unauthenticated;
-pub use self::middleware::{Authenticate, AuthenticateVia, RedirectIfAuthenticated, RequireVerifiedEmail};
+pub use self::middleware::{
+    Authenticate, AuthenticateVia, RedirectIfAuthenticated, RequirePassword, RequireVerifiedEmail,
+};
 pub(crate) use self::middleware::{GuestRejected, redirect_guest};
 #[doc(hidden)]
 pub use self::pages::Pages;
@@ -136,6 +138,8 @@ pub use laravel_rust_http_macros::policy;
 ///   who haven't verified their email. Without it, they get a `403`.
 /// - `#[laravel::auth::page(verify_email)]`: the handler that [`EmailVerification::send_link`]
 ///   links to, which verifies the email. Its route needs `{id}` and `{hash}` parameters.
+/// - `#[laravel::auth::page(confirm_password)]`: where [`RequirePassword`] sends users who haven't
+///   confirmed their password recently. Without it, they get a `423`.
 ///
 /// ```
 /// #[laravel::auth::page(login)]
@@ -546,6 +550,7 @@ pub struct AuthConfig {
     guard: Option<Arc<dyn ErasedGuard>>,
     marks: pages::Marks,
     remember_for: Option<Duration>,
+    password_timeout: Option<Duration>,
 }
 
 /// Resolves a guard's provider from the container.
@@ -604,6 +609,32 @@ impl AuthConfig {
         self
     }
 
+    /// Sets how long a password confirmation lasts, such as `15.minutes()`. The default is 3 hours.
+    /// After [`Auth::confirm_password`], [`RequirePassword`] lets the user through until this time
+    /// passes, and then asks them to confirm their password again.
+    ///
+    /// ```no_run
+    /// use laravel::time::ToSpan;
+    ///
+    /// laravel::Application::configure().with_auth(|auth, _| {
+    ///     auth.password_timeout(15.minutes());
+    /// });
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics when `timeout` is shorter than one second.
+    #[track_caller]
+    pub fn password_timeout(&mut self, timeout: impl Into<ZonedDateTimeArithmetic>) -> &mut Self {
+        let timeout = crate::clock::exact_duration(timeout);
+        assert!(
+            timeout.as_secs() > 0,
+            "the password confirmation timeout must be at least a second"
+        );
+        self.password_timeout = Some(timeout);
+        self
+    }
+
     /// Adds the handlers that [`#[laravel::auth::page(..)]`](macro@page) marks in another crate,
     /// such as a package. Laravel adds the application's `app` crate itself, and adding the same
     /// crate twice has no effect.
@@ -654,6 +685,7 @@ impl AuthConfigInternals for AuthConfig {
             guard: self.guard,
             pages: self.marks.pages,
             remember_for: self.remember_for.unwrap_or(guard::DEFAULT_REMEMBER_LIFETIME),
+            password_timeout: self.password_timeout.unwrap_or(DEFAULT_PASSWORD_TIMEOUT),
         };
 
         Ok((registry, problems))
@@ -666,6 +698,7 @@ impl fmt::Debug for AuthConfig {
             .field("session", &self.guard.as_ref().map(|guard| guard.user_type()))
             .field("pages", &self.marks.pages)
             .field("remember_for", &self.remember_for)
+            .field("password_timeout", &self.password_timeout)
             .finish()
     }
 }
@@ -675,6 +708,7 @@ pub struct Registry {
     guard: Option<Arc<dyn ErasedGuard>>,
     pub pages: Pages,
     remember_for: Duration,
+    password_timeout: Duration,
 }
 
 impl fmt::Debug for Registry {
@@ -685,6 +719,13 @@ impl fmt::Debug for Registry {
 
 /// The session key under which the session guard stores its logged-in user.
 pub(crate) const SESSION_KEY: &str = "_auth.web";
+
+/// The session key of the time, in seconds since the Unix epoch, when the user last confirmed
+/// their password.
+pub(crate) const PASSWORD_CONFIRMED_AT: &str = "auth.password_confirmed_at";
+
+/// How long a password confirmation lasts by default: 3 hours, as in Laravel.
+const DEFAULT_PASSWORD_TIMEOUT: Duration = Duration::from_secs(3 * 60 * 60);
 
 impl Registry {
     fn find<U: Authenticatable>(&self) -> Option<Arc<guard::Definition<U>>> {

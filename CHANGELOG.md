@@ -32,6 +32,7 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 
 ### Added
 
+* [`RequirePassword`](docs/authentication.md#confirming-a-password) asks users to confirm their password before sensitive pages. `auth.confirm_password` records the confirmation, and `password_timeout` sets how long it lasts (3 hours by default). [#1214](https://github.com/laravel/rust-framework/pull/1214)
 * [Transaction observers](docs/database.md#observing-a-transaction) (`db::observe_transaction` and `Transaction::observe`) let you check or await whether a transaction or savepoint committed, rolled back, or ended with an unknown outcome, even if an after-commit callback fails.
 * [`context::on_finish` and `context::on_finish_for`](docs/context.md#finish-callbacks) let handlers and packages run async cleanup or flush buffered changes once a request, command, job, scheduled task, background task, or streamed response producer finishes. [#1183](https://github.com/laravel/rust-framework/pull/1183)
 * [`chunk_by_id` and `lazy_by_id`](docs/queries.md#chunking-and-streaming) now support UUID, ULID, and string keys. If a page ends with a NULL key, the stream returns an error instead of silently skipping the remaining rows.

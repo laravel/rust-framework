@@ -19,6 +19,9 @@
     - [Logging out the current device](#logging-out-the-current-device)
     - [Logging out other devices](#logging-out-other-devices)
 - [Changing a password](#changing-a-password)
+- [Confirming a password](#confirming-a-password)
+    - [The confirmation form](#the-confirmation-form)
+    - [Requiring a confirmed password](#requiring-a-confirmed-password)
 - [Stateless authentication](#request-guards)
     - [Fallback guards](#fallback-guards)
     - [Optional authentication](#optional-authentication)
@@ -129,6 +132,7 @@ The attribute doesn't change the handler, so you route it and link to it as usua
 | `#[laravel::auth::page(reset_password)]` | The form that sets a new password | The link in [password reset emails](passwords.md#sending-reset-links) |
 | `#[laravel::auth::page(verification_notice)]` | The page that asks the user to verify their email | [`RequireVerifiedEmail`](verification.md#requiring-a-verified-email), for users who haven't |
 | `#[laravel::auth::page(verify_email)]` | The handler that verifies the email | The link in [verification emails](verification.md#sending-verification-links) |
+| `#[laravel::auth::page(confirm_password)]` | The form that asks for the user's password again | [`RequirePassword`](#requiring-a-confirmed-password), for users who haven't confirmed it recently |
 
 <a name="logging-users-in"></a>
 ## Logging users in
@@ -500,6 +504,85 @@ pub async fn update(
 ```
 
 Changing a password logs the user out of every other session and "remember me" cookie, including any an attacker is using. This happens whenever the stored hash changes, even when you store it another way (for instance, from a console command).
+
+<a name="confirming-a-password"></a>
+## Confirming a password
+
+Before a sensitive action, such as deleting an account or viewing API tokens, ask a logged-in user for their password again. That way, someone who finds the user's laptop unlocked can't delete their account. Once the user confirms their password, Laravel won't ask again for 3 hours.
+
+Password confirmation needs two routes, one to show the form and one to check the password. Add them to your `web` routes behind `Authenticate`, along with the routes that require a confirmed password:
+
+```rust
+use laravel::auth::{Authenticate, RequirePassword};
+
+route.middleware(Authenticate).group(|route| {
+    route.get("/confirm-password", auth::show_confirm_password);
+    route.post("/confirm-password", auth::confirm_password);
+
+    route.middleware(RequirePassword).group(|route| {
+        route.delete("/account", account::destroy);
+    });
+});
+```
+
+<a name="the-confirmation-form"></a>
+### The confirmation form
+
+Your confirmation page should show a form with a `password` field. [Mark](#marking-pages) its handler with `#[laravel::auth::page(confirm_password)]`, so `RequirePassword` knows where to send users. When the user submits the form, pass the password to `confirm_password`:
+
+```rust
+use laravel::auth::Auth;
+use laravel::hash::Password;
+use laravel::inertia::{self, Page, props};
+use laravel::prelude::*;
+use laravel::validation::invalid;
+
+#[laravel::auth::page(confirm_password)]
+pub async fn show_confirm_password() -> Page {
+    inertia::render("auth/ConfirmPassword", props! {})
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct ConfirmPassword {
+    #[validate(required)]
+    password: Password,
+}
+
+pub async fn confirm_password(
+    auth: Auth<User>,
+    Valid(form): Valid<ConfirmPassword>,
+) -> laravel::Result<Redirect> {
+    if !auth.confirm_password(&form.password).await? {
+        invalid!(password => "The password is incorrect.");
+    }
+
+    Ok(Redirect::intended(dashboard::show, ()))
+}
+```
+
+`confirm_password` checks the password against the logged-in user's and returns whether it matches. When it does, `confirm_password` stores the time in the session, and `Redirect::intended` sends the user back to the page they originally requested.
+
+<a name="requiring-a-confirmed-password"></a>
+### Requiring a confirmed password
+
+The `RequirePassword` middleware lets through only users who confirmed their password in the last 3 hours. It sends other users to your confirmation page. If the user was visiting a page with `GET`, the session stores that URL so `Redirect::intended` can redirect them back. A request expecting JSON, or an application without a confirmation page, receives a `423` instead.
+
+Logging in doesn't confirm the password, and logging out forgets the confirmation, so a user always confirms their password at least once in each session.
+
+If your application needs confirmations to expire sooner, set their lifetime with `password_timeout` when you register the session guard in `src/app.rs`:
+
+```rust
+use laravel::time::ToSpan;
+use laravel::{Application, model};
+
+use crate::models::User;
+
+Application::configure()
+    .with_auth(|auth, _| {
+        auth.session::<model::Users<User>>().password_timeout(15.minutes());
+    })
+```
 
 <a name="request-guards"></a>
 ## Stateless authentication

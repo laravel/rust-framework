@@ -5,7 +5,7 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use http::{Method, StatusCode};
 
-use super::{Auth, AuthCache, Authenticatable, INTENDED, Registry, RequestGuard, RequestUser};
+use super::{Auth, AuthCache, Authenticatable, INTENDED, PASSWORD_CONFIRMED_AT, Registry, RequestGuard, RequestUser};
 use crate::error::{Error, Result};
 use crate::http::{Middleware, Next, Redirect, Request, Response};
 use crate::routing::url::route_to;
@@ -450,6 +450,53 @@ impl Middleware for RequireVerifiedEmail {
         remember_intended(&request);
 
         Ok(Response::new(Redirect::to(route_to(notice.handler, ())?)))
+    }
+}
+
+/// Middleware that lets through only users who confirmed their password recently, for pages such
+/// as account deletion or security settings. A confirmation from
+/// [`Auth::confirm_password`] lasts 3 hours, or as long as
+/// [`AuthConfig::password_timeout`](super::AuthConfig::password_timeout) sets.
+///
+/// It sends a user who hasn't confirmed their password within that time to the handler marked
+/// [`#[laravel::auth::page(confirm_password)]`](macro@super::page). For a `GET` request, the
+/// session remembers the page for [`Redirect::intended`]. A request that expects JSON, or any
+/// request in an application without a confirmation page, gets a `423` instead. A guest gets the
+/// response that [`Authenticate`] gives one.
+///
+/// ```no_run
+/// # use laravel::routing::Router;
+/// # async fn destroy() {}
+/// use laravel::auth::{Authenticate, RequirePassword};
+///
+/// # fn routes(route: &mut Router) {
+/// route.delete("/account", destroy).middleware((Authenticate, RequirePassword));
+/// # }
+/// ```
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RequirePassword;
+
+impl Middleware for RequirePassword {
+    async fn handle(&self, request: Request, next: Next) -> Result<Response> {
+        let registry = registry(&request).await?;
+
+        if !registry.guard()?.authenticated(&request).await? {
+            return Err(unauthenticated());
+        }
+
+        let confirmed_at = request.session()?.get::<u64>(PASSWORD_CONFIRMED_AT);
+        if confirmed_at.is_some_and(|at| super::guard::now().saturating_sub(at) <= registry.password_timeout.as_secs())
+        {
+            return Ok(next.run(request).await);
+        }
+
+        let Some(page) = registry.pages.confirm_password.filter(|_| !request.expects_json()) else {
+            return Err(crate::abort_with(423, "Password confirmation required."));
+        };
+
+        remember_intended(&request);
+
+        Ok(Response::new(Redirect::to(route_to(page.handler, ())?)))
     }
 }
 
