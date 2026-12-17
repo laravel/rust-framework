@@ -34,6 +34,13 @@ impl MessageStatus {
 
 /// Turn-level metadata persisted alongside conversation messages.
 #[derive(Default)]
+#[cfg_attr(
+    not(feature = "database"),
+    expect(
+        dead_code,
+        reason = "fields are read when database conversation persistence is enabled"
+    )
+)]
 pub(crate) struct TurnRecord<'a> {
     pub(crate) status: Option<MessageStatus>,
     pub(crate) usage: Option<&'a Usage>,
@@ -156,6 +163,13 @@ pub trait ConversationStore: Send + Sync + 'static {
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(
+    not(feature = "database"),
+    expect(
+        dead_code,
+        reason = "participant fields are read when database conversation persistence is enabled"
+    )
+)]
 pub(crate) struct ConversationTarget {
     pub(crate) participant_type: String,
     pub(crate) participant_id: String,
