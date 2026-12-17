@@ -1919,7 +1919,7 @@ async fn runtime_byok_providers_failover_custom_instances_and_fakes() {
             ProviderConfig::from(OpenAi::default())
                 .resolve_model(Some(&Model::Smartest))
                 .as_deref(),
-            Some("gpt-6.2-astra")
+            Some("gpt-6.3-astra")
         );
         assert_eq!(
             ProviderConfig::from(Gemini::default())

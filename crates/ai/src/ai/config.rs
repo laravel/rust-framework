@@ -562,7 +562,7 @@ impl Default for OpenAi {
             project: None,
             default_model: "gpt-6.2-sol".to_owned(),
             cheapest_model: "gpt-6-luna".to_owned(),
-            smartest_model: "gpt-6.2-astra".to_owned(),
+            smartest_model: "gpt-6.3-astra".to_owned(),
             embedding_model: "text-embedding-3-small".to_owned(),
             embedding_dimensions: None,
         }
