@@ -49,7 +49,6 @@
     - [Batching and streaming](#batching-and-streaming)
 - [Classification](#classification)
     - [Asking multiple questions](#asking-multiple-questions)
-    - [Single-question shorthands](#single-question-shorthands)
     - [Typed classification structs](#typed-classification-structs)
     - [Multimodal and structured inputs](#multimodal-and-structured-inputs)
     - [Classification providers and failover](#classification-providers-and-failover)
@@ -2209,14 +2208,50 @@ Because `Embedding`, `EmbeddingResponse`, and `EmbeddingsResponse` implement `Se
 <a name="classification"></a>
 ## Classification
 
-When your application needs fast routing, moderation, or triage decisions, generating prose with a chat model adds latency and fragile parsing. Classification models evaluate text, structured JSON, or images against a schema of typed questions in a single forward pass, returning calibrated probabilities and confidence scores with zero output tokens.
+When your application needs fast routing, spam filtering, moderation, or triage decisions, prompting a chat model and parsing prose adds latency and fragility. Classification models evaluate text, structured JSON, or images against typed questions and return calibrated probabilities directly.
 
-Laravel routes classification calls through the `laravel-cloud` provider (`cloudflare/clef-2`) by default, and also supports TypeSafe (`jev-1.14`) and Google Gemini (`gemini-decision-2`).
+Laravel routes classification calls through `laravel-cloud` (`cloudflare/clef-2`) by default, and also supports TypeSafe (`jev-1.14`) and Google Gemini (`gemini-decision-2`).
+
+For a single decision, call `ai::classify` with `.yes_no`, `.choose`, or `.rate`. The returned `ClassificationResponse<T>` derefs directly to the answer so you can check thresholds right away:
+
+```rust
+use laravel::ai;
+
+let spam = ai::classify(&comment.body)
+    .yes_no("Is this comment spam?")
+    .await?;
+
+if spam.is_true_above(0.85) {
+    // Hold the comment for moderation...
+}
+```
+
+Use `.choose` to pick from a set of labels, or `.rate` to score input along a scale:
+
+```rust
+use laravel::ai;
+
+let team = ai::classify(&ticket.body)
+    .choose("Which team should handle this?", [
+        "billing",
+        "shipping",
+        "technical",
+    ])
+    .await?;
+
+let clarity = ai::classify(&draft.body)
+    .rate("How clear are the instructions?", [
+        "Unclear",
+        "Adequate",
+        "Crystal clear",
+    ])
+    .await?;
+```
 
 <a name="asking-multiple-questions"></a>
 ### Asking multiple questions
 
-When you want to evaluate several criteria against the same input in one request, call `ai::classify` and chain `.boolean`, `.choice`, and `.score` questions before awaiting it. All questions run together in a single forward pass and come back in a `ClassificationResponse`:
+When you want to evaluate several criteria against the same input in one request, chain `.boolean`, `.choice`, and `.score` questions on `ai::classify`. All questions are evaluated together and returned in a `ClassificationResponse`:
 
 ```rust
 use laravel::ai;
@@ -2240,8 +2275,8 @@ if response.boolean("is_urgent")?.is_true_above(0.8) {
 }
 
 let department = response.choice("department")?;
-// department.choice                  -> "shipping"
-// department.probability             -> 0.94
+// department.choice                    -> "shipping"
+// department.probability               -> 0.94
 // department.probability_of("billing") -> Some(0.04)
 
 let frustration = response.score("frustration")?;
@@ -2250,13 +2285,13 @@ let frustration = response.score("frustration")?;
 // frustration.top_label()  -> Some("Very angry")
 ```
 
-Because classification models return calibrated probabilities rather than bare booleans, your application code controls the decision thresholds. Each answer type exposes helpers for writing explicit policies:
+Because classification models return calibrated probabilities rather than bare booleans, your application controls the exact confidence thresholds. Each answer type exposes helpers for writing explicit policies:
 
 - `BooleanAnswer`: `is_true()`, `is_false()`, `is_true_above(threshold)`, `is_false_above(threshold)`, and `is_confident(threshold)`.
 - `ChoiceAnswer<T>`: `choice`, `probability`, `confidence`, `probabilities`, `probability_of(key)`, and `is_confident(threshold)`.
 - `ScoreAnswer`: `score`, `normalized()`, `meets(threshold)`, `meets_normalized(threshold)`, `top_level()`, `top_label()`, `probabilities`, and `legend`.
 
-If your choice options don't need descriptions, pass a slice or array of option keys directly:
+If your choice options don't need descriptions, pass option keys directly, and pass a count like `5usize` to `.score` to create numbered levels (`"1"` through `"5"`):
 
 ```rust
 let response = ai::classify(&draft.body)
@@ -2269,32 +2304,7 @@ let response = ai::classify(&draft.body)
     .await?;
 ```
 
-Passing a count like `5usize` to `.score` creates numbered levels (`"1"` through `"5"`). If you build questions dynamically from a database or configuration, pass any iterator of `(key, Question)` pairs to `.questions(...)` using `BooleanQuestion`, `ChoiceQuestion`, and `ScoreQuestion`.
-
-<a name="single-question-shorthands"></a>
-### Single-question shorthands
-
-When you only need a single decision, such as a spam gate or a one-off category check, use `.yes_no`, `.choose`, `.choose_enum`, or `.rate`. The returned `ClassificationResponse<T>` derefs directly to the single answer:
-
-```rust
-use laravel::ai;
-
-let spam = ai::classify(&comment.body)
-    .yes_no("Is this comment spam?")
-    .await?;
-
-if spam.is_true_above(0.85) {
-    // Hold the comment for moderation...
-}
-
-let team = ai::classify(&ticket.body)
-    .choose("Which team should handle this?", ["billing", "shipping", "technical"])
-    .await?;
-
-let clarity = ai::classify(&draft.body)
-    .rate("How clear are the instructions?", ["Unclear", "Adequate", "Crystal clear"])
-    .await?;
-```
+If you build questions dynamically from a database or configuration, pass any iterator of `(key, Question)` pairs to `.questions(...)` using `BooleanQuestion`, `ChoiceQuestion`, and `ScoreQuestion`.
 
 <a name="typed-classification-structs"></a>
 ### Typed classification structs
@@ -2356,7 +2366,7 @@ match triage.department.choice {
 }
 ```
 
-Enum variant names convert to `snake_case` wire keys (`TechnicalSupport` becomes `"technical_support"`), and `#[choice(rename = "...")]` overrides a variant's wire key. On `#[derive(Classify)]` structs, you can also use bare `Department` fields when you only need the winning variant, `#[classify(key = "...")]` to override a question's wire key, or `#[classify(true_description = "...", false_description = "...")]` to supply explicit boolean criteria.
+Enum variant names convert to `snake_case` wire keys (`TechnicalSupport` becomes `"technical_support"`), and `#[choice(rename = "...")]` overrides a variant's key. On `#[derive(Classify)]` structs, you can also use bare `Department` fields when you only need the winning variant, override a question's wire key with `#[classify(key = "...")]`, or supply explicit boolean criteria with `#[classify(true_description = "...", false_description = "...")]`.
 
 To ask a single choice question against a `#[derive(Choice)]` enum without defining a wrapper struct, call `.choose_enum::<Department>`:
 
@@ -2377,7 +2387,7 @@ use serde_json::json;
 
 let review = ai::classify(&listing.description)
     .context(&json!({
-        "price_cents": listing.price_cents,
+        "price": listing.price,
         "seller_verified": seller.verified,
     }))
     .attach(Attachment::from_storage(&listing.photo_path))
@@ -2396,6 +2406,7 @@ Override the provider or model on any classification call with `.provider(...)` 
 ```rust
 use laravel::ai;
 use laravel::config::ai::TypeSafe;
+use laravel::time::ToSpan;
 
 let response = ai::classify(&ticket.body)
     .yes_no("Is this an active outage?")
@@ -2613,4 +2624,11 @@ async fn urgent_tickets_are_escalated(app: Application) {
 }
 ```
 
-For single-question shorthands (`.yes_no`, `.choose`, `.choose_enum`, and `.rate`), use `.yes_no(prob)`, `.choose(key, prob)`, or `.rate(score, probs)` on `ClassificationReply`. Without scripted replies, the fake returns neutral defaults matching each question's type, and you can assert that no classification calls ran with `fake.assert_nothing_classified()`.
+For single-question calls (`.yes_no`, `.choose`, `.choose_enum`, and `.rate`), script replies with the matching shorthand on `ClassificationReply`:
+
+```rust
+let fake = ai::fake_classification()
+    .reply(ClassificationReply::new().yes_no(0.95));
+```
+
+Without scripted replies, the fake returns neutral defaults matching each question's type, and you can assert that no classification calls ran with `fake.assert_nothing_classified()`.
