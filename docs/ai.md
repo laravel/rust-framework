@@ -7,6 +7,7 @@
     - [OpenAI](#openai)
     - [Gemini](#gemini)
     - [Ollama](#ollama)
+    - [Default models](#default-models)
     - [Providers and failover](#providers-and-failover)
     - [Runtime providers and user keys](#runtime-providers-and-user-keys)
     - [Custom providers](#custom-providers)
@@ -177,6 +178,28 @@ OLLAMA_URL=http://localhost:11434/v1
 OLLAMA_MODEL=llama3.2
 OLLAMA_EMBEDDING_MODEL=nomic-embed-text
 ```
+
+<a name="default-models"></a>
+### Default models
+
+Each built-in provider defines default text models for the `Model::Cheapest`, `Model::Balanced` (used when no model is specified), and `Model::Smartest` tiers:
+
+| Provider | Cheapest | Balanced | Smartest |
+| --- | --- | --- | --- |
+| Laravel Cloud | Haiku 5.5 | Sonnet 5.5 | Fable 5.2 |
+| Anthropic | Haiku 5.5 | Sonnet 5.5 | Fable 5.2 |
+| OpenAI | GPT-6 Luna | GPT-6.2 Sol | GPT-6.3 Astra |
+| Gemini | 3.5 Flash-Lite | 4 Hydrogen | 4 Carbon |
+| Ollama | Llama 3.2 | Llama 3.2 | Llama 3.2 |
+
+Providers that support [embeddings](#embeddings) also define a default embedding model:
+
+| Provider | Model |
+| --- | --- |
+| Laravel Cloud | `amazon/nova-2-multimodal-embeddings` |
+| OpenAI | `text-embedding-3-small` |
+| Gemini | `gemini-embedding-2` |
+| Ollama | `nomic-embed-text` |
 
 <a name="providers-and-failover"></a>
 ### Providers and failover
@@ -406,9 +429,12 @@ let response = ai::agent("You are a terse technical editor.")
 <a name="defining-agents"></a>
 ### Defining agents
 
+By convention, place your agents in `src/ai/agents/` and their shared tools in `src/ai/tools/` (or keep a tool next to the agent that uses it).
+
 When an agent has fixed instructions and no per-invocation state, apply `#[ai::agent]` directly to a unit struct. You can declare its `instructions`, `output`, `tools`, `middleware`, and model options in the attribute:
 
 ```rust
+// src/ai/agents/ticket_summarizer.rs
 use laravel::ai::{self, Agent};
 
 #[ai::agent(
