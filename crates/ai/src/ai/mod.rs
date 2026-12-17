@@ -12,6 +12,7 @@ mod conversation;
 mod embedding_fake;
 mod embeddings;
 mod error;
+mod ext;
 mod fake;
 mod image;
 mod image_fake;
@@ -43,7 +44,9 @@ pub use classification::{
     PendingClassification, PendingSingleClassification, PendingTypedClassification, Question, ScoreAnswer,
     ScoreQuestion, classify, classify_as,
 };
-pub use classification_fake::{ClassificationFake, ClassificationReply, RecordedClassification, fake_classification};
+pub use classification_fake::{
+    ClassificationFake, ClassificationReply, IntoClassificationReply, RecordedClassification, fake_classification,
+};
 pub use config::Model;
 pub use conversation::{ConversationId, ConversationStore, ForUser, MessageStatus, Participant, prune_conversations};
 pub use embedding_fake::{EmbeddingsFake, RecordedEmbedding, fake_embedding, fake_embedding_for, fake_embeddings};
@@ -56,6 +59,10 @@ pub use embeddings::{
 pub use error::{
     ApprovalMismatch, Cancelled, InsufficientCredits, InvalidOutput, NoSuchTool, Overloaded, ProviderError,
     RateLimited, TooManySteps,
+};
+pub use ext::{
+    AiEmbeddings, AiMedia, AiSlice, AiText, ChoiceItem, DirectChoice, EmbeddableItem, PendingByDecision,
+    PendingDecision, PendingEnumDecision, PendingSliceDecision, ThresholdChoice,
 };
 pub use fake::{AgentFake, AiFake, RecordedPrompt, Reply, fake};
 pub use image::{GeneratedImage, ImageQuality, ImageResponse, ImageSize, ImageUsage, PendingImage, image};

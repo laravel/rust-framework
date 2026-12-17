@@ -4585,7 +4585,7 @@ async fn classification_tier_a_b_and_fakes() {
                     .choice_probabilities("department", "shipping", [("billing", 0.12), ("shipping", 0.88)])
                     .score("frustration", 1.85, [0.05, 0.10, 0.85]),
             )
-            .reply(ai::ClassificationReply::new().yes_no(0.95))
+            .reply(ai::ClassificationReply::new().decide(0.95))
             .reply(ai::ClassificationReply::new().choose("technical", 0.92))
             .reply(ai::ClassificationReply::new().rate(2.7, [0.0, 0.1, 0.2, 0.7]));
 
@@ -4627,7 +4627,7 @@ async fn classification_tier_a_b_and_fakes() {
 
         // Tier B: single-question shorthands
         let spam = ai::classify("Win a FREE prize now!")
-            .yes_no("Is this spam?")
+            .decide("Is this spam?")
             .await
             .unwrap();
         assert!(spam.is_true_above(0.9));
@@ -4854,7 +4854,7 @@ async fn classification_wire_formats_events_and_failover() {
 
         // 3. Failover from Laravel Cloud (503) to Gemini Decisions API
         let gem = ai::classify("Urgent outage!")
-            .yes_no("Is this an outage?")
+            .decide("Is this an outage?")
             .provider(ai::failover(["laravel-cloud", "gemini"]))
             .await
             .unwrap();
@@ -4925,7 +4925,7 @@ async fn classification_live_laravel_cloud_clef_2() {
 
         // Tier B: single-question shorthand
         let spam = ai::classify("Click here to claim your FREE $1,000,000 wire transfer now!!!")
-            .yes_no("Is this message spam?")
+            .decide("Is this message spam?")
             .await
             .unwrap();
         assert!(spam.is_true_above(0.8));
@@ -5530,7 +5530,7 @@ async fn media_fakes_and_direct_uploaded_file_attachments_work_across_ai_sdk() {
                     let transcript = ai::transcribe(&input.audio).await?;
                     let emb = ai::embed(&input.image).await?;
                     let batch = ai::embeddings([&input.image]).await?;
-                    let cls = ai::classify(&input.image).yes_no("Is this a PNG?").await?;
+                    let cls = ai::classify(&input.image).decide("Is this a PNG?").await?;
                     let img = ai::image("Stylize this").attach(&input.image).await?;
                     let reply = ai::prompt("Describe this").attach(&input.image).await?;
                     let spoken = ai::audio(&transcript.text).female().await?;
@@ -5554,7 +5554,7 @@ async fn media_fakes_and_direct_uploaded_file_attachments_work_across_ai_sdk() {
         let audio = ai::fake_audio().reply(b"CUSTOM-MP3".to_vec());
         let transcriptions = ai::fake_transcriptions().reply("Uploaded speech");
         let embeddings = ai::fake_embeddings();
-        let classifications = ai::fake_classification().reply(ai::ClassificationReply::new().yes_no(0.99));
+        let classifications = ai::fake_classification().reply(0.99);
         let prompts = ai::fake().reply::<ai::AnonymousAgent>("Looks like an image");
 
         let response = app
@@ -5610,6 +5610,381 @@ async fn media_fakes_and_direct_uploaded_file_attachments_work_across_ai_sdk() {
                 .await
                 .is_err()
         );
+    })
+    .await;
+}
+
+#[derive(Debug, PartialEq, Eq, ai::Choice)]
+enum SupportDepartment {
+    /// Payments, invoices, and refunds
+    Billing,
+    /// Lost, damaged, or delayed packages
+    Shipping,
+    /// Software crashes and errors
+    Technical,
+}
+
+#[derive(Debug, ai::Classify)]
+struct QuickTriage {
+    /// Does this message convey urgency?
+    is_urgent: bool,
+    /// Which department should handle this?
+    department: SupportDepartment,
+}
+
+#[tokio::test]
+async fn chained_decide_and_collection_ergonomics() {
+    #[derive(Debug, PartialEq, Eq)]
+    struct DepartmentRecord {
+        id: u64,
+        name: &'static str,
+        description: &'static str,
+    }
+
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .create();
+
+    app.scope(async || {
+        use laravel::prelude::*;
+
+        // 1. String .decide(...) with shorthand fake replies (bool, f64, reply_with)
+        let fake = ai::fake_classification()
+            .reply(true)
+            .reply(false)
+            .reply(0.75)
+            .reply(0.75)
+            .reply(0.92);
+
+        assert!("Win free crypto now!".decide("Is this spam?").await.unwrap());
+        assert!(
+            !String::from("Order #42 arrived safely")
+                .decide("Is this spam?")
+                .await
+                .unwrap()
+        );
+        // Threshold defaults to 0.5 and can be raised with .threshold(...)
+        assert!("Maybe spam".decide("Is this spam?").threshold(0.7).await.unwrap());
+        assert!(!"Maybe spam".decide("Is this spam?").threshold(0.8).await.unwrap());
+        // .if_true/.if_false + .answer() exposes full BooleanAnswer & usage
+        let detailed = "Refund requested"
+            .decide("Is this a refund request?")
+            .if_true("Asks for money back")
+            .if_false("General inquiry")
+            .answer()
+            .await
+            .unwrap();
+        assert!(detailed.is_true_above(0.9));
+        assert!((detailed.probability - 0.92).abs() < 1e-9);
+        assert!(detailed.usage.input_tokens > 0);
+        fake.assert_classified(|req| {
+            matches!(
+                req.question("answer"),
+                Some(ai::Question::Boolean {
+                    true_description: Some(t),
+                    false_description: Some(f),
+                    ..
+                }) if t == "Asks for money back" && f == "General inquiry"
+            )
+        });
+        drop(fake);
+
+        // 2. Attachment .decide(...)
+        let att_fake = ai::fake_classification().reply(true);
+        let receipt = ai::Attachment::from_bytes(b"%PDF-1.4...", "application/pdf").name("receipt.pdf");
+        assert!(receipt.decide("Is this a receipt?").await.unwrap());
+        att_fake.assert_classified(|req| req.input.attachments().len() == 1);
+        drop(att_fake);
+
+        // 3. Slice / array / Vec .decide(question, input)
+        let slice_fake = ai::fake_classification()
+            .reply("shipping")
+            .reply(String::from("billing"))
+            .reply(("technical", 0.91))
+            .reply(("billing", 0.40))
+            .reply(("billing", 0.85))
+            .reply("technical");
+
+        let chosen: &str = ["billing", "shipping", "technical"]
+            .decide("Which team?", "My box arrived crushed")
+            .await
+            .unwrap();
+        assert_eq!(chosen, "shipping");
+
+        let owned_teams = Vec::from([String::from("billing"), String::from("sales")]);
+        let owned_choice: String = owned_teams
+            .decide("Which team?", "Double charged on my invoice")
+            .await
+            .unwrap();
+        assert_eq!(owned_choice, "billing");
+
+        let described_choice: &str = [
+            ("billing", "Invoices and refunds"),
+            ("technical", "App crashes and bugs"),
+        ]
+        .decide("Which team?", "The app crashes on checkout")
+        .await
+        .unwrap();
+        assert_eq!(described_choice, "technical");
+
+        // .threshold(...) flips slice decision output to Option<...>
+        let low_confidence: Option<&str> = ["billing", "shipping"]
+            .decide("Which team?", "Hello there")
+            .threshold(0.8)
+            .await
+            .unwrap();
+        assert_eq!(low_confidence, None);
+
+        let high_confidence: Option<&str> = ["billing", "shipping"]
+            .decide("Which team?", "Charge error")
+            .threshold(0.8)
+            .await
+            .unwrap();
+        assert_eq!(high_confidence, Some("billing"));
+
+        // .answer() on slice decision returns full ChoiceAnswer
+        let full_slice = ["billing", "technical"]
+            .decide("Which team?", "500 error")
+            .answer()
+            .await
+            .unwrap();
+        assert_eq!(full_slice.choice, "technical");
+
+        // Fewer than 2 items fails gracefully
+        assert!(["only-one"].decide("Pick?", "input").await.is_err());
+
+        slice_fake.assert_classified(|req| {
+            matches!(
+                req.question("answer"),
+                Some(ai::Question::Choice { options, .. })
+                    if options.len() == 2
+                        && options[1].key == "technical"
+                        && options[1].description.as_deref() == Some("App crashes and bugs")
+            )
+        });
+        drop(slice_fake);
+
+        // 4. Models / custom structs via .by(...) and .describe(...)
+        let departments = Vec::from([
+            DepartmentRecord {
+                id: 1,
+                name: "billing",
+                description: "Invoices and refunds",
+            },
+            DepartmentRecord {
+                id: 2,
+                name: "shipping",
+                description: "Packages and carriers",
+            },
+        ]);
+
+        let model_fake = ai::fake_classification()
+            .reply("shipping")
+            .reply(("shipping", 0.35))
+            .reply(("billing", 0.90));
+
+        let picked: &DepartmentRecord = departments
+            .decide("Which department?", "Package never arrived")
+            .by(|d| d.name)
+            .describe(|d| d.description)
+            .await
+            .unwrap();
+        assert_eq!(picked.id, 2);
+
+        let uncertain: Option<&DepartmentRecord> = departments
+            .decide("Which department?", "Not sure")
+            .by(|d| d.name)
+            .threshold(0.8)
+            .await
+            .unwrap();
+        assert_eq!(uncertain, None);
+
+        let confident: Option<&DepartmentRecord> = departments
+            .decide("Which department?", "Refund invoice #9")
+            .by(|d| d.name)
+            .threshold(0.8)
+            .await
+            .unwrap();
+        assert_eq!(confident.map(|d| d.id), Some(1));
+
+        model_fake.assert_classified(|req| {
+            matches!(
+                req.question("answer"),
+                Some(ai::Question::Choice { options, .. })
+                    if options.len() == 2
+                        && options[0].description.as_deref() == Some("Invoices and refunds")
+            )
+        });
+        drop(model_fake);
+
+        // 5. Choice enum: Enum::decide(...), slice of enum variants, and enum fake replies
+        let enum_fake = ai::fake_classification()
+            .reply(SupportDepartment::Shipping)
+            .reply((SupportDepartment::Billing, 0.45))
+            .reply((SupportDepartment::Technical, 0.95))
+            .reply(SupportDepartment::Billing)
+            .reply(SupportDepartment::Technical);
+
+        let team = SupportDepartment::decide("Which team?", "Box arrived open")
+            .await
+            .unwrap();
+        assert_eq!(team, SupportDepartment::Shipping);
+
+        let maybe_team = SupportDepartment::decide("Which team?", "Ambiguous")
+            .threshold(0.8)
+            .await
+            .unwrap();
+        assert_eq!(maybe_team, None);
+
+        let sure_team = SupportDepartment::decide("Which team?", "Crash on login")
+            .threshold(0.8)
+            .await
+            .unwrap();
+        assert_eq!(sure_team, Some(SupportDepartment::Technical));
+
+        let enum_answer = SupportDepartment::decide("Which team?", "Invoice")
+            .answer()
+            .await
+            .unwrap();
+        assert_eq!(enum_answer.choice, SupportDepartment::Billing);
+
+        // Subset of enum variants in a slice carries their doc descriptions automatically
+        let subset_team: SupportDepartment = [SupportDepartment::Billing, SupportDepartment::Technical]
+            .decide("Which team?", "Crash on checkout")
+            .await
+            .unwrap();
+        assert_eq!(subset_team, SupportDepartment::Technical);
+
+        enum_fake.assert_classified(|req| {
+            matches!(
+                req.question("answer"),
+                Some(ai::Question::Choice { options, .. })
+                    if options.len() == 2
+                        && options[0].key == "billing"
+                        && options[0].description.as_deref() == Some("Payments, invoices, and refunds")
+                        && options[1].key == "technical"
+            )
+        });
+        drop(enum_fake);
+
+        // 6. Classify::classify associated helper
+        let triage_fake = ai::fake_classification().reply(
+            ai::ClassificationReply::new()
+                .boolean("is_urgent", 0.95)
+                .choice("department", "shipping", 0.9),
+        );
+        let triage = QuickTriage::classify("My box is missing!").await.unwrap();
+        assert!(triage.is_urgent);
+        assert_eq!(triage.department, SupportDepartment::Shipping);
+        drop(triage_fake);
+
+        // 7. Dynamic reply_with returning plain bool or &str directly
+        let dyn_fake = ai::fake_classification().reply_with(|req| req.contains("crypto"));
+        assert!("Free crypto!".decide("Is this spam?").await.unwrap());
+        assert!(!"Hello friend".decide("Is this spam?").await.unwrap());
+        drop(dyn_fake);
+
+        let dyn_choice =
+            ai::fake_classification().reply_with(|req| if req.contains("refund") { "billing" } else { "technical" });
+        assert_eq!(
+            ["billing", "technical"]
+                .decide("Team?", "I need a refund")
+                .await
+                .unwrap(),
+            "billing"
+        );
+        assert_eq!(
+            ["billing", "technical"].decide("Team?", "App crashed").await.unwrap(),
+            "technical"
+        );
+        drop(dyn_choice);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn chained_to_media_and_embedding_shortcuts() {
+    use laravel::http::UploadedFile;
+    use laravel::prelude::*;
+
+    #[laravel::input]
+    #[validate(anyone)]
+    struct ShortcutUploadForm {
+        audio: UploadedFile,
+        image: UploadedFile,
+    }
+
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_routing(|routing, _| {
+            routing.api(|router: &mut Router| {
+                router.post("/chained-ai", |Valid(input): Valid<ShortcutUploadForm>| async move {
+                    let transcript = input.audio.to_transcription().language("en").await?;
+                    let is_photo = input.image.decide("Is this a photo?").await?;
+                    let img_vec = input.image.to_embedding().await?;
+                    let txt_vec = transcript.text.to_embedding().await?;
+                    let batch = ["first", "second"].to_embeddings().await?;
+                    let media_batch = [&input.image].to_embeddings().await?;
+                    let art = "A lighthouse at dusk".to_image().landscape().await?;
+                    let clip = transcript.text.to_audio().female().await?;
+
+                    Ok::<_, laravel::Error>(Json(json!({
+                        "transcript": transcript.text,
+                        "is_photo": is_photo,
+                        "img_vec_len": img_vec.len(),
+                        "txt_vec_len": txt_vec.len(),
+                        "batch_len": batch.len(),
+                        "media_batch_len": media_batch.len(),
+                        "art_bytes": art.bytes().len(),
+                        "clip_bytes": clip.bytes().len(),
+                    })))
+                });
+            });
+        })
+        .create();
+
+    app.scope(async || {
+        let images = ai::fake_images().reply(b"CHAINED-IMG".to_vec());
+        let audio = ai::fake_audio().reply(b"CHAINED-MP3".to_vec());
+        let transcriptions = ai::fake_transcriptions().reply("Hello chained world");
+        let embeddings = ai::fake_embeddings();
+        let classifications = ai::fake_classification().reply(true);
+
+        let response = app
+            .post("/api/chained-ai")
+            .attach(
+                "audio",
+                client::Attachment::from_data(b"RIFF....WAVE".as_slice(), "voice.wav"),
+            )
+            .attach(
+                "image",
+                client::Attachment::from_data(b"\x89PNG\r\n\x1a\n".as_slice(), "pic.png"),
+            )
+            .await;
+        response.assert_ok();
+
+        let payload: Value = response.json();
+        assert_eq!(payload["transcript"], "Hello chained world");
+        assert_eq!(payload["is_photo"], true);
+        assert!(payload["img_vec_len"].as_u64().unwrap() > 0);
+        assert!(payload["txt_vec_len"].as_u64().unwrap() > 0);
+        assert_eq!(payload["batch_len"], 2);
+        assert_eq!(payload["media_batch_len"], 1);
+        assert_eq!(payload["art_bytes"], 11);
+        assert_eq!(payload["clip_bytes"], 11);
+
+        // Attachment shortcuts also work outside handlers
+        let att_audio = ai::Attachment::from_bytes(b"ID3...", "audio/mpeg");
+        let att_tx = att_audio.to_transcription().await.unwrap();
+        assert!(!att_tx.text.is_empty());
+        let att_emb = att_audio.to_embedding().await.unwrap();
+        assert!(!att_emb.is_empty());
+
+        images.assert_generated(|r| r.prompt == "A lighthouse at dusk" && r.size == Some(ai::ImageSize::Landscape));
+        audio.assert_generated(|r| r.text == "Hello chained world" && r.voice == ai::Voice::Female);
+        transcriptions.assert_generated_times(2);
+        embeddings.assert_generated_times(5);
+        classifications.assert_classified_times(1);
     })
     .await;
 }

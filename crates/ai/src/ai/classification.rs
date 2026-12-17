@@ -20,6 +20,7 @@ use tracing::Instrument as _;
 
 use super::classification_fake::RecordedClassification;
 use super::events;
+use super::ext::{DirectChoice, PendingEnumDecision};
 use super::message::{Attachment, Usage};
 use super::provider::{IntoProvider, ProviderTarget, Registry};
 use super::step::ProviderOptions;
@@ -472,6 +473,24 @@ impl BooleanQuestion {
     }
 }
 
+impl From<&str> for BooleanQuestion {
+    fn from(instructions: &str) -> Self {
+        Self::new(instructions)
+    }
+}
+
+impl From<String> for BooleanQuestion {
+    fn from(instructions: String) -> Self {
+        Self::new(instructions)
+    }
+}
+
+impl From<&String> for BooleanQuestion {
+    fn from(instructions: &String) -> Self {
+        Self::new(instructions)
+    }
+}
+
 impl From<BooleanQuestion> for Question {
     fn from(question: BooleanQuestion) -> Self {
         Self::Boolean {
@@ -855,6 +874,23 @@ pub trait Choice: Sized {
 
     /// Wire option key for this variant.
     fn choice_key(&self) -> &'static str;
+
+    /// Optional criteria description for this variant (populated from its doc comment by
+    /// `#[derive(laravel::ai::Choice)]`).
+    fn description(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Ask the classification model to choose a variant of this enum for `input`.
+    ///
+    /// Awaiting returns `Result<Self>`, or `Result<Option<Self>>` when `.threshold(...)` is
+    /// chained. Call `.answer()` before awaiting to inspect full probabilities and token usage.
+    fn decide(
+        question: impl Into<String>,
+        input: impl Into<ClassificationInput>,
+    ) -> PendingEnumDecision<Self, DirectChoice> {
+        PendingEnumDecision::new(question, input)
+    }
 }
 
 /// A strongly-typed classification schema whose fields map to typed questions and answers.
@@ -873,6 +909,13 @@ pub trait Classify: Sized {
     /// Returns an error if any expected answer is missing, has an unexpected type, or contains an
     /// unknown choice key.
     fn from_answers(answers: &ClassificationAnswers) -> Result<Self>;
+
+    /// Classify `input` directly into this typed schema.
+    ///
+    /// Equivalent to `ai::classify_as::<Self>(input)`.
+    fn classify(input: impl Into<ClassificationInput>) -> PendingTypedClassification<Self> {
+        classify_as::<Self>(input)
+    }
 }
 
 /// Internal request passed to a [`ClassificationProvider`](super::provider::ClassificationProvider).
@@ -1101,10 +1144,11 @@ impl PendingClassification {
     }
 
     /// Shorthand for asking a single yes/no question.
-    pub fn yes_no(mut self, instructions: impl Into<String>) -> PendingSingleClassification<BooleanAnswer> {
+    ///
+    /// Accepts either a plain question string or a [`BooleanQuestion`] with true/false criteria.
+    pub fn decide(mut self, question: impl Into<BooleanQuestion>) -> PendingSingleClassification<BooleanAnswer> {
         self.questions.clear();
-        self.questions
-            .push(("answer".to_owned(), BooleanQuestion::new(instructions).into()));
+        self.questions.push(("answer".to_owned(), question.into().into()));
         PendingSingleClassification {
             inner: self,
             extract: |answers| answers.boolean("answer").copied(),
@@ -1174,7 +1218,7 @@ impl IntoFuture for PendingClassification {
     }
 }
 
-/// Builder for a single-question classification shorthand (`.yes_no`, `.choose`, `.choose_enum`,
+/// Builder for a single-question classification shorthand (`.decide`, `.choose`, `.choose_enum`,
 /// `.rate`).
 #[must_use = "a pending classification does nothing unless it's awaited"]
 pub struct PendingSingleClassification<T> {

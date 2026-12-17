@@ -8,6 +8,7 @@ use super::classification::{
     BooleanAnswer, ChoiceAnswer, ClassificationAnswer, ClassificationAnswers, ClassificationInput, Question,
     ScoreAnswer,
 };
+use super::ext::ChoiceItem;
 use super::message::Usage;
 use super::provider::Registry;
 use crate::testing::fake_stack::FakeGuard;
@@ -73,7 +74,7 @@ impl ClassificationReply {
 
     /// Add a scripted single-question yes/no answer (key `"answer"`).
     #[must_use]
-    pub fn yes_no(self, probability: f64) -> Self {
+    pub fn decide(self, probability: f64) -> Self {
         self.boolean("answer", probability)
     }
 
@@ -164,6 +165,59 @@ impl ClassificationReply {
     #[must_use]
     pub fn into_answers(self) -> ClassificationAnswers {
         self.answers
+    }
+}
+
+/// Conversion into a [`ClassificationReply`] accepted by [`ClassificationFake::reply`] and
+/// [`ClassificationFake::reply_with`].
+///
+/// Implemented for [`ClassificationReply`], [`ClassificationAnswers`], `bool`, `f64` (yes/no
+/// probability), `&str` / `String` (choice key), `(&str, f64)` / `(String, f64)` (choice key with
+/// probability), and every enum deriving [`Choice`](super::Choice).
+pub trait IntoClassificationReply {
+    /// Convert this value into a scripted [`ClassificationReply`].
+    fn into_classification_reply(self) -> ClassificationReply;
+}
+
+impl IntoClassificationReply for ClassificationReply {
+    fn into_classification_reply(self) -> ClassificationReply {
+        self
+    }
+}
+
+impl IntoClassificationReply for ClassificationAnswers {
+    fn into_classification_reply(self) -> ClassificationReply {
+        ClassificationReply { answers: self }
+    }
+}
+
+impl IntoClassificationReply for bool {
+    fn into_classification_reply(self) -> ClassificationReply {
+        ClassificationReply::new().decide(if self { 1.0 } else { 0.0 })
+    }
+}
+
+impl IntoClassificationReply for f64 {
+    fn into_classification_reply(self) -> ClassificationReply {
+        ClassificationReply::new().decide(self)
+    }
+}
+
+impl IntoClassificationReply for &str {
+    fn into_classification_reply(self) -> ClassificationReply {
+        ClassificationReply::new().choose(self, 1.0)
+    }
+}
+
+impl IntoClassificationReply for String {
+    fn into_classification_reply(self) -> ClassificationReply {
+        ClassificationReply::new().choose(self, 1.0)
+    }
+}
+
+impl<T: ChoiceItem> IntoClassificationReply for (T, f64) {
+    fn into_classification_reply(self) -> ClassificationReply {
+        ClassificationReply::new().choose(self.0.choice_key(), self.1)
     }
 }
 
@@ -329,29 +383,39 @@ impl fmt::Debug for ClassificationFake {
 }
 
 impl ClassificationFake {
-    /// Queue a scripted [`ClassificationReply`] for the next `ai::classify` call. Multiple calls
-    /// answer requests in order.
-    pub fn reply(self, reply: impl Into<ClassificationReply>) -> Self {
+    /// Queue a scripted reply for the next classification call. Multiple calls answer requests in
+    /// order.
+    ///
+    /// Accepts `bool`, `f64`, `&str`, `String`, `(&str, f64)`, `(String, f64)`, any
+    /// `#[derive(ai::Choice)]` enum (or `(Enum, f64)`), or a full [`ClassificationReply`].
+    pub fn reply(self, reply: impl IntoClassificationReply) -> Self {
         self.recording
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .replies
-            .push_back(FakeReply::Static(reply.into()));
+            .push_back(FakeReply::Static(reply.into_classification_reply()));
         self
     }
 
     /// Compute classification replies dynamically from each recorded request.
-    pub fn reply_with<F>(self, f: F) -> Self
+    ///
+    /// The closure may return any [`IntoClassificationReply`] value, including `bool`, `f64`,
+    /// `&str`, `String`, `(&str, f64)`, a `#[derive(ai::Choice)]` enum, or a
+    /// [`ClassificationReply`].
+    pub fn reply_with<F, R>(self, f: F) -> Self
     where
-        F: Fn(&RecordedClassification) -> ClassificationReply + Send + Sync + 'static,
+        F: Fn(&RecordedClassification) -> R + Send + Sync + 'static,
+        R: IntoClassificationReply,
     {
         self.recording
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .replies
-            .push_back(FakeReply::Dynamic(Arc::new(f)));
+            .push_back(FakeReply::Dynamic(Arc::new(move |request| {
+                f(request).into_classification_reply()
+            })));
         self
     }
 

@@ -59,6 +59,7 @@
     - [Caching embeddings](#caching-embeddings)
     - [Batching and streaming](#batching-and-streaming)
 - [Classification](#classification)
+    - [Choosing from collections](#choosing-from-collections)
     - [Asking multiple questions](#asking-multiple-questions)
     - [Typed classification structs](#typed-classification-structs)
     - [Multimodal and structured inputs](#multimodal-and-structured-inputs)
@@ -1875,6 +1876,17 @@ let response = image
     .with_header("content-type", image.mime_type());
 ```
 
+Because `laravel::prelude::*` brings the AI extension traits into scope, you may also chain `.to_image()` directly on any string to build the same `PendingImage` request:
+
+```rust
+use laravel::prelude::*;
+
+let image = "A watercolor coffee shop at sunrise"
+    .to_image()
+    .landscape()
+    .await?;
+```
+
 Inspect `image.usage` for reported token counts (`total_tokens()`, `image_input_tokens`, and `image_output_tokens`) alongside `image.provider` and `image.model`.
 
 <a name="generating-and-editing-images"></a>
@@ -1999,6 +2011,17 @@ let response = audio
     .with_header("content-type", audio.mime_type());
 ```
 
+With `laravel::prelude::*` in scope, you may also chain `.to_audio()` directly on any string:
+
+```rust
+use laravel::prelude::*;
+
+let audio = "Welcome to your weekly digest."
+    .to_audio()
+    .female()
+    .await?;
+```
+
 Inspect `audio.usage` for reported token counts alongside `audio.provider` and `audio.model`.
 
 <a name="generating-speech"></a>
@@ -2065,12 +2088,12 @@ let public_path = audio
 <a name="transcriptions"></a>
 ## Transcriptions
 
-The `ai::transcribe` helper converts spoken audio into text using `openai`, `gemini`, `eleven`, or any `OpenAiCompatible` provider. For example, a podcast or meeting tool can accept an uploaded recording and transcribe it directly:
+The `ai::transcribe` helper converts spoken audio into text using `openai`, `gemini`, `eleven`, or any `OpenAiCompatible` provider. For example, a podcast or meeting tool can accept an uploaded recording and transcribe it directly with `ai::transcribe` or by chaining `.to_transcription()` on an `UploadedFile` or `Attachment`:
 
 ```rust
-use laravel::ai;
+use laravel::prelude::*;
 
-let transcript = ai::transcribe(&input.recording).await?;
+let transcript = input.recording.to_transcription().await?;
 
 // transcript.text -> "Welcome to episode twelve..."
 ```
@@ -2140,15 +2163,15 @@ Vector embeddings turn text, images, audio, and documents into dense numeric arr
 <a name="generating-embeddings"></a>
 ### Generating embeddings
 
-When you need a single vector, call `ai::embed` and await it. The returned `EmbeddingResponse` holds the `embedding`, `usage`, `provider`, `model`, and `cached` flag, and you can store `response.embedding` directly in a [vector column](#querying-embeddings):
+When you need a single vector, call `ai::embed` (or chain `.to_embedding()` on any string, `UploadedFile`, or `Attachment`) and await it. The returned `EmbeddingResponse` holds the `embedding`, `usage`, `provider`, `model`, and `cached` flag, and you can store `response.embedding` directly in a [vector column](#querying-embeddings):
 
 ```rust
-use laravel::ai;
 use laravel::model::create;
+use laravel::prelude::*;
 
 use crate::models::Document;
 
-let response = ai::embed("Napa Valley has great wine.").await?;
+let response = "Napa Valley has great wine.".to_embedding().await?;
 
 let document = create!(Document {
     title: "Napa Valley Guide",
@@ -2161,15 +2184,16 @@ let document = create!(Document {
 <a name="embedding-multiple-inputs"></a>
 #### Embedding multiple inputs
 
-When you are indexing multiple paragraphs or documents at once, pass any iterator of strings to `ai::embeddings`. Laravel sends them together and returns an `EmbeddingsResponse` whose `embeddings` field matches your input order:
+When you are indexing multiple paragraphs or documents at once, pass any iterator of strings to `ai::embeddings` or chain `.to_embeddings()` on a slice, array, or `Vec`. Laravel sends them together and returns an `EmbeddingsResponse` whose `embeddings` field matches your input order:
 
 ```rust
-use laravel::ai;
+use laravel::prelude::*;
 
-let response = ai::embeddings([
+let response = [
     "Napa Valley has great wine.",
     "Laravel is a Rust web framework.",
-])
+]
+.to_embeddings()
 .dimensions(1536)
 .provider("openai")
 .model("text-embedding-3-small")
@@ -2555,32 +2579,28 @@ When your application needs fast routing, spam filtering, moderation, or triage 
 
 Laravel routes classification calls through `laravel-cloud` (`cloudflare/clef-2`) by default, and also supports TypeSafe (`jev-1.14`) and Google Gemini (`gemini-decision-2`).
 
-For a single decision, call `ai::classify` with `.yes_no`, `.choose`, or `.rate`. The returned `ClassificationResponse<T>` derefs directly to the answer so you can check thresholds right away:
+For a single yes/no decision, chain `.decide(...)` onto any string, `UploadedFile`, or `Attachment`. Awaiting returns a `bool` using a `0.5` probability threshold by default, and you may tighten the threshold with `.threshold(...)` or clarify the criteria with `.if_true(...)` and `.if_false(...)`:
+
+```rust
+use laravel::prelude::*;
+
+if comment.body.decide("Is this comment spam?").threshold(0.85).await? {
+    // Hold the comment for moderation...
+}
+```
+
+When you want the calibrated probability, confidence, or token usage alongside the decision, call `.answer()` before awaiting, or start from `ai::classify` with `.decide`, `.choose`, or `.rate`. The returned `ClassificationResponse<T>` derefs directly to the answer:
 
 ```rust
 use laravel::ai;
 
 let spam = ai::classify(&comment.body)
-    .yes_no("Is this comment spam?")
+    .decide("Is this comment spam?")
     .await?;
 
 if spam.is_true_above(0.85) {
     // Hold the comment for moderation...
 }
-```
-
-Use `.choose` to pick from a set of labels, or `.rate` to score input along a scale:
-
-```rust
-use laravel::ai;
-
-let team = ai::classify(&ticket.body)
-    .choose("Which team should handle this?", [
-        "billing",
-        "shipping",
-        "technical",
-    ])
-    .await?;
 
 let clarity = ai::classify(&draft.body)
     .rate("How clear are the instructions?", [
@@ -2590,6 +2610,46 @@ let clarity = ai::classify(&draft.body)
     ])
     .await?;
 ```
+
+<a name="choosing-from-collections"></a>
+### Choosing from collections
+
+When you want to select one option from an array, slice, or `Vec`, chain `.decide(question, input)` directly onto the collection. Collections of strings, `(key, description)` pairs, and `#[derive(ai::Choice)]` enums can be awaited directly:
+
+```rust
+use laravel::prelude::*;
+
+let team = ["billing", "shipping", "technical"]
+    .decide("Which team should handle this?", &ticket.body)
+    .await?;
+```
+
+For models or custom structs, chain `.by(...)` to supply each item's label and optionally `.describe(...)` to give the model extra criteria. Awaiting returns a reference to the winning item in the slice:
+
+```rust
+use laravel::prelude::*;
+
+let department = departments
+    .decide("Which department should handle this?", &ticket.body)
+    .by(|d| &d.name)
+    .describe(|d| &d.description)
+    .await?;
+```
+
+If you want to handle low-confidence results explicitly, chain `.threshold(...)` before awaiting. The return type becomes `Option<...>` and resolves to `None` when the winning option's probability falls below your threshold:
+
+```rust
+let team = ["billing", "shipping", "technical"]
+    .decide("Which team should handle this?", &ticket.body)
+    .threshold(0.8)
+    .await?;
+
+if let Some(team) = team {
+    // Assign the ticket to the chosen team...
+}
+```
+
+Call `.answer()` before awaiting any collection decision to inspect the full `ChoiceAnswer<String>` probability distribution instead.
 
 <a name="asking-multiple-questions"></a>
 ### Asking multiple questions
@@ -2691,10 +2751,10 @@ pub struct TicketTriage {
 }
 ```
 
-Pass the struct to `ai::classify_as::<TicketTriage>` (or chain `.as_type::<TicketTriage>()` on `ai::classify`). The returned `ClassificationResponse<TicketTriage>` derefs to `TicketTriage` so you can match on the enum and inspect probabilities directly:
+Call `TicketTriage::classify(&ticket.body)` (or `ai::classify_as::<TicketTriage>(&ticket.body)`). The returned `ClassificationResponse<TicketTriage>` derefs to `TicketTriage` so you can match on the enum and inspect probabilities directly:
 
 ```rust
-let triage = ai::classify_as::<TicketTriage>(&ticket.body).await?;
+let triage = TicketTriage::classify(&ticket.body).await?;
 
 match triage.department.choice {
     Department::Shipping if triage.is_urgent.is_true_above(0.8) => {
@@ -2711,13 +2771,17 @@ match triage.department.choice {
 
 Enum variant names convert to `snake_case` wire keys (`TechnicalSupport` becomes `"technical_support"`), and `#[choice(rename = "...")]` overrides a variant's key. On `#[derive(Classify)]` structs, you can also use bare `Department` fields when you only need the winning variant, override a question's wire key with `#[classify(key = "...")]`, or supply explicit boolean criteria with `#[classify(true_description = "...", false_description = "...")]`.
 
-To ask a single choice question against a `#[derive(Choice)]` enum without defining a wrapper struct, call `.choose_enum::<Department>`:
+To ask a single choice question against a `#[derive(Choice)]` enum without defining a wrapper struct, call `Department::decide`:
 
 ```rust
-let answer = ai::classify(&ticket.body)
-    .choose_enum::<Department>("Which department should handle this?")
-    .await?;
+let department = Department::decide(
+    "Which department should handle this?",
+    &ticket.body,
+)
+.await?;
 ```
+
+Chain `.threshold(0.8)` on `Department::decide(...)` to return `Option<Department>`, or call `.answer()` (or `ai::classify(&ticket.body).choose_enum::<Department>(...)`) to inspect the full `ChoiceAnswer<Department>`.
 
 <a name="multimodal-and-structured-inputs"></a>
 ### Multimodal and structured inputs
@@ -2752,13 +2816,13 @@ use laravel::config::ai::TypeSafe;
 use laravel::time::ToSpan;
 
 let response = ai::classify(&ticket.body)
-    .yes_no("Is this an active outage?")
+    .decide("Is this an active outage?")
     .provider(ai::failover(["laravel-cloud", "gemini"]))
     .timeout(5.seconds())
     .await?;
 
 let direct = ai::classify(&ticket.body)
-    .yes_no("Is this an active outage?")
+    .decide("Is this an active outage?")
     .provider(TypeSafe::with_api_key(user.typesafe_key()))
     .await?;
 ```
@@ -3060,17 +3124,16 @@ The closure passed to `assert_generated` receives a `&RecordedEmbedding`, exposi
 <a name="testing-classification"></a>
 ### Testing classification
 
-Call `ai::fake_classification()` to intercept `ai::classify` and `ai::classify_as` calls in your tests. For single-question calls (`.yes_no`, `.choose`, `.choose_enum`, and `.rate`), script a reply with the matching shorthand on `ClassificationReply`:
+Call `ai::fake_classification()` to intercept classification calls in your tests. For single-question calls (`.decide`, `.choose`, `.choose_enum`, and collection or enum decisions), pass a `bool`, an `f64` probability, a choice key (`"shipping"` or `("shipping", 0.4)`), or a `#[derive(ai::Choice)]` enum variant directly to `.reply(...)`:
 
 ```rust
-use laravel::ai::{self, ClassificationReply};
+use laravel::ai;
 use laravel::testing::prelude::*;
 use serde_json::json;
 
 #[laravel::test]
 async fn spam_comments_are_held_for_moderation(app: Application) {
-    let fake = ai::fake_classification()
-        .reply(ClassificationReply::new().yes_no(0.95));
+    let fake = ai::fake_classification().reply(true);
 
     app.post("/comments")
         .json(json!({ "body": "Free crypto giveaway, click now!" }))
@@ -3082,11 +3145,20 @@ async fn spam_comments_are_held_for_moderation(app: Application) {
 }
 ```
 
+You may also compute single-question replies dynamically in `.reply_with(...)`, returning any of those same shorthand values:
+
+```rust
+let fake = ai::fake_classification()
+    .reply_with(|req| req.contains("Free crypto"));
+```
+
 The closure passed to `assert_classified` receives a `&RecordedClassification`, exposing `input`, `questions`, `provider`, and `model`, along with `contains(...)`, `has_question(...)`, and `question(...)`.
 
 When a call asks multiple questions (or uses a `#[derive(Classify)]` struct), chain `.boolean(...)`, `.choice(...)`, and `.score(...)` on `ClassificationReply`, compute replies dynamically with `.reply_with(...)`, and reject unexpected calls with `.prevent_stray_classifications()`:
 
 ```rust
+use laravel::ai::{self, ClassificationReply};
+
 #[laravel::test]
 async fn urgent_tickets_are_escalated(app: Application) {
     let fake = ai::fake_classification()

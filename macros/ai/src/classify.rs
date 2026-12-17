@@ -24,6 +24,8 @@ pub(crate) fn expand_choice(input: DeriveInput) -> syn::Result<TokenStream> {
     let mut option_exprs = Vec::with_capacity(data.variants.len());
     let mut from_arms = Vec::with_capacity(data.variants.len());
     let mut key_arms = Vec::with_capacity(data.variants.len());
+    let mut desc_arms = Vec::with_capacity(data.variants.len());
+    let mut clone_arms = Vec::with_capacity(data.variants.len());
 
     for variant in &data.variants {
         if !matches!(variant.fields, Fields::Unit) {
@@ -38,13 +40,21 @@ pub(crate) fn expand_choice(input: DeriveInput) -> syn::Result<TokenStream> {
         let key = rename.unwrap_or_else(|| to_snake_case(&var_ident.to_string()));
         let doc = doc_comment(&variant.attrs);
 
-        let option_expr = match doc {
-            Some(desc) => quote! { ::laravel::ai::ChoiceOption::described(#key, #desc) },
-            None => quote! { ::laravel::ai::ChoiceOption::new(#key) },
+        let (option_expr, desc_arm) = match doc {
+            Some(desc) => (
+                quote! { ::laravel::ai::ChoiceOption::described(#key, #desc) },
+                quote! { Self::#var_ident => ::std::option::Option::Some(#desc) },
+            ),
+            None => (
+                quote! { ::laravel::ai::ChoiceOption::new(#key) },
+                quote! { Self::#var_ident => ::std::option::Option::None },
+            ),
         };
         option_exprs.push(option_expr);
         from_arms.push(quote! { #key => ::std::result::Result::Ok(Self::#var_ident) });
         key_arms.push(quote! { Self::#var_ident => #key });
+        desc_arms.push(desc_arm);
+        clone_arms.push(quote! { Self::#var_ident => Self::#var_ident });
     }
 
     let type_name = ident.to_string();
@@ -68,6 +78,37 @@ pub(crate) fn expand_choice(input: DeriveInput) -> syn::Result<TokenStream> {
                 match self {
                     #(#key_arms,)*
                 }
+            }
+
+            fn description(&self) -> ::std::option::Option<&'static str> {
+                match self {
+                    #(#desc_arms,)*
+                }
+            }
+        }
+
+        impl #impl_generics ::laravel::ai::ChoiceItem for #ident #ty_generics #where_clause {
+            type Output = Self;
+
+            fn choice_key(&self) -> ::std::string::String {
+                ::std::string::String::from(<Self as ::laravel::ai::Choice>::choice_key(self))
+            }
+
+            fn choice_description(&self) -> ::std::option::Option<::std::string::String> {
+                <Self as ::laravel::ai::Choice>::description(self).map(::std::string::String::from)
+            }
+
+            fn choice_output(&self) -> Self::Output {
+                match self {
+                    #(#clone_arms,)*
+                }
+            }
+        }
+
+        impl #impl_generics ::laravel::ai::IntoClassificationReply for #ident #ty_generics #where_clause {
+            fn into_classification_reply(self) -> ::laravel::ai::ClassificationReply {
+                ::laravel::ai::ClassificationReply::new()
+                    .choose(<#ident #ty_generics as ::laravel::ai::Choice>::choice_key(&self), 1.0)
             }
         }
     })
