@@ -988,7 +988,7 @@ async fn execute_embeddings(
     mut inputs: Vec<EmbeddingInput>,
     options: EmbeddingCallOptions,
 ) -> Result<EmbeddingsResponse> {
-    let invocation_id = ulid::Ulid::new().to_string().to_ascii_lowercase();
+    let invocation_id = ulid::Ulid::generate().to_string().to_ascii_lowercase();
     let registry = Registry::expect("laravel::ai::embeddings()");
     let target = registry.resolve_embedding_target(options.provider.as_ref(), options.model.as_deref())?;
     let active_fake = registry.embedding_fakes().active();

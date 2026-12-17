@@ -60,7 +60,7 @@ impl Reply {
     /// scripted reply.
     #[must_use]
     pub fn call(tool_name: impl Into<String>, arguments: Value) -> Self {
-        let id = format!("call_{}", ulid::Ulid::new().to_string().to_ascii_lowercase());
+        let id = format!("call_{}", ulid::Ulid::generate().to_string().to_ascii_lowercase());
         Self {
             text: String::new(),
             reasoning: String::new(),
@@ -85,7 +85,7 @@ impl Reply {
             .into_iter()
             .enumerate()
             .map(|(i, (name, arguments))| ToolCall {
-                id: format!("call_{i}_{}", ulid::Ulid::new().to_string().to_ascii_lowercase()),
+                id: format!("call_{i}_{}", ulid::Ulid::generate().to_string().to_ascii_lowercase()),
                 name,
                 arguments,
                 result_id: None,
@@ -132,7 +132,7 @@ impl Reply {
             usage: self.usage,
             provider: provider.to_owned(),
             model: model.to_owned(),
-            response_id: Some(format!("fake_{}", ulid::Ulid::new().to_string().to_ascii_lowercase())),
+            response_id: Some(format!("fake_{}", ulid::Ulid::generate().to_string().to_ascii_lowercase())),
             continuation_token: None,
             replay_blocks: Vec::new(),
             citations: Vec::new(),

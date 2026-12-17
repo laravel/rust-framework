@@ -605,7 +605,7 @@ fn into_ag_ui_sse<T: Serialize + Clone + Send + 'static>(mut stream: Stream<T>) 
     EventStream::channel(async move |sse| {
         let mut started = false;
         let mut finished = false;
-        let mut thread_id = ulid::Ulid::new().to_string().to_ascii_lowercase();
+        let mut thread_id = ulid::Ulid::generate().to_string().to_ascii_lowercase();
         let mut run_id = String::new();
         let mut step_num = 0usize;
         let mut streamed_tool_calls: HashSet<String> = HashSet::new();

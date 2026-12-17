@@ -530,7 +530,7 @@ impl GeminiStreamState {
             provider,
             model,
             stored,
-            message_id: format!("msg_{}", ulid::Ulid::new().to_string().to_ascii_lowercase()),
+            message_id: format!("msg_{}", ulid::Ulid::generate().to_string().to_ascii_lowercase()),
             reasoning_id: None,
             text_started: false,
             text: String::new(),
@@ -621,7 +621,7 @@ impl GeminiStreamState {
                         let id = match &self.reasoning_id {
                             Some(id) => id.clone(),
                             None => {
-                                let id = format!("rs_{}", ulid::Ulid::new().to_string().to_ascii_lowercase());
+                                let id = format!("rs_{}", ulid::Ulid::generate().to_string().to_ascii_lowercase());
                                 self.reasoning_id = Some(id.clone());
                                 out.push(Ok(StepEvent::ReasoningStart { id: id.clone() }));
                                 id
@@ -912,7 +912,7 @@ fn extract_tool_calls(steps: &[Value]) -> Vec<ToolCall> {
                 .get("id")
                 .and_then(Value::as_str)
                 .map(str::to_owned)
-                .unwrap_or_else(|| ulid::Ulid::new().to_string().to_ascii_lowercase());
+                .unwrap_or_else(|| ulid::Ulid::generate().to_string().to_ascii_lowercase());
             let name = step.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
             let arguments = decode_arguments(step.get("arguments"));
             ToolCall {

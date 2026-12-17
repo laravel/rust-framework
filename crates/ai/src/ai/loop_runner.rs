@@ -102,7 +102,7 @@ async fn execute_loop<A: Agent>(
     mut pending: PendingPrompt<A>,
     stream_tx: Option<mpsc::Sender<Result<Event<A::Output>>>>,
 ) -> Result<Response<A::Output>> {
-    let invocation_id = ulid::Ulid::new().to_string().to_ascii_lowercase();
+    let invocation_id = ulid::Ulid::generate().to_string().to_ascii_lowercase();
     let agent_name = pending.agent.name().to_owned();
     let agent_options = pending.agent.options();
 
