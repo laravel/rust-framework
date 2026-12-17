@@ -420,11 +420,13 @@ impl Decision {
         Self::Edit { arguments }
     }
 
-    /// Reject the pending tool call with an optional message.
+    /// Reject the pending tool call with a reason sent back to the model. Pass `""` for a bare
+    /// rejection that stops the loop without calling the model again.
     #[must_use]
-    pub fn reject(reason: impl Into<Option<String>>) -> Self {
+    pub fn reject(reason: impl Into<String>) -> Self {
+        let reason = reason.into();
         Self::Reject {
-            reason: reason.into().filter(|s| !s.trim().is_empty()),
+            reason: (!reason.trim().is_empty()).then_some(reason),
         }
     }
 }
@@ -454,7 +456,7 @@ impl Decisions {
 
     /// Reject a single tool call by ID.
     #[must_use]
-    pub fn reject(tool_call_id: impl Into<String>, reason: impl Into<Option<String>>) -> Self {
+    pub fn reject(tool_call_id: impl Into<String>, reason: impl Into<String>) -> Self {
         Self::new().with(tool_call_id, Decision::reject(reason))
     }
 
@@ -475,7 +477,7 @@ impl Decisions {
 
     /// Reject every pending tool call.
     #[must_use]
-    pub fn reject_all(reason: impl Into<Option<String>>) -> Self {
+    pub fn reject_all(reason: impl Into<String>) -> Self {
         Self {
             by_id: BTreeMap::new(),
             fallback: Some(Decision::reject(reason)),
@@ -498,7 +500,7 @@ impl Decisions {
 
     /// Reject any remaining pending calls not explicitly listed.
     #[must_use]
-    pub fn reject_remaining(mut self, reason: impl Into<Option<String>>) -> Self {
+    pub fn reject_remaining(mut self, reason: impl Into<String>) -> Self {
         self.fallback = Some(Decision::reject(reason));
         self
     }
@@ -507,6 +509,30 @@ impl Decisions {
     #[must_use]
     pub fn decision_for(&self, tool_call_id: &str) -> Option<&Decision> {
         self.by_id.get(tool_call_id).or(self.fallback.as_ref())
+    }
+}
+
+impl From<std::collections::HashMap<String, Decision>> for Decisions {
+    fn from(by_id: std::collections::HashMap<String, Decision>) -> Self {
+        Self {
+            by_id: by_id.into_iter().collect(),
+            fallback: None,
+        }
+    }
+}
+
+impl From<BTreeMap<String, Decision>> for Decisions {
+    fn from(by_id: BTreeMap<String, Decision>) -> Self {
+        Self { by_id, fallback: None }
+    }
+}
+
+impl<K: Into<String>> FromIterator<(K, Decision)> for Decisions {
+    fn from_iter<T: IntoIterator<Item = (K, Decision)>>(iter: T) -> Self {
+        Self {
+            by_id: iter.into_iter().map(|(k, v)| (k.into(), v)).collect(),
+            fallback: None,
+        }
     }
 }
 

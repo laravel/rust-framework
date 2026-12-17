@@ -617,7 +617,7 @@ async fn tool_approvals_pause_edit_reject_and_mismatch() {
         // Bare rejection stops cleanly without invoking the model again...
         let _fake = ai::fake().prevent_stray_prompts();
         let rejected = make_agent()
-            .resume_approvals(paused.messages, Decisions::reject_all(None))
+            .resume_approvals(paused.messages, Decisions::reject_all(""))
             .await
             .unwrap();
         assert_eq!(rejected.stopped_by, StoppedBy::Model);
@@ -2783,7 +2783,7 @@ async fn openai_gauntlet_live() {
         }
         .resume_approvals(
             paused.messages.clone(),
-            Decisions::reject(&call_id, Some("Market is closed right now.".into())),
+            Decisions::reject(&call_id, "Market is closed right now."),
         )
         .await
         .expect("approval reject with reason");
@@ -3067,7 +3067,7 @@ async fn anthropic_gauntlet_live() {
         }
         .resume_approvals(
             paused.messages.clone(),
-            Decisions::reject(&call_id, Some("Market is closed right now.".into())),
+            Decisions::reject(&call_id, "Market is closed right now."),
         )
         .await
         .expect("approval reject");
@@ -3283,7 +3283,7 @@ async fn gemini_gauntlet_live() {
         }
         .resume_approvals(
             paused.messages.clone(),
-            Decisions::reject(&call_id, Some("Market is closed right now.".into())),
+            Decisions::reject(&call_id, "Market is closed right now."),
         )
         .model(Model::Cheapest)
         .await

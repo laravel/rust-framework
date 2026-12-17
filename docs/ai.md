@@ -746,7 +746,7 @@ use crate::models::User;
 
 pub async fn chat(user: &User) -> laravel::Result<String> {
     // Start a new conversation for this user...
-    let first = SupportAgent::default()
+    let first = SupportAgent
         .for_user(user)
         .prompt("Hi, my name is Taylor.")
         .await?;
@@ -754,7 +754,7 @@ pub async fn chat(user: &User) -> laravel::Result<String> {
     let conversation_id = first.conversation_id.expect("conversation created");
 
     // Continue the same conversation later...
-    let second = SupportAgent::default()
+    let second = SupportAgent
         .for_user(user)
         .resume(&conversation_id)
         .prompt("What is my name?")
@@ -783,7 +783,7 @@ impl Agent for SupportAgent {
 }
 
 // Or override it for a single turn...
-let reply = SupportAgent::default()
+let reply = SupportAgent
     .for_user(user)
     .resume(&conversation_id)
     .max_conversation_messages(25)
@@ -811,7 +811,7 @@ To store application-specific metadata (like a `ticket_id` or `source`) on a con
 ```rust
 use serde_json::json;
 
-let reply = SupportAgent::default()
+let reply = SupportAgent
     .for_user(user)
     .meta(json!({ "ticket_id": ticket.id, "source": "web" }))
     .prompt("Where is my order?")
@@ -1186,7 +1186,7 @@ Beyond compile-time `#[ai::tool]` functions, Laravel supports tools whose schema
 When a tool's schema is only known at runtime (like an MCP tool or a database-defined webhook), build it with `Tool::dynamic`:
 
 ```rust
-use laravel::ai::{self, Tool, ToolOutput, Tools};
+use laravel::ai::{self, Tool, ToolOutput};
 use serde_json::json;
 
 let ping = Tool::dynamic(
@@ -1205,7 +1205,7 @@ let ping = Tool::dynamic(
 );
 
 let reply = ai::agent("Check service health.")
-    .tools(Tools::new().with(ping))
+    .tool(ping)
     .prompt("Is api.example.com reachable?")
     .await?;
 ```
@@ -1257,7 +1257,9 @@ let response = SupportAgent { tenant_id: 7 }
     .repair_tool_call(|failed| async move {
         if failed.tool_call.name == "get_order" {
             let mut fixed = failed.tool_call;
+
             fixed.name = "lookup_order".into();
+
             return Ok(Some(fixed));
         }
 
@@ -1496,7 +1498,7 @@ use laravel::ai::{Decision, Decisions};
 
 let decisions = Decisions::new()
     .with("call_abc", Decision::approve())
-    .with("call_def", Decision::reject(Some("The invoice must be retained.".into())));
+    .with("call_def", Decision::reject("The invoice must be retained."));
 
 let response = BillingAgent { account_id: user.account_id }
     .for_user(&user)
@@ -1516,7 +1518,7 @@ let decisions = Decisions::edit("call_abc", json!({ "order_id": 99, "amount": 5_
 
 // Or approve one call and reject the rest...
 let decisions = Decisions::approve("call_abc")
-    .reject_remaining(Some("Not approved.".into()));
+    .reject_remaining("Not approved.");
 ```
 
 For single-call or bulk cases, `Decisions::approve(id)`, `Decisions::approve_all()`, `Decisions::reject(id, reason)`, and `Decisions::reject_all(reason)` provide concise shorthands.
@@ -1529,7 +1531,7 @@ let final_response = BillingAgent { account_id: user.account_id }
     .await?;
 ```
 
-A rejection with a reason (`Some("...")`) is sent back to the model as a tool result so it can adjust its plan and reply. A bare rejection (`None`) stops the loop cleanly without calling the model again. Every pending tool call must receive a decision; submitting stale, missing, or unknown call IDs fails with a `409` `ApprovalMismatch` error.
+A rejection with a reason is sent back to the model as a tool result so it can adjust its plan and reply. Passing an empty reason (`""`) stops the loop cleanly without calling the model again. Every pending tool call must receive a decision; submitting stale, missing, or unknown call IDs fails with a `409` `ApprovalMismatch` error.
 
 During [streaming](#streaming), a pause emits a `tool_approval_request` event on Laravel's default SSE stream, native tool approval parts on `.vercel()` streams, and interrupts on `.ag_ui()` streams.
 
@@ -1541,7 +1543,7 @@ In a web application, a single chat endpoint can handle both new user messages a
 ```rust
 use std::collections::HashMap;
 
-use laravel::ai::{Agent, Decision, Decisions};
+use laravel::ai::{Agent, Decision};
 use laravel::auth::Authenticated;
 use laravel::prelude::*;
 use serde_json::json;
@@ -1565,13 +1567,7 @@ pub async fn chat(
         .for_user(&user)
         .resume(conversation_id);
 
-    let response = if let Some(entries) = input.decisions {
-        let mut decisions = Decisions::new();
-
-        for (call_id, decision) in entries {
-            decisions = decisions.with(call_id, decision);
-        }
-
+    let response = if let Some(decisions) = input.decisions {
         agent.approvals(decisions).await?
     } else if let Some(message) = input.message {
         agent.prompt(message).await?
@@ -1973,8 +1969,6 @@ pub struct DocsAgent;
 
 #[ai::agent(model = "claude-sonnet-5-5")]
 impl Agent for DocsAgent {
-    type Output = String;
-
     fn instructions(&self) -> String {
         "Answer questions using the documentation search tool.".into()
     }
@@ -1994,7 +1988,7 @@ impl Agent for DocsAgent {
 If you'd like to choose which fields the agent receives, pass a closure to `tools::similarity_search_using`. For example, a tool that recommends articles may only need to return their titles:
 
 ```rust
-use laravel::ai::{self, Tools, tools};
+use laravel::ai::{self, tools};
 
 use crate::models::Document;
 
@@ -2012,7 +2006,7 @@ let search = tools::similarity_search_using(
 );
 
 let reply = ai::agent("Answer questions about our docs.")
-    .tools(Tools::new().with(search))
+    .tool(search)
     .prompt("Which articles cover Redis configuration?")
     .await?;
 ```
@@ -2240,22 +2234,24 @@ You can also assert that no agent was prompted at all with `fake.assert_nothing_
 <a name="testing-embeddings"></a>
 ### Testing embeddings
 
-Call `ai::fake_embeddings()` to test code that calls `ai::embed`, `ai::embeddings`, or `similar_to` with a search term. The fake uses its own in-memory cache until the guard drops, so your tests won't read or replace real embeddings. By default, the fake returns the same vector as `ai::fake_embedding_for` for the same text and dimensions:
+Call `ai::fake_embeddings()` to intercept `ai::embed`, `ai::embeddings`, and `similar_to` calls in your tests. The fake returns deterministic vectors matching the requested dimensions and uses its own in-memory cache until the guard drops, so your tests never reach a live provider:
 
 ```rust
 use laravel::ai;
 use laravel::testing::prelude::*;
+use serde_json::json;
 
 #[laravel::test]
-async fn indexes_articles_with_embeddings(app: Application) {
+async fn publishing_an_article_generates_an_embedding(app: Application) {
     let fake = ai::fake_embeddings();
 
-    let first = ai::embed("Napa Valley has great wine.")
-        .dimensions(1536)
+    app.post("/articles")
+        .json(json!({
+            "title": "Napa Valley Guide",
+            "content": "Napa Valley has great wine.",
+        }))
         .await
-        .unwrap();
-
-    assert_eq!(first.embedding.dimensions(), 1536);
+        .assert_created();
 
     fake.assert_generated(|req| {
         req.contains("Napa Valley") && req.dimensions == Some(1536)
@@ -2264,25 +2260,6 @@ async fn indexes_articles_with_embeddings(app: Application) {
     fake.assert_generated_times(1);
     fake.assert_not_generated(|req| req.contains("Other"));
 }
-```
-
-When a test needs specific vectors or wants to reject unexpected embedding calls, queue responses with `.reply(...)`, compute them dynamically with `.reply_with(...)`, and chain `.prevent_stray_embeddings()`. Use `ai::fake_embedding(dimensions)` or `ai::fake_embedding_for(seed, dimensions)` to build deterministic unit vectors for fixtures:
-
-```rust
-use laravel::ai;
-
-let fake = ai::fake_embeddings()
-    .reply([ai::fake_embedding(1536)])
-    .reply_with(|req| {
-        req.inputs
-            .iter()
-            .map(|input| ai::fake_embedding_for(
-                input.as_text().unwrap_or_default(),
-                req.dimensions.unwrap_or(1536) as usize,
-            ))
-            .collect()
-    })
-    .prevent_stray_embeddings();
 ```
 
 You can also assert that no embeddings were generated at all with `fake.assert_nothing_generated()`.

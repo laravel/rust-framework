@@ -234,7 +234,7 @@ impl<A: Agent> ForUser<A> {
     }
 
     /// Resume a paused tool-approval turn in this conversation with human [`Decisions`].
-    pub fn approvals(self, decisions: Decisions) -> PendingPrompt<A> {
+    pub fn approvals(self, decisions: impl Into<Decisions>) -> PendingPrompt<A> {
         let mut pending = PendingPrompt::new(self.agent).approvals(decisions);
         pending.conversation = Some(ConversationTarget {
             participant_type: self.participant_type,

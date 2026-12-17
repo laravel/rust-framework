@@ -242,7 +242,7 @@ pub trait Agent: Send + Sync + Sized + 'static {
 
     /// Resume a run that paused for human tool approval, supplying the previous run's `messages`
     /// and the user's [`Decisions`].
-    fn resume_approvals(self, messages: Vec<Message>, decisions: Decisions) -> PendingPrompt<Self> {
+    fn resume_approvals(self, messages: Vec<Message>, decisions: impl Into<Decisions>) -> PendingPrompt<Self> {
         PendingPrompt::new(self).messages(messages).approvals(decisions)
     }
 
@@ -429,8 +429,8 @@ impl<A: Agent> PendingPrompt<A> {
     }
 
     /// Supply human tool approval [`Decisions`] to resume a paused run.
-    pub fn approvals(mut self, decisions: Decisions) -> Self {
-        self.approval_decisions = Some(decisions);
+    pub fn approvals(mut self, decisions: impl Into<Decisions>) -> Self {
+        self.approval_decisions = Some(decisions.into());
         self
     }
 
