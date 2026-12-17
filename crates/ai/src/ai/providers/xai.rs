@@ -8,6 +8,7 @@ use crate::ai::config::{OpenAi, Xai};
 use crate::ai::error::ProviderError;
 use crate::ai::image::{GeneratedImage, ImageProviderResponse, ImageQuality, ImageRequest, ImageUsage};
 use crate::ai::media::decode_base64;
+use crate::ai::message::{Attachment, AttachmentSource};
 use crate::ai::provider::{ImageProvider, TextProvider};
 use crate::ai::step::{StepRequest, StepResponse, StepStream};
 use crate::http::client;
@@ -51,18 +52,24 @@ impl XaiProvider {
             .ok_or_else(|| Error::msg(format!("AI provider `{}` has no `XAI_API_KEY` configured", self.name)))
     }
 
-    fn images_endpoint(&self) -> String {
-        format!("{}/images/generations", self.config.base_url.trim_end_matches('/'))
+    fn images_endpoint(&self, is_edit: bool) -> String {
+        let base = self.config.base_url.trim_end_matches('/');
+        if is_edit {
+            format!("{base}/images/edits")
+        } else {
+            format!("{base}/images/generations")
+        }
     }
 
     async fn generate(&self, request: &ImageRequest) -> Result<ImageProviderResponse> {
-        if !request.attachments.is_empty() {
+        if request.mask.is_some() {
             return Err(Error::msg(
-                "xAI image generation doesn't support reference image attachments; use `openai` or `gemini`",
+                "xAI image editing doesn't support transparency masks; use `openai` instead",
             ));
         }
 
         let api_key = self.api_key()?;
+        let is_edit = !request.attachments.is_empty();
         let mut body = Map::new();
         body.extend(request.provider_options.clone());
         body.insert("model".into(), json!(request.model));
@@ -80,7 +87,22 @@ impl XaiProvider {
             body.insert("resolution".into(), json!(resolution));
         }
 
-        let mut req = client::post(self.images_endpoint())
+        if request.attachments.len() == 1 {
+            let url = attachment_image_url(&request.attachments[0])?;
+            body.insert("image".into(), json!({ "url": url, "type": "image_url" }));
+        } else if request.attachments.len() > 1 {
+            let images: Vec<Value> = request
+                .attachments
+                .iter()
+                .map(|attachment| {
+                    let url = attachment_image_url(attachment)?;
+                    Ok(json!({ "url": url, "type": "image_url" }))
+                })
+                .collect::<Result<_>>()?;
+            body.insert("images".into(), Value::Array(images));
+        }
+
+        let mut req = client::post(self.images_endpoint(is_edit))
             .token(api_key)
             .json(Value::Object(body))
             .total_timeout(request.timeout);
@@ -116,6 +138,14 @@ impl XaiProvider {
 
         let mut images = Vec::with_capacity(items.len());
         for item in items {
+            if item.get("respect_moderation").and_then(Value::as_bool) == Some(false) {
+                return Err(Error::from(ProviderError::new(
+                    &self.name,
+                    Some(response.status().as_u16()),
+                    "xAI image generation was blocked by moderation",
+                    false,
+                )));
+            }
             let encoded = item.get("b64_json").and_then(Value::as_str).ok_or_else(|| {
                 Error::from(ProviderError::new(
                     &self.name,
@@ -125,7 +155,12 @@ impl XaiProvider {
                 ))
             })?;
             let bytes = decode_base64(&self.name, encoded, "image")?;
-            images.push(GeneratedImage::new(bytes, "image/jpeg"));
+            let mime_type = item
+                .get("mime_type")
+                .and_then(Value::as_str)
+                .filter(|m| !m.is_empty())
+                .unwrap_or("image/jpeg");
+            images.push(GeneratedImage::new(bytes, mime_type));
         }
 
         Ok(ImageProviderResponse {
@@ -149,6 +184,16 @@ impl TextProvider for XaiProvider {
 
     async fn generate_step(&self, request: &StepRequest) -> Result<StepResponse> {
         self.responses.generate_step(request).await
+    }
+}
+
+fn attachment_image_url(attachment: &Attachment) -> Result<String> {
+    match &attachment.source {
+        AttachmentSource::Url { url } => Ok(url.clone()),
+        AttachmentSource::Base64 { data } => Ok(format!("data:{};base64,{data}", attachment.media_type)),
+        AttachmentSource::Path { .. } | AttachmentSource::Storage { .. } | AttachmentSource::Upload { .. } => {
+            Err(Error::msg("xAI image attachment was not resolved before sending"))
+        }
     }
 }
 

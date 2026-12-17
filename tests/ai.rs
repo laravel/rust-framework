@@ -5047,6 +5047,31 @@ async fn image_generation_openai_gemini_xai_failover_events_and_storage() {
                     }))
                 },
             )
+            .with("https://xai.test/v1/images/edits", move |req: &client::Request| {
+                assert_eq!(req.header("authorization"), Some("Bearer test-xai-key"));
+                let body: Value = serde_json::from_slice(req.body()).unwrap();
+                assert_eq!(body["model"], "grok-imagine-image-2.0");
+                if body["prompt"] == "Blocked prompt" {
+                    return client::response().json(json!({
+                        "data": [{ "respect_moderation": false }]
+                    }));
+                }
+                if body["prompt"] == "Combine both" {
+                    assert_eq!(body["images"].as_array().unwrap().len(), 2);
+                    assert_eq!(body["images"][0]["type"], "image_url");
+                } else {
+                    assert_eq!(body["image"]["type"], "image_url");
+                    assert!(
+                        body["image"]["url"]
+                            .as_str()
+                            .unwrap()
+                            .starts_with("data:image/png;base64,")
+                    );
+                }
+                client::response().json(json!({
+                    "data": [{ "b64_json": PNG_B64, "mime_type": "image/jpeg" }]
+                }))
+            })
             .prevent_stray_requests();
 
         let events_fake = laravel::event::fake();
@@ -5112,10 +5137,34 @@ async fn image_generation_openai_gemini_xai_failover_events_and_storage() {
             .unwrap();
         assert_eq!(xai_img.provider, "xai");
         assert_eq!(xai_img.len(), 2);
+        assert_eq!(xai_img.mime_type(), "image/png");
 
-        events_fake.assert_dispatched_times::<ai::events::GeneratingImage>(4);
-        events_fake.assert_dispatched_times::<ai::events::ImageGenerated>(4);
-        events_fake.assert_not_dispatched::<ai::events::ImageFailed>();
+        let xai_edited = ai::image("Make it neon")
+            .attach(ai::Attachment::from_bytes(xai_img.bytes(), "image/png"))
+            .provider("xai")
+            .await
+            .unwrap();
+        assert_eq!(xai_edited.mime_type(), "image/jpeg");
+
+        let xai_multi = ai::image("Combine both")
+            .attachments([
+                ai::Attachment::from_bytes(xai_img.bytes(), "image/png"),
+                ai::Attachment::from_url("https://example.com/ref.png", "image/png"),
+            ])
+            .provider("xai")
+            .await
+            .unwrap();
+        assert_eq!(xai_multi.len(), 1);
+
+        let blocked = ai::image("Blocked prompt")
+            .attach(ai::Attachment::from_bytes(xai_img.bytes(), "image/png"))
+            .provider("xai")
+            .await;
+        assert!(blocked.is_err());
+
+        events_fake.assert_dispatched_times::<ai::events::GeneratingImage>(7);
+        events_fake.assert_dispatched_times::<ai::events::ImageGenerated>(6);
+        events_fake.assert_dispatched_times::<ai::events::ImageFailed>(1);
     })
     .await;
 }
@@ -6123,6 +6172,237 @@ async fn media_live_gemini_audio_transcription_and_image() {
             .await
             .expect("Gemini image edit failed");
         assert!(!edited.bytes().is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires live ELEVENLABS_API_KEY"]
+async fn media_live_elevenlabs_audio_and_transcription() {
+    use laravel::prelude::*;
+
+    let api_key = std::env::var("ELEVENLABS_API_KEY").expect("set ELEVENLABS_API_KEY");
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(move |cfg, _| {
+            let mut ai_config = laravel::config::ai::Ai::default();
+            ai_config.add_provider("eleven", laravel::config::ai::ElevenLabs::with_api_key(api_key));
+            cfg.set(ai_config);
+        })
+        .create();
+
+    app.scope(async || {
+        // 1. TTS -> female voice (default) with query + body provider options
+        let speech = "Hello from Laravel for Rust on ElevenLabs."
+            .to_audio()
+            .female()
+            .provider("eleven")
+            .provider_option("eleven", "output_format", json!("mp3_44100_128"))
+            .provider_option(
+                "eleven",
+                "voice_settings",
+                json!({ "stability": 0.5, "similarity_boost": 0.75 }),
+            )
+            .await
+            .expect("ElevenLabs female TTS failed");
+        assert!(
+            speech.bytes().len() > 1000,
+            "ElevenLabs MP3 unexpectedly small: {}",
+            speech.bytes().len()
+        );
+        assert_eq!(speech.mime_type, "audio/mpeg");
+
+        // 2. TTS -> male voice
+        let male_speech = "Testing male voice synthesis."
+            .to_audio()
+            .male()
+            .provider("eleven")
+            .await
+            .expect("ElevenLabs male TTS failed");
+        assert!(male_speech.bytes().len() > 500);
+        assert_eq!(male_speech.mime_type, "audio/mpeg");
+
+        // 3. STT -> transcribe synthesized MP3 back to text (default + diarized)
+        let attachment = ai::Attachment::from_bytes(speech.bytes(), &speech.mime_type).name("speech.mp3");
+        let transcript = attachment
+            .to_transcription()
+            .language("en")
+            .provider("eleven")
+            .await
+            .expect("ElevenLabs transcription failed");
+        let lower = transcript.text.to_ascii_lowercase();
+        assert!(
+            lower.contains("laravel") && lower.contains("rust"),
+            "unexpected ElevenLabs transcript: {:?}",
+            transcript.text
+        );
+
+        let diarized = attachment
+            .to_transcription()
+            .language("en")
+            .diarize()
+            .provider("eleven")
+            .await
+            .expect("ElevenLabs diarized transcription failed");
+        assert!(!diarized.text.is_empty());
+        assert!(
+            !diarized.segments.is_empty(),
+            "expected diarized segments from ElevenLabs, got empty (text={:?})",
+            diarized.text
+        );
+        assert!(
+            diarized.segments.iter().any(|s| !s.speaker.is_empty()),
+            "expected speaker labels in ElevenLabs segments: {:?}",
+            &diarized.segments[..diarized.segments.len().min(3)]
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires live XAI_API_KEY"]
+async fn media_live_xai_text_and_image() {
+    use futures_util::StreamExt;
+    use laravel::prelude::*;
+
+    #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, ai::Schema)]
+    struct CitySummary {
+        /// Official city name
+        city: String,
+        /// Two-letter ISO country code
+        country_code: String,
+    }
+
+    #[ai::tool]
+    /// Multiply two integers and return the exact product.
+    async fn xai_multiply(
+        /// First factor
+        a: i64,
+        /// Second factor
+        b: i64,
+    ) -> i64 {
+        a * b
+    }
+
+    let api_key = std::env::var("XAI_API_KEY").expect("set XAI_API_KEY");
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(move |cfg, _| {
+            let mut ai_config = laravel::config::ai::Ai::default();
+            ai_config.add_provider("xai", laravel::config::ai::Xai::with_api_key(api_key));
+            cfg.set(ai_config);
+        })
+        .create();
+
+    app.scope(async || {
+        // 1. Default model text prompt
+        let reply = ai::prompt("Reply with the single word: PONG")
+            .provider("xai")
+            .await
+            .expect("xAI default model prompt failed");
+        assert!(
+            reply.output.to_ascii_uppercase().contains("PONG"),
+            "unexpected xAI reply: {:?}",
+            reply.output
+        );
+        assert!(reply.usage.input_tokens > 0 && reply.usage.output_tokens > 0);
+
+        // 2. Cheapest model + streaming
+        let mut stream = ai::prompt("Count from 1 to 3 separated by commas.")
+            .provider("xai")
+            .model(ai::Model::Cheapest)
+            .stream();
+        let mut collected = String::new();
+        while let Some(event) = stream.next().await {
+            if let ai::Event::TextDelta { delta, .. } = event.expect("xAI stream event error") {
+                collected.push_str(&delta);
+            }
+        }
+        assert!(
+            collected.contains('1') && collected.contains('3'),
+            "unexpected xAI stream: {collected:?}"
+        );
+
+        // 3. Tool calling
+        let tool_reply = ai::agent("Use xai_multiply for arithmetic and reply with only the number.")
+            .provider("xai")
+            .model(ai::Model::Cheapest)
+            .tool(xai_multiply::tool())
+            .prompt("What is 17 * 23?")
+            .await
+            .expect("xAI tool call failed");
+        assert!(
+            tool_reply.output.contains("391"),
+            "expected 391 from xAI tool call, got {:?}",
+            tool_reply.output
+        );
+
+        // 4. Structured output
+        let structured = ai::agent("Return the requested JSON fields.")
+            .provider("xai")
+            .model(ai::Model::Cheapest)
+            .output::<CitySummary>()
+            .prompt("Summarize Tokyo, Japan.")
+            .await
+            .expect("xAI structured output failed");
+        assert_eq!(structured.output.country_code.to_ascii_uppercase(), "JP");
+
+        // 5. Image generation
+        let image = "A minimalist emerald green cube on a plain white background"
+            .to_image()
+            .square()
+            .quality(ai::ImageQuality::Low)
+            .provider("xai")
+            .await
+            .expect("xAI image generation failed");
+        assert!(
+            image.bytes().len() > 1000,
+            "xAI image unexpectedly small: {}",
+            image.bytes().len()
+        );
+        let header = &image.bytes()[..image.bytes().len().min(8)];
+        let is_jpeg = header.starts_with(&[0xFF, 0xD8, 0xFF]);
+        let is_png = header.starts_with(b"\x89PNG\r\n\x1a\n");
+        let is_webp = header.starts_with(b"RIFF");
+        assert!(
+            is_jpeg || is_png || is_webp,
+            "unexpected xAI image magic bytes: {header:02x?}, mime={}",
+            image.mime_type()
+        );
+        if is_png {
+            assert_eq!(
+                image.mime_type(),
+                "image/png",
+                "xAI returned PNG bytes but mime_type was {}",
+                image.mime_type()
+            );
+        } else if is_jpeg {
+            assert_eq!(
+                image.mime_type(),
+                "image/jpeg",
+                "xAI returned JPEG bytes but mime_type was {}",
+                image.mime_type()
+            );
+        } else if is_webp {
+            assert_eq!(
+                image.mime_type(),
+                "image/webp",
+                "xAI returned WebP bytes but mime_type was {}",
+                image.mime_type()
+            );
+        }
+
+        // 6. Image editing via /v1/images/edits
+        let edited = "Change the cube color to bright crimson red"
+            .to_image()
+            .attach(ai::Attachment::from_bytes(image.bytes(), image.mime_type()).name("cube.jpg"))
+            .square()
+            .quality(ai::ImageQuality::Low)
+            .provider("xai")
+            .await
+            .expect("xAI image edit failed");
+        assert!(edited.bytes().len() > 1000);
+        assert!(edited.mime_type().starts_with("image/"));
     })
     .await;
 }
