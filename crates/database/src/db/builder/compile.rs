@@ -408,6 +408,7 @@ impl Compiler<'_> {
             ConditionKind::Any(conditions) => self.group(conditions, Group::Or, group),
             ConditionKind::Not(inner) => self.negation(inner),
             ConditionKind::Compare(left, operator, right) => self.compare(left, *operator, right),
+            ConditionKind::CompareRow(pairs, operator) => self.compare_row(pairs, *operator, group),
             ConditionKind::In(expr, list) => self.is_in(expr, list, false),
             ConditionKind::Null(expr) => self.is_null(expr, false),
             ConditionKind::Distinct(left, right) => self.distinct(left, right, false),
@@ -466,15 +467,74 @@ impl Compiler<'_> {
 
     fn compare(&mut self, left: &Expr, operator: Operator, right: &Expr) -> Result<()> {
         let operand = self.compared(left, &[right])?;
-        self.sql.push_str(match operator {
-            Operator::Eq => " = ",
-            Operator::Ne => " <> ",
-            Operator::Lt => " < ",
-            Operator::Le => " <= ",
-            Operator::Gt => " > ",
-            Operator::Ge => " >= ",
-        });
+        self.sql.push_str(operator_sql(operator));
         self.operand(right, operand)
+    }
+
+    /// Compare two tuples lexicographically. PostgreSQL and SQLite use a row comparison so a
+    /// composite B-tree index seeks past tied leading values. MySQL and MariaDB expand the check
+    /// into nested `OR` branches because MySQL falls back to a full index scan on row comparisons
+    /// with `ORDER BY ... LIMIT`.
+    fn compare_row(&mut self, pairs: &[(Expr, Expr)], operator: Operator, group: Group) -> Result<()> {
+        match pairs {
+            [] => {
+                self.sql.push_str("1 = 1");
+                Ok(())
+            }
+            [(left, right)] => self.compare(left, operator, right),
+            pairs if matches!(self.driver, Driver::Postgres | Driver::Sqlite) => {
+                let mut operands = Vec::with_capacity(pairs.len());
+                self.sql.push('(');
+                for (index, (left, right)) in pairs.iter().enumerate() {
+                    self.separator(index, ", ");
+                    operands.push(self.compared(left, &[right])?);
+                }
+                self.sql.push(')');
+                self.sql.push_str(operator_sql(operator));
+                self.sql.push('(');
+                for (index, ((_, right), operand)) in pairs.iter().zip(operands).enumerate() {
+                    self.separator(index, ", ");
+                    self.operand(right, operand)?;
+                }
+                self.sql.push(')');
+
+                Ok(())
+            }
+            pairs => self.compare_row_expanded(pairs, operator, group),
+        }
+    }
+
+    fn compare_row_expanded(&mut self, pairs: &[(Expr, Expr)], operator: Operator, parent: Group) -> Result<()> {
+        match pairs {
+            [(left, right)] => self.compare(left, operator, right),
+            [(left, right), rest @ ..] => {
+                let strict = match operator {
+                    Operator::Le => Operator::Lt,
+                    Operator::Ge => Operator::Gt,
+                    other => other,
+                };
+                let parenthesized = parent != Group::Top && parent != Group::Or;
+                if parenthesized {
+                    self.sql.push('(');
+                }
+                self.compare(left, strict, right)?;
+                self.sql.push_str(" or ");
+                self.parenthesized(|compiler| {
+                    compiler.compare(left, Operator::Eq, right)?;
+                    compiler.sql.push_str(" and ");
+                    compiler.compare_row_expanded(rest, operator, Group::And)
+                })?;
+                if parenthesized {
+                    self.sql.push(')');
+                }
+
+                Ok(())
+            }
+            [] => {
+                self.sql.push_str("1 = 1");
+                Ok(())
+            }
+        }
     }
 
     fn is_null(&mut self, expr: &Expr, negated: bool) -> Result<()> {
@@ -817,12 +877,18 @@ impl Compiler<'_> {
     /// Read the value at a JSON path as text, or as `jsonb` on PostgreSQL when `jsonb` is set.
     fn json_read(&mut self, path: &JsonPath, jsonb: bool) -> Result<()> {
         match self.driver {
+            // `->` reads a JSON null as the `jsonb` value `null`, which compares like any other value,
+            // so `nullif` reads it as NULL, as `->>` does.
+            Driver::Postgres if jsonb => {
+                self.sql.push_str("nullif(");
+                self.column_name(&path.column);
+                self.sql.push_str("::jsonb");
+                self.json_arrows(&path.keys, false)?;
+                self.sql.push_str(", 'null'::jsonb)");
+            }
             Driver::Postgres => {
                 self.column_name(&path.column);
-                if jsonb {
-                    self.sql.push_str("::jsonb");
-                }
-                self.json_arrows(&path.keys, !jsonb)?;
+                self.json_arrows(&path.keys, true)?;
             }
             // `json_unquote` reads a JSON null as the text "null". Comparing JSON types works under any collation.
             Driver::MySql | Driver::MariaDb => {
@@ -1210,12 +1276,23 @@ impl Compiler<'_> {
         Ok(())
     }
 
+    /// Writes `writes` into the JSON column `name`. A column that holds NULL starts from an empty
+    /// document, an array when the first path starts with an index, because the database's JSON
+    /// functions return NULL for a NULL document.
     fn json_write(&mut self, name: &str, writes: &[(&[JsonKey], &Expr)]) -> Result<()> {
+        let array = writes
+            .first()
+            .is_some_and(|(json, _)| matches!(json.first(), Some(JsonKey::Index(_))));
         match self.driver {
             Driver::Postgres => {
                 self.sql.push_str(&"jsonb_set(".repeat(writes.len()));
+                self.sql.push_str("coalesce(");
                 self.identifier(name);
-                self.sql.push_str("::jsonb");
+                self.sql.push_str(if array {
+                    "::jsonb, '[]'::jsonb)"
+                } else {
+                    "::jsonb, '{}'::jsonb)"
+                });
                 for (json, value) in writes {
                     self.sql.push_str(", '{");
                     for (index, key) in json.iter().enumerate() {
@@ -1242,8 +1319,14 @@ impl Compiler<'_> {
                 }
             }
             Driver::MySql | Driver::MariaDb | Driver::Sqlite => {
-                self.sql.push_str("json_set(");
+                self.sql.push_str("json_set(coalesce(");
                 self.identifier(name);
+                self.sql.push_str(match (self.driver, array) {
+                    (Driver::Sqlite, false) => ", '{}')",
+                    (Driver::Sqlite, true) => ", '[]')",
+                    (_, false) => ", json_object())",
+                    (_, true) => ", json_array())",
+                });
                 for (json, value) in writes {
                     self.sql.push_str(", ");
                     self.json_path(json)?;
@@ -1254,12 +1337,17 @@ impl Compiler<'_> {
                             self.bind(Value::Text(Some(value.to_json_string()?.into())));
                             self.sql.push(')');
                         }
-                        (_, ExprKind::Value(Value::Boolean(Some(value)))) => {
-                            self.sql.push_str(if *value { "true" } else { "false" });
+                        // MySQL and MariaDB read a fraction in JSON text as a double, so a decimal
+                        // is written as a literal to keep its exact digits.
+                        (_, ExprKind::Value(Value::Decimal(Some(value)))) => {
+                            let _ = write!(self.sql, "{value}");
                         }
-                        (_, ExprKind::Value(json @ Value::Json(Some(_)))) => {
+                        // Any other bound value would be converted from its SQL type, which turns
+                        // dates into MySQL datetimes and bytes into base64 strings, so bind the
+                        // value's JSON text, as PostgreSQL and SQLite do.
+                        (_, ExprKind::Value(value)) => {
                             self.sql.push_str("json_extract(");
-                            self.bind(Value::Text(Some(json.to_json_string()?.into())));
+                            self.bind(Value::Text(Some(value.to_json_string()?.into())));
                             self.sql.push_str(", '$')");
                         }
                         _ => self.expr(value)?,
@@ -1708,6 +1796,17 @@ fn choosing_clause(query: &Select, filter: bool) -> Option<&'static str> {
     ]
     .into_iter()
     .find_map(|(used, clause)| used.then_some(clause))
+}
+
+const fn operator_sql(operator: Operator) -> &'static str {
+    match operator {
+        Operator::Eq => " = ",
+        Operator::Ne => " <> ",
+        Operator::Lt => " < ",
+        Operator::Le => " <= ",
+        Operator::Gt => " > ",
+        Operator::Ge => " >= ",
+    }
 }
 
 fn different_columns(index: usize) -> crate::Error {

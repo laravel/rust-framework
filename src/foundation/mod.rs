@@ -179,7 +179,7 @@ impl Application {
     pub async fn scope<T>(&self, callback: impl AsyncFnOnce() -> T) -> T {
         self.boot_or_panic().await;
 
-        Context::new(Arc::clone(&self.shared), None).scope(callback()).await
+        Context::new(Arc::clone(&self.shared), None).run_work(callback()).await
     }
 
     /// Resolve one of the application's services, using its binding's lifetime.
@@ -270,7 +270,9 @@ impl Application {
         }
     }
 
-    /// The service providers the application registered, in order, without the framework's internal providers.
+    /// The service providers the application registered, in order, excluding the framework's internal providers.
+    ///
+    /// Each provider is followed by any providers it registers through [`ServiceProvider::providers`].
     #[must_use]
     pub const fn providers(&self) -> &Providers {
         &self.providers
@@ -314,6 +316,11 @@ impl Application {
     #[cfg(test)]
     pub(crate) fn cut_off_requests(&self) {
         self.shared.shutdown.cut_off();
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn background_finished(&self) {
+        self.shared.shutdown.background_finished().await;
     }
 
     /// The application's encrypter, built from `APP_KEY`, `APP_CIPHER`, and `APP_PREVIOUS_KEYS`.
@@ -642,6 +649,39 @@ impl ApplicationBuilder {
     /// ```
     pub fn with_middleware(self, configure: impl FnOnce(&mut MiddlewareConfig, &Config) + 'static) -> Self {
         self.registration(|app, config| configure(app.middleware(), config))
+    }
+
+    /// Configure the Reverb server that `reverb:start` runs, such as the middleware in front of it.
+    ///
+    /// The middleware runs on every request to Reverb, before the WebSocket upgrade and the HTTP
+    /// API. It takes the same `#[middleware]` functions as
+    /// [`with_middleware`](Self::with_middleware), so one function can guard both. The callback
+    /// runs after every service provider's registrations and receives the final configuration.
+    ///
+    /// For example, behind a proxy that adds a secret header, this refuses requests that skip the
+    /// proxy, and every request while `PROXY_SECRET` is unset or empty:
+    ///
+    /// ```
+    /// use laravel::Application;
+    /// use laravel::http::{Next, Request, Response, middleware};
+    ///
+    /// #[middleware]
+    /// async fn ensure_proxied(request: Request, next: Next) -> laravel::Result<Response> {
+    ///     let secret = std::env::var("PROXY_SECRET").ok().filter(|secret| !secret.is_empty());
+    ///     laravel::abort_unless(secret.is_some() && request.header("x-proxy-secret") == secret.as_deref(), 403)?;
+    ///
+    ///     Ok(next.run(request).await)
+    /// }
+    ///
+    /// Application::configure()
+    ///     .with_reverb(|reverb, _| {
+    ///         reverb.middleware(ensure_proxied);
+    ///     })
+    ///     # ;
+    /// ```
+    #[cfg(feature = "reverb")]
+    pub fn with_reverb(self, configure: impl FnOnce(&mut crate::reverb::ReverbConfig, &Config) + 'static) -> Self {
+        self.registration(|app, config| configure(&mut app.reverb, config))
     }
 
     /// Send log events to any `tracing` layer, such as Sentry's, alongside the configured channels.
@@ -1004,6 +1044,7 @@ impl ApplicationBuilder {
             providers: application_providers,
             framework_providers: mut providers,
         } = self;
+        let application_providers = application_providers.expand();
         providers.extend(application_providers.clone());
 
         let mut env = env.unwrap_or_else(Env::from_process);
@@ -1061,6 +1102,7 @@ fn register(
     for register in registrations {
         register(&mut registrar, config);
     }
+    registrar.bind_builders();
     if !registrar.services.conflicts.is_empty() {
         return Err(StartupError::Services(std::mem::take(
             &mut registrar.services.conflicts,
@@ -1196,6 +1238,8 @@ fn assemble(
         errors,
         head,
         commands,
+        #[cfg(feature = "reverb")]
+        reverb,
         mut parts,
         ..
     } = registrar;
@@ -1241,6 +1285,8 @@ fn assemble(
         parts.insert(head);
         parts.insert(crate::task::ticks::Ticking::default());
         parts.insert(AuthProblems(auth_problems));
+        #[cfg(feature = "reverb")]
+        parts.insert(crate::reverb::front(reverb, Arc::clone(handler.reporter())));
 
         let reporter = Arc::clone(handler.reporter());
         parts.insert_shared(handler);
@@ -1301,6 +1347,8 @@ fn assemble(
         app: Arc::clone(&shared),
         proxies: middleware.proxies.on_laravel_cloud(shared.config.app.laravel_cloud),
         health: health_path,
+        #[cfg(feature = "opentelemetry")]
+        continue_incoming_traces: log_layers.continues_incoming_traces(),
     };
     let router = kernel::wrap(router, kernel, boundary, global_chain);
 

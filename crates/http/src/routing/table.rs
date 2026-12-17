@@ -1,4 +1,4 @@
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::panic::Location;
@@ -45,6 +45,7 @@ pub enum Group {
 pub struct CurrentRoute {
     route: Arc<RouteIdentity>,
     pub(crate) params: Vec<(String, String)>,
+    pub(crate) extractors: Option<Arc<[TypeId]>>,
 }
 
 #[derive(Debug)]
@@ -57,6 +58,7 @@ pub(super) struct RouteIdentity {
     head: Option<Arc<Head>>,
     scoped_bindings: ScopedBindings,
     fields: Vec<(String, String)>,
+    extractors: Arc<[TypeId]>,
     location: &'static Location<'static>,
 }
 
@@ -152,6 +154,11 @@ impl CurrentRoute {
             .iter()
             .find(|(parameter, _)| parameter == name)
             .map(|(_, field)| field.as_str())
+    }
+
+    /// The `TypeId`s of the extractors declared on the route's handler.
+    pub(crate) fn extractors(&self) -> &Arc<[TypeId]> {
+        self.extractors.as_ref().unwrap_or(&self.route.extractors)
     }
 }
 
@@ -666,7 +673,12 @@ fn compile_host<B: BoundaryLayer>(
         for (path, &index) in by_path {
             let (order, route) = &routes.routes[index];
             let api = (route.group == Some(Group::Api)).then(|| identity(route));
-            if let Err(error) = tree.insert(path, super::dispatch::RouteMatch { order: *order, api }) {
+            let matched = super::dispatch::RouteMatch {
+                order: *order,
+                pattern: path.as_str().into(),
+                api,
+            };
+            if let Err(error) = tree.insert(path, matched) {
                 let problem = format!("`{}` ({}) can't be registered: {error}", route.uri, route.target);
                 if !problems.contains(&problem) {
                     problems.push(problem);
@@ -727,13 +739,15 @@ fn compile_host<B: BoundaryLayer>(
 
 /// The middleware of the route's group, without the middleware the route opts out of.
 fn group_middleware(route: &Route, middleware: &MiddlewareConfig) -> MiddlewareGroup {
-    let group = match route.group {
-        Some(Group::Web) => &middleware.web,
-        Some(Group::Api) => &middleware.api,
-        None => return MiddlewareGroup::new(),
+    let mut group = match route.group {
+        Some(Group::Web) => middleware.web.without(&route.excluded),
+        Some(Group::Api) => middleware.api.without(&route.excluded),
+        None => MiddlewareGroup::new(),
     };
-
-    group.without(&route.excluded)
+    if route.precognitive {
+        group.prepend(super::precognition::HandlePrecognitiveRequests);
+    }
+    group
 }
 
 fn compile_fallback<B: BoundaryLayer>(
@@ -793,6 +807,7 @@ fn identity(route: &Route) -> Arc<RouteIdentity> {
         head: (!route.head.is_empty()).then(|| Arc::new(route.head.clone())),
         scoped_bindings: route.scoped_bindings,
         fields: super::pattern::fields(&route.uri),
+        extractors: Arc::clone(&route.extractors),
         location: route.location,
     })
 }
@@ -853,6 +868,7 @@ impl<S> tower::Layer<S> for WithCurrentRoute {
             Arc::new(CurrentRoute {
                 route: Arc::clone(&self.route),
                 params: Vec::new(),
+                extractors: None,
             }) as Arc<dyn Any + Send + Sync>
         });
         WithCurrentRouteService {
@@ -964,6 +980,7 @@ pub(super) fn attach_current_route(
                 None => Arc::new(CurrentRoute {
                     route: Arc::clone(&route),
                     params: params.take().unwrap_or_default(),
+                    extractors: None,
                 }),
             };
             request.set_current_route(current);
@@ -976,17 +993,15 @@ pub(super) fn attach_current_route(
     if let Some(span) = parts.extensions.get::<crate::foundation::telemetry::RequestSpan>() {
         span.0.record("route", route.uri.as_ref());
         span.0.record("http.route", route.uri.as_ref());
-        #[cfg(feature = "opentelemetry")]
-        {
-            let method = crate::foundation::telemetry::http_method(parts.method.as_str()).name;
-            crate::foundation::telemetry::rename(&span.0, format!("{method} {}", route.uri));
-        }
+        let method = crate::foundation::telemetry::http_method(parts.method.as_str()).name;
+        crate::foundation::telemetry::rename(&span.0, format!("{method} {}", route.uri));
     }
     if !recorded {
         parts.extensions.insert(crate::container::RouteLocation(route.location));
         parts.extensions.insert(CurrentRoute {
             route,
             params: params.take().unwrap_or_default(),
+            extractors: None,
         });
     }
     if !limits.is_empty() {
