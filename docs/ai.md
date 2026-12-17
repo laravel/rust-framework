@@ -44,7 +44,6 @@
     - [Similarity search tool](#similarity-search-tool)
     - [Caching embeddings](#caching-embeddings)
     - [Batching and streaming](#batching-and-streaming)
-    - [Vector math and ranking](#vector-math-and-ranking)
 - [Events and tracing](#events-and-tracing)
 - [Testing](#testing)
     - [Testing agents](#testing-agents)
@@ -1694,52 +1693,62 @@ Vector embeddings turn text, images, audio, and documents into dense numeric arr
 <a name="generating-embeddings"></a>
 ### Generating embeddings
 
-When you need a single vector, such as embedding a search query in a route handler, call `ai::embed` and await it. The returned `EmbeddingResponse` holds the `embedding`, `usage`, `provider`, `model`, and `cached` flag, and derefs straight to `&[f32]`:
+When you need a single vector, call `ai::embed` and await it. The returned `EmbeddingResponse` holds the `embedding`, `usage`, `provider`, `model`, and `cached` flag, and you can store `response.embedding` directly in a [vector column](#querying-embeddings):
 
 ```rust
 use laravel::ai;
+use laravel::model::create;
 
-pub async fn embed_query(query: &str) -> laravel::Result<Vec<f32>> {
-    let response = ai::embed(query).await?;
+use crate::models::Document;
 
-    Ok(response.embedding.into_vec())
-}
+let response = ai::embed("Napa Valley has great wine.").await?;
+
+let document = create!(Document {
+    title: "Napa Valley Guide",
+    content: "Napa Valley has great wine.",
+    embedding: response.embedding,
+})
+.await?;
 ```
+
+<a name="embedding-multiple-inputs"></a>
+#### Embedding multiple inputs
 
 When you are indexing multiple paragraphs or documents at once, pass any iterator of strings to `ai::embeddings`. Laravel sends them together and returns an `EmbeddingsResponse` whose `embeddings` field matches your input order:
 
 ```rust
 use laravel::ai;
 
-pub async fn index_snippets() -> laravel::Result<()> {
-    let response = ai::embeddings([
-        "Napa Valley has great wine.",
-        "Laravel is a Rust web framework.",
-    ])
-    .dimensions(1536)
-    .provider("openai")
-    .model("text-embedding-3-small")
-    .await?;
+let response = ai::embeddings([
+    "Napa Valley has great wine.",
+    "Laravel is a Rust web framework.",
+])
+.dimensions(1536)
+.provider("openai")
+.model("text-embedding-3-small")
+.await?;
 
-    for embedding in &response.embeddings {
-        let components: &[f32] = embedding;
-        let _ = components;
-    }
-
-    Ok(())
+for embedding in &response.embeddings {
+    // Store each vector alongside its document...
 }
 ```
 
-When indexing articles for search, call `for_document` on the article and `for_query` on the search term. Models such as Gemini and Amazon Nova use this hint to distinguish the content you're indexing from the query you'll use to find it:
+<a name="document-and-query-hints"></a>
+#### Document and query hints
+
+When indexing articles for search, call `for_document` on the article and `for_query` on the search term. Models like Gemini and Amazon Nova use this hint to distinguish indexed content from search queries:
 
 ```rust
 use laravel::ai;
 
-let doc_embedding = ai::embed("Napa Valley has great wine.").for_document().await?;
-let query_embedding = ai::embed("best wineries in Napa").for_query().await?;
-```
+let doc_embedding = ai::embed("Napa Valley has great wine.")
+    .for_document()
+    .await?;
 
-Use the same model and dimensions for your documents and queries. You can't reliably compare embeddings from different models, even if the vectors have the same length. For this reason, embedding requests accept a single provider. If you change models, generate new embeddings for your existing documents before searching them.
+let query_embedding = ai::embed("best wineries in Napa")
+    .for_query()
+    .await?;
+```
 
 If you're grouping articles by topic instead of searching them, you may tell Gemini how you plan to use the embeddings with `purpose`:
 
@@ -1751,6 +1760,9 @@ let articles = ai::embeddings(["Growing wine grapes", "Choosing a vineyard"])
     .purpose(EmbeddingPurpose::Clustering)
     .await?;
 ```
+
+<a name="per-request-embedding-options"></a>
+#### Per-request providers and options
 
 If your customers supply their own API keys, you may configure the provider for a single request. You may also set a timeout, HTTP headers, and provider options:
 
@@ -1767,6 +1779,9 @@ let response = ai::embed("Summarize quarterly revenue trends.")
     .provider_option("openai", "user", json!("user-42"))
     .await?;
 ```
+
+<a name="openai-compatible-embedding-endpoints"></a>
+#### OpenAI-compatible endpoints
 
 For OpenAI-compatible endpoints (such as LM Studio, vLLM, Mistral, or OpenRouter), configure an `embedding_model` on `OpenAiCompatible` in `src/app.rs`. If you leave `embedding_dimensions` unset and omit `.dimensions(..)`, Laravel omits the `dimensions` parameter so the endpoint uses the model's native dimensions:
 
@@ -1793,27 +1808,36 @@ use laravel::config::ai::{Ai, OpenAiCompatible};
 <a name="multimodal-embeddings"></a>
 ### Multimodal embeddings
 
-You can search photos, audio, and video using text, even if the files don't have captions. Gemini and Laravel Cloud both support multimodal embeddings. Laravel Cloud uses Amazon Nova 2 (`amazon/nova-2-multimodal-embeddings`) by default. To embed files, your Cloud organization needs access to the multimodal embeddings preview.
+Multimodal embeddings let you search photos, audio, and video using plain text, even when the files have no captions or transcripts. Both Laravel Cloud (using `amazon/nova-2-multimodal-embeddings` by default) and Gemini (`gemini-embedding-2`) support multimodal embeddings.
 
-For example, to find a photo of a vineyard, pass the photo to `ai::embed` as an [attachment](#attachments). Then, compare its embedding to the embedding of your search term:
+For example, you can embed a photo from storage as an [attachment](#attachments), store its vector in your database, and later search your photos using plain text:
 
 ```rust
 use laravel::ai::{self, Attachment};
+use laravel::model::create;
 
-let photo = ai::embed(Attachment::from_storage("vineyard.jpg"))
-    .provider("laravel-cloud")
+use crate::models::Photo;
+
+// Embed and store a photo...
+let response = ai::embed(Attachment::from_storage("vineyard.jpg"))
     .for_document()
     .await?;
 
-let query = ai::embed("Grapevines at sunset")
-    .provider("laravel-cloud")
-    .for_query()
-    .await?;
+let photo = create!(Photo {
+    path: "vineyard.jpg",
+    embedding: response.embedding,
+})
+.await?;
 
-let similarity = photo.embedding.cosine_similarity(&query);
+// Later, find matching photos using plain text...
+let photos = Photo::query()
+    .similar_to(Photo::embedding, "Grapevines at sunset", 0.5)
+    .limit(10)
+    .get()
+    .await?;
 ```
 
-You may also mix text and files in a batch. Call `input` for each file. Laravel returns a separate vector for each item in the order you supplied it:
+You can also mix text and media files in a single batch by chaining `input` for each attachment. Laravel returns a separate vector for each item in the order you supplied it:
 
 ```rust
 let batch = ai::embeddings(["A vineyard at sunset."])
@@ -1822,11 +1846,13 @@ let batch = ai::embeddings(["A vineyard at sunset."])
     .input(Attachment::from_path("resources/tour.mp4"))
     .provider("laravel-cloud")
     .await?;
+
+for embedding in &batch.embeddings {
+    // Store each vector alongside its item...
+}
 ```
 
-On Laravel Cloud, pass file contents, a local path, or a storage path instead of a remote URL. Keep audio and video clips to 30 seconds or less. If your files exceed 10 MiB in total after Base64 encoding, use [smaller batches](#batching-and-streaming). The gateway reports token usage for text only, even when a batch includes files.
-
-Gemini's `gemini-embedding-2` model also supports PDFs and can combine a photo and its caption into a single vector. To index them together, use `EmbeddingInput::multimodal`:
+Gemini's `gemini-embedding-2` model also supports PDFs and can combine a photo and its caption into a single vector using `EmbeddingInput::multimodal`:
 
 ```rust
 use laravel::ai::EmbeddingInput;
@@ -1839,9 +1865,10 @@ let joint = ai::embed(EmbeddingInput::multimodal(
 .await?;
 ```
 
-Laravel reads local and stored files when the call runs. If you enable [embedding caching](#caching-embeddings), Laravel uses the file contents to build the cache key.
+Local and stored files are read when the request runs, and their contents are hashed into the cache key when [embedding caching](#caching-embeddings) is enabled.
 
-If you indexed documents with the text-only `gemini-embedding-001` model, set `GEMINI_EMBEDDING_MODEL=gemini-embedding-001` until you're ready to reindex them.
+> [!NOTE]
+> On Laravel Cloud, pass attachments from bytes, a local path, or a storage disk rather than a remote URL, keep audio and video clips at 30 seconds or under, and use [smaller batches](#batching-and-streaming) if a batch's encoded files exceed 10 MiB.
 
 <a name="querying-embeddings"></a>
 ### Querying embeddings
@@ -1935,7 +1962,7 @@ let documents: Vec<(String, f64)> = db::table("documents")
 <a name="similarity-search-tool"></a>
 ### Similarity search tool
 
-To let an agent search your documentation, pass the model's vector column to `tools::similarity_search`. The tool returns the matching records to the agent without the vector column. Use `query` to restrict which records the agent may read. For example, you might only want to include published articles:
+Because letting an agent search a database table by similarity is such a common need, Laravel includes a built-in `tools::similarity_search` tool so you don't have to write a custom querying tool yourself. Pass the model's vector column to `tools::similarity_search`, and the tool returns matching records to the agent with the vector column stripped. Use `query` to restrict which records the agent may read, such as limiting results to published articles:
 
 ```rust
 use laravel::ai::{self, Agent, Tools, tools};
@@ -1964,14 +1991,14 @@ impl Agent for DocsAgent {
 }
 ```
 
-If you'd like to choose which fields the agent receives, pass a closure to `tools::similarity_search_fn`. For example, a tool that recommends articles may only need to return their titles:
+If you'd like to choose which fields the agent receives, pass a closure to `tools::similarity_search_using`. For example, a tool that recommends articles may only need to return their titles:
 
 ```rust
 use laravel::ai::{self, Tools, tools};
 
 use crate::models::Document;
 
-let search = tools::similarity_search_fn(
+let search = tools::similarity_search_using(
     "search_docs",
     "Find published articles to recommend.",
     |query| async move {
@@ -2026,23 +2053,10 @@ let fresh = ai::embed("live breaking update")
     .await?;
 ```
 
-To customize the default TTL in code, adjust `ai.embeddings_cache` in `src/app.rs`:
-
-```rust
-use laravel::config::ai::Ai;
-use laravel::time::ToSpan;
-
-.with_config(|config, env| {
-    let mut ai = Ai::from_env(env);
-    ai.embeddings_cache = ai.embeddings_cache.enabled(true).ttl(7.days());
-    config.set(ai);
-})
-```
-
 <a name="batching-and-streaming"></a>
 ### Batching and streaming
 
-Laravel automatically splits large batches to stay within each provider's limit of 96 inputs per request on Laravel Cloud, 100 on Gemini, or 2,048 on OpenAI. When indexing documents in a [queued job](queues.md) or console command, you may use `batch` to set a smaller limit and `concurrency` to run requests in parallel. Laravel returns the vectors in your original input order:
+When you are generating hundreds or thousands of embeddings at a time, such as backfilling a table in a [queued job](queues.md) or console command, Laravel automatically splits large batches to stay within each provider's per-request limit (96 inputs on Laravel Cloud, 100 on Gemini, and 2,048 on OpenAI). You can also chain `batch` and `concurrency` to send smaller chunks in parallel while keeping the returned vectors in your original order:
 
 ```rust
 use laravel::ai;
@@ -2055,13 +2069,23 @@ let response = ai::embeddings(document_chunks)
 
 Laravel also deduplicates identical inputs within a single batch by default, embedding each unique input once and fanning the vector out to every matching position. Pass `.deduplicate(false)` if you want every element sent verbatim.
 
-If you'd like to store each batch as soon as it finishes, call `stream`. Concurrent batches may finish out of order. Each `EmbeddingBatch` includes the `offset` of its first input so you can match the embeddings to the original documents:
+When indexing a large dataset, you can call `stream` to persist each batch as soon as it finishes instead of waiting for every chunk to complete. Because concurrent batches may finish out of order, each `EmbeddingBatch` includes the `offset` of its first input so you can match each vector back to its original model:
 
 ```rust
 use futures_util::StreamExt;
 use laravel::ai;
+use laravel::model::update;
 
-let mut stream = ai::embeddings(document_chunks)
+use crate::models::Document;
+
+let mut documents = Document::query().get().await?;
+
+let contents: Vec<String> = documents
+    .iter()
+    .map(|doc| doc.content.clone())
+    .collect();
+
+let mut stream = ai::embeddings(contents)
     .batch(256)
     .concurrency(4)
     .stream();
@@ -2069,41 +2093,15 @@ let mut stream = ai::embeddings(document_chunks)
 while let Some(chunk) = stream.next().await {
     let chunk = chunk?;
 
-    // Persist chunk.embeddings starting at index chunk.offset...
-    let _ = (chunk.offset, chunk.embeddings.len());
+    for (index, embedding) in chunk.embeddings.into_iter().enumerate() {
+        let document = &mut documents[chunk.offset + index];
+
+        update!(document { embedding }).await?;
+    }
 }
 ```
 
 Because `Embedding`, `EmbeddingResponse`, and `EmbeddingsResponse` implement `Serialize` and `Deserialize`, you can also return embeddings directly from durable [workflow](workflows.md) steps so retries never re-bill completed embedding work.
-
-<a name="vector-math-and-ranking"></a>
-### Vector math and ranking
-
-For small in-memory datasets, semantic routing, deduplication, or tests without a vector database, `Embedding` includes cosine similarity, distance, normalization, and Matryoshka truncation methods:
-
-```rust
-use laravel::ai;
-
-let docs = ai::embeddings([
-    "Napa Valley Cabernet Sauvignon",
-    "Tokio async runtime in Rust",
-])
-.await?;
-
-let query = ai::embed("California wine tasting").await?;
-
-// Cosine similarity between two vectors...
-let score = query.embedding.cosine_similarity(&docs.embeddings[0]);
-
-// Keep the first 512 dimensions and normalize the result...
-let compact = query.embedding.truncate(512);
-
-// Rank a batch by descending cosine similarity -> Vec<(index, score)>...
-let ranked = docs.rank_by_similarity(&query);
-let _ = (score, compact, ranked);
-```
-
-You may also call `ai::rank_by_similarity(&query, &items, |item| &item.embedding)` to rank any slice of application structs by their stored vectors.
 
 <a name="events-and-tracing"></a>
 ## Events and tracing

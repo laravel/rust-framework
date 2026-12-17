@@ -3561,8 +3561,14 @@ async fn embeddings_fake_deterministic_and_scripted_assertions() {
             ai::fake_embedding_for("Napa Valley has great wine.", 64)
         );
         assert_eq!(first.embedding, second.embedding);
-        assert!(first.embedding.cosine_similarity(&other) < 0.99);
-        assert!((first.embedding.l2_norm() - 1.0).abs() < 1e-4);
+        assert_ne!(first.embedding, other.embedding);
+        let norm: f64 = first
+            .embedding
+            .iter()
+            .map(|&v| f64::from(v) * f64::from(v))
+            .sum::<f64>()
+            .sqrt();
+        assert!((norm - 1.0).abs() < 1e-4);
         assert!(!first.cached);
 
         fake.assert_generated(|req| req.contains("Napa Valley") && req.dimensions == Some(64));
@@ -3614,37 +3620,6 @@ async fn embeddings_fake_scripted_dynamic_and_prevent_stray() {
         strict.assert_generated_times(1);
     })
     .await;
-}
-
-#[tokio::test]
-async fn embedding_vector_math_matryoshka_truncate_and_ranking() {
-    let a = ai::Embedding::from([3.0_f32, 4.0, 0.0, 0.0]);
-    let b = ai::Embedding::from([0.0_f32, 5.0, 0.0, 0.0]);
-
-    assert!((a.l2_norm() - 5.0).abs() < 1e-5);
-    assert!((a.dot_product(&b) - 20.0).abs() < 1e-5);
-    assert!((a.cosine_similarity(&b) - 0.8).abs() < 1e-5);
-    assert!((a.cosine_distance(&b) - 0.2).abs() < 1e-5);
-    assert!((a.l2_distance(&b) - 10.0_f32.sqrt()).abs() < 1e-5);
-
-    let norm = a.normalize();
-    assert!((norm.l2_norm() - 1.0).abs() < 1e-5);
-
-    let truncated = a.truncate(2);
-    assert_eq!(truncated.dimensions(), 2);
-    assert!((truncated.l2_norm() - 1.0).abs() < 1e-5);
-    assert!((truncated[0] - 0.6).abs() < 1e-5);
-    assert!((truncated[1] - 0.8).abs() < 1e-5);
-
-    let items = [
-        ("wine", ai::Embedding::from([0.0_f32, 1.0])),
-        ("rust", ai::Embedding::from([1.0_f32, 0.0])),
-        ("both", ai::Embedding::from([0.7_f32, 0.7])),
-    ];
-    let ranked = ai::rank_by_similarity(&[0.95, 0.05], &items, |(_, emb)| emb.as_slice());
-    assert_eq!(ranked[0].0, 1);
-    assert_eq!(ranked[1].0, 2);
-    assert_eq!(ranked[2].0, 0);
 }
 
 #[tokio::test]
@@ -4461,7 +4436,7 @@ async fn similarity_search_tool_and_into_vector_sql_compilation() {
         let embed_fake = ai::fake_embeddings();
 
         // Custom closure similarity search tool inside an Agent tool loop...
-        let search_tool = ai::tools::similarity_search_fn(
+        let search_tool = ai::tools::similarity_search_using(
             "search_docs",
             "Search knowledge base articles by semantic similarity.",
             |query| async move {
@@ -4470,8 +4445,13 @@ async fn similarity_search_tool_and_into_vector_sql_compilation() {
                     ("Napa Guide", ai::fake_embedding_for("Napa wineries", 8)),
                     ("Rust Async", ai::fake_embedding_for("Rust async runtime", 8)),
                 ];
-                let ranked = ai::rank_by_similarity(&query_vec, &corpus, |(_, v)| v.as_slice());
-                Ok(vec![corpus[ranked[0].0].0])
+                let matched = corpus
+                    .iter()
+                    .find(|(_, v)| v == &query_vec.embedding)
+                    .map(|(title, _)| *title)
+                    .into_iter()
+                    .collect::<Vec<_>>();
+                Ok(matched)
             },
         );
 

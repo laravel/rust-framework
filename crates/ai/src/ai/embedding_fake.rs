@@ -163,7 +163,7 @@ pub fn fake_embedding(dimensions: usize) -> Embedding {
 /// let c = ai::fake_embedding_for("Rust async runtime", 256);
 ///
 /// assert_eq!(a, b);
-/// assert!(a.cosine_similarity(&c) < 0.99);
+/// assert_ne!(a, c);
 /// ```
 #[must_use]
 pub fn fake_embedding_for(seed: impl AsRef<[u8]>, dimensions: usize) -> Embedding {
@@ -193,7 +193,14 @@ pub fn fake_embedding_for(seed: impl AsRef<[u8]>, dimensions: usize) -> Embeddin
         block = block.wrapping_add(1);
     }
 
-    Embedding::new(values).normalize()
+    let norm = values.iter().map(|&v| f64::from(v) * f64::from(v)).sum::<f64>().sqrt() as f32;
+    if norm > 0.0 && norm.is_finite() {
+        for v in &mut values {
+            *v /= norm;
+        }
+    }
+
+    Embedding::new(values)
 }
 
 /// Intercept every embedding call in this application until the returned guard drops.

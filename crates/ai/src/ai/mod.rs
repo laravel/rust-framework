@@ -33,7 +33,7 @@ pub use embedding_fake::{EmbeddingsFake, RecordedEmbedding, fake_embedding, fake
 pub use embeddings::db_text_embedder;
 pub use embeddings::{
     Embedding, EmbeddingBatch, EmbeddingInput, EmbeddingPurpose, EmbeddingResponse, EmbeddingsResponse,
-    PendingEmbedding, PendingEmbeddings, embed, embeddings, rank_by_similarity,
+    PendingEmbedding, PendingEmbeddings, embed, embeddings,
 };
 pub use error::{
     ApprovalMismatch, Cancelled, InsufficientCredits, InvalidOutput, NoSuchTool, Overloaded, ProviderError,

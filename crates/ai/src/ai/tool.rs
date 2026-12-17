@@ -1088,7 +1088,7 @@ pub mod tools_helpers {
     }
 
     /// Build a similarity search tool backed by a custom async search closure.
-    pub fn similarity_search_fn<A, F, Fut, R>(
+    pub fn similarity_search_using<A, F, Fut, R>(
         name: impl Into<String>,
         description: impl Into<String>,
         search: F,

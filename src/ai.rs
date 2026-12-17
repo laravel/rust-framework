@@ -70,7 +70,7 @@ pub use laravel_ai::ai::{
     StepStream, Stop, StopContext, StoppedBy, Stream, TextProvider, TooManySteps, Tool, ToolCall, ToolChoice,
     ToolContext, ToolDefinition, ToolOutput, ToolResult, Tools, Usage, agent, custom_provider, embed, embeddings,
     events, failover, fake, fake_embedding, fake_embedding_for, fake_embeddings, middleware, middleware_fn, prompt,
-    prune_conversations, prune_messages, rank_by_similarity, steering, tool, tools,
+    prune_conversations, prune_messages, steering, tool, tools,
 };
 
 pub(crate) struct AiServiceProvider;

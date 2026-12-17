@@ -30,9 +30,8 @@ const CACHE_KEY_PREFIX: &str = "ai:embeddings:v2:";
 
 /// A dense floating-point embedding vector produced by an AI embedding model.
 ///
-/// Derefs to `&[f32]`, converts to and from `Vec<f32>` (and `laravel::db::Vector` when the
-/// `database` feature is enabled), and includes cosine similarity, distance, normalization, and
-/// Matryoshka truncation helpers.
+/// Derefs to `&[f32]` and converts to and from `Vec<f32>` (and `laravel::db::Vector` when the
+/// `database` feature is enabled).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Embedding(Vec<f32>);
@@ -66,65 +65,6 @@ impl Embedding {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
-    }
-
-    /// Dot product between `self` and `other` (over the overlapping prefix if lengths differ).
-    #[must_use]
-    pub fn dot_product(&self, other: &[f32]) -> f32 {
-        dot_product(&self.0, other)
-    }
-
-    /// Euclidean (L2) norm of this vector.
-    #[must_use]
-    pub fn l2_norm(&self) -> f32 {
-        l2_norm(&self.0)
-    }
-
-    /// Cosine similarity between `self` and `other`, in `[-1.0, 1.0]` (`0.0` if either vector is
-    /// zero-norm or empty).
-    #[must_use]
-    pub fn cosine_similarity(&self, other: &[f32]) -> f32 {
-        cosine_similarity(&self.0, other)
-    }
-
-    /// Cosine distance (`1.0 - cosine_similarity`) between `self` and `other`, in `[0.0, 2.0]`.
-    #[must_use]
-    pub fn cosine_distance(&self, other: &[f32]) -> f32 {
-        1.0 - self.cosine_similarity(other)
-    }
-
-    /// Euclidean (L2) distance between `self` and `other`.
-    #[must_use]
-    pub fn l2_distance(&self, other: &[f32]) -> f32 {
-        let sum: f64 = self
-            .0
-            .iter()
-            .zip(other.iter())
-            .map(|(&a, &b)| {
-                let d = f64::from(a) - f64::from(b);
-                d * d
-            })
-            .sum();
-        sum.sqrt() as f32
-    }
-
-    /// Return a unit-length (L2-normalized) copy of this embedding. Zero-norm vectors are returned
-    /// unchanged.
-    #[must_use]
-    pub fn normalize(&self) -> Self {
-        let norm = self.l2_norm();
-        if norm == 0.0 || !norm.is_finite() {
-            return self.clone();
-        }
-        Self(self.0.iter().map(|&v| v / norm).collect())
-    }
-
-    /// Truncate this embedding to `dimensions` components and L2-normalize the result (Matryoshka
-    /// Representation Learning truncation).
-    #[must_use]
-    pub fn truncate(&self, dimensions: usize) -> Self {
-        let end = dimensions.min(self.0.len());
-        Self(self.0[..end].to_vec()).normalize()
     }
 }
 
@@ -215,61 +155,6 @@ impl crate::db::IntoVector for &Embedding {
     fn into_vector(self) -> crate::db::Expr {
         crate::db::vector(self.as_slice())
     }
-}
-
-/// Rank `items` by descending cosine similarity against `query`, returning `(index, score)` pairs.
-///
-/// ```
-/// use laravel::ai;
-///
-/// let docs = [
-///     ("rust", vec![1.0_f32, 0.0]),
-///     ("wine", vec![0.0_f32, 1.0]),
-/// ];
-/// let ranked = ai::rank_by_similarity(&[0.9, 0.1], &docs, |(_, v)| v.as_slice());
-/// assert_eq!(ranked[0].0, 0);
-/// ```
-#[must_use]
-pub fn rank_by_similarity<T>(query: &[f32], items: &[T], embedding: impl Fn(&T) -> &[f32]) -> Vec<(usize, f32)> {
-    let mut scored: Vec<(usize, f32)> = items
-        .iter()
-        .enumerate()
-        .map(|(index, item)| (index, cosine_similarity(query, embedding(item))))
-        .collect();
-    scored.sort_by(|a, b| b.1.total_cmp(&a.1));
-    scored
-}
-
-fn dot_product(a: &[f32], b: &[f32]) -> f32 {
-    let sum: f64 = a.iter().zip(b.iter()).map(|(&x, &y)| f64::from(x) * f64::from(y)).sum();
-    sum as f32
-}
-
-fn l2_norm(v: &[f32]) -> f32 {
-    let sum: f64 = v.iter().map(|&x| f64::from(x) * f64::from(x)).sum();
-    sum.sqrt() as f32
-}
-
-fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
-    let len = a.len().min(b.len());
-    if len == 0 {
-        return 0.0;
-    }
-    let mut dot = 0.0_f64;
-    let mut norm_a = 0.0_f64;
-    let mut norm_b = 0.0_f64;
-    for (&x, &y) in a[..len].iter().zip(&b[..len]) {
-        let x = f64::from(x);
-        let y = f64::from(y);
-        dot += x * y;
-        norm_a += x * x;
-        norm_b += y * y;
-    }
-    let denom = norm_a.sqrt() * norm_b.sqrt();
-    if denom == 0.0 || !denom.is_finite() {
-        return 0.0;
-    }
-    (dot / denom) as f32
 }
 
 /// One input item sent to an embedding model: plain text, a multimodal [`Attachment`], or a fused
@@ -609,12 +494,6 @@ impl EmbeddingsResponse {
     #[must_use]
     pub fn into_vectors(self) -> Vec<Vec<f32>> {
         self.embeddings.into_iter().map(Embedding::into_vec).collect()
-    }
-
-    /// Rank the returned embeddings by descending cosine similarity against `query`.
-    #[must_use]
-    pub fn rank_by_similarity(&self, query: &[f32]) -> Vec<(usize, f32)> {
-        rank_by_similarity(query, &self.embeddings, Embedding::as_slice)
     }
 }
 
