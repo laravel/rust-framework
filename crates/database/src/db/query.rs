@@ -278,10 +278,11 @@ pub struct ResultSet {
     pub result: QueryResult,
 }
 
-type TextEmbedderFn = Arc<dyn Fn(Vec<String>, bool) -> BoxFuture<'static, Result<Vec<Vec<f32>>>> + Send + Sync>;
+type TextEmbedderFn =
+    Arc<dyn Fn(Vec<String>, Option<u32>, bool) -> BoxFuture<'static, Result<Vec<Vec<f32>>>> + Send + Sync>;
 
-/// Framework-internal hook registered by the `ai` feature so vector queries can embed plain
-/// strings passed to `similar_to`, `cosine_distance`, and `db::vector`.
+/// Framework-internal hook registered by the `ai` feature so vector queries and semantic search
+/// can embed plain strings automatically.
 #[derive(Clone)]
 pub struct TextEmbedder {
     embed: TextEmbedderFn,
@@ -294,15 +295,20 @@ impl fmt::Debug for TextEmbedder {
 }
 
 impl TextEmbedder {
-    /// Wrap an async batch embedding callback (`(inputs, for_query) -> vectors`).
+    /// Wrap an async batch embedding callback (`(inputs, dimensions, for_query) -> vectors`).
     pub fn new<F, Fut>(embed: F) -> Self
     where
-        F: Fn(Vec<String>, bool) -> Fut + Send + Sync + 'static,
+        F: Fn(Vec<String>, Option<u32>, bool) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Vec<Vec<f32>>>> + Send + 'static,
     {
         Self {
-            embed: Arc::new(move |inputs, for_query| Box::pin(embed(inputs, for_query))),
+            embed: Arc::new(move |inputs, dimensions, for_query| Box::pin(embed(inputs, dimensions, for_query))),
         }
+    }
+
+    /// Embed `inputs` with an optional target `dimensions` count and document/query retrieval hint.
+    pub async fn embed(&self, inputs: Vec<String>, dimensions: Option<u32>, for_query: bool) -> Result<Vec<Vec<f32>>> {
+        (self.embed)(inputs, dimensions, for_query).await
     }
 }
 
@@ -1063,7 +1069,8 @@ async fn resolve_pending_vectors(ready: &mut ReadyQuery<'_>) -> Result<()> {
             continue;
         }
 
-        let vectors = (embedder.embed)(unique_texts, for_query)
+        let vectors = embedder
+            .embed(unique_texts, None, for_query)
             .await
             .map_err(|error| error.at(ready.location))?;
         let formatted: Vec<String> = vectors.iter().map(|v| vector_text(v)).collect();

@@ -143,7 +143,7 @@ AI_TRANSCRIPTION_PROVIDER=openai
 
 The [Laravel Cloud Model Gateway](https://laravel.com/cloud/docs/model-gateway) lets your application call models across providers through a single managed gateway on [Laravel Cloud](https://laravel.com/cloud):
 
-- **One API key across providers:** Access models from Anthropic, OpenAI, Google, Mistral, xAI, and more without managing separate accounts, keys, or billing cycles.
+- **One API key across providers:** Access models from Anthropic, OpenAI, Google, and more without managing separate accounts, keys, or billing cycles.
 - **Unified balance and spending caps:** Draw from a single credit balance and set per-key monthly spending limits to prevent runaway AI or agent costs.
 - **Automatic environment wiring:** Attaching the Model Gateway resource to an environment on Laravel Cloud injects `LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY` automatically, with usage tracking in the Cloud dashboard.
 

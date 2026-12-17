@@ -1451,16 +1451,19 @@ async fn dispatch_event<E: Send + Sync + 'static>(event: E) {
 }
 
 /// Build the framework-internal [`crate::db::TextEmbedder`] hook registered into `App::parts` so
-/// database queries (`similar_to`, `cosine_distance`, `db::vector`) can embed plain strings
-/// automatically with caching.
+/// database queries (`similar_to`, `cosine_distance`, `db::vector`) and semantic model search can
+/// embed plain strings automatically.
 #[cfg(feature = "database")]
 pub fn db_text_embedder() -> crate::db::TextEmbedder {
-    crate::db::TextEmbedder::new(|texts, for_query| async move {
-        let pending = embeddings(texts).cache();
+    crate::db::TextEmbedder::new(|texts, dimensions, for_query| async move {
+        let mut pending = embeddings(texts);
+        if let Some(dims) = dimensions {
+            pending = pending.dimensions(dims);
+        }
         let pending = if for_query {
-            pending.for_query()
+            pending.for_query().cache()
         } else {
-            pending.for_document()
+            pending.for_document().cache()
         };
         let response = pending.await?;
         Ok(response.into_vectors())
