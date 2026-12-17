@@ -307,6 +307,10 @@ impl TextEmbedder {
     }
 
     /// Embed `inputs` with an optional target `dimensions` count and document/query retrieval hint.
+    ///
+    /// # Errors
+    ///
+    /// Returns any error reported by the underlying embedding provider callback.
     pub async fn embed(&self, inputs: Vec<String>, dimensions: Option<u32>, for_query: bool) -> Result<Vec<Vec<f32>>> {
         (self.embed)(inputs, dimensions, for_query).await
     }
