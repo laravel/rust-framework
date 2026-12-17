@@ -150,7 +150,7 @@ pub(crate) fn encode_evaluate_body(provider: &str, request: &ClassificationReque
                 AttachmentSource::Url { url } => {
                     images.push(Value::String(url.clone()));
                 }
-                AttachmentSource::Path { .. } | AttachmentSource::Storage { .. } => {
+                AttachmentSource::Path { .. } | AttachmentSource::Storage { .. } | AttachmentSource::Upload { .. } => {
                     return Err(Error::msg("classification attachment was not resolved before encoding"));
                 }
             }

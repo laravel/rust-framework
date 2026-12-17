@@ -4942,3 +4942,812 @@ async fn classification_live_laravel_cloud_clef_2() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn image_generation_openai_gemini_xai_failover_events_and_storage() {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|cfg, _| {
+            let mut ai_config = laravel::config::ai::Ai::default();
+            ai_config.add_provider(
+                "openai",
+                laravel::config::ai::OpenAi::with_api_key("test-openai-key").base_url("https://openai.test/v1"),
+            );
+            ai_config.add_provider(
+                "gemini",
+                laravel::config::ai::Gemini::with_api_key("test-gemini-key").base_url("https://gemini.test/v1beta"),
+            );
+            ai_config.add_provider(
+                "xai",
+                laravel::config::ai::Xai::with_api_key("test-xai-key").base_url("https://xai.test/v1"),
+            );
+            cfg.set(ai_config);
+        })
+        .create();
+
+    app.scope(async || {
+        // Valid 1x1 PNG in base64
+        const PNG_B64: &str =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+        let _http = client::fake()
+            .with(
+                "https://openai.test/v1/images/generations",
+                move |req: &client::Request| {
+                    let body: Value = serde_json::from_slice(req.body()).unwrap();
+                    assert_eq!(body["model"], "gpt-image-2.5-flare");
+                    assert_eq!(body["prompt"], "A sunrise over mountains");
+                    assert_eq!(body["size"], "1536x1024");
+                    assert_eq!(body["quality"], "high");
+                    assert_eq!(body["background"], "transparent");
+                    assert_eq!(req.header("authorization"), Some("Bearer test-openai-key"));
+                    client::response().json(&json!({
+                        "data": [{ "b64_json": PNG_B64, "revised_prompt": "A golden sunrise over alpine peaks" }],
+                        "output_format": "png",
+                        "usage": {
+                            "input_tokens": 12,
+                            "output_tokens": 48,
+                            "input_tokens_details": { "image_tokens": 0 },
+                            "output_tokens_details": { "image_tokens": 48 }
+                        }
+                    }))
+                },
+            )
+            .with("https://openai.test/v1/images/edits", move |req: &client::Request| {
+                assert_eq!(req.data()["prompt"], "Make the sky purple");
+                assert!(req.files().iter().any(|f| f.name() == "image[]"));
+                assert!(req.files().iter().any(|f| f.name() == "mask"));
+                client::response().json(&json!({
+                    "data": [{ "b64_json": PNG_B64 }],
+                    "output_format": "png"
+                }))
+            })
+            .with(
+                "https://gemini.test/v1beta/interactions*",
+                move |req: &client::Request| {
+                    assert_eq!(req.header("x-goog-api-key"), Some("test-gemini-key"));
+                    let body: Value = serde_json::from_slice(req.body()).unwrap();
+                    assert_eq!(body["model"], "gemini-3.1-flash-image");
+                    assert_eq!(body["response_format"]["type"], "image");
+                    assert_eq!(body["response_format"]["aspect_ratio"], "16:9");
+                    assert_eq!(body["response_format"]["image_size"], "2K");
+                    client::response().json(&json!({
+                        "steps": [{
+                            "type": "model_output",
+                            "content": [{
+                                "type": "image",
+                                "data": PNG_B64,
+                                "mime_type": "image/png"
+                            }]
+                        }],
+                        "usage": {
+                            "total_input_tokens": 25,
+                            "total_output_tokens": 1290,
+                            "input_tokens_by_modality": [{ "modality": "IMAGE", "tokens": 10 }],
+                            "output_tokens_by_modality": [{ "modality": "IMAGE", "tokens": 1290 }]
+                        }
+                    }))
+                },
+            )
+            .with(
+                "https://xai.test/v1/images/generations",
+                move |req: &client::Request| {
+                    assert_eq!(req.header("authorization"), Some("Bearer test-xai-key"));
+                    let body: Value = serde_json::from_slice(req.body()).unwrap();
+                    assert_eq!(body["model"], "grok-imagine-image-2.0");
+                    assert_eq!(body["aspect_ratio"], "1:1");
+                    assert_eq!(body["resolution"], "2k");
+                    assert_eq!(body["response_format"], "b64_json");
+                    assert_eq!(body["n"], 2);
+                    client::response().json(&json!({
+                        "data": [
+                            { "b64_json": PNG_B64, "mime_type": "image/png" },
+                            { "b64_json": PNG_B64, "mime_type": "image/png" }
+                        ]
+                    }))
+                },
+            )
+            .prevent_stray_requests();
+
+        let events_fake = laravel::event::fake();
+        let _local_disk = laravel::storage::fake("local");
+        let _public_disk = laravel::storage::fake("public");
+
+        let openai_img = ai::image("A sunrise over mountains")
+            .landscape()
+            .quality(ai::ImageQuality::High)
+            .provider_option("openai", "background", json!("transparent"))
+            .provider("openai")
+            .await
+            .unwrap();
+        assert_eq!(openai_img.provider, "openai");
+        assert_eq!(openai_img.model, "gpt-image-2.5-flare");
+        assert_eq!(openai_img.mime_type(), "image/png");
+        assert_eq!(openai_img.usage.image_output_tokens, Some(48));
+        assert!(openai_img.bytes().starts_with(b"\x89PNG"));
+
+        let stored_path = openai_img.store("generated").await.unwrap();
+        assert!(stored_path.starts_with("generated/"));
+        assert!(stored_path.ends_with(".png"));
+        assert_eq!(
+            laravel::storage::get(&stored_path).await.unwrap().as_ref(),
+            openai_img.bytes()
+        );
+
+        let public_path = openai_img.store_as("banners", "hero.png").disk("public").await.unwrap();
+        assert_eq!(public_path, "banners/hero.png");
+        assert_eq!(
+            laravel::storage::disk("public")
+                .unwrap()
+                .get("banners/hero.png")
+                .await
+                .unwrap()
+                .as_ref(),
+            openai_img.bytes()
+        );
+
+        let edited = ai::image("Make the sky purple")
+            .attach(ai::Attachment::from_bytes(openai_img.bytes(), "image/png"))
+            .mask(ai::Attachment::from_bytes(openai_img.bytes(), "image/png"))
+            .provider("openai")
+            .await
+            .unwrap();
+        assert_eq!(edited.len(), 1);
+
+        let gemini_img = ai::image("A cinematic harbor")
+            .size("16:9")
+            .quality(ai::ImageQuality::Medium)
+            .await
+            .unwrap();
+        assert_eq!(gemini_img.provider, "gemini");
+        assert_eq!(gemini_img.usage.image_input_tokens, Some(10));
+        assert_eq!(gemini_img.usage.image_output_tokens, Some(1290));
+
+        let xai_img = ai::image("Two minimal logos")
+            .square()
+            .quality(ai::ImageQuality::High)
+            .provider_option("xai", "n", json!(2))
+            .provider("xai")
+            .await
+            .unwrap();
+        assert_eq!(xai_img.provider, "xai");
+        assert_eq!(xai_img.len(), 2);
+
+        events_fake.assert_dispatched_times::<ai::events::GeneratingImage>(4);
+        events_fake.assert_dispatched_times::<ai::events::ImageGenerated>(4);
+        events_fake.assert_not_dispatched::<ai::events::ImageFailed>();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn image_failover_falls_back_on_rate_limit_and_dispatches_failure_event() {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|cfg, _| {
+            let mut ai_config = laravel::config::ai::Ai::default();
+            ai_config.add_provider(
+                "openai",
+                laravel::config::ai::OpenAi::with_api_key("test-openai-key").base_url("https://openai.test/v1"),
+            );
+            ai_config.add_provider(
+                "xai",
+                laravel::config::ai::Xai::with_api_key("test-xai-key").base_url("https://xai.test/v1"),
+            );
+            cfg.set(ai_config);
+        })
+        .create();
+
+    app.scope(async || {
+        const PNG_B64: &str =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+        let _http = client::fake()
+            .with(
+                "https://openai.test/v1/images/generations",
+                client::response()
+                    .status(429)
+                    .json(&json!({ "error": { "message": "rate limited" } })),
+            )
+            .with(
+                "https://xai.test/v1/images/generations",
+                client::response().json(&json!({ "data": [{ "b64_json": PNG_B64 }] })),
+            )
+            .prevent_stray_requests();
+        let events_fake = laravel::event::fake();
+
+        let response = ai::image("A lighthouse")
+            .provider(ai::failover(["openai", "xai"]))
+            .await
+            .unwrap();
+        assert_eq!(response.provider, "xai");
+        assert_eq!(response.model, "grok-imagine-image-2.0");
+
+        // Failover succeeded on the second provider, so only ImageGenerated fires
+        events_fake.assert_not_dispatched::<ai::events::ImageFailed>();
+        events_fake.assert_dispatched_times::<ai::events::ImageGenerated>(1);
+
+        // When every provider in the failover list fails, ImageFailed fires once
+        let _http_all_fail = client::fake()
+            .with(
+                "https://openai.test/v1/images/generations",
+                client::response()
+                    .status(429)
+                    .json(&json!({ "error": { "message": "rate limited" } })),
+            )
+            .with(
+                "https://xai.test/v1/images/generations",
+                client::response()
+                    .status(503)
+                    .json(&json!({ "error": { "message": "unavailable" } })),
+            )
+            .prevent_stray_requests();
+        assert!(
+            ai::image("Will fail")
+                .provider(ai::failover(["openai", "xai"]))
+                .await
+                .is_err()
+        );
+        events_fake.assert_dispatched_times::<ai::events::ImageFailed>(1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn audio_generation_openai_gemini_eleven_failover_and_storage() {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|cfg, _| {
+            let mut ai_config = laravel::config::ai::Ai::default();
+            ai_config.add_provider(
+                "openai",
+                laravel::config::ai::OpenAi::with_api_key("test-openai-key").base_url("https://openai.test/v1"),
+            );
+            ai_config.add_provider(
+                "gemini",
+                laravel::config::ai::Gemini::with_api_key("test-gemini-key").base_url("https://gemini.test/v1beta"),
+            );
+            ai_config.add_provider(
+                "eleven",
+                laravel::config::ai::ElevenLabs::with_api_key("test-eleven-key").base_url("https://eleven.test/v1"),
+            );
+            cfg.set(ai_config);
+        })
+        .create();
+
+    app.scope(async || {
+        let _http = client::fake()
+            .with("https://openai.test/v1/audio/speech", |req: &client::Request| {
+                let body: Value = serde_json::from_slice(req.body()).unwrap();
+                assert_eq!(body["model"], "gpt-4o-mini-tts");
+                assert_eq!(body["voice"], "alloy");
+                assert_eq!(body["input"], "Welcome to Laravel.");
+                assert_eq!(body["instructions"], "Speak warmly.");
+                assert_eq!(body["response_format"], "mp3");
+                client::response()
+                    .body(b"FAKE-MP3-BYTES".as_slice())
+                    .header("content-type", "audio/mpeg")
+            })
+            .with("https://gemini.test/v1beta/interactions*", |req: &client::Request| {
+                let body: Value = serde_json::from_slice(req.body()).unwrap();
+                assert_eq!(body["model"], "gemini-3.8-flash-lite-tts");
+                assert_eq!(body["response_format"]["type"], "audio");
+                assert_eq!(body["generation_config"]["speech_config"][0]["voice"], "Puck");
+                assert_eq!(body["input"], "Speak calmly.\n\nHello Gemini.");
+                client::response().json(&json!({
+                    "steps": [{
+                        "type": "model_output",
+                        "content": [{
+                            "type": "audio",
+                            "data": "AQIDBA==",
+                            "sample_rate": 24000,
+                            "channels": 1
+                        }]
+                    }],
+                    "usage": { "total_input_tokens": 5, "total_output_tokens": 100 }
+                }))
+            })
+            .with("https://eleven.test/v1/text-to-speech/*", |req: &client::Request| {
+                assert_eq!(req.header("xi-api-key"), Some("test-eleven-key"));
+                assert!(
+                    req.url().contains("/text-to-speech/XrExE9yKIg1WjnnlVkGX"),
+                    "unexpected URL: {}",
+                    req.url()
+                );
+                assert!(
+                    req.url().contains("output_format=mp3_44100_128"),
+                    "expected output_format query param, got: {}",
+                    req.url()
+                );
+                let body: Value = serde_json::from_slice(req.body()).unwrap();
+                assert_eq!(body["model_id"], "eleven_multilingual_v2");
+                assert_eq!(body["text"], "Hello ElevenLabs.");
+                assert_eq!(body["voice_settings"]["stability"], 0.6);
+                assert!(body.get("output_format").is_none());
+                client::response()
+                    .body(b"ELEVEN-MP3".as_slice())
+                    .header("content-type", "audio/mpeg")
+            })
+            .prevent_stray_requests();
+
+        let events_fake = laravel::event::fake();
+        let _local = laravel::storage::fake("local");
+
+        let openai_audio = ai::audio("Welcome to Laravel.")
+            .female()
+            .instructions("Speak warmly.")
+            .await
+            .unwrap();
+        assert_eq!(openai_audio.provider, "openai");
+        assert_eq!(openai_audio.mime_type, "audio/mpeg");
+        assert_eq!(openai_audio.bytes(), b"FAKE-MP3-BYTES");
+        let saved = openai_audio.store("clips").await.unwrap();
+        assert!(saved.ends_with(".mp3"));
+        assert_eq!(laravel::storage::get(&saved).await.unwrap().as_ref(), b"FAKE-MP3-BYTES");
+
+        let gemini_audio = ai::audio("Hello Gemini.")
+            .male()
+            .instructions("Speak calmly.")
+            .provider("gemini")
+            .await
+            .unwrap();
+        assert_eq!(gemini_audio.provider, "gemini");
+        assert_eq!(gemini_audio.mime_type, "audio/wav");
+        assert_eq!(gemini_audio.bytes().len(), 48);
+        assert_eq!(&gemini_audio.bytes()[0..4], b"RIFF");
+        assert_eq!(&gemini_audio.bytes()[8..12], b"WAVE");
+        assert_eq!(&gemini_audio.bytes()[44..48], &[1, 2, 3, 4]);
+
+        let eleven_audio = ai::audio("Hello ElevenLabs.")
+            .female()
+            .provider("eleven")
+            .provider_option("eleven", "output_format", json!("mp3_44100_128"))
+            .provider_option("eleven", "voice_settings", json!({ "stability": 0.6 }))
+            .await
+            .unwrap();
+        assert_eq!(eleven_audio.provider, "eleven");
+        assert_eq!(eleven_audio.bytes(), b"ELEVEN-MP3");
+
+        events_fake.assert_dispatched_times::<ai::events::GeneratingAudio>(3);
+        events_fake.assert_dispatched_times::<ai::events::AudioGenerated>(3);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn transcription_openai_gemini_eleven_and_failover() {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|cfg, _| {
+            let mut ai_config = laravel::config::ai::Ai::default();
+            ai_config.add_provider(
+                "openai",
+                laravel::config::ai::OpenAi::with_api_key("test-openai-key").base_url("https://openai.test/v1"),
+            );
+            ai_config.add_provider(
+                "gemini",
+                laravel::config::ai::Gemini::with_api_key("test-gemini-key").base_url("https://gemini.test/v1beta"),
+            );
+            ai_config.add_provider(
+                "eleven",
+                laravel::config::ai::ElevenLabs::with_api_key("test-eleven-key").base_url("https://eleven.test/v1"),
+            );
+            cfg.set(ai_config);
+        })
+        .create();
+
+    app.scope(async || {
+        let _http = client::fake()
+            .with("https://openai.test/v1/audio/transcriptions", |req: &client::Request| {
+                let data = req.data();
+                assert!(req.has_file("file", "note.wav"));
+                if data["model"] == "gpt-4o-transcribe-diarize" {
+                    assert_eq!(data["response_format"], "diarized_json");
+                    assert_eq!(data["chunking_strategy"], "auto");
+                    client::response().json(&json!({
+                        "text": "Hi there. Hello!",
+                        "segments": [
+                            { "text": "Hi there.", "speaker": "A", "start": 0.0, "end": 1.2 },
+                            { "text": "Hello!", "speaker": "B", "start": 1.3, "end": 2.1 }
+                        ],
+                        "usage": { "type": "duration", "seconds": 2.1 }
+                    }))
+                } else {
+                    assert_eq!(data["model"], "gpt-transcribe");
+                    assert_eq!(data["languages[]"], "en");
+                    client::response().json(&json!({
+                        "text": "Hello from OpenAI",
+                        "usage": { "type": "duration", "seconds": 3.5 }
+                    }))
+                }
+            })
+            .with("https://gemini.test/v1beta/interactions*", |req: &client::Request| {
+                let body: Value = serde_json::from_slice(req.body()).unwrap();
+                if body["model"] == "gemini-3.5-transcribe" {
+                    assert_eq!(
+                        body["generation_config"]["transcription_config"]["language_codes"],
+                        json!(["en"])
+                    );
+                    assert_eq!(
+                        body["generation_config"]["transcription_config"]["mode"]["diarization_mode"],
+                        "speaker"
+                    );
+                    client::response().json(&json!({
+                        "steps": [{
+                            "type": "model_output",
+                            "content": [{
+                                "type": "text",
+                                "text": "Good morning team",
+                                "annotations": [
+                                    { "type": "word_info", "text": "Good", "speaker": "1", "start_offset": "0.1s", "end_offset": "0.4s" },
+                                    { "type": "word_info", "text": "morning", "speaker": "1", "start_offset": "0.4s", "end_offset": "0.9s" },
+                                    { "type": "word_info", "text": "team", "speaker": "2", "start_offset": "1.0s", "end_offset": "1.4s" }
+                                ]
+                            }]
+                        }],
+                        "usage": { "total_input_tokens": 40, "total_output_tokens": 12 }
+                    }))
+                } else {
+                    assert_eq!(body["response_format"]["mime_type"], "application/json");
+                    client::response().json(&json!({
+                        "steps": [{
+                            "type": "model_output",
+                            "content": [{
+                                "type": "text",
+                                "text": "{\"transcript\":\"Quick note\",\"segments\":[{\"text\":\"Quick note\",\"start_time\":\"01:02.5\",\"end_time\":\"01:05.0\"}]}"
+                            }]
+                        }],
+                        "usage": { "total_input_tokens": 30, "total_output_tokens": 15 }
+                    }))
+                }
+            })
+            .with("https://eleven.test/v1/speech-to-text*", |req: &client::Request| {
+                assert_eq!(req.header("xi-api-key"), Some("test-eleven-key"));
+                let data = req.data();
+                assert_eq!(data["model_id"], "scribe_v2");
+                if data.get("source_url").is_some() {
+                    client::response().json(&json!({ "text": "From remote URL" }))
+                } else {
+                    assert_eq!(data["diarize"], "true");
+                    assert!(req.has_file("file", "note.wav"));
+                    client::response().json(&json!({
+                        "text": "One two three",
+                        "words": [
+                            { "type": "word", "text": "One", "speaker_id": "speaker_0", "start": 0.0, "end": 0.3 },
+                            { "type": "spacing", "text": " " },
+                            { "type": "word", "text": "two", "speaker_id": "speaker_0", "start": 0.35, "end": 0.6 },
+                            { "type": "word", "text": "three", "speaker_id": "speaker_1", "start": 0.8, "end": 1.1 }
+                        ]
+                    }))
+                }
+            })
+            .prevent_stray_requests();
+
+        let events_fake = laravel::event::fake();
+        let sample = ai::Attachment::from_bytes(b"RIFF....WAVE", "audio/wav").name("note.wav");
+
+        // OpenAI default gpt-transcribe rejects `.diarize()` cleanly
+        let err = ai::transcribe(sample.clone())
+            .diarize()
+            .provider("openai")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("diarization"), "unexpected error: {err}");
+
+        // OpenAI plain transcription
+        let oai = ai::transcribe(sample.clone()).language("en").await.unwrap();
+        assert_eq!(oai.text, "Hello from OpenAI");
+        assert_eq!(oai.usage.audio_seconds, Some(3.5));
+
+        // OpenAI diarized transcription
+        let oai_diarized = ai::transcribe(sample.clone())
+            .diarize()
+            .model("gpt-4o-transcribe-diarize")
+            .await
+            .unwrap();
+        assert_eq!(oai_diarized.segments.len(), 2);
+        assert_eq!(oai_diarized.segments[0].speaker, "A");
+        assert_eq!(oai_diarized.segments[1].text, "Hello!");
+
+        // Gemini dedicated transcribe model groups consecutive word annotations by speaker
+        let gem = ai::transcribe(sample.clone())
+            .language("en")
+            .diarize()
+            .provider("gemini")
+            .await
+            .unwrap();
+        assert_eq!(gem.text, "Good morning team");
+        assert_eq!(gem.segments.len(), 2);
+        assert_eq!(gem.segments[0].text, "Good morning");
+        assert_eq!(gem.segments[0].speaker, "1");
+        assert!((gem.segments[0].start_seconds - 0.1).abs() < 1e-6);
+        assert!((gem.segments[0].end_seconds - 0.9).abs() < 1e-6);
+        assert_eq!(gem.segments[1].text, "team");
+        assert_eq!(gem.segments[1].speaker, "2");
+
+        // Gemini general model parses MM:SS timestamps
+        let gem_general = ai::transcribe(sample.clone())
+            .diarize()
+            .provider("gemini")
+            .model("gemini-3.8-flash")
+            .await
+            .unwrap();
+        assert_eq!(gem_general.text, "Quick note");
+        assert_eq!(gem_general.segments.len(), 1);
+        assert!((gem_general.segments[0].start_seconds - 62.5).abs() < 1e-6);
+        assert!((gem_general.segments[0].end_seconds - 65.0).abs() < 1e-6);
+
+        // ElevenLabs diarized multipart upload (word-level segments, skipping spacing tokens)
+        let eleven = ai::transcribe(sample.clone())
+            .diarize()
+            .provider("eleven")
+            .await
+            .unwrap();
+        assert_eq!(eleven.segments.len(), 3);
+        assert_eq!(eleven.segments[0].text, "One");
+        assert_eq!(eleven.segments[0].speaker, "speaker_0");
+        assert_eq!(eleven.segments[1].text, "two");
+        assert_eq!(eleven.segments[1].speaker, "speaker_0");
+        assert_eq!(eleven.segments[2].text, "three");
+        assert_eq!(eleven.segments[2].speaker, "speaker_1");
+
+        // ElevenLabs remote URL
+        let eleven_url = ai::transcribe(ai::Attachment::from_url(
+            "https://cdn.example.com/clip.mp3",
+            "audio/mpeg",
+        ))
+        .provider("eleven")
+        .await
+        .unwrap();
+        assert_eq!(eleven_url.text, "From remote URL");
+
+        events_fake.assert_dispatched_times::<ai::events::TranscriptionGenerated>(6);
+        events_fake.assert_dispatched_times::<ai::events::TranscriptionFailed>(1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn media_fakes_and_direct_uploaded_file_attachments_work_across_ai_sdk() {
+    use laravel::http::{Json, UploadedFile};
+    use laravel::routing::Router;
+    use laravel::testing::MakesHttpRequests;
+    use laravel::validation::{Valid, Validate};
+
+    #[derive(serde::Deserialize, Validate)]
+    #[validate(anyone)]
+    struct MediaUploadForm {
+        audio: UploadedFile,
+        image: UploadedFile,
+    }
+
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_routing(|routing, _| {
+            routing.api(|router: &mut Router| {
+                router.post("/upload-ai", |Valid(input): Valid<MediaUploadForm>| async move {
+                    // Directly pass `&UploadedFile` to every AI SDK entry point without manual byte reading
+                    let transcript = ai::transcribe(&input.audio).await?;
+                    let emb = ai::embed(&input.image).await?;
+                    let batch = ai::embeddings([&input.image]).await?;
+                    let cls = ai::classify(&input.image).yes_no("Is this a PNG?").await?;
+                    let img = ai::image("Stylize this").attach(&input.image).await?;
+                    let reply = ai::prompt("Describe this").attach(&input.image).await?;
+                    let spoken = ai::audio(&transcript.text).female().await?;
+
+                    Ok::<_, laravel::Error>(Json(json!({
+                        "transcript": transcript.text,
+                        "embed_dims": emb.len(),
+                        "batch_len": batch.len(),
+                        "is_png": cls.is_true(),
+                        "image_bytes": img.bytes().len(),
+                        "reply": reply.output,
+                        "audio_bytes": spoken.bytes().len(),
+                    })))
+                });
+            });
+        })
+        .create();
+
+    app.scope(async || {
+        let images = ai::fake_images().reply(b"CUSTOM-PNG".to_vec());
+        let audio = ai::fake_audio().reply(b"CUSTOM-MP3".to_vec());
+        let transcriptions = ai::fake_transcriptions().reply("Uploaded speech");
+        let embeddings = ai::fake_embeddings();
+        let classifications = ai::fake_classification().reply(ai::ClassificationReply::new().yes_no(0.99));
+        let prompts = ai::fake().reply::<ai::AnonymousAgent>("Looks like an image");
+
+        let response = app
+            .post("/api/upload-ai")
+            .attach(
+                "audio",
+                client::Attachment::from_data(b"RIFF....WAVE".as_slice(), "clip.wav"),
+            )
+            .attach(
+                "image",
+                client::Attachment::from_data(b"\x89PNG\r\n\x1a\n".as_slice(), "photo.png"),
+            )
+            .await;
+        response.assert_ok();
+
+        let payload: Value = response.json();
+        assert_eq!(payload["transcript"], "Uploaded speech");
+        assert!(payload["embed_dims"].as_u64().unwrap() > 0);
+        assert_eq!(payload["batch_len"], 1);
+        assert_eq!(payload["is_png"], true);
+        assert_eq!(payload["image_bytes"], 10);
+        assert_eq!(payload["reply"], "Looks like an image");
+        assert_eq!(payload["audio_bytes"], 10);
+
+        images.assert_generated(|r| {
+            r.prompt == "Stylize this"
+                && r.attachments.len() == 1
+                && r.attachments[0].filename.as_deref() == Some("photo.png")
+                && matches!(r.attachments[0].source, ai::AttachmentSource::Base64 { .. })
+        });
+        audio.assert_generated(|r| r.text == "Uploaded speech" && r.voice == ai::Voice::Female);
+        transcriptions.assert_generated(|r| {
+            r.audio.filename.as_deref() == Some("clip.wav")
+                && matches!(r.audio.source, ai::AttachmentSource::Base64 { .. })
+        });
+        embeddings.assert_generated_times(2);
+        classifications.assert_classified_times(1);
+        prompts.assert_prompted::<ai::AnonymousAgent>(|r| r.text == "Describe this");
+
+        // Stray prevention works on all three media fakes
+        let strict_img = ai::fake_images().prevent_stray_images();
+        strict_img.assert_nothing_generated();
+        assert!(ai::image("unscripted").await.is_err());
+
+        let strict_audio = ai::fake_audio().prevent_stray_audio();
+        strict_audio.assert_nothing_generated();
+        assert!(ai::audio("unscripted").await.is_err());
+
+        let strict_tx = ai::fake_transcriptions().prevent_stray_transcriptions();
+        strict_tx.assert_nothing_generated();
+        assert!(
+            ai::transcribe(ai::Attachment::from_bytes(b"123", "audio/mpeg"))
+                .await
+                .is_err()
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires live OPENAI_API_KEY"]
+async fn media_live_openai_audio_transcription_and_image() {
+    let api_key = std::env::var("OPENAI_API_KEY").expect("set OPENAI_API_KEY");
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(move |cfg, _| {
+            let mut ai_config = laravel::config::ai::Ai::default();
+            ai_config.add_provider("openai", laravel::config::ai::OpenAi::with_api_key(api_key.clone()));
+            cfg.set(ai_config);
+        })
+        .create();
+
+    app.scope(async || {
+        // 1. TTS -> generate real MP3 audio
+        let speech = ai::audio("Hello from Laravel for Rust.")
+            .female()
+            .provider("openai")
+            .await
+            .expect("OpenAI TTS failed");
+        assert!(!speech.bytes().is_empty());
+        assert_eq!(speech.mime_type, "audio/mpeg");
+
+        // 2. STT -> transcribe that generated MP3 back to text (default + diarized)
+        let attachment = ai::Attachment::from_bytes(speech.bytes(), &speech.mime_type).name("speech.mp3");
+        let transcript = ai::transcribe(attachment.clone())
+            .language("en")
+            .provider("openai")
+            .await
+            .expect("OpenAI transcription failed");
+        let lower = transcript.text.to_ascii_lowercase();
+        assert!(
+            lower.contains("laravel") && lower.contains("rust"),
+            "unexpected OpenAI transcript: {:?}",
+            transcript.text
+        );
+
+        let diarized = ai::transcribe(attachment)
+            .diarize()
+            .provider("openai")
+            .model("gpt-4o-transcribe-diarize")
+            .await
+            .expect("OpenAI diarized transcription failed");
+        assert!(!diarized.text.is_empty());
+        assert!(!diarized.segments.is_empty(), "expected diarized segments from OpenAI");
+
+        // 3. Image generation + image editing with attachment
+        let image = ai::image("A minimalist red geometric cube on a plain white background")
+            .square()
+            .quality(ai::ImageQuality::Low)
+            .provider("openai")
+            .await
+            .expect("OpenAI image generation failed");
+        assert!(!image.bytes().is_empty());
+        assert!(image.mime_type().starts_with("image/"));
+
+        let edited = ai::image("Change the cube color to green")
+            .attach(ai::Attachment::from_bytes(image.bytes(), image.mime_type()).name("cube.png"))
+            .square()
+            .quality(ai::ImageQuality::Low)
+            .provider("openai")
+            .await
+            .expect("OpenAI image edit failed");
+        assert!(!edited.bytes().is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires live GEMINI_API_KEY"]
+async fn media_live_gemini_audio_transcription_and_image() {
+    let api_key = std::env::var("GEMINI_API_KEY").expect("set GEMINI_API_KEY");
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(move |cfg, _| {
+            let mut ai_config = laravel::config::ai::Ai::default();
+            ai_config.add_provider("gemini", laravel::config::ai::Gemini::with_api_key(api_key.clone()));
+            cfg.set(ai_config);
+        })
+        .create();
+
+    app.scope(async || {
+        // 1. TTS -> generate real WAV audio (PCM wrapped into RIFF/WAVE)
+        let speech = ai::audio("The quick brown fox jumps over the lazy dog.")
+            .female()
+            .provider("gemini")
+            .await
+            .expect("Gemini TTS failed");
+        assert!(speech.bytes().len() > 44);
+        assert_eq!(&speech.bytes()[0..4], b"RIFF");
+        assert_eq!(&speech.bytes()[8..12], b"WAVE");
+        assert_eq!(speech.mime_type, "audio/wav");
+
+        // 2. STT -> transcribe that WAV back to text (default + diarized)
+        let attachment = ai::Attachment::from_bytes(speech.bytes(), &speech.mime_type).name("speech.wav");
+        let transcript = ai::transcribe(attachment.clone())
+            .language("en")
+            .provider("gemini")
+            .await
+            .expect("Gemini transcription failed");
+        let lower = transcript.text.to_ascii_lowercase();
+        assert!(
+            lower.contains("fox") && lower.contains("dog"),
+            "unexpected Gemini transcript: {:?}",
+            transcript.text
+        );
+
+        let diarized = ai::transcribe(attachment)
+            .language("en")
+            .diarize()
+            .provider("gemini")
+            .await
+            .expect("Gemini diarized transcription failed");
+        assert!(!diarized.text.is_empty());
+        assert!(!diarized.segments.is_empty(), "expected diarized segments from Gemini");
+
+        // 3. Image generation + image editing with attachment
+        let image = ai::image("A minimalist blue geometric sphere on a plain white background")
+            .square()
+            .quality(ai::ImageQuality::Low)
+            .provider("gemini")
+            .await
+            .expect("Gemini image generation failed");
+        assert!(!image.bytes().is_empty());
+        assert!(image.mime_type().starts_with("image/"));
+
+        let edited = ai::image("Turn the sphere into a golden pyramid")
+            .attach(ai::Attachment::from_bytes(image.bytes(), image.mime_type()).name("sphere.png"))
+            .square()
+            .quality(ai::ImageQuality::Low)
+            .provider("gemini")
+            .await
+            .expect("Gemini image edit failed");
+        assert!(!edited.bytes().is_empty());
+    })
+    .await;
+}

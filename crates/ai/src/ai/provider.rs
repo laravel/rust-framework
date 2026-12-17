@@ -8,19 +8,26 @@ use std::sync::{Arc, Mutex, PoisonError};
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 
+use super::audio::{AudioProviderResponse, AudioRequest};
+use super::audio_fake::AudioRecording;
 use super::classification::{ClassificationProviderResponse, ClassificationRequest};
 use super::classification_fake::ClassificationRecording;
 use super::config::{
-    Ai as Settings, Anthropic, CustomProvider, EmbeddingsCache, Failover, Gemini, LaravelCloud, Model, OpenAi,
-    OpenAiCompatible, ProviderConfig, TypeSafe,
+    Ai as Settings, Anthropic, CustomProvider, ElevenLabs, EmbeddingsCache, Failover, Gemini, LaravelCloud, Model,
+    OpenAi, OpenAiCompatible, ProviderConfig, TypeSafe, Xai,
 };
 use super::embedding_fake::EmbeddingRecording;
 use super::embeddings::{EmbeddingProviderResponse, EmbeddingRequest};
 use super::error::ProviderError;
+use super::image::{ImageProviderResponse, ImageRequest};
+use super::image_fake::ImageRecording;
 use super::providers::{
-    AnthropicProvider, GeminiProvider, LaravelCloudProvider, OpenAiCompatibleProvider, OpenAiProvider, TypeSafeProvider,
+    AnthropicProvider, ElevenLabsProvider, GeminiProvider, LaravelCloudProvider, OpenAiCompatibleProvider,
+    OpenAiProvider, TypeSafeProvider, XaiProvider,
 };
 use super::step::{StepEvent, StepRequest, StepResponse, StepStream};
+use super::transcription::{TranscriptionProviderResponse, TranscriptionRequest};
+use super::transcription_fake::TranscriptionRecording;
 use crate::config::DriverSettings;
 use crate::container::Container;
 use crate::context::{Context, Internals as _};
@@ -138,6 +145,21 @@ pub(crate) trait ClassificationProvider: Send + Sync {
     ) -> BoxFuture<'a, Result<ClassificationProviderResponse>>;
 }
 
+pub(crate) trait ImageProvider: Send + Sync {
+    fn generate_image<'a>(&'a self, request: &'a ImageRequest) -> BoxFuture<'a, Result<ImageProviderResponse>>;
+}
+
+pub(crate) trait AudioProvider: Send + Sync {
+    fn generate_audio<'a>(&'a self, request: &'a AudioRequest) -> BoxFuture<'a, Result<AudioProviderResponse>>;
+}
+
+pub(crate) trait TranscriptionProvider: Send + Sync {
+    fn transcribe<'a>(
+        &'a self,
+        request: &'a TranscriptionRequest,
+    ) -> BoxFuture<'a, Result<TranscriptionProviderResponse>>;
+}
+
 impl<P: TextProvider> ErasedTextProvider for P {
     fn stream_step<'a>(&'a self, request: &'a StepRequest) -> BoxFuture<'a, Result<StepStream>> {
         Box::pin(TextProvider::stream_step(self, request))
@@ -219,9 +241,15 @@ struct RegistryInner {
     instances: Mutex<HashMap<String, Arc<dyn ErasedTextProvider>>>,
     embedding_instances: Mutex<HashMap<String, Arc<dyn EmbeddingProvider>>>,
     classification_instances: Mutex<HashMap<String, Arc<dyn ClassificationProvider>>>,
+    image_instances: Mutex<HashMap<String, Arc<dyn ImageProvider>>>,
+    audio_instances: Mutex<HashMap<String, Arc<dyn AudioProvider>>>,
+    transcription_instances: Mutex<HashMap<String, Arc<dyn TranscriptionProvider>>>,
     fakes: crate::testing::fake_stack::FakeStack<super::fake::Recording>,
     embedding_fakes: crate::testing::fake_stack::FakeStack<EmbeddingRecording>,
     classification_fakes: crate::testing::fake_stack::FakeStack<ClassificationRecording>,
+    image_fakes: crate::testing::fake_stack::FakeStack<ImageRecording>,
+    audio_fakes: crate::testing::fake_stack::FakeStack<AudioRecording>,
+    transcription_fakes: crate::testing::fake_stack::FakeStack<TranscriptionRecording>,
 }
 
 impl fmt::Debug for Registry {
@@ -257,6 +285,24 @@ pub fn registry(drivers: Drivers, settings: &Settings) -> Result<Registry> {
         return Err(Error::msg(format!(
             "default AI classification provider `{}` isn't defined in `config::ai::Ai`",
             settings.default_classification
+        )));
+    }
+    if !settings.providers.contains_key(&settings.default_images) {
+        return Err(Error::msg(format!(
+            "default AI images provider `{}` isn't defined in `config::ai::Ai`",
+            settings.default_images
+        )));
+    }
+    if !settings.providers.contains_key(&settings.default_audio) {
+        return Err(Error::msg(format!(
+            "default AI audio provider `{}` isn't defined in `config::ai::Ai`",
+            settings.default_audio
+        )));
+    }
+    if !settings.providers.contains_key(&settings.default_transcription) {
+        return Err(Error::msg(format!(
+            "default AI transcription provider `{}` isn't defined in `config::ai::Ai`",
+            settings.default_transcription
         )));
     }
 
@@ -295,6 +341,8 @@ pub fn registry(drivers: Drivers, settings: &Settings) -> Result<Registry> {
             | ProviderConfig::Gemini(_)
             | ProviderConfig::LaravelCloud(_)
             | ProviderConfig::TypeSafe(_)
+            | ProviderConfig::ElevenLabs(_)
+            | ProviderConfig::Xai(_)
             | ProviderConfig::OpenAiCompatible(_) => {}
         }
     }
@@ -306,9 +354,15 @@ pub fn registry(drivers: Drivers, settings: &Settings) -> Result<Registry> {
             instances: Mutex::new(HashMap::new()),
             embedding_instances: Mutex::new(HashMap::new()),
             classification_instances: Mutex::new(HashMap::new()),
+            image_instances: Mutex::new(HashMap::new()),
+            audio_instances: Mutex::new(HashMap::new()),
+            transcription_instances: Mutex::new(HashMap::new()),
             fakes: crate::testing::fake_stack::FakeStack::default(),
             embedding_fakes: crate::testing::fake_stack::FakeStack::default(),
             classification_fakes: crate::testing::fake_stack::FakeStack::default(),
+            image_fakes: crate::testing::fake_stack::FakeStack::default(),
+            audio_fakes: crate::testing::fake_stack::FakeStack::default(),
+            transcription_fakes: crate::testing::fake_stack::FakeStack::default(),
         }),
     })
 }
@@ -506,6 +560,18 @@ impl From<TypeSafe> for ProviderTarget {
     }
 }
 
+impl From<ElevenLabs> for ProviderTarget {
+    fn from(config: ElevenLabs) -> Self {
+        Self::from(ProviderConfig::ElevenLabs(config))
+    }
+}
+
+impl From<Xai> for ProviderTarget {
+    fn from(config: Xai) -> Self {
+        Self::from(ProviderConfig::Xai(config))
+    }
+}
+
 impl From<OpenAiCompatible> for ProviderTarget {
     fn from(config: OpenAiCompatible) -> Self {
         Self::from(ProviderConfig::OpenAiCompatible(config))
@@ -554,11 +620,25 @@ pub(crate) struct ResolvedEmbeddingTarget {
     pub(crate) provider: Arc<dyn EmbeddingProvider>,
 }
 
-pub(crate) struct ResolvedClassificationTarget {
+pub(crate) struct ResolvedCapabilityTarget<P: ?Sized> {
     pub(crate) provider_name: String,
     pub(crate) model: String,
     pub(crate) options_key: String,
-    pub(crate) provider: Arc<dyn ClassificationProvider>,
+    pub(crate) provider: Arc<P>,
+}
+
+pub(crate) type ResolvedClassificationTarget = ResolvedCapabilityTarget<dyn ClassificationProvider>;
+pub(crate) type ResolvedImageTarget = ResolvedCapabilityTarget<dyn ImageProvider>;
+pub(crate) type ResolvedAudioTarget = ResolvedCapabilityTarget<dyn AudioProvider>;
+pub(crate) type ResolvedTranscriptionTarget = ResolvedCapabilityTarget<dyn TranscriptionProvider>;
+
+struct CapabilitySpec<'a, P: ?Sized> {
+    kind: &'static str,
+    default_provider: &'a str,
+    model_setter: &'static str,
+    cache: &'a Mutex<HashMap<String, Arc<P>>>,
+    default_model: fn(&ProviderConfig) -> Option<&str>,
+    build: fn(&str, &ProviderConfig) -> Result<Arc<P>>,
 }
 
 impl Registry {
@@ -581,6 +661,18 @@ impl Registry {
 
     pub(crate) fn classification_fakes(&self) -> &crate::testing::fake_stack::FakeStack<ClassificationRecording> {
         &self.inner.classification_fakes
+    }
+
+    pub(crate) fn image_fakes(&self) -> &crate::testing::fake_stack::FakeStack<ImageRecording> {
+        &self.inner.image_fakes
+    }
+
+    pub(crate) fn audio_fakes(&self) -> &crate::testing::fake_stack::FakeStack<AudioRecording> {
+        &self.inner.audio_fakes
+    }
+
+    pub(crate) fn transcription_fakes(&self) -> &crate::testing::fake_stack::FakeStack<TranscriptionRecording> {
+        &self.inner.transcription_fakes
     }
 
     pub(crate) fn embeddings_cache(&self) -> &EmbeddingsCache {
@@ -672,16 +764,94 @@ impl Registry {
         target: Option<&ProviderTarget>,
         model: Option<&str>,
     ) -> Result<Vec<ResolvedClassificationTarget>> {
+        self.resolve_capability_targets(
+            &CapabilitySpec {
+                kind: "classification",
+                default_provider: &self.inner.settings.default_classification,
+                model_setter: ".classification_model(..)",
+                cache: &self.inner.classification_instances,
+                default_model: ProviderConfig::classification_model,
+                build: build_classification_provider,
+            },
+            target,
+            model,
+        )
+    }
+
+    pub(crate) fn resolve_image_targets(
+        &self,
+        target: Option<&ProviderTarget>,
+        model: Option<&str>,
+    ) -> Result<Vec<ResolvedImageTarget>> {
+        self.resolve_capability_targets(
+            &CapabilitySpec {
+                kind: "image generation",
+                default_provider: &self.inner.settings.default_images,
+                model_setter: ".image_model(..)",
+                cache: &self.inner.image_instances,
+                default_model: ProviderConfig::image_model,
+                build: build_image_provider,
+            },
+            target,
+            model,
+        )
+    }
+
+    pub(crate) fn resolve_audio_targets(
+        &self,
+        target: Option<&ProviderTarget>,
+        model: Option<&str>,
+    ) -> Result<Vec<ResolvedAudioTarget>> {
+        self.resolve_capability_targets(
+            &CapabilitySpec {
+                kind: "audio generation",
+                default_provider: &self.inner.settings.default_audio,
+                model_setter: ".audio_model(..)",
+                cache: &self.inner.audio_instances,
+                default_model: ProviderConfig::audio_model,
+                build: build_audio_provider,
+            },
+            target,
+            model,
+        )
+    }
+
+    pub(crate) fn resolve_transcription_targets(
+        &self,
+        target: Option<&ProviderTarget>,
+        model: Option<&str>,
+    ) -> Result<Vec<ResolvedTranscriptionTarget>> {
+        self.resolve_capability_targets(
+            &CapabilitySpec {
+                kind: "transcription",
+                default_provider: &self.inner.settings.default_transcription,
+                model_setter: ".transcription_model(..)",
+                cache: &self.inner.transcription_instances,
+                default_model: ProviderConfig::transcription_model,
+                build: build_transcription_provider,
+            },
+            target,
+            model,
+        )
+    }
+
+    fn resolve_capability_targets<P: ?Sized>(
+        &self,
+        spec: &CapabilitySpec<'_, P>,
+        target: Option<&ProviderTarget>,
+        model: Option<&str>,
+    ) -> Result<Vec<ResolvedCapabilityTarget<P>>> {
         match target.map(|t| &t.0) {
-            None => self.resolve_named_classification(&self.inner.settings.default_classification, model),
-            Some(ProviderTargetKind::Named(name)) => self.resolve_named_classification(name, model),
+            None => self.resolve_named_capability(spec, spec.default_provider, model),
+            Some(ProviderTargetKind::Named(name)) => self.resolve_named_capability(spec, name, model),
             Some(ProviderTargetKind::Config { name, config }) => {
                 if let ProviderConfig::Failover(failover) = config.as_ref() {
-                    return self.resolve_failover_classification(&failover.providers, model);
+                    return self.resolve_failover_capability(spec, &failover.providers, model);
                 }
                 let name = name.as_deref().unwrap_or_else(|| config.driver());
-                let provider = build_classification_provider(name, config)?;
-                Ok(vec![finish_classification_target(
+                let provider = (spec.build)(name, config)?;
+                Ok(vec![finish_capability_target(
+                    spec,
                     name.to_owned(),
                     config,
                     model,
@@ -697,7 +867,7 @@ impl Registry {
                 let mut resolved = Vec::with_capacity(list.len());
                 for (index, item) in list.iter().enumerate() {
                     let item_model = if index == 0 { model } else { None };
-                    let mut nested = self.resolve_classification_targets(Some(item), item_model)?;
+                    let mut nested = self.resolve_capability_targets(spec, Some(item), item_model)?;
                     resolved.append(&mut nested);
                 }
                 Ok(resolved)
@@ -705,17 +875,18 @@ impl Registry {
             Some(ProviderTargetKind::Instance { name, .. }) => Err(Error::from(ProviderError::new(
                 name,
                 None,
-                format!("custom text provider `{name}` doesn't support classification"),
+                format!("custom text provider `{name}` doesn't support {}", spec.kind),
                 false,
             ))),
         }
     }
 
-    fn resolve_named_classification(
+    fn resolve_named_capability<P: ?Sized>(
         &self,
+        spec: &CapabilitySpec<'_, P>,
         name: &str,
         model: Option<&str>,
-    ) -> Result<Vec<ResolvedClassificationTarget>> {
+    ) -> Result<Vec<ResolvedCapabilityTarget<P>>> {
         let config = self
             .inner
             .settings
@@ -723,10 +894,11 @@ impl Registry {
             .ok_or_else(|| Error::msg(format!("AI provider `{name}` isn't defined in `config::ai::Ai`")))?;
 
         match config {
-            ProviderConfig::Failover(failover) => self.resolve_failover_classification(&failover.providers, model),
+            ProviderConfig::Failover(failover) => self.resolve_failover_capability(spec, &failover.providers, model),
             _ => {
-                let provider = self.get_or_build_classification(name, config)?;
-                Ok(vec![finish_classification_target(
+                let provider = get_or_build_capability(spec.cache, name, config, spec.build)?;
+                Ok(vec![finish_capability_target(
+                    spec,
                     name.to_owned(),
                     config,
                     model,
@@ -736,11 +908,12 @@ impl Registry {
         }
     }
 
-    fn resolve_failover_classification(
+    fn resolve_failover_capability<P: ?Sized>(
         &self,
+        spec: &CapabilitySpec<'_, P>,
         providers: &[String],
         model: Option<&str>,
-    ) -> Result<Vec<ResolvedClassificationTarget>> {
+    ) -> Result<Vec<ResolvedCapabilityTarget<P>>> {
         if providers.is_empty() {
             return Err(Error::msg(
                 "runtime AI failover list must contain at least one provider",
@@ -749,37 +922,10 @@ impl Registry {
         let mut resolved = Vec::with_capacity(providers.len());
         for (index, name) in providers.iter().enumerate() {
             let item_model = if index == 0 { model } else { None };
-            let mut nested = self.resolve_named_classification(name, item_model)?;
+            let mut nested = self.resolve_named_capability(spec, name, item_model)?;
             resolved.append(&mut nested);
         }
         Ok(resolved)
-    }
-
-    fn get_or_build_classification(
-        &self,
-        name: &str,
-        config: &ProviderConfig,
-    ) -> Result<Arc<dyn ClassificationProvider>> {
-        if let Some(existing) = self
-            .inner
-            .classification_instances
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(name)
-            .cloned()
-        {
-            return Ok(existing);
-        }
-
-        let built = build_classification_provider(name, config)?;
-
-        let mut guard = self
-            .inner
-            .classification_instances
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let entry = guard.entry(name.to_owned()).or_insert_with(|| Arc::clone(&built));
-        Ok(Arc::clone(entry))
     }
 
     /// Resolve a [`ProviderTarget`] (configured name, on-demand config, runtime failover list, or
@@ -932,10 +1078,17 @@ impl Registry {
             ProviderConfig::OpenAiCompatible(settings) => {
                 Ok(Arc::new(OpenAiCompatibleProvider::new(name, settings.clone())))
             }
+            ProviderConfig::Xai(settings) => Ok(Arc::new(XaiProvider::new(name, settings.clone()))),
             ProviderConfig::TypeSafe(_) => Err(Error::from(ProviderError::new(
                 name,
                 None,
                 format!("AI provider `{name}` is a classification provider and doesn't support text generation"),
+                false,
+            ))),
+            ProviderConfig::ElevenLabs(_) => Err(Error::from(ProviderError::new(
+                name,
+                None,
+                format!("AI provider `{name}` is an audio/transcription provider and doesn't support text generation"),
                 false,
             ))),
             ProviderConfig::Custom(custom) => self.build_custom(name, custom).await,
@@ -979,7 +1132,10 @@ fn build_embedding_provider(name: &str, config: &ProviderConfig) -> Result<Arc<d
         ProviderConfig::OpenAiCompatible(settings) => {
             Ok(Arc::new(OpenAiCompatibleProvider::new(name, settings.clone())))
         }
-        ProviderConfig::Anthropic(_) | ProviderConfig::TypeSafe(_) => Err(Error::from(ProviderError::new(
+        ProviderConfig::Anthropic(_)
+        | ProviderConfig::TypeSafe(_)
+        | ProviderConfig::ElevenLabs(_)
+        | ProviderConfig::Xai(_) => Err(Error::from(ProviderError::new(
             name,
             None,
             format!(
@@ -999,22 +1155,41 @@ fn build_embedding_provider(name: &str, config: &ProviderConfig) -> Result<Arc<d
     }
 }
 
-fn finish_classification_target(
+fn get_or_build_capability<P: ?Sized>(
+    cache: &Mutex<HashMap<String, Arc<P>>>,
+    name: &str,
+    config: &ProviderConfig,
+    build: fn(&str, &ProviderConfig) -> Result<Arc<P>>,
+) -> Result<Arc<P>> {
+    if let Some(existing) = cache.lock().unwrap_or_else(PoisonError::into_inner).get(name).cloned() {
+        return Ok(existing);
+    }
+
+    let built = build(name, config)?;
+
+    let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
+    let entry = guard.entry(name.to_owned()).or_insert_with(|| Arc::clone(&built));
+    Ok(Arc::clone(entry))
+}
+
+fn finish_capability_target<P: ?Sized>(
+    spec: &CapabilitySpec<'_, P>,
     provider_name: String,
     config: &ProviderConfig,
     model: Option<&str>,
-    provider: Arc<dyn ClassificationProvider>,
-) -> Result<ResolvedClassificationTarget> {
+    provider: Arc<P>,
+) -> Result<ResolvedCapabilityTarget<P>> {
     let model = model
         .filter(|id| !id.is_empty())
-        .or_else(|| config.classification_model())
+        .or_else(|| (spec.default_model)(config))
         .filter(|id| !id.is_empty())
         .ok_or_else(|| {
             Error::msg(format!(
-                "AI provider `{provider_name}` has no default classification model configured; set `.classification_model(..)` or pass `.model(..)`"
+                "AI provider `{provider_name}` has no default {} model configured; set `{}` or pass `.model(..)`",
+                spec.kind, spec.model_setter
             ))
         })?;
-    Ok(ResolvedClassificationTarget {
+    Ok(ResolvedCapabilityTarget {
         provider_name,
         model: model.to_owned(),
         options_key: config.driver().to_owned(),
@@ -1029,12 +1204,92 @@ fn build_classification_provider(name: &str, config: &ProviderConfig) -> Result<
         ProviderConfig::Gemini(settings) => Ok(Arc::new(GeminiProvider::new(name, settings.clone()))),
         ProviderConfig::Anthropic(_)
         | ProviderConfig::OpenAi(_)
+        | ProviderConfig::ElevenLabs(_)
+        | ProviderConfig::Xai(_)
         | ProviderConfig::OpenAiCompatible(_)
         | ProviderConfig::Custom(_) => Err(Error::from(ProviderError::new(
             name,
             None,
             format!(
                 "AI provider `{name}` doesn't support classification; configure `AI_CLASSIFICATION_PROVIDER` or select `laravel-cloud`, `typesafe`, or `gemini`"
+            ),
+            false,
+        ))),
+        ProviderConfig::Failover(_) => Err(Error::msg(format!(
+            "`{name}` is a failover list, not a concrete provider"
+        ))),
+    }
+}
+
+fn build_image_provider(name: &str, config: &ProviderConfig) -> Result<Arc<dyn ImageProvider>> {
+    match config {
+        ProviderConfig::OpenAi(settings) => Ok(Arc::new(OpenAiProvider::new(name, settings.clone()))),
+        ProviderConfig::Gemini(settings) => Ok(Arc::new(GeminiProvider::new(name, settings.clone()))),
+        ProviderConfig::Xai(settings) => Ok(Arc::new(XaiProvider::new(name, settings.clone()))),
+        ProviderConfig::OpenAiCompatible(settings) => {
+            Ok(Arc::new(OpenAiCompatibleProvider::new(name, settings.clone())))
+        }
+        ProviderConfig::Anthropic(_)
+        | ProviderConfig::LaravelCloud(_)
+        | ProviderConfig::TypeSafe(_)
+        | ProviderConfig::ElevenLabs(_)
+        | ProviderConfig::Custom(_) => Err(Error::from(ProviderError::new(
+            name,
+            None,
+            format!(
+                "AI provider `{name}` doesn't support image generation; configure `AI_IMAGES_PROVIDER` or select `gemini`, `openai`, or `xai`"
+            ),
+            false,
+        ))),
+        ProviderConfig::Failover(_) => Err(Error::msg(format!(
+            "`{name}` is a failover list, not a concrete provider"
+        ))),
+    }
+}
+
+fn build_audio_provider(name: &str, config: &ProviderConfig) -> Result<Arc<dyn AudioProvider>> {
+    match config {
+        ProviderConfig::OpenAi(settings) => Ok(Arc::new(OpenAiProvider::new(name, settings.clone()))),
+        ProviderConfig::Gemini(settings) => Ok(Arc::new(GeminiProvider::new(name, settings.clone()))),
+        ProviderConfig::ElevenLabs(settings) => Ok(Arc::new(ElevenLabsProvider::new(name, settings.clone()))),
+        ProviderConfig::OpenAiCompatible(settings) => {
+            Ok(Arc::new(OpenAiCompatibleProvider::new(name, settings.clone())))
+        }
+        ProviderConfig::Anthropic(_)
+        | ProviderConfig::LaravelCloud(_)
+        | ProviderConfig::TypeSafe(_)
+        | ProviderConfig::Xai(_)
+        | ProviderConfig::Custom(_) => Err(Error::from(ProviderError::new(
+            name,
+            None,
+            format!(
+                "AI provider `{name}` doesn't support audio generation; configure `AI_AUDIO_PROVIDER` or select `openai`, `gemini`, or `eleven`"
+            ),
+            false,
+        ))),
+        ProviderConfig::Failover(_) => Err(Error::msg(format!(
+            "`{name}` is a failover list, not a concrete provider"
+        ))),
+    }
+}
+
+fn build_transcription_provider(name: &str, config: &ProviderConfig) -> Result<Arc<dyn TranscriptionProvider>> {
+    match config {
+        ProviderConfig::OpenAi(settings) => Ok(Arc::new(OpenAiProvider::new(name, settings.clone()))),
+        ProviderConfig::Gemini(settings) => Ok(Arc::new(GeminiProvider::new(name, settings.clone()))),
+        ProviderConfig::ElevenLabs(settings) => Ok(Arc::new(ElevenLabsProvider::new(name, settings.clone()))),
+        ProviderConfig::OpenAiCompatible(settings) => {
+            Ok(Arc::new(OpenAiCompatibleProvider::new(name, settings.clone())))
+        }
+        ProviderConfig::Anthropic(_)
+        | ProviderConfig::LaravelCloud(_)
+        | ProviderConfig::TypeSafe(_)
+        | ProviderConfig::Xai(_)
+        | ProviderConfig::Custom(_) => Err(Error::from(ProviderError::new(
+            name,
+            None,
+            format!(
+                "AI provider `{name}` doesn't support transcription; configure `AI_TRANSCRIPTION_PROVIDER` or select `openai`, `gemini`, or `eleven`"
             ),
             false,
         ))),

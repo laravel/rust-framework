@@ -132,7 +132,10 @@ impl Reply {
             usage: self.usage,
             provider: provider.to_owned(),
             model: model.to_owned(),
-            response_id: Some(format!("fake_{}", ulid::Ulid::generate().to_string().to_ascii_lowercase())),
+            response_id: Some(format!(
+                "fake_{}",
+                ulid::Ulid::generate().to_string().to_ascii_lowercase()
+            )),
             continuation_token: None,
             replay_blocks: Vec::new(),
             citations: Vec::new(),

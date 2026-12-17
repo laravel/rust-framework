@@ -7,17 +7,22 @@ use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
 use super::{
-    map_http_error, map_laravel_cloud_http_error, parse_openai_embeddings_response, require_text_embedding_inputs,
+    image_mime_for_format, map_http_error, map_laravel_cloud_http_error, parse_openai_audio_response,
+    parse_openai_embeddings_response, parse_openai_image_response, parse_openai_transcription_response,
+    push_form_value, require_text_embedding_inputs,
 };
+use crate::ai::audio::{AudioProviderResponse, AudioRequest, Voice};
 use crate::ai::config::OpenAi;
 use crate::ai::embeddings::{EmbeddingProviderResponse, EmbeddingRequest};
 use crate::ai::error::ProviderError;
+use crate::ai::image::{ImageProviderResponse, ImageRequest, ImageSize};
 use crate::ai::message::{
     AttachmentSource, Citation, ContentPart, FinishReason, Message, ReasoningEffort, ReplayBlock, Role, Usage,
 };
-use crate::ai::provider::{EmbeddingProvider, TextProvider};
+use crate::ai::provider::{AudioProvider, EmbeddingProvider, ImageProvider, TextProvider, TranscriptionProvider};
 use crate::ai::step::{ResponseFormat, StepEvent, StepRequest, StepResponse, StepStream};
 use crate::ai::tool::{ProviderTool, ToolCall, ToolChoice, ToolDefinition};
+use crate::ai::transcription::{TranscriptionProviderResponse, TranscriptionRequest};
 use crate::http::client;
 use crate::{Error, Result};
 
@@ -27,6 +32,7 @@ pub(crate) struct OpenAiProvider {
     stateless: bool,
     extra_headers: BTreeMap<String, String>,
     laravel_cloud_errors: bool,
+    api_key_env: &'static str,
 }
 
 impl OpenAiProvider {
@@ -37,6 +43,7 @@ impl OpenAiProvider {
             stateless: false,
             extra_headers: BTreeMap::new(),
             laravel_cloud_errors: false,
+            api_key_env: "OPENAI_API_KEY",
         }
     }
 
@@ -47,15 +54,23 @@ impl OpenAiProvider {
             stateless: true,
             extra_headers,
             laravel_cloud_errors: true,
+            api_key_env: "LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY",
+        }
+    }
+
+    pub(crate) fn for_xai(name: &str, config: OpenAi, extra_headers: BTreeMap<String, String>) -> Self {
+        Self {
+            name: name.to_owned(),
+            config,
+            stateless: true,
+            extra_headers,
+            laravel_cloud_errors: false,
+            api_key_env: "XAI_API_KEY",
         }
     }
 
     fn api_key(&self) -> Result<&str> {
-        let env_name = if self.laravel_cloud_errors {
-            "LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY"
-        } else {
-            "OPENAI_API_KEY"
-        };
+        let env_name = self.api_key_env;
         self.config
             .api_key
             .as_deref()
@@ -225,6 +240,273 @@ impl OpenAiProvider {
             req = req.total_timeout(timeout);
         }
         Ok(req)
+    }
+    fn apply_auth_headers(
+        &self,
+        mut req: client::PendingRequest,
+        api_key: &str,
+        headers: &BTreeMap<String, String>,
+    ) -> client::PendingRequest {
+        req = req.token(api_key);
+        if let Some(org) = &self.config.organization {
+            req = req.header("openai-organization", org);
+        }
+        if let Some(project) = &self.config.project {
+            req = req.header("openai-project", project);
+        }
+        for (name, value) in &self.extra_headers {
+            req = req.header(name, value);
+        }
+        for (name, value) in headers {
+            req = req.header(name, value);
+        }
+        req
+    }
+
+    async fn generate_image_inner(&self, request: &ImageRequest) -> Result<ImageProviderResponse> {
+        let api_key = self.api_key()?;
+        let base = self.config.base_url.trim_end_matches('/');
+        let is_gpt_image = request.model.starts_with("gpt-image") || request.model.starts_with("chatgpt-image");
+        let mapped_size = request.size.as_ref().map(|size| match size {
+            ImageSize::Square => "1024x1024",
+            ImageSize::Portrait => "1024x1536",
+            ImageSize::Landscape => "1536x1024",
+            ImageSize::Custom(s) => s.as_str(),
+        });
+        let output_mime = image_mime_for_format(request.provider_options.get("output_format").and_then(Value::as_str));
+
+        let response = if request.attachments.is_empty() {
+            let mut body = Map::new();
+            body.extend(request.provider_options.clone());
+            body.insert("model".into(), json!(request.model));
+            body.insert("prompt".into(), json!(request.prompt));
+            if let Some(size) = mapped_size {
+                body.insert("size".into(), json!(size));
+            }
+            if let Some(quality) = request.quality {
+                body.insert("quality".into(), json!(quality.as_str()));
+            }
+            if is_gpt_image {
+                body.entry("moderation").or_insert_with(|| json!("low"));
+            } else {
+                body.entry("response_format").or_insert_with(|| json!("b64_json"));
+            }
+
+            let req = self
+                .apply_auth_headers(
+                    client::post(format!("{base}/images/generations")),
+                    api_key,
+                    &request.headers,
+                )
+                .json(Value::Object(body))
+                .total_timeout(request.timeout);
+            req.await?
+        } else {
+            let field = if is_gpt_image { "image[]" } else { "image" };
+            let mut req = self
+                .apply_auth_headers(client::post(format!("{base}/images/edits")), api_key, &request.headers)
+                .total_timeout(request.timeout);
+
+            for attachment in &request.attachments {
+                let bytes = attachment.raw_bytes()?;
+                let filename = attachment.resolved_filename("image");
+                let part = client::Attachment::from_data(bytes, filename).mime(&attachment.media_type);
+                req = req.attach(field, part);
+            }
+            if let Some(mask) = &request.mask {
+                let bytes = mask.raw_bytes()?;
+                let filename = mask.resolved_filename("mask");
+                let part = client::Attachment::from_data(bytes, filename).mime(&mask.media_type);
+                req = req.attach("mask", part);
+            }
+
+            let mut fields: Vec<(String, String)> = Vec::new();
+            for (key, value) in &request.provider_options {
+                push_form_value(&mut fields, key, value);
+            }
+            fields.push(("model".to_owned(), request.model.clone()));
+            fields.push(("prompt".to_owned(), request.prompt.clone()));
+            if let Some(size) = mapped_size {
+                fields.push(("size".to_owned(), size.to_owned()));
+            }
+            if let Some(quality) = request.quality {
+                fields.push(("quality".to_owned(), quality.as_str().to_owned()));
+            }
+            if is_gpt_image {
+                if !request.provider_options.contains_key("moderation") {
+                    fields.push(("moderation".to_owned(), "low".to_owned()));
+                }
+            } else if !request.provider_options.contains_key("response_format") {
+                fields.push(("response_format".to_owned(), "b64_json".to_owned()));
+            }
+
+            req.form(&fields).await?
+        };
+
+        if !response.successful() {
+            return Err(self.map_error(&response));
+        }
+
+        let payload: Value = response.json().map_err(|error| {
+            Error::from(ProviderError::new(
+                &self.name,
+                Some(response.status().as_u16()),
+                format!("invalid OpenAI image JSON: {error}"),
+                false,
+            ))
+        })?;
+        parse_openai_image_response(&self.name, &request.model, output_mime, &payload)
+    }
+
+    async fn generate_audio_inner(&self, request: &AudioRequest) -> Result<AudioProviderResponse> {
+        let api_key = self.api_key()?;
+        let base = self.config.base_url.trim_end_matches('/');
+        let voice = match &request.voice {
+            Voice::Male => json!("ash"),
+            Voice::Female => json!("alloy"),
+            Voice::Custom(id) if id.starts_with("voice_") => json!({ "id": id }),
+            Voice::Custom(name) => json!(name),
+        };
+
+        let mut body = Map::new();
+        body.insert("speed".into(), json!(1.0));
+        body.extend(request.provider_options.clone());
+        body.insert("model".into(), json!(request.model));
+        body.insert("input".into(), json!(request.text));
+        body.insert("voice".into(), voice);
+        let response_format = body
+            .entry("response_format")
+            .or_insert_with(|| json!("mp3"))
+            .as_str()
+            .unwrap_or("mp3")
+            .to_owned();
+        if let Some(instructions) = request.instructions.as_deref().filter(|s| !s.trim().is_empty()) {
+            body.insert("instructions".into(), json!(instructions));
+        }
+
+        let response = self
+            .apply_auth_headers(client::post(format!("{base}/audio/speech")), api_key, &request.headers)
+            .json(Value::Object(body))
+            .total_timeout(request.timeout)
+            .await?;
+
+        if !response.successful() {
+            return Err(self.map_error(&response));
+        }
+
+        Ok(parse_openai_audio_response(request, &response_format, &response))
+    }
+
+    async fn transcribe_inner(&self, request: &TranscriptionRequest) -> Result<TranscriptionProviderResponse> {
+        let uses_languages = request.model.starts_with("gpt-transcribe");
+        if uses_languages && request.diarize {
+            return Err(Error::msg(format!(
+                "OpenAI model `{}` doesn't support diarization; use a diarization model such as `gpt-4o-transcribe-diarize`",
+                request.model
+            )));
+        }
+        if request.diarize
+            && request
+                .provider_options
+                .get("prompt")
+                .and_then(Value::as_str)
+                .is_some_and(|p| !p.trim().is_empty())
+        {
+            return Err(Error::msg(
+                "OpenAI doesn't support the `prompt` option for diarized transcriptions",
+            ));
+        }
+
+        let model = if !request.diarize {
+            request.model.replace("-diarize", "")
+        } else {
+            request.model.clone()
+        };
+
+        let api_key = self.api_key()?;
+        let base = self.config.base_url.trim_end_matches('/');
+        let bytes = request.audio.raw_bytes()?;
+        let filename = request.audio.resolved_filename("audio");
+        let part = client::Attachment::from_data(bytes, filename).mime(&request.audio.media_type);
+
+        let mut fields: Vec<(String, String)> = Vec::new();
+        for (key, value) in &request.provider_options {
+            if uses_languages && (key == "language" || key == "languages") {
+                continue;
+            }
+            push_form_value(&mut fields, key, value);
+        }
+
+        if uses_languages {
+            if let Some(lang) = &request.language {
+                fields.push(("languages[]".to_owned(), lang.clone()));
+            } else if let Some(langs) = request
+                .provider_options
+                .get("languages")
+                .or_else(|| request.provider_options.get("language"))
+            {
+                push_form_value(&mut fields, "languages[]", langs);
+            }
+        } else if let Some(lang) = &request.language {
+            fields.push(("language".to_owned(), lang.clone()));
+        }
+
+        fields.push(("model".to_owned(), model.clone()));
+        if !request.provider_options.contains_key("response_format") {
+            fields.push((
+                "response_format".to_owned(),
+                if request.diarize { "diarized_json" } else { "json" }.to_owned(),
+            ));
+        }
+        if request.diarize && !request.provider_options.contains_key("chunking_strategy") {
+            fields.push(("chunking_strategy".to_owned(), "auto".to_owned()));
+        }
+
+        let response = self
+            .apply_auth_headers(
+                client::post(format!("{base}/audio/transcriptions")),
+                api_key,
+                &request.headers,
+            )
+            .attach("file", part)
+            .form(&fields)
+            .total_timeout(request.timeout)
+            .await?;
+
+        if !response.successful() {
+            return Err(self.map_error(&response));
+        }
+
+        let payload: Value = response.json().map_err(|error| {
+            Error::from(ProviderError::new(
+                &self.name,
+                Some(response.status().as_u16()),
+                format!("invalid OpenAI transcription JSON: {error}"),
+                false,
+            ))
+        })?;
+        Ok(parse_openai_transcription_response(&model, &payload))
+    }
+}
+
+impl ImageProvider for OpenAiProvider {
+    fn generate_image<'a>(&'a self, request: &'a ImageRequest) -> BoxFuture<'a, Result<ImageProviderResponse>> {
+        Box::pin(self.generate_image_inner(request))
+    }
+}
+
+impl AudioProvider for OpenAiProvider {
+    fn generate_audio<'a>(&'a self, request: &'a AudioRequest) -> BoxFuture<'a, Result<AudioProviderResponse>> {
+        Box::pin(self.generate_audio_inner(request))
+    }
+}
+
+impl TranscriptionProvider for OpenAiProvider {
+    fn transcribe<'a>(
+        &'a self,
+        request: &'a TranscriptionRequest,
+    ) -> BoxFuture<'a, Result<TranscriptionProviderResponse>> {
+        Box::pin(self.transcribe_inner(request))
     }
 }
 
@@ -690,7 +972,9 @@ fn encode_input(provider: &str, messages: &[Message]) -> Vec<Value> {
                                         format!("data:{};base64,{data}", attachment.media_type)
                                     }
                                     AttachmentSource::Url { url } => url.clone(),
-                                    AttachmentSource::Path { .. } | AttachmentSource::Storage { .. } => {
+                                    AttachmentSource::Path { .. }
+                                    | AttachmentSource::Storage { .. }
+                                    | AttachmentSource::Upload { .. } => {
                                         unreachable!("attachments are resolved before provider dispatch")
                                     }
                                 };
@@ -712,7 +996,9 @@ fn encode_input(provider: &str, messages: &[Message]) -> Vec<Value> {
                                     AttachmentSource::Url { url } => {
                                         content.push(json!({ "type": "input_file", "file_url": url }));
                                     }
-                                    AttachmentSource::Path { .. } | AttachmentSource::Storage { .. } => {
+                                    AttachmentSource::Path { .. }
+                                    | AttachmentSource::Storage { .. }
+                                    | AttachmentSource::Upload { .. } => {
                                         unreachable!("attachments are resolved before provider dispatch")
                                     }
                                 }

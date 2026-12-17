@@ -7,17 +7,25 @@ use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
 use super::{encode_questions, map_gemini_http_error, parse_classification_response};
+use crate::ai::audio::{AudioProviderResponse, AudioRequest, Voice};
 use crate::ai::classification::{ClassificationInput, ClassificationProviderResponse, ClassificationRequest};
 use crate::ai::config::Gemini;
 use crate::ai::embeddings::{Embedding, EmbeddingInput, EmbeddingProviderResponse, EmbeddingPurpose, EmbeddingRequest};
 use crate::ai::error::ProviderError;
+use crate::ai::image::{GeneratedImage, ImageProviderResponse, ImageQuality, ImageRequest, ImageUsage};
+use crate::ai::media::decode_base64;
 use crate::ai::message::{
     Attachment, AttachmentSource, Citation, ContentPart, FinishReason, Message, ReasoningEffort, ReplayBlock, Role,
     Usage,
 };
-use crate::ai::provider::{ClassificationProvider, EmbeddingProvider, TextProvider};
+use crate::ai::provider::{
+    AudioProvider, ClassificationProvider, EmbeddingProvider, ImageProvider, TextProvider, TranscriptionProvider,
+};
 use crate::ai::step::{ResponseFormat, StepEvent, StepRequest, StepResponse, StepStream};
 use crate::ai::tool::{ProviderTool, ToolCall, ToolChoice, ToolDefinition};
+use crate::ai::transcription::{
+    TranscriptionProviderResponse, TranscriptionRequest, TranscriptionSegment, TranscriptionUsage,
+};
 use crate::http::client;
 use crate::{Error, Result};
 
@@ -365,6 +373,564 @@ impl GeminiProvider {
         }
         Ok(req)
     }
+
+    async fn send_interaction(
+        &self,
+        body: Value,
+        headers: &BTreeMap<String, String>,
+        timeout: std::time::Duration,
+    ) -> Result<Value> {
+        let key = self.api_key()?;
+        let mut req = client::post(self.endpoint(false))
+            .header("x-goog-api-key", key)
+            .json(body)
+            .total_timeout(timeout);
+        for (name, value) in &self.config.headers {
+            req = req.header(name, value);
+        }
+        for (name, value) in headers {
+            req = req.header(name, value);
+        }
+
+        let response = req.await?;
+        if !response.successful() {
+            return Err(map_gemini_http_error(&self.name, &response));
+        }
+
+        response.json().map_err(|error| {
+            Error::from(ProviderError::new(
+                &self.name,
+                Some(response.status().as_u16()),
+                format!("invalid Gemini interaction JSON: {error}"),
+                false,
+            ))
+        })
+    }
+
+    async fn generate_image_inner(&self, request: &ImageRequest) -> Result<ImageProviderResponse> {
+        let mut content = vec![json!({ "type": "text", "text": request.prompt })];
+        for attachment in &request.attachments {
+            content.push(encode_gemini_media_block(&self.name, attachment)?);
+        }
+
+        let image_size = match request.quality {
+            Some(ImageQuality::Low) | None => "1K",
+            Some(ImageQuality::Medium) => "2K",
+            Some(ImageQuality::High) => "4K",
+        };
+
+        let mut response_format = request
+            .provider_options
+            .get("response_format")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        response_format.insert("type".into(), json!("image"));
+        response_format.insert("image_size".into(), json!(image_size));
+        if let Some(size) = &request.size {
+            response_format.insert("aspect_ratio".into(), json!(size.as_str()));
+        }
+
+        let mut body = Map::new();
+        body.insert("store".into(), json!(false));
+        body.extend(request.provider_options.clone());
+        body.insert("model".into(), json!(request.model));
+        body.insert("input".into(), Value::Array(content));
+        body.insert("response_format".into(), Value::Object(response_format));
+
+        let payload = self
+            .send_interaction(Value::Object(body), &request.headers, request.timeout)
+            .await?;
+
+        let blocks = output_blocks(&payload, "image");
+        if blocks.is_empty() {
+            return Err(Error::from(ProviderError::new(
+                &self.name,
+                None,
+                "no image data received from Gemini API",
+                false,
+            )));
+        }
+
+        let mut images = Vec::with_capacity(blocks.len());
+        for block in blocks {
+            let encoded = block.get("data").and_then(Value::as_str).unwrap_or_default();
+            let bytes = decode_base64(&self.name, encoded, "image")?;
+            let mime = block.get("mime_type").and_then(Value::as_str).unwrap_or("image/png");
+            images.push(GeneratedImage::new(bytes, mime));
+        }
+
+        Ok(ImageProviderResponse {
+            images,
+            usage: extract_image_usage(&payload),
+            model: request.model.clone(),
+        })
+    }
+
+    async fn generate_audio_inner(&self, request: &AudioRequest) -> Result<AudioProviderResponse> {
+        let voice = match &request.voice {
+            Voice::Female => "Kore",
+            Voice::Male => "Puck",
+            Voice::Custom(name) => name.as_str(),
+        };
+
+        let input = match request.instructions.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(instructions) => format!("{instructions}\n\n{}", request.text),
+            None => request.text.clone(),
+        };
+
+        let mut generation_config = request
+            .provider_options
+            .get("generation_config")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        generation_config.insert("speech_config".into(), json!([{ "voice": voice }]));
+
+        let mut body = Map::new();
+        body.insert("store".into(), json!(false));
+        body.extend(request.provider_options.clone());
+        body.insert("model".into(), json!(request.model));
+        body.insert("input".into(), json!(input));
+        body.insert("response_format".into(), json!({ "type": "audio" }));
+        body.insert("generation_config".into(), Value::Object(generation_config));
+
+        let payload = self
+            .send_interaction(Value::Object(body), &request.headers, request.timeout)
+            .await?;
+
+        let blocks = output_blocks(&payload, "audio");
+        let audio = blocks.first().ok_or_else(|| {
+            Error::from(ProviderError::new(
+                &self.name,
+                None,
+                "no audio data received from Gemini API",
+                false,
+            ))
+        })?;
+        let encoded = audio
+            .get("data")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                Error::from(ProviderError::new(
+                    &self.name,
+                    None,
+                    "no audio data received from Gemini API",
+                    false,
+                ))
+            })?;
+        let pcm = decode_base64(&self.name, encoded, "audio")?;
+        let sample_rate = audio
+            .get("sample_rate")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(24_000);
+        let channels = audio
+            .get("channels")
+            .and_then(Value::as_u64)
+            .and_then(|v| u16::try_from(v).ok())
+            .unwrap_or(1);
+
+        Ok(AudioProviderResponse {
+            bytes: pcm_to_wav(&pcm, sample_rate, channels, 16),
+            mime_type: "audio/wav".to_owned(),
+            usage: extract_usage(&payload),
+            model: request.model.clone(),
+        })
+    }
+
+    async fn transcribe_inner(&self, request: &TranscriptionRequest) -> Result<TranscriptionProviderResponse> {
+        let audio_block = encode_gemini_audio_block(&self.name, &request.audio)?;
+
+        // Dedicated transcribe models accept `transcription_config`; general Gemini models are prompted...
+        if request.model.contains("transcribe") {
+            let mut transcription_config = Map::new();
+            if let Some(language) = &request.language {
+                transcription_config.insert("language_codes".into(), json!([language]));
+            }
+            if request.diarize {
+                transcription_config.insert(
+                    "mode".into(),
+                    json!({
+                        "type": "verbatim",
+                        "diarization_mode": "speaker",
+                        "timestamp_granularities": ["word"],
+                    }),
+                );
+            }
+
+            let mut generation_config = request
+                .provider_options
+                .get("generation_config")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            if !transcription_config.is_empty() {
+                generation_config.insert("transcription_config".into(), Value::Object(transcription_config));
+            }
+
+            let mut body = Map::new();
+            body.insert("store".into(), json!(false));
+            body.extend(request.provider_options.clone());
+            body.insert("model".into(), json!(request.model));
+            body.insert("input".into(), json!([audio_block]));
+            if !generation_config.is_empty() {
+                body.insert("generation_config".into(), Value::Object(generation_config));
+            }
+
+            let payload = self
+                .send_interaction(Value::Object(body), &request.headers, request.timeout)
+                .await?;
+            let steps = payload
+                .get("steps")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+
+            return Ok(TranscriptionProviderResponse {
+                text: extract_text(&steps).trim().to_owned(),
+                segments: speaker_segments(&steps),
+                usage: TranscriptionUsage {
+                    tokens: extract_usage(&payload),
+                    audio_seconds: None,
+                },
+                model: request.model.clone(),
+            });
+        }
+
+        if request.diarize {
+            let prompt = match &request.language {
+                Some(lang) => format!(
+                    "Transcribe this audio with timestamps in {lang}. Return the full transcript and a list of segments. Use MM:SS or HH:MM:SS timestamps, with optional fractional seconds, for start_time and end_time."
+                ),
+                None => "Transcribe this audio with timestamps. Return the full transcript and a list of segments. Use MM:SS or HH:MM:SS timestamps, with optional fractional seconds, for start_time and end_time.".to_owned(),
+            };
+
+            let mut body = Map::new();
+            body.insert("store".into(), json!(false));
+            body.extend(request.provider_options.clone());
+            body.insert("model".into(), json!(request.model));
+            body.insert("input".into(), json!([{ "type": "text", "text": prompt }, audio_block]));
+            body.insert(
+                "response_format".into(),
+                json!({
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "transcript": { "type": "string" },
+                            "segments": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "text": { "type": "string" },
+                                        "start_time": { "type": "string" },
+                                        "end_time": { "type": "string" }
+                                    },
+                                    "required": ["text", "start_time", "end_time"]
+                                }
+                            }
+                        },
+                        "required": ["transcript", "segments"]
+                    }
+                }),
+            );
+
+            let payload = self
+                .send_interaction(Value::Object(body), &request.headers, request.timeout)
+                .await?;
+            let steps = payload
+                .get("steps")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let raw_text = extract_text(&steps);
+            let parsed: Value = serde_json::from_str(&raw_text).unwrap_or_else(|_| json!({}));
+            let text = parsed
+                .get("transcript")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_owned();
+            let segments = parsed
+                .get("segments")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .map(|seg| TranscriptionSegment {
+                            text: seg.get("text").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                            speaker: String::new(),
+                            start_seconds: timestamp_to_seconds(
+                                seg.get("start_time").and_then(Value::as_str).unwrap_or("0:00"),
+                            ),
+                            end_seconds: timestamp_to_seconds(
+                                seg.get("end_time").and_then(Value::as_str).unwrap_or("0:00"),
+                            ),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            Ok(TranscriptionProviderResponse {
+                text,
+                segments,
+                usage: TranscriptionUsage {
+                    tokens: extract_usage(&payload),
+                    audio_seconds: None,
+                },
+                model: request.model.clone(),
+            })
+        } else {
+            let prompt = match &request.language {
+                Some(lang) => format!("Transcribe this audio. Output only the transcription in {lang}."),
+                None => "Transcribe this audio. Output only the transcription text.".to_owned(),
+            };
+
+            let mut body = Map::new();
+            body.insert("store".into(), json!(false));
+            body.extend(request.provider_options.clone());
+            body.insert("model".into(), json!(request.model));
+            body.insert("input".into(), json!([{ "type": "text", "text": prompt }, audio_block]));
+
+            let payload = self
+                .send_interaction(Value::Object(body), &request.headers, request.timeout)
+                .await?;
+            let steps = payload
+                .get("steps")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+
+            Ok(TranscriptionProviderResponse {
+                text: extract_text(&steps).trim().to_owned(),
+                segments: Vec::new(),
+                usage: TranscriptionUsage {
+                    tokens: extract_usage(&payload),
+                    audio_seconds: None,
+                },
+                model: request.model.clone(),
+            })
+        }
+    }
+}
+
+impl ImageProvider for GeminiProvider {
+    fn generate_image<'a>(&'a self, request: &'a ImageRequest) -> BoxFuture<'a, Result<ImageProviderResponse>> {
+        Box::pin(self.generate_image_inner(request))
+    }
+}
+
+impl AudioProvider for GeminiProvider {
+    fn generate_audio<'a>(&'a self, request: &'a AudioRequest) -> BoxFuture<'a, Result<AudioProviderResponse>> {
+        Box::pin(self.generate_audio_inner(request))
+    }
+}
+
+impl TranscriptionProvider for GeminiProvider {
+    fn transcribe<'a>(
+        &'a self,
+        request: &'a TranscriptionRequest,
+    ) -> BoxFuture<'a, Result<TranscriptionProviderResponse>> {
+        Box::pin(self.transcribe_inner(request))
+    }
+}
+
+fn encode_gemini_media_block(provider: &str, attachment: &Attachment) -> Result<Value> {
+    let kind = if attachment.is_image() {
+        "image"
+    } else if attachment.media_type.starts_with("audio/") {
+        "audio"
+    } else if attachment.media_type.starts_with("video/") {
+        "video"
+    } else {
+        "document"
+    };
+    match &attachment.source {
+        AttachmentSource::Base64 { data } => Ok(json!({
+            "type": kind,
+            "data": data,
+            "mime_type": attachment.media_type,
+        })),
+        AttachmentSource::Url { url } => Ok(json!({
+            "type": kind,
+            "uri": url,
+            "mime_type": attachment.media_type,
+        })),
+        AttachmentSource::Path { .. } | AttachmentSource::Storage { .. } | AttachmentSource::Upload { .. } => {
+            Err(Error::from(ProviderError::new(
+                provider,
+                None,
+                "attachment was not resolved before encoding for Gemini",
+                false,
+            )))
+        }
+    }
+}
+
+fn encode_gemini_audio_block(provider: &str, attachment: &Attachment) -> Result<Value> {
+    let mime = if attachment.media_type.is_empty() || attachment.media_type == "application/octet-stream" {
+        "audio/mp3"
+    } else {
+        attachment.media_type.as_str()
+    };
+    match &attachment.source {
+        AttachmentSource::Base64 { data } => Ok(json!({
+            "type": "audio",
+            "mime_type": mime,
+            "data": data,
+        })),
+        AttachmentSource::Url { url } => Ok(json!({
+            "type": "audio",
+            "mime_type": mime,
+            "uri": url,
+        })),
+        AttachmentSource::Path { .. } | AttachmentSource::Storage { .. } | AttachmentSource::Upload { .. } => {
+            Err(Error::from(ProviderError::new(
+                provider,
+                None,
+                "audio attachment was not resolved before encoding for Gemini",
+                false,
+            )))
+        }
+    }
+}
+
+fn output_blocks<'a>(payload: &'a Value, kind: &str) -> Vec<&'a Value> {
+    let mut blocks = Vec::new();
+    if let Some(steps) = payload.get("steps").and_then(Value::as_array) {
+        for step in steps {
+            if let Some(content) = step.get("content").and_then(Value::as_array) {
+                for block in content {
+                    if block.get("type").and_then(Value::as_str) == Some(kind) && block.get("data").is_some() {
+                        blocks.push(block);
+                    }
+                }
+            }
+        }
+    }
+    if blocks.is_empty()
+        && let Some(outputs) = payload.get("outputs").and_then(Value::as_array)
+    {
+        for block in outputs {
+            if block.get("type").and_then(Value::as_str) == Some(kind) && block.get("data").is_some() {
+                blocks.push(block);
+            }
+        }
+    }
+    blocks
+}
+
+fn extract_image_usage(payload: &Value) -> ImageUsage {
+    let usage = payload.get("usage");
+    ImageUsage {
+        tokens: extract_usage(payload),
+        image_input_tokens: usage
+            .and_then(|u| u.get("input_tokens_by_modality"))
+            .and_then(Value::as_array)
+            .and_then(|arr| modality_tokens(arr, "IMAGE")),
+        image_output_tokens: usage
+            .and_then(|u| u.get("output_tokens_by_modality"))
+            .and_then(Value::as_array)
+            .and_then(|arr| modality_tokens(arr, "IMAGE")),
+    }
+}
+
+fn modality_tokens(details: &[Value], modality: &str) -> Option<u64> {
+    details.iter().find_map(|detail| {
+        detail
+            .get("modality")
+            .and_then(Value::as_str)
+            .filter(|m| m.eq_ignore_ascii_case(modality))
+            .and_then(|_| detail.get("tokens").and_then(Value::as_u64))
+    })
+}
+
+fn pcm_to_wav(pcm: &[u8], sample_rate: u32, channels: u16, bits_per_sample: u16) -> Vec<u8> {
+    let data_size = u32::try_from(pcm.len()).unwrap_or(u32::MAX);
+    let block_align = channels.saturating_mul(bits_per_sample / 8);
+    let byte_rate = sample_rate.saturating_mul(u32::from(block_align));
+
+    let mut wav = Vec::with_capacity(44 + pcm.len());
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&data_size.saturating_add(36).to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16_u32.to_le_bytes());
+    wav.extend_from_slice(&1_u16.to_le_bytes());
+    wav.extend_from_slice(&channels.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&byte_rate.to_le_bytes());
+    wav.extend_from_slice(&block_align.to_le_bytes());
+    wav.extend_from_slice(&bits_per_sample.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_size.to_le_bytes());
+    wav.extend_from_slice(pcm);
+    wav
+}
+
+fn speaker_segments(steps: &[Value]) -> Vec<TranscriptionSegment> {
+    let mut segments: Vec<TranscriptionSegment> = Vec::new();
+    for step in steps {
+        let Some(content) = step.get("content").and_then(Value::as_array) else {
+            continue;
+        };
+        for block in content {
+            let Some(annotations) = block.get("annotations").and_then(Value::as_array) else {
+                continue;
+            };
+            for annotation in annotations {
+                if annotation.get("type").and_then(Value::as_str) != Some("word_info") {
+                    continue;
+                }
+                let text = annotation.get("text").and_then(Value::as_str).unwrap_or_default();
+                let speaker = annotation.get("speaker").and_then(Value::as_str).unwrap_or_default();
+                let start = offset_to_seconds(annotation.get("start_offset").and_then(Value::as_str).unwrap_or(""));
+                let end = offset_to_seconds(annotation.get("end_offset").and_then(Value::as_str).unwrap_or(""));
+
+                if let Some(last) = segments.last_mut()
+                    && last.speaker == speaker
+                {
+                    if !last.text.is_empty() && !text.is_empty() {
+                        last.text.push(' ');
+                    }
+                    last.text.push_str(text);
+                    last.end_seconds = end;
+                    continue;
+                }
+                segments.push(TranscriptionSegment {
+                    text: text.to_owned(),
+                    speaker: speaker.to_owned(),
+                    start_seconds: start,
+                    end_seconds: end,
+                });
+            }
+        }
+    }
+    segments
+}
+
+fn offset_to_seconds(offset: &str) -> f64 {
+    timestamp_to_seconds(offset.trim_end_matches('s'))
+}
+
+fn timestamp_to_seconds(timestamp: &str) -> f64 {
+    let normalized = timestamp.trim().replace(',', ".");
+    if let Ok(seconds) = normalized.parse::<f64>() {
+        return seconds;
+    }
+    let parts: Vec<&str> = normalized.split(':').collect();
+    if !(2..=3).contains(&parts.len()) {
+        return 0.0;
+    }
+    let mut iter = parts.iter().rev();
+    let secs = iter.next().and_then(|p| p.parse::<f64>().ok()).unwrap_or(0.0);
+    let mins = iter.next().and_then(|p| p.parse::<f64>().ok()).unwrap_or(0.0);
+    let hours = iter.next().and_then(|p| p.parse::<f64>().ok()).unwrap_or(0.0);
+    secs + mins * 60.0 + hours * 3600.0
 }
 
 impl EmbeddingProvider for GeminiProvider {
@@ -429,7 +995,9 @@ fn encode_gemini_decision_input(provider: &str, input: &ClassificationInput) -> 
                             "mime_type": attachment.media_type,
                         }));
                     }
-                    AttachmentSource::Path { .. } | AttachmentSource::Storage { .. } => {
+                    AttachmentSource::Path { .. }
+                    | AttachmentSource::Storage { .. }
+                    | AttachmentSource::Upload { .. } => {
                         return Err(Error::from(ProviderError::new(
                             provider,
                             None,
@@ -506,12 +1074,14 @@ fn encode_gemini_embedding_attachment(provider: &str, attachment: &Attachment) -
                 "file_uri": url,
             }
         })),
-        AttachmentSource::Path { .. } | AttachmentSource::Storage { .. } => Err(Error::from(ProviderError::new(
-            provider,
-            None,
-            "unresolved attachment source reached Gemini embeddings provider",
-            false,
-        ))),
+        AttachmentSource::Path { .. } | AttachmentSource::Storage { .. } | AttachmentSource::Upload { .. } => {
+            Err(Error::from(ProviderError::new(
+                provider,
+                None,
+                "unresolved attachment source reached Gemini embeddings provider",
+                false,
+            )))
+        }
     }
 }
 
@@ -1181,7 +1751,9 @@ fn encode_input(provider: &str, messages: &[Message]) -> Vec<Value> {
                                     "mime_type": attachment.media_type,
                                     "uri": url,
                                 }),
-                                AttachmentSource::Path { .. } | AttachmentSource::Storage { .. } => {
+                                AttachmentSource::Path { .. }
+                                | AttachmentSource::Storage { .. }
+                                | AttachmentSource::Upload { .. } => {
                                     unreachable!("attachments are resolved before provider dispatch")
                                 }
                             };

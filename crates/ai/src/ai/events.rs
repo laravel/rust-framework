@@ -192,3 +192,120 @@ pub struct Classified {
     /// Token usage reported by the provider.
     pub usage: Usage,
 }
+
+/// Dispatched before generating one or more images.
+#[derive(Debug, Clone)]
+pub struct GeneratingImage {
+    /// Unique identifier for the image request.
+    pub invocation_id: String,
+    /// Primary provider name resolved for the request.
+    pub provider: String,
+    /// Model ID resolved for the request.
+    pub model: String,
+}
+
+/// Dispatched after image generation finishes.
+#[derive(Debug, Clone)]
+pub struct ImageGenerated {
+    /// Unique identifier for the image request.
+    pub invocation_id: String,
+    /// Provider name that fulfilled the request.
+    pub provider: String,
+    /// Model ID that generated the image.
+    pub model: String,
+    /// Number of images returned.
+    pub image_count: usize,
+    /// Token usage reported by the provider.
+    pub usage: Usage,
+}
+
+/// Dispatched when image generation fails.
+#[derive(Debug, Clone)]
+pub struct ImageFailed {
+    /// Unique identifier for the image request.
+    pub invocation_id: String,
+    /// Provider name that failed.
+    pub provider: String,
+    /// Model ID that failed.
+    pub model: String,
+    /// Failure description.
+    pub error: String,
+}
+
+/// Dispatched before generating speech audio.
+#[derive(Debug, Clone)]
+pub struct GeneratingAudio {
+    /// Unique identifier for the audio request.
+    pub invocation_id: String,
+    /// Primary provider name resolved for the request.
+    pub provider: String,
+    /// Model ID resolved for the request.
+    pub model: String,
+}
+
+/// Dispatched after audio generation finishes.
+#[derive(Debug, Clone)]
+pub struct AudioGenerated {
+    /// Unique identifier for the audio request.
+    pub invocation_id: String,
+    /// Provider name that fulfilled the request.
+    pub provider: String,
+    /// Model ID that generated the audio.
+    pub model: String,
+    /// MIME type of the returned audio.
+    pub mime_type: String,
+    /// Token usage reported by the provider.
+    pub usage: Usage,
+}
+
+/// Dispatched when audio generation fails.
+#[derive(Debug, Clone)]
+pub struct AudioFailed {
+    /// Unique identifier for the audio request.
+    pub invocation_id: String,
+    /// Provider name that failed.
+    pub provider: String,
+    /// Model ID that failed.
+    pub model: String,
+    /// Failure description.
+    pub error: String,
+}
+
+/// Dispatched before transcribing audio.
+#[derive(Debug, Clone)]
+pub struct GeneratingTranscription {
+    /// Unique identifier for the transcription request.
+    pub invocation_id: String,
+    /// Primary provider name resolved for the request.
+    pub provider: String,
+    /// Model ID resolved for the request.
+    pub model: String,
+}
+
+/// Dispatched after audio transcription finishes.
+#[derive(Debug, Clone)]
+pub struct TranscriptionGenerated {
+    /// Unique identifier for the transcription request.
+    pub invocation_id: String,
+    /// Provider name that fulfilled the request.
+    pub provider: String,
+    /// Model ID that produced the transcript.
+    pub model: String,
+    /// Duration of transcribed audio in seconds, if reported.
+    pub audio_seconds: Option<f64>,
+    /// Token usage reported by the provider.
+    pub usage: Usage,
+}
+
+/// Dispatched when audio transcription fails.
+#[derive(Debug, Clone)]
+pub struct TranscriptionFailed {
+    /// Unique identifier for the transcription request.
+    pub invocation_id: String,
+    /// Provider name that failed.
+    pub provider: String,
+    /// Model ID that failed.
+    pub model: String,
+    /// Failure description.
+    pub error: String,
+}

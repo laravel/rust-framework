@@ -186,20 +186,20 @@ impl EmbeddingInput {
         Self::Text { text: text.into() }
     }
 
-    /// Create an attachment embedding input (image, audio, PDF/document, or video).
+    /// Create an attachment embedding input (image, audio, PDF/document, video, or uploaded file).
     #[must_use]
-    pub fn attachment(attachment: Attachment) -> Self {
-        Self::Attachment(attachment)
+    pub fn attachment(attachment: impl Into<Attachment>) -> Self {
+        Self::Attachment(attachment.into())
     }
 
     /// Create a fused multimodal input that embeds `text` together with `attachments` into a
     /// single vector on multimodal providers such as Gemini.
     #[must_use]
-    pub fn multimodal(text: impl Into<String>, attachments: impl IntoIterator<Item = Attachment>) -> Self {
+    pub fn multimodal(text: impl Into<String>, attachments: impl IntoIterator<Item = impl Into<Attachment>>) -> Self {
         let text = text.into();
         Self::Multimodal {
             text: (!text.is_empty()).then_some(text),
-            attachments: attachments.into_iter().collect(),
+            attachments: attachments.into_iter().map(Into::into).collect(),
         }
     }
 
@@ -304,6 +304,12 @@ fn hash_attachment(hasher: &mut Sha256, attachment: &Attachment) {
             hasher.update((path.len() as u64).to_le_bytes());
             hasher.update(path.as_bytes());
         }
+        AttachmentSource::Upload { file } => {
+            let s = file.path().to_string_lossy();
+            hasher.update(b"upload:");
+            hasher.update((s.len() as u64).to_le_bytes());
+            hasher.update(s.as_bytes());
+        }
     }
 }
 
@@ -328,6 +334,18 @@ impl From<&String> for EmbeddingInput {
 impl From<Attachment> for EmbeddingInput {
     fn from(attachment: Attachment) -> Self {
         Self::Attachment(attachment)
+    }
+}
+
+impl From<crate::http::UploadedFile> for EmbeddingInput {
+    fn from(upload: crate::http::UploadedFile) -> Self {
+        Self::Attachment(Attachment::from_upload(&upload))
+    }
+}
+
+impl From<&crate::http::UploadedFile> for EmbeddingInput {
+    fn from(upload: &crate::http::UploadedFile) -> Self {
+        Self::Attachment(Attachment::from_upload(upload))
     }
 }
 

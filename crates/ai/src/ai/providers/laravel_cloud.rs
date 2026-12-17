@@ -53,6 +53,7 @@ impl LaravelCloudProvider {
             smartest_model: config.smartest_model,
             embedding_model: config.embedding_model,
             embedding_dimensions: config.embedding_dimensions,
+            ..OpenAi::default()
         };
 
         let anthropic =

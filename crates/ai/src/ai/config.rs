@@ -155,6 +155,12 @@ pub struct Ai {
     pub default_embeddings: String,
     /// The name of the default classification provider, read from `AI_CLASSIFICATION_PROVIDER`.
     pub default_classification: String,
+    /// The name of the default image generation provider, read from `AI_IMAGES_PROVIDER`.
+    pub default_images: String,
+    /// The name of the default audio generation provider, read from `AI_AUDIO_PROVIDER`.
+    pub default_audio: String,
+    /// The name of the default transcription provider, read from `AI_TRANSCRIPTION_PROVIDER`.
+    pub default_transcription: String,
     /// Global caching settings for embeddings.
     pub embeddings_cache: EmbeddingsCache,
     /// Named providers, keyed by the name passed to `.provider(..)`.
@@ -172,6 +178,8 @@ impl Default for Ai {
             ProviderConfig::LaravelCloud(LaravelCloud::default()),
         );
         providers.insert("typesafe".to_owned(), ProviderConfig::TypeSafe(TypeSafe::default()));
+        providers.insert("eleven".to_owned(), ProviderConfig::ElevenLabs(ElevenLabs::default()));
+        providers.insert("xai".to_owned(), ProviderConfig::Xai(Xai::default()));
         providers.insert(
             "ollama".to_owned(),
             ProviderConfig::OpenAiCompatible(OpenAiCompatible::ollama()),
@@ -181,6 +189,9 @@ impl Default for Ai {
             default: "anthropic".to_owned(),
             default_embeddings: "openai".to_owned(),
             default_classification: "laravel-cloud".to_owned(),
+            default_images: "gemini".to_owned(),
+            default_audio: "openai".to_owned(),
+            default_transcription: "openai".to_owned(),
             embeddings_cache: EmbeddingsCache::default(),
             providers,
         }
@@ -188,8 +199,8 @@ impl Default for Ai {
 }
 
 impl Ai {
-    /// Read `AI_PROVIDER`, `AI_EMBEDDINGS_PROVIDER`, embedding cache settings, and each built-in
-    /// provider's environment variables.
+    /// Read default provider settings, embedding cache settings, and each built-in provider's
+    /// environment variables.
     #[must_use]
     pub fn from_env(env: &Env) -> Self {
         let default = env
@@ -204,6 +215,18 @@ impl Ai {
             .get::<String>("AI_CLASSIFICATION_PROVIDER")
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "laravel-cloud".to_owned());
+        let default_images = env
+            .get::<String>("AI_IMAGES_PROVIDER")
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "gemini".to_owned());
+        let default_audio = env
+            .get::<String>("AI_AUDIO_PROVIDER")
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "openai".to_owned());
+        let default_transcription = env
+            .get::<String>("AI_TRANSCRIPTION_PROVIDER")
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "openai".to_owned());
         let embeddings_cache = EmbeddingsCache::from_env(env);
 
         let mut providers = BTreeMap::new();
@@ -219,6 +242,11 @@ impl Ai {
         );
         providers.insert("typesafe".to_owned(), ProviderConfig::TypeSafe(TypeSafe::from_env(env)));
         providers.insert(
+            "eleven".to_owned(),
+            ProviderConfig::ElevenLabs(ElevenLabs::from_env(env)),
+        );
+        providers.insert("xai".to_owned(), ProviderConfig::Xai(Xai::from_env(env)));
+        providers.insert(
             "ollama".to_owned(),
             ProviderConfig::OpenAiCompatible(OpenAiCompatible::ollama_from_env(env)),
         );
@@ -227,6 +255,9 @@ impl Ai {
             default,
             default_embeddings,
             default_classification,
+            default_images,
+            default_audio,
+            default_transcription,
             embeddings_cache,
             providers,
         }
@@ -265,7 +296,11 @@ pub enum ProviderConfig {
     LaravelCloud(LaravelCloud),
     /// TypeSafe Jev classification and decision API.
     TypeSafe(TypeSafe),
-    /// Any OpenAI Chat Completions compatible endpoint (Ollama, Groq, DeepSeek, Mistral, OpenRouter, xAI).
+    /// ElevenLabs speech synthesis and transcription API.
+    ElevenLabs(ElevenLabs),
+    /// xAI Grok text and image generation API.
+    Xai(Xai),
+    /// Any OpenAI Chat Completions compatible endpoint (Ollama, Groq, DeepSeek, Mistral, OpenRouter, vLLM).
     OpenAiCompatible(OpenAiCompatible),
     /// Tries the named providers in order when a call fails over (rate limit, overload, exhausted credits, connection error).
     Failover(Failover),
@@ -292,6 +327,18 @@ impl ProviderConfig {
         TypeSafe::default()
     }
 
+    /// ElevenLabs speech synthesis and transcription settings.
+    #[must_use]
+    pub fn eleven_labs() -> ElevenLabs {
+        ElevenLabs::default()
+    }
+
+    /// xAI Grok text and image settings.
+    #[must_use]
+    pub fn xai() -> Xai {
+        Xai::default()
+    }
+
     /// An OpenAI-compatible Chat Completions endpoint at `base_url`.
     #[must_use]
     pub fn openai_compatible(base_url: impl Into<String>) -> OpenAiCompatible {
@@ -316,7 +363,7 @@ impl ProviderConfig {
         CustomProvider::new(driver)
     }
 
-    /// The driver's name, such as `anthropic`, `openai`, `gemini`, or `laravel-cloud`.
+    /// The driver's name, such as `anthropic`, `openai`, `gemini`, `eleven`, `xai`, or `laravel-cloud`.
     #[must_use]
     pub fn driver(&self) -> &str {
         match self {
@@ -325,6 +372,8 @@ impl ProviderConfig {
             Self::Gemini(_) => "gemini",
             Self::LaravelCloud(_) => "laravel-cloud",
             Self::TypeSafe(_) => "typesafe",
+            Self::ElevenLabs(_) => "eleven",
+            Self::Xai(_) => "xai",
             Self::OpenAiCompatible(_) => "openai_compatible",
             Self::Failover(_) => "failover",
             Self::Custom(custom) => &custom.driver,
@@ -350,9 +399,10 @@ impl ProviderConfig {
             Self::OpenAi(c) => Some(&c.default_model),
             Self::Gemini(c) => Some(&c.default_model),
             Self::LaravelCloud(c) => Some(&c.default_model),
+            Self::Xai(c) => Some(&c.default_model),
             Self::OpenAiCompatible(c) => Some(&c.default_model),
             Self::Custom(c) => c.default_model.as_deref(),
-            Self::TypeSafe(_) | Self::Failover(_) => None,
+            Self::TypeSafe(_) | Self::ElevenLabs(_) | Self::Failover(_) => None,
         }
     }
 
@@ -370,9 +420,10 @@ impl ProviderConfig {
             Self::OpenAi(c) => Some(&c.cheapest_model),
             Self::Gemini(c) => Some(&c.cheapest_model),
             Self::LaravelCloud(c) => Some(&c.cheapest_model),
+            Self::Xai(c) => Some(&c.cheapest_model),
             Self::OpenAiCompatible(c) => Some(c.cheapest_model.as_deref().unwrap_or(&c.default_model)),
             Self::Custom(c) => c.cheapest_model.as_deref().or(c.default_model.as_deref()),
-            Self::TypeSafe(_) | Self::Failover(_) => None,
+            Self::TypeSafe(_) | Self::ElevenLabs(_) | Self::Failover(_) => None,
         }
     }
 
@@ -384,9 +435,10 @@ impl ProviderConfig {
             Self::OpenAi(c) => Some(&c.smartest_model),
             Self::Gemini(c) => Some(&c.smartest_model),
             Self::LaravelCloud(c) => Some(&c.smartest_model),
+            Self::Xai(c) => Some(&c.smartest_model),
             Self::OpenAiCompatible(c) => Some(c.smartest_model.as_deref().unwrap_or(&c.default_model)),
             Self::Custom(c) => c.smartest_model.as_deref().or(c.default_model.as_deref()),
-            Self::TypeSafe(_) | Self::Failover(_) => None,
+            Self::TypeSafe(_) | Self::ElevenLabs(_) | Self::Failover(_) => None,
         }
     }
 
@@ -398,7 +450,12 @@ impl ProviderConfig {
             Self::Gemini(c) => Some(&c.embedding_model),
             Self::LaravelCloud(c) => Some(&c.embedding_model),
             Self::OpenAiCompatible(c) => c.embedding_model.as_deref(),
-            Self::Anthropic(_) | Self::TypeSafe(_) | Self::Failover(_) | Self::Custom(_) => None,
+            Self::Anthropic(_)
+            | Self::TypeSafe(_)
+            | Self::ElevenLabs(_)
+            | Self::Xai(_)
+            | Self::Failover(_)
+            | Self::Custom(_) => None,
         }
     }
 
@@ -410,7 +467,12 @@ impl ProviderConfig {
             Self::Gemini(c) => c.embedding_dimensions,
             Self::LaravelCloud(c) => c.embedding_dimensions,
             Self::OpenAiCompatible(c) => c.embedding_dimensions,
-            Self::Anthropic(_) | Self::TypeSafe(_) | Self::Failover(_) | Self::Custom(_) => None,
+            Self::Anthropic(_)
+            | Self::TypeSafe(_)
+            | Self::ElevenLabs(_)
+            | Self::Xai(_)
+            | Self::Failover(_)
+            | Self::Custom(_) => None,
         }
     }
 
@@ -421,9 +483,64 @@ impl ProviderConfig {
             Self::LaravelCloud(c) => Some(&c.classification_model),
             Self::TypeSafe(c) => Some(&c.classification_model),
             Self::Gemini(c) => Some(&c.classification_model),
-            Self::Anthropic(_) | Self::OpenAi(_) | Self::OpenAiCompatible(_) | Self::Failover(_) | Self::Custom(_) => {
-                None
-            }
+            Self::Anthropic(_)
+            | Self::OpenAi(_)
+            | Self::ElevenLabs(_)
+            | Self::Xai(_)
+            | Self::OpenAiCompatible(_)
+            | Self::Failover(_)
+            | Self::Custom(_) => None,
+        }
+    }
+
+    /// The provider's default image generation model, if it supports image generation.
+    #[must_use]
+    pub fn image_model(&self) -> Option<&str> {
+        match self {
+            Self::OpenAi(c) => Some(&c.image_model),
+            Self::Gemini(c) => Some(&c.image_model),
+            Self::Xai(c) => Some(&c.image_model),
+            Self::OpenAiCompatible(c) => c.image_model.as_deref(),
+            Self::Anthropic(_)
+            | Self::LaravelCloud(_)
+            | Self::TypeSafe(_)
+            | Self::ElevenLabs(_)
+            | Self::Failover(_)
+            | Self::Custom(_) => None,
+        }
+    }
+
+    /// The provider's default audio (TTS) model, if it supports audio generation.
+    #[must_use]
+    pub fn audio_model(&self) -> Option<&str> {
+        match self {
+            Self::OpenAi(c) => Some(&c.audio_model),
+            Self::Gemini(c) => Some(&c.audio_model),
+            Self::ElevenLabs(c) => Some(&c.audio_model),
+            Self::OpenAiCompatible(c) => c.audio_model.as_deref(),
+            Self::Anthropic(_)
+            | Self::LaravelCloud(_)
+            | Self::TypeSafe(_)
+            | Self::Xai(_)
+            | Self::Failover(_)
+            | Self::Custom(_) => None,
+        }
+    }
+
+    /// The provider's default transcription (STT) model, if it supports transcription.
+    #[must_use]
+    pub fn transcription_model(&self) -> Option<&str> {
+        match self {
+            Self::OpenAi(c) => Some(&c.transcription_model),
+            Self::Gemini(c) => Some(&c.transcription_model),
+            Self::ElevenLabs(c) => Some(&c.transcription_model),
+            Self::OpenAiCompatible(c) => c.transcription_model.as_deref(),
+            Self::Anthropic(_)
+            | Self::LaravelCloud(_)
+            | Self::TypeSafe(_)
+            | Self::Xai(_)
+            | Self::Failover(_)
+            | Self::Custom(_) => None,
         }
     }
 }
@@ -584,6 +701,12 @@ pub struct OpenAi {
     pub embedding_model: String,
     /// Optional default dimensionality for embeddings (`None` uses the model's native dimensions).
     pub embedding_dimensions: Option<u32>,
+    /// Default model used for image generation (`OPENAI_IMAGE_MODEL`).
+    pub image_model: String,
+    /// Default model used for audio generation (`OPENAI_AUDIO_MODEL`).
+    pub audio_model: String,
+    /// Default model used for transcription (`OPENAI_TRANSCRIPTION_MODEL`).
+    pub transcription_model: String,
 }
 
 impl Default for OpenAi {
@@ -598,6 +721,9 @@ impl Default for OpenAi {
             smartest_model: "gpt-6.3-astra".to_owned(),
             embedding_model: "text-embedding-3-small".to_owned(),
             embedding_dimensions: None,
+            image_model: "gpt-image-2.5-flare".to_owned(),
+            audio_model: "gpt-4o-mini-tts".to_owned(),
+            transcription_model: "gpt-transcribe".to_owned(),
         }
     }
 }
@@ -638,6 +764,18 @@ impl OpenAi {
                 .filter(|m| !m.is_empty())
                 .unwrap_or(defaults.embedding_model),
             embedding_dimensions: env.get::<u32>("OPENAI_EMBEDDING_DIMENSIONS"),
+            image_model: env
+                .get::<String>("OPENAI_IMAGE_MODEL")
+                .filter(|m| !m.is_empty())
+                .unwrap_or(defaults.image_model),
+            audio_model: env
+                .get::<String>("OPENAI_AUDIO_MODEL")
+                .filter(|m| !m.is_empty())
+                .unwrap_or(defaults.audio_model),
+            transcription_model: env
+                .get::<String>("OPENAI_TRANSCRIPTION_MODEL")
+                .filter(|m| !m.is_empty())
+                .unwrap_or(defaults.transcription_model),
         }
     }
 
@@ -703,6 +841,27 @@ impl OpenAi {
         self.embedding_dimensions = Some(dimensions);
         self
     }
+
+    /// Set the default image generation model ID.
+    #[must_use]
+    pub fn image_model(mut self, model: impl Into<String>) -> Self {
+        self.image_model = model.into();
+        self
+    }
+
+    /// Set the default audio (TTS) model ID.
+    #[must_use]
+    pub fn audio_model(mut self, model: impl Into<String>) -> Self {
+        self.audio_model = model.into();
+        self
+    }
+
+    /// Set the default transcription (STT) model ID.
+    #[must_use]
+    pub fn transcription_model(mut self, model: impl Into<String>) -> Self {
+        self.transcription_model = model.into();
+        self
+    }
 }
 
 impl fmt::Debug for OpenAi {
@@ -718,6 +877,9 @@ impl fmt::Debug for OpenAi {
             .field("smartest_model", &self.smartest_model)
             .field("embedding_model", &self.embedding_model)
             .field("embedding_dimensions", &self.embedding_dimensions)
+            .field("image_model", &self.image_model)
+            .field("audio_model", &self.audio_model)
+            .field("transcription_model", &self.transcription_model)
             .finish()
     }
 }
@@ -755,6 +917,12 @@ pub struct Gemini {
     pub embedding_dimensions: Option<u32>,
     /// Default model used for classification (`GEMINI_CLASSIFICATION_MODEL`).
     pub classification_model: String,
+    /// Default model used for image generation (`GEMINI_IMAGE_MODEL`).
+    pub image_model: String,
+    /// Default model used for audio generation (`GEMINI_AUDIO_MODEL`).
+    pub audio_model: String,
+    /// Default model used for transcription (`GEMINI_TRANSCRIPTION_MODEL`).
+    pub transcription_model: String,
 }
 
 impl Default for Gemini {
@@ -769,6 +937,9 @@ impl Default for Gemini {
             embedding_model: "gemini-embedding-2".to_owned(),
             embedding_dimensions: None,
             classification_model: "gemini-decision-2".to_owned(),
+            image_model: "gemini-3.1-flash-image".to_owned(),
+            audio_model: "gemini-3.8-flash-lite-tts".to_owned(),
+            transcription_model: "gemini-3.5-transcribe".to_owned(),
         }
     }
 }
@@ -813,6 +984,18 @@ impl Gemini {
                 .get::<String>("GEMINI_CLASSIFICATION_MODEL")
                 .filter(|m| !m.is_empty())
                 .unwrap_or(defaults.classification_model),
+            image_model: env
+                .get::<String>("GEMINI_IMAGE_MODEL")
+                .filter(|m| !m.is_empty())
+                .unwrap_or(defaults.image_model),
+            audio_model: env
+                .get::<String>("GEMINI_AUDIO_MODEL")
+                .filter(|m| !m.is_empty())
+                .unwrap_or(defaults.audio_model),
+            transcription_model: env
+                .get::<String>("GEMINI_TRANSCRIPTION_MODEL")
+                .filter(|m| !m.is_empty())
+                .unwrap_or(defaults.transcription_model),
         }
     }
 
@@ -878,6 +1061,27 @@ impl Gemini {
         self.classification_model = model.into();
         self
     }
+
+    /// Set the default image generation model ID.
+    #[must_use]
+    pub fn image_model(mut self, model: impl Into<String>) -> Self {
+        self.image_model = model.into();
+        self
+    }
+
+    /// Set the default audio (TTS) model ID.
+    #[must_use]
+    pub fn audio_model(mut self, model: impl Into<String>) -> Self {
+        self.audio_model = model.into();
+        self
+    }
+
+    /// Set the default transcription (STT) model ID.
+    #[must_use]
+    pub fn transcription_model(mut self, model: impl Into<String>) -> Self {
+        self.transcription_model = model.into();
+        self
+    }
 }
 
 impl fmt::Debug for Gemini {
@@ -893,6 +1097,9 @@ impl fmt::Debug for Gemini {
             .field("embedding_model", &self.embedding_model)
             .field("embedding_dimensions", &self.embedding_dimensions)
             .field("classification_model", &self.classification_model)
+            .field("image_model", &self.image_model)
+            .field("audio_model", &self.audio_model)
+            .field("transcription_model", &self.transcription_model)
             .finish()
     }
 }
@@ -1194,6 +1401,266 @@ impl From<TypeSafe> for ProviderConfig {
     }
 }
 
+/// Settings for ElevenLabs' speech synthesis and transcription API (`eleven`).
+///
+/// Reads `ELEVENLABS_API_KEY`, `ELEVENLABS_URL` (or `ELEVENLABS_BASE_URL`),
+/// `ELEVENLABS_AUDIO_MODEL`, and `ELEVENLABS_TRANSCRIPTION_MODEL`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ElevenLabs {
+    /// API key sent in `xi-api-key`.
+    pub api_key: Option<String>,
+    /// API base URL. Defaults to `https://api.elevenlabs.io/v1`.
+    pub base_url: String,
+    /// Extra HTTP headers sent on every request.
+    pub headers: BTreeMap<String, String>,
+    /// Default model used for audio generation (`ELEVENLABS_AUDIO_MODEL`).
+    pub audio_model: String,
+    /// Default model used for transcription (`ELEVENLABS_TRANSCRIPTION_MODEL`).
+    pub transcription_model: String,
+}
+
+impl Default for ElevenLabs {
+    fn default() -> Self {
+        Self {
+            api_key: None,
+            base_url: "https://api.elevenlabs.io/v1".to_owned(),
+            headers: BTreeMap::new(),
+            audio_model: "eleven_multilingual_v2".to_owned(),
+            transcription_model: "scribe_v2".to_owned(),
+        }
+    }
+}
+
+impl ElevenLabs {
+    /// Build ElevenLabs settings with `api_key` (useful for runtime / BYOK overrides).
+    #[must_use]
+    pub fn with_api_key(api_key: impl Into<String>) -> Self {
+        Self::default().api_key(api_key)
+    }
+
+    /// Read ElevenLabs settings from `env`.
+    #[must_use]
+    pub fn from_env(env: &Env) -> Self {
+        let defaults = Self::default();
+        Self {
+            api_key: env.get::<String>("ELEVENLABS_API_KEY").filter(|k| !k.is_empty()),
+            base_url: env
+                .get::<String>("ELEVENLABS_URL")
+                .or_else(|| env.get::<String>("ELEVENLABS_BASE_URL"))
+                .filter(|u| !u.is_empty())
+                .unwrap_or(defaults.base_url),
+            headers: BTreeMap::new(),
+            audio_model: env
+                .get::<String>("ELEVENLABS_AUDIO_MODEL")
+                .filter(|m| !m.is_empty())
+                .unwrap_or(defaults.audio_model),
+            transcription_model: env
+                .get::<String>("ELEVENLABS_TRANSCRIPTION_MODEL")
+                .filter(|m| !m.is_empty())
+                .unwrap_or(defaults.transcription_model),
+        }
+    }
+
+    /// Set the API key sent in `xi-api-key`.
+    #[must_use]
+    pub fn api_key(mut self, api_key: impl Into<String>) -> Self {
+        self.api_key = Some(api_key.into());
+        self
+    }
+
+    /// Set the API base URL.
+    #[must_use]
+    pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = base_url.into();
+        self
+    }
+
+    /// Set the default audio (TTS) model ID.
+    #[must_use]
+    pub fn audio_model(mut self, model: impl Into<String>) -> Self {
+        self.audio_model = model.into();
+        self
+    }
+
+    /// Set the default transcription (STT) model ID.
+    #[must_use]
+    pub fn transcription_model(mut self, model: impl Into<String>) -> Self {
+        self.transcription_model = model.into();
+        self
+    }
+
+    /// Add an extra HTTP header sent with every request.
+    #[must_use]
+    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.insert(name.into(), value.into());
+        self
+    }
+}
+
+impl fmt::Debug for ElevenLabs {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ElevenLabs")
+            .field("api_key", &self.api_key.as_ref().map(|_| "[redacted]"))
+            .field("base_url", &self.base_url)
+            .field("headers", &self.headers.keys().collect::<Vec<_>>())
+            .field("audio_model", &self.audio_model)
+            .field("transcription_model", &self.transcription_model)
+            .finish()
+    }
+}
+
+impl From<ElevenLabs> for ProviderConfig {
+    fn from(config: ElevenLabs) -> Self {
+        Self::ElevenLabs(config)
+    }
+}
+
+/// Settings for xAI's Grok text and image generation API (`xai`).
+///
+/// Reads `XAI_API_KEY`, `XAI_URL` (or `XAI_BASE_URL`), `XAI_MODEL`, `XAI_CHEAPEST_MODEL`,
+/// `XAI_SMARTEST_MODEL`, and `XAI_IMAGE_MODEL`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Xai {
+    /// API key sent as `Authorization: Bearer <key>`.
+    pub api_key: Option<String>,
+    /// API base URL. Defaults to `https://api.x.ai/v1`.
+    pub base_url: String,
+    /// Extra HTTP headers sent on every request.
+    pub headers: BTreeMap<String, String>,
+    /// Default model when none is named.
+    pub default_model: String,
+    /// Model used for [`Model::Cheapest`].
+    pub cheapest_model: String,
+    /// Model used for [`Model::Smartest`].
+    pub smartest_model: String,
+    /// Default model used for image generation (`XAI_IMAGE_MODEL`).
+    pub image_model: String,
+}
+
+impl Default for Xai {
+    fn default() -> Self {
+        Self {
+            api_key: None,
+            base_url: "https://api.x.ai/v1".to_owned(),
+            headers: BTreeMap::new(),
+            default_model: "grok-4.7".to_owned(),
+            cheapest_model: "grok-4.20-non-reasoning".to_owned(),
+            smartest_model: "grok-4.7".to_owned(),
+            image_model: "grok-imagine-image-2.0".to_owned(),
+        }
+    }
+}
+
+impl Xai {
+    /// Build xAI settings with `api_key` (useful for runtime / BYOK overrides).
+    #[must_use]
+    pub fn with_api_key(api_key: impl Into<String>) -> Self {
+        Self::default().api_key(api_key)
+    }
+
+    /// Read xAI settings from `env`.
+    #[must_use]
+    pub fn from_env(env: &Env) -> Self {
+        let defaults = Self::default();
+        Self {
+            api_key: env.get::<String>("XAI_API_KEY").filter(|k| !k.is_empty()),
+            base_url: env
+                .get::<String>("XAI_URL")
+                .or_else(|| env.get::<String>("XAI_BASE_URL"))
+                .filter(|u| !u.is_empty())
+                .unwrap_or(defaults.base_url),
+            headers: BTreeMap::new(),
+            default_model: env
+                .get::<String>("XAI_MODEL")
+                .filter(|m| !m.is_empty())
+                .unwrap_or(defaults.default_model),
+            cheapest_model: env
+                .get::<String>("XAI_CHEAPEST_MODEL")
+                .filter(|m| !m.is_empty())
+                .unwrap_or(defaults.cheapest_model),
+            smartest_model: env
+                .get::<String>("XAI_SMARTEST_MODEL")
+                .filter(|m| !m.is_empty())
+                .unwrap_or(defaults.smartest_model),
+            image_model: env
+                .get::<String>("XAI_IMAGE_MODEL")
+                .filter(|m| !m.is_empty())
+                .unwrap_or(defaults.image_model),
+        }
+    }
+
+    /// Set the API key sent as a bearer token.
+    #[must_use]
+    pub fn api_key(mut self, api_key: impl Into<String>) -> Self {
+        self.api_key = Some(api_key.into());
+        self
+    }
+
+    /// Set the API base URL.
+    #[must_use]
+    pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = base_url.into();
+        self
+    }
+
+    /// Set the default text model ID.
+    #[must_use]
+    pub fn default_model(mut self, model: impl Into<String>) -> Self {
+        self.default_model = model.into();
+        self
+    }
+
+    /// Set the model used for [`Model::Cheapest`].
+    #[must_use]
+    pub fn cheapest_model(mut self, model: impl Into<String>) -> Self {
+        self.cheapest_model = model.into();
+        self
+    }
+
+    /// Set the model used for [`Model::Smartest`].
+    #[must_use]
+    pub fn smartest_model(mut self, model: impl Into<String>) -> Self {
+        self.smartest_model = model.into();
+        self
+    }
+
+    /// Set the default image generation model ID.
+    #[must_use]
+    pub fn image_model(mut self, model: impl Into<String>) -> Self {
+        self.image_model = model.into();
+        self
+    }
+
+    /// Add an extra HTTP header sent with every request.
+    #[must_use]
+    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.insert(name.into(), value.into());
+        self
+    }
+}
+
+impl fmt::Debug for Xai {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Xai")
+            .field("api_key", &self.api_key.as_ref().map(|_| "[redacted]"))
+            .field("base_url", &self.base_url)
+            .field("headers", &self.headers.keys().collect::<Vec<_>>())
+            .field("default_model", &self.default_model)
+            .field("cheapest_model", &self.cheapest_model)
+            .field("smartest_model", &self.smartest_model)
+            .field("image_model", &self.image_model)
+            .finish()
+    }
+}
+
+impl From<Xai> for ProviderConfig {
+    fn from(config: Xai) -> Self {
+        Self::Xai(config)
+    }
+}
+
 /// Settings for an OpenAI Chat Completions compatible endpoint (Ollama, Groq, DeepSeek, Mistral,
 /// OpenRouter, xAI, vLLM, LM Studio).
 #[derive(Clone, PartialEq, Eq)]
@@ -1212,6 +1679,12 @@ pub struct OpenAiCompatible {
     pub embedding_model: Option<String>,
     /// Optional default dimensionality for embeddings (`None` omits `dimensions` on the wire).
     pub embedding_dimensions: Option<u32>,
+    /// Optional default image generation model ID.
+    pub image_model: Option<String>,
+    /// Optional default audio (TTS) model ID.
+    pub audio_model: Option<String>,
+    /// Optional default transcription (STT) model ID.
+    pub transcription_model: Option<String>,
     /// Extra HTTP headers sent on every request.
     pub headers: BTreeMap<String, String>,
 }
@@ -1228,6 +1701,9 @@ impl OpenAiCompatible {
             smartest_model: None,
             embedding_model: None,
             embedding_dimensions: None,
+            image_model: None,
+            audio_model: None,
+            transcription_model: None,
             headers: BTreeMap::new(),
         }
     }
@@ -1307,6 +1783,27 @@ impl OpenAiCompatible {
         self.embedding_dimensions = Some(dimensions);
         self
     }
+
+    /// Set the default image generation model ID.
+    #[must_use]
+    pub fn image_model(mut self, model: impl Into<String>) -> Self {
+        self.image_model = Some(model.into());
+        self
+    }
+
+    /// Set the default audio (TTS) model ID.
+    #[must_use]
+    pub fn audio_model(mut self, model: impl Into<String>) -> Self {
+        self.audio_model = Some(model.into());
+        self
+    }
+
+    /// Set the default transcription (STT) model ID.
+    #[must_use]
+    pub fn transcription_model(mut self, model: impl Into<String>) -> Self {
+        self.transcription_model = Some(model.into());
+        self
+    }
 }
 
 impl fmt::Debug for OpenAiCompatible {
@@ -1320,6 +1817,9 @@ impl fmt::Debug for OpenAiCompatible {
             .field("smartest_model", &self.smartest_model)
             .field("embedding_model", &self.embedding_model)
             .field("embedding_dimensions", &self.embedding_dimensions)
+            .field("image_model", &self.image_model)
+            .field("audio_model", &self.audio_model)
+            .field("transcription_model", &self.transcription_model)
             .field("headers", &self.headers.keys().collect::<Vec<_>>())
             .finish()
     }

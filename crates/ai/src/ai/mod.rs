@@ -4,6 +4,8 @@ pub mod config;
 pub mod events;
 
 mod agent;
+mod audio;
+mod audio_fake;
 mod classification;
 mod classification_fake;
 mod conversation;
@@ -11,7 +13,10 @@ mod embedding_fake;
 mod embeddings;
 mod error;
 mod fake;
+mod image;
+mod image_fake;
 mod loop_runner;
+mod media;
 mod message;
 mod provider;
 mod providers;
@@ -20,6 +25,8 @@ mod schema;
 mod step;
 mod stream;
 mod tool;
+mod transcription;
+mod transcription_fake;
 
 #[cfg(feature = "database")]
 pub use laravel_rust_ai_macros::tables;
@@ -28,6 +35,8 @@ pub use laravel_rust_ai_macros::{Choice, Classify, Schema, agent, tool, tools};
 pub use agent::{
     Agent, AgentOptions, AnonymousAgent, PendingPrompt, Response, Steering, SteeringHandle, SteeringOutcome, steering,
 };
+pub use audio::{AudioResponse, PendingAudio, Voice, audio};
+pub use audio_fake::{AudioFake, RecordedAudio, fake_audio};
 pub use classification::{
     BooleanAnswer, BooleanQuestion, Choice, ChoiceAnswer, ChoiceOption, ChoiceQuestion, ClassificationAnswer,
     ClassificationAnswers, ClassificationInput, ClassificationResponse, Classify, IntoChoiceOptions, IntoScoreLevels,
@@ -49,6 +58,9 @@ pub use error::{
     RateLimited, TooManySteps,
 };
 pub use fake::{AgentFake, AiFake, RecordedPrompt, Reply, fake};
+pub use image::{GeneratedImage, ImageQuality, ImageResponse, ImageSize, ImageUsage, PendingImage, image};
+pub use image_fake::{ImagesFake, RecordedImage, fake_images};
+pub use media::PendingMediaStore;
 pub use message::{
     Attachment, AttachmentSource, Citation, ContentPart, FinishReason, Message, ReasoningEffort, ReplayBlock, Role,
     StoppedBy, Usage,
@@ -79,6 +91,10 @@ pub use tool::{
     Approval, Decision, Decisions, FailedToolCall, FailedToolCallKind, IntoTool, PendingApproval, ProviderTool, Tool,
     ToolCall, ToolChoice, ToolContext, ToolDefinition, ToolOutput, ToolResult, Tools,
 };
+pub use transcription::{
+    PendingTranscription, TranscriptionResponse, TranscriptionSegment, TranscriptionUsage, transcribe,
+};
+pub use transcription_fake::{RecordedTranscription, TranscriptionsFake, fake_transcriptions};
 
 pub use crate::__ai_middleware as middleware;
 

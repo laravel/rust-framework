@@ -637,7 +637,9 @@ fn encode_messages(provider: &str, messages: &[Message]) -> Vec<Value> {
                                     "type": "url",
                                     "url": url,
                                 }),
-                                AttachmentSource::Path { .. } | AttachmentSource::Storage { .. } => {
+                                AttachmentSource::Path { .. }
+                                | AttachmentSource::Storage { .. }
+                                | AttachmentSource::Upload { .. } => {
                                     unreachable!("attachments are resolved before provider dispatch")
                                 }
                             };

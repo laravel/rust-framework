@@ -6,6 +6,8 @@
     - [Anthropic](#anthropic)
     - [OpenAI](#openai)
     - [Gemini](#gemini)
+    - [ElevenLabs](#elevenlabs)
+    - [xAI](#xai)
     - [TypeSafe](#typesafe)
     - [Ollama](#ollama)
     - [Default models](#default-models)
@@ -52,16 +54,28 @@
     - [Typed classification structs](#typed-classification-structs)
     - [Multimodal and structured inputs](#multimodal-and-structured-inputs)
     - [Classification providers and failover](#classification-providers-and-failover)
+- [Images](#images)
+    - [Generating and editing images](#generating-and-editing-images)
+    - [Storing images](#storing-images)
+- [Audio](#audio)
+    - [Generating speech](#generating-speech)
+    - [Storing audio](#storing-audio)
+- [Transcriptions](#transcriptions)
+    - [Transcribing audio](#transcribing-audio)
+    - [Speaker diarization](#speaker-diarization)
 - [Events and tracing](#events-and-tracing)
 - [Testing](#testing)
     - [Testing agents](#testing-agents)
     - [Testing embeddings](#testing-embeddings)
     - [Testing classification](#testing-classification)
+    - [Testing images](#testing-images)
+    - [Testing audio](#testing-audio)
+    - [Testing transcriptions](#testing-transcriptions)
 
 <a name="introduction"></a>
 ## Introduction
 
-The `laravel::ai` module gives your application a unified interface for text generation, structured output, tool calling, streaming, multi-step agents, and vector embeddings across AI providers like OpenAI, Anthropic, and Google Gemini. For example, a customer support application can define an agent with instructions and tools, then prompt it anywhere in your application:
+The `laravel::ai` module gives your application a unified interface for text generation, structured output, tool calling, streaming, multi-step agents, vector embeddings, classification, image generation, speech synthesis, and audio transcription across providers like OpenAI, Anthropic, Google Gemini, ElevenLabs, and xAI. For example, a customer support application can define an agent with instructions and tools, then prompt it anywhere in your application:
 
 ```rust
 use laravel::ai;
@@ -108,12 +122,15 @@ AI support is an optional Cargo feature so applications that do not use it pay z
 laravel-rust = { version = "1", features = ["ai"] }
 ```
 
-Laravel reads provider settings from your `.env` file. Set `AI_PROVIDER` to choose the default text provider (`anthropic`, `openai`, `gemini`, `laravel-cloud`, `ollama`, or a custom name you register in configuration), `AI_EMBEDDINGS_PROVIDER` to choose the default embeddings provider, and `AI_CLASSIFICATION_PROVIDER` to choose the default classification provider. When unset, `AI_PROVIDER` defaults to `anthropic`, `AI_EMBEDDINGS_PROVIDER` defaults to `openai`, and `AI_CLASSIFICATION_PROVIDER` defaults to `laravel-cloud`:
+Laravel reads provider settings from your `.env` file. Set `AI_PROVIDER` to choose the default text provider (`anthropic`, `openai`, `gemini`, `xai`, `laravel-cloud`, `ollama`, or a custom name you register in configuration). You may also choose separate default providers for embeddings (`AI_EMBEDDINGS_PROVIDER`), classification (`AI_CLASSIFICATION_PROVIDER`), image generation (`AI_IMAGES_PROVIDER`), audio generation (`AI_AUDIO_PROVIDER`), and transcription (`AI_TRANSCRIPTION_PROVIDER`):
 
 ```ini
 AI_PROVIDER=anthropic
 AI_EMBEDDINGS_PROVIDER=openai
 AI_CLASSIFICATION_PROVIDER=laravel-cloud
+AI_IMAGES_PROVIDER=gemini
+AI_AUDIO_PROVIDER=openai
+AI_TRANSCRIPTION_PROVIDER=openai
 ```
 
 <a name="laravel-cloud"></a>
@@ -161,7 +178,7 @@ OPENAI_API_KEY=your-api-key
 OPENAI_MODEL=gpt-6.2-sol
 ```
 
-Override the tier models with `OPENAI_CHEAPEST_MODEL` and `OPENAI_SMARTEST_MODEL`, or set the default embeddings model and dimensions with `OPENAI_EMBEDDING_MODEL` (defaults to `text-embedding-3-small`) and `OPENAI_EMBEDDING_DIMENSIONS`.
+Override the tier models with `OPENAI_CHEAPEST_MODEL` and `OPENAI_SMARTEST_MODEL`, set the default embeddings model and dimensions with `OPENAI_EMBEDDING_MODEL` (defaults to `text-embedding-3-small`) and `OPENAI_EMBEDDING_DIMENSIONS`, or override the default media models with `OPENAI_IMAGE_MODEL`, `OPENAI_AUDIO_MODEL`, and `OPENAI_TRANSCRIPTION_MODEL`.
 
 <a name="gemini"></a>
 ### Gemini
@@ -174,7 +191,33 @@ GEMINI_API_KEY=your-api-key
 GEMINI_MODEL=gemini-4-neon
 ```
 
-Override the tier models with `GEMINI_CHEAPEST_MODEL` and `GEMINI_SMARTEST_MODEL`, override the embeddings model with `GEMINI_EMBEDDING_MODEL` (defaults to `gemini-embedding-2`), override the classification model with `GEMINI_CLASSIFICATION_MODEL` (defaults to `gemini-decision-2`), or set `GEMINI_URL` to use a custom base URL.
+Override the tier models with `GEMINI_CHEAPEST_MODEL` and `GEMINI_SMARTEST_MODEL`, override the embeddings or classification models with `GEMINI_EMBEDDING_MODEL` (defaults to `gemini-embedding-2`) and `GEMINI_CLASSIFICATION_MODEL` (defaults to `gemini-decision-2`), override the media models with `GEMINI_IMAGE_MODEL`, `GEMINI_AUDIO_MODEL`, and `GEMINI_TRANSCRIPTION_MODEL`, or set `GEMINI_URL` to use a custom base URL.
+
+<a name="elevenlabs"></a>
+### ElevenLabs
+
+To generate speech or transcribe audio with ElevenLabs, set `ELEVENLABS_API_KEY` and point `AI_AUDIO_PROVIDER` or `AI_TRANSCRIPTION_PROVIDER` at `eleven`:
+
+```ini
+AI_AUDIO_PROVIDER=eleven
+AI_TRANSCRIPTION_PROVIDER=eleven
+ELEVENLABS_API_KEY=your-api-key
+```
+
+You may override the default models with `ELEVENLABS_AUDIO_MODEL` (defaults to `eleven_multilingual_v2`) and `ELEVENLABS_TRANSCRIPTION_MODEL` (defaults to `scribe_v2`), or set `ELEVENLABS_URL` to target a custom base URL. ElevenLabs supports audio generation and transcription only.
+
+<a name="xai"></a>
+### xAI
+
+To generate text or images with xAI's Grok models, set `XAI_API_KEY` and point `AI_PROVIDER` or `AI_IMAGES_PROVIDER` at `xai`:
+
+```ini
+AI_PROVIDER=xai
+AI_IMAGES_PROVIDER=xai
+XAI_API_KEY=your-api-key
+```
+
+You may override the default and tier text models with `XAI_MODEL`, `XAI_CHEAPEST_MODEL`, and `XAI_SMARTEST_MODEL`, override the image model with `XAI_IMAGE_MODEL` (defaults to `grok-imagine-image-2.0`), or set `XAI_URL` to target a custom base URL.
 
 <a name="typesafe"></a>
 ### TypeSafe
@@ -212,6 +255,7 @@ Each built-in provider defines default text models for the `Model::Cheapest`, `M
 | Anthropic | Haiku 5.5 | Sonnet 5.5 | Fable 5.2 |
 | OpenAI | GPT-6 Luna | GPT-6.2 Sol | GPT-6.3 Astra |
 | Gemini | 3.5 Flash-Lite | 4 Hydrogen | 4 Carbon |
+| xAI | Grok 4.20 Non-Reasoning | Grok 4.7 | Grok 4.7 |
 | Ollama | Llama 3.2 | Llama 3.2 | Llama 3.2 |
 
 Providers that support [embeddings](#embeddings) also define a default embedding model:
@@ -230,6 +274,15 @@ Providers that support [classification](#classification) define a default decisi
 | Laravel Cloud | `cloudflare/clef-2` |
 | TypeSafe | `jev-1.14` |
 | Gemini | `gemini-decision-2` |
+
+Providers that support [images](#images), [audio](#audio), or [transcriptions](#transcriptions) define default media models:
+
+| Provider | Images | Audio | Transcriptions |
+| --- | --- | --- | --- |
+| OpenAI | `gpt-image-2.5-flare` | `gpt-4o-mini-tts` | `gpt-transcribe` |
+| Gemini | `gemini-3.1-flash-image` | `gemini-3.8-flash-lite-tts` | `gemini-3.5-transcribe` |
+| ElevenLabs | - | `eleven_multilingual_v2` | `scribe_v2` |
+| xAI | `grok-imagine-image-2.0` | - | - |
 
 <a name="providers-and-failover"></a>
 ### Providers and failover
@@ -522,21 +575,21 @@ let report = Attachment::from_storage_disk("s3", "reports/q1.pdf");
 let terms = Attachment::from_path("resources/terms.pdf");
 ```
 
-To attach an [uploaded file](requests.md#files) from a multipart form submission, pass a reference to the `UploadedFile` into `Attachment::from_upload`:
+To attach an [uploaded file](requests.md#files) from a multipart form submission, pass `&input.receipt` directly to `.attach(...)`. Laravel reads the upload lazily when the request runs, and the same works across `ai::embed`, `ai::classify`, `ai::image`, and `ai::transcribe`:
 
 ```rust
-use laravel::ai::{self, Attachment};
-
-let receipt = Attachment::from_upload(&input.receipt).await?;
+use laravel::ai;
 
 let response = ai::prompt("Extract the merchant name and total from this receipt.")
-    .attach(receipt)
+    .attach(&input.receipt)
     .await?;
 ```
 
-When you need to customize the display filename or override the inferred MIME type on any attachment, chain `.name(...)` and `.content_type(...)`:
+If you need to customize the filename or MIME type on an upload before sending it, wrap it with `Attachment::from_upload(&input.receipt)` and chain `.name(...)` or `.content_type(...)`:
 
 ```rust
+use laravel::ai::Attachment;
+
 let invoice = Attachment::from_storage("exports/42.bin")
     .name("invoice-42.pdf")
     .content_type("application/pdf");
@@ -2420,21 +2473,238 @@ let direct = ai::classify(&ticket.body)
     .await?;
 ```
 
+<a name="images"></a>
+## Images
+
+The `ai::image` helper generates and edits images through `gemini`, `openai`, `xai`, or any `OpenAiCompatible` provider. For example, a publishing application can generate a cover illustration for a new post and read its raw bytes or MIME type from the returned `ImageResponse`:
+
+```rust
+use laravel::ai;
+
+let image = ai::image("A warm watercolor illustration of a coffee shop at sunrise")
+    .await?;
+
+let bytes = image.bytes();
+let mime_type = image.mime_type();
+```
+
+<a name="generating-and-editing-images"></a>
+### Generating and editing images
+
+Control the image's aspect ratio with `.square()`, `.portrait()`, `.landscape()`, or `.size("16:9")`, and choose the output quality with `ImageQuality::Low`, `ImageQuality::Medium`, or `ImageQuality::High`. Because image generation can take longer than a text call, `.timeout(...)` defaults to 120 seconds and accepts any duration span:
+
+```rust
+use laravel::ai::{self, ImageQuality};
+use laravel::time::ToSpan;
+
+let image = ai::image("A donut sitting on a sunlit kitchen counter")
+    .landscape()
+    .quality(ImageQuality::High)
+    .timeout(90.seconds())
+    .await?;
+```
+
+To edit an existing image or guide the style of a new one, attach reference images with `.attach(...)` or `.attachments([...])`. You may pass an `Attachment` from storage, a local path, a URL, raw bytes, or an `&UploadedFile` from a request directly. When editing with OpenAI, you may also pass a transparency mask with `.mask(...)`:
+
+```rust
+use laravel::ai::{self, Attachment};
+
+let styled = ai::image("Update this photo to be in the style of an impressionist painting.")
+    .attach(&input.photo)
+    .landscape()
+    .await?;
+
+let edited = ai::image("Replace the background with a misty mountain lake.")
+    .attach(Attachment::from_storage("products/mug.png"))
+    .mask(Attachment::from_storage("products/mug-mask.png"))
+    .provider("openai")
+    .await?;
+```
+
+OpenAI and xAI can return multiple images in one request when you pass `n` through `.provider_option(...)`. Inspect every generated image through `response.images`, `response.len()`, or `response.first()`:
+
+```rust
+use laravel::ai;
+use serde_json::json;
+
+let response = ai::image("A minimal geometric logo for a weather app")
+    .provider("openai")
+    .provider_option("openai", "n", json!(4))
+    .await?;
+
+for generated in &response.images {
+    let data_url = generated.to_data_url();
+    // ...
+}
+```
+
+Override the provider or model on any call with `.provider(...)` and `.model(...)`, or pass `ai::failover(["gemini", "openai"])` to fall back automatically when a provider is rate-limited or unavailable. You may also pass a runtime provider config such as `OpenAi::with_api_key(...)` or `Xai::with_api_key(...)` to use a customer's own API key.
+
+<a name="storing-images"></a>
+### Storing images
+
+Every `ImageResponse` and `GeneratedImage` provides `.store(...)` and `.store_as(...)` to write the generated image to your configured [storage disks](filesystem.md). Both methods return a `PendingMediaStore` that writes to your default disk when awaited, or to a named disk when you chain `.disk(...)`:
+
+```rust
+use laravel::ai;
+
+let image = ai::image("A vintage travel poster of Lisbon").portrait().await?;
+
+let path = image.store("posters").await?;
+
+let public_path = image
+    .store_as("posters", "lisbon.png")
+    .disk("public")
+    .await?;
+```
+
+When storing an image inside a background worker instead of a web request, wrap the `ai::image` call inside a [queued job](queues.md) so the request returns right away.
+
+<a name="audio"></a>
+## Audio
+
+The `ai::audio` helper turns text into spoken audio using `openai`, `gemini`, `eleven`, or any `OpenAiCompatible` provider. For example, a newsletter application can narrate an article summary and inspect the returned `AudioResponse`:
+
+```rust
+use laravel::ai;
+
+let audio = ai::audio("Welcome back to your weekly product digest.").await?;
+
+let bytes = audio.bytes();
+let mime_type = &audio.mime_type;
+```
+
+<a name="generating-speech"></a>
+### Generating speech
+
+Choose a default voice with `.female()` or `.male()`, or pass a provider-specific voice name or ElevenLabs voice ID with `.voice(...)`. You may also guide pacing, tone, or accent with `.instructions(...)`:
+
+```rust
+use laravel::ai;
+
+let audio = ai::audio("All hands on deck, the release is live!")
+    .female()
+    .instructions("Speak with warm enthusiasm.")
+    .await?;
+
+let custom = ai::audio("Your shipment arrives tomorrow morning.")
+    .voice("nova")
+    .provider("openai")
+    .await?;
+```
+
+Switch providers with `.provider(...)`, pass `ai::failover(["openai", "eleven"])` for automatic failover, or pass provider-specific options such as ElevenLabs' `output_format` and `voice_settings` through `.provider_option(...)`:
+
+```rust
+use laravel::ai;
+use serde_json::json;
+
+let audio = ai::audio("Breaking news from the studio.")
+    .female()
+    .provider("eleven")
+    .provider_option("eleven", "output_format", json!("mp3_44100_128"))
+    .provider_option("eleven", "voice_settings", json!({ "stability": 0.6 }))
+    .await?;
+```
+
+OpenAI and ElevenLabs return MP3 audio (`audio/mpeg`) by default. Gemini returns raw PCM audio that Laravel wraps into a standard WAV file (`audio/wav`) automatically so browsers and players can play it directly.
+
+<a name="storing-audio"></a>
+### Storing audio
+
+Store generated audio on your application's [storage disks](filesystem.md) with `.store(...)` or `.store_as(...)`. Chain `.disk(...)` before awaiting to write to a named disk such as `public` or `s3`:
+
+```rust
+use laravel::ai;
+
+let audio = ai::audio("Thanks for subscribing.").female().await?;
+
+let path = audio.store("announcements").await?;
+
+let public_path = audio
+    .store_as("announcements", "welcome.mp3")
+    .disk("public")
+    .await?;
+```
+
+<a name="transcriptions"></a>
+## Transcriptions
+
+The `ai::transcribe` helper converts spoken audio into text using `openai`, `gemini`, `eleven`, or any `OpenAiCompatible` provider. For example, a podcast or meeting tool can accept an uploaded recording and transcribe it directly:
+
+```rust
+use laravel::ai;
+
+let transcript = ai::transcribe(&input.recording).await?;
+
+// transcript.text -> "Welcome to episode twelve..."
+```
+
+<a name="transcribing-audio"></a>
+### Transcribing audio
+
+Pass any `Attachment` or `&UploadedFile` to `ai::transcribe`, including files from storage, local paths, raw bytes, or remote URLs. Chain `.language(...)` with an ISO-639-1 language code when you know the spoken language up front to improve accuracy:
+
+```rust
+use laravel::ai::{self, Attachment};
+use laravel::time::ToSpan;
+
+let transcript = ai::transcribe(Attachment::from_storage("recordings/call.mp3"))
+    .language("en")
+    .timeout(60.seconds())
+    .await?;
+```
+
+Override the provider or model with `.provider(...)` and `.model(...)`, or pass `ai::failover(["openai", "gemini"])` to fall back automatically when a provider is unavailable.
+
+<a name="speaker-diarization"></a>
+### Speaker diarization
+
+When an audio recording contains multiple voices, chain `.diarize()` to receive timestamped segments identifying who spoke each phrase. Iterate over `transcript.segments` to read each `TranscriptionSegment`:
+
+```rust
+use laravel::ai::{self, Attachment};
+
+let transcript = ai::transcribe(Attachment::from_storage("meetings/standup.mp3"))
+    .diarize()
+    .provider("gemini")
+    .await?;
+
+for segment in &transcript.segments {
+    println!(
+        "[{:.1}s - {:.1}s] {}: {}",
+        segment.start_seconds, segment.end_seconds, segment.speaker, segment.text
+    );
+}
+```
+
+Gemini (`gemini-3.5-transcribe`) and ElevenLabs (`scribe_v2`) support speaker diarization on their default models. OpenAI's default `gpt-transcribe` model does not support diarization, so select `gpt-4o-transcribe-diarize` when diarizing with OpenAI:
+
+```rust
+let transcript = ai::transcribe(&input.recording)
+    .diarize()
+    .provider("openai")
+    .model("gpt-4o-transcribe-diarize")
+    .await?;
+```
+
 <a name="events-and-tracing"></a>
 ## Events and tracing
 
-Laravel dispatches typed [events](events.md) in `laravel::ai::events` across every agent run, embedding request, and classification call so you can log usage, bill tokens, or alert on failovers without adding middleware to every call:
+Laravel dispatches typed [events](events.md) in `laravel::ai::events` across every AI call so you can log usage, bill tokens, or alert on failovers without adding middleware to every call:
 
 - `AgentPrompted`: dispatched when an agent run finishes, carrying step count, total `Usage`, and `StoppedBy`.
 - `StepCompleted` and `StepFailed`: dispatched after each provider step succeeds or fails.
 - `ToolInvoked` and `ToolFailed`: dispatched after each tool finishes.
 - `ToolApprovalRequested`: dispatched whenever a run pauses awaiting approval.
 - `AgentFailedOver`: dispatched when a failover provider switches from one target to the next during text generation.
-- `GeneratingEmbeddings` and `EmbeddingsGenerated`: dispatched before and after embedding generation, carrying input count, dimensions, `Usage`, `cache_hits`, and `cache_misses`.
-- `EmbeddingsFailed`: dispatched when the embedding provider returns an error.
-- `Classifying` and `Classified`: dispatched before and after classification, carrying `provider`, `model`, `question_count`, and `Usage`.
+- `GeneratingEmbeddings`, `EmbeddingsGenerated`, and `EmbeddingsFailed`: dispatched around embedding generation, carrying input count, dimensions, `Usage`, `cache_hits`, and `cache_misses`.
+- `Classifying`, `Classified`, and `ClassificationFailed`: dispatched around classification, carrying `provider`, `model`, `question_count`, and `Usage`.
+- `GeneratingImage`, `ImageGenerated`, and `ImageFailed`: dispatched around image generation, carrying `provider`, `model`, `image_count`, and `ImageUsage`.
+- `GeneratingAudio`, `AudioGenerated`, and `AudioFailed`: dispatched around audio generation, carrying `provider`, `model`, `mime_type`, `byte_len`, and `Usage`.
+- `GeneratingTranscription`, `TranscriptionGenerated`, and `TranscriptionFailed`: dispatched around transcription, carrying `provider`, `model`, `segment_count`, and `TranscriptionUsage`.
 
-Every run also emits `tracing` spans (`ai.prompt`, `ai.step`, `ai.tool`, `ai.embed`, and `laravel.ai.classify`) tagged with OpenTelemetry semantic attributes (`gen_ai.agent.name`, `gen_ai.system`, `gen_ai.request.model`, `gen_ai.tool.name`, and `gen_ai.embeddings.dimension.count`). To export them, check out the [tracing guide](tracing.md).
+Every run also emits `tracing` spans (`ai.prompt`, `ai.step`, `ai.tool`, `ai.embed`, `laravel.ai.classify`, `laravel.ai.image`, `laravel.ai.audio`, and `laravel.ai.transcribe`) tagged with OpenTelemetry semantic attributes (`gen_ai.agent.name`, `gen_ai.system`, `gen_ai.request.model`, `gen_ai.tool.name`, and `gen_ai.embeddings.dimension.count`). To export them, check out the [tracing guide](tracing.md).
 
 <a name="testing"></a>
 ## Testing
@@ -2632,3 +2902,87 @@ let fake = ai::fake_classification()
 ```
 
 Without scripted replies, the fake returns neutral defaults matching each question's type, and you can assert that no classification calls ran with `fake.assert_nothing_classified()`.
+
+<a name="testing-images"></a>
+### Testing images
+
+Call `ai::fake_images()` to intercept `ai::image` calls in your tests. Without scripted replies, every call returns a valid 1x1 PNG image so handlers that store or forward the bytes continue to work without hitting a live provider. Queue specific image bytes with `.reply(...)`, return multiple images with `.reply_images(...)`, compute replies dynamically with `.reply_with(...)`, or fail unscripted calls with `.prevent_stray_images()`:
+
+```rust
+use laravel::ai;
+use laravel::testing::prelude::*;
+use serde_json::json;
+
+#[laravel::test]
+async fn generating_a_post_cover_stores_the_image(app: Application) {
+    let fake = ai::fake_images().prevent_stray_images().reply(b"fake-png-bytes");
+
+    app.post("/posts/42/cover")
+        .json(json!({ "prompt": "A sunrise over coastal cliffs" }))
+        .await
+        .assert_ok();
+
+    fake.assert_generated(|req| req.contains("sunrise") && req.is_landscape());
+    fake.assert_generated_times(1);
+    fake.assert_not_generated(|req| req.contains("night"));
+}
+```
+
+You can also assert that no images were generated with `fake.assert_nothing_generated()`.
+
+<a name="testing-audio"></a>
+### Testing audio
+
+Call `ai::fake_audio()` to intercept `ai::audio` calls in your tests. Queue raw audio bytes with `.reply(...)` or `.reply_with_mime(...)`, compute responses dynamically with `.reply_with(...)`, and reject unexpected calls with `.prevent_stray_audio()`:
+
+```rust
+use laravel::ai;
+use laravel::testing::prelude::*;
+use serde_json::json;
+
+#[laravel::test]
+async fn narrating_an_article_generates_audio(app: Application) {
+    let fake = ai::fake_audio().reply(b"fake-mp3-bytes").prevent_stray_audio();
+
+    app.post("/articles/7/narrate")
+        .json(json!({ "voice": "female" }))
+        .await
+        .assert_ok();
+
+    fake.assert_generated(|req| req.contains("Laravel") && req.is_female());
+    fake.assert_generated_times(1);
+}
+```
+
+You can also assert that no audio was generated with `fake.assert_nothing_generated()`, or check that no call matched a predicate with `fake.assert_not_generated(...)`.
+
+<a name="testing-transcriptions"></a>
+### Testing transcriptions
+
+Call `ai::fake_transcriptions()` to intercept `ai::transcribe` calls in your tests. Queue a plain text transcript with `.reply(...)`, supply explicit speaker segments with `.reply_segments(...)`, compute replies dynamically with `.reply_with(...)`, and reject unexpected calls with `.prevent_stray_transcriptions()`:
+
+```rust
+use laravel::ai::{self, TranscriptionSegment};
+use laravel::http::client::Attachment;
+use laravel::testing::prelude::*;
+
+#[laravel::test]
+async fn uploading_a_voice_note_transcribes_the_audio(app: Application) {
+    let fake = ai::fake_transcriptions()
+        .reply_segments(
+            "Ship the release tomorrow.",
+            [TranscriptionSegment::new("Ship the release tomorrow.", "Speaker 1", 0.0, 2.4)],
+        )
+        .prevent_stray_transcriptions();
+
+    app.post("/voice-notes")
+        .attach("recording", Attachment::from_data(b"RIFF....WAVE".as_slice(), "note.wav"))
+        .await
+        .assert_created();
+
+    fake.assert_generated(|req| req.language.as_deref() == Some("en") && req.diarize);
+    fake.assert_generated_times(1);
+}
+```
+
+You can also assert that no transcriptions ran with `fake.assert_nothing_generated()`, or verify no call matched a condition with `fake.assert_not_generated(...)`.

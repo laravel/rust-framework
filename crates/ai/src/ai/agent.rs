@@ -416,9 +416,9 @@ impl<A: Agent> PendingPrompt<A> {
         self
     }
 
-    /// Attach an image or document to the user prompt.
-    pub fn attach(mut self, attachment: Attachment) -> Self {
-        self.attachments.push(attachment);
+    /// Attach an image, PDF, or uploaded file to the user prompt.
+    pub fn attach(mut self, attachment: impl Into<Attachment>) -> Self {
+        self.attachments.push(attachment.into());
         self
     }
 

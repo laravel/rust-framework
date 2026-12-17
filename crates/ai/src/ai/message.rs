@@ -247,7 +247,7 @@ pub struct Attachment {
 }
 
 /// Source data for an [`Attachment`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AttachmentSource {
     /// Base64-encoded bytes.
@@ -260,12 +260,12 @@ pub enum AttachmentSource {
         /// Publicly fetchable URL.
         url: String,
     },
-    /// Local file path resolved relative to the application's base path when the prompt runs.
+    /// Local file path resolved relative to the application's base path when the request runs.
     Path {
         /// Relative or absolute file path.
         path: std::path::PathBuf,
     },
-    /// File on a Laravel storage disk, read when the prompt runs.
+    /// File on a Laravel storage disk, read when the request runs.
     Storage {
         /// Optional named disk (`None` uses the default storage disk).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -273,7 +273,28 @@ pub enum AttachmentSource {
         /// Path within the disk.
         path: String,
     },
+    /// File uploaded in an HTTP request, read lazily when the AI call runs.
+    #[serde(skip)]
+    Upload {
+        /// The uploaded temporary file.
+        file: crate::http::UploadedFile,
+    },
 }
+
+impl PartialEq for AttachmentSource {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Base64 { data: a }, Self::Base64 { data: b }) => a == b,
+            (Self::Url { url: a }, Self::Url { url: b }) => a == b,
+            (Self::Path { path: a }, Self::Path { path: b }) => a == b,
+            (Self::Storage { disk: da, path: pa }, Self::Storage { disk: db, path: pb }) => da == db && pa == pb,
+            (Self::Upload { file: a }, Self::Upload { file: b }) => a.path() == b.path(),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for AttachmentSource {}
 
 impl Attachment {
     /// Attach raw bytes with an explicit MIME type.
@@ -340,8 +361,8 @@ impl Attachment {
         }
     }
 
-    /// Resolve a lazy `Path` or `Storage` attachment into base64 bytes before sending it to a
-    /// provider.
+    /// Resolve a lazy `Path`, `Storage`, or `Upload` attachment into base64 bytes before sending it
+    /// to a provider.
     pub(crate) async fn resolve(&mut self) -> Result<()> {
         let bytes = match &self.source {
             AttachmentSource::Base64 { .. } | AttachmentSource::Url { .. } => return Ok(()),
@@ -355,6 +376,12 @@ impl Attachment {
             AttachmentSource::Storage { disk: Some(disk), path } => {
                 crate::storage::disk(disk)?.get(path).await?.to_vec()
             }
+            AttachmentSource::Upload { file } => file.bytes().await.map_err(|error| {
+                Error::msg(format!(
+                    "failed to read uploaded file `{}`: {error}",
+                    file.client_name()
+                ))
+            })?,
         };
 
         self.source = AttachmentSource::Base64 {
@@ -364,13 +391,48 @@ impl Attachment {
         Ok(())
     }
 
-    /// Attach a file uploaded in an HTTP request.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the upload can't be read.
-    pub async fn from_upload(upload: &crate::http::UploadedFile) -> Result<Self> {
-        let bytes = upload.bytes().await?;
+    /// Decode raw bytes from an already-resolved `Base64` attachment.
+    pub(crate) fn raw_bytes(&self) -> Result<Vec<u8>> {
+        match &self.source {
+            AttachmentSource::Base64 { data } => base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .map_err(|error| Error::msg(format!("invalid base64 attachment payload: {error}"))),
+            AttachmentSource::Url { .. } => Err(Error::msg(
+                "remote URL attachments can't be sent directly as file bytes",
+            )),
+            AttachmentSource::Path { .. } | AttachmentSource::Storage { .. } | AttachmentSource::Upload { .. } => {
+                Err(Error::msg("attachment was not resolved before reading bytes"))
+            }
+        }
+    }
+
+    /// Resolve a display filename with an extension matching `media_type` when none was supplied.
+    pub(crate) fn resolved_filename(&self, fallback_stem: &str) -> String {
+        if let Some(name) = self.filename.as_deref().filter(|n| !n.is_empty()) {
+            return name.to_owned();
+        }
+        let ext = match self.media_type.as_str() {
+            "image/png" => "png",
+            "image/jpeg" | "image/jpg" => "jpg",
+            "image/webp" => "webp",
+            "image/gif" => "gif",
+            "audio/mpeg" | "audio/mp3" => "mp3",
+            "audio/wav" | "audio/x-wav" => "wav",
+            "audio/ogg" => "ogg",
+            "audio/mp4" | "audio/m4a" | "audio/x-m4a" => "m4a",
+            "audio/flac" => "flac",
+            "audio/webm" => "webm",
+            "audio/opus" => "opus",
+            "video/mp4" => "mp4",
+            "video/webm" => "webm",
+            _ => "bin",
+        };
+        format!("{fallback_stem}.{ext}")
+    }
+
+    /// Attach a file uploaded in an HTTP request. The file is read lazily when the AI call runs.
+    #[must_use]
+    pub fn from_upload(upload: &crate::http::UploadedFile) -> Self {
         let filename = Some(upload.client_name().to_owned());
         let media_type = upload
             .content_type()
@@ -382,13 +444,11 @@ impl Attachment {
                     .essence_str()
                     .to_owned()
             });
-        Ok(Self {
+        Self {
             media_type,
             filename,
-            source: AttachmentSource::Base64 {
-                data: base64::engine::general_purpose::STANDARD.encode(bytes),
-            },
-        })
+            source: AttachmentSource::Upload { file: upload.clone() },
+        }
     }
 
     /// Set the display filename for this attachment.
@@ -409,6 +469,18 @@ impl Attachment {
     #[must_use]
     pub fn is_image(&self) -> bool {
         self.media_type.starts_with("image/")
+    }
+}
+
+impl From<crate::http::UploadedFile> for Attachment {
+    fn from(upload: crate::http::UploadedFile) -> Self {
+        Self::from_upload(&upload)
+    }
+}
+
+impl From<&crate::http::UploadedFile> for Attachment {
+    fn from(upload: &crate::http::UploadedFile) -> Self {
+        Self::from_upload(upload)
     }
 }
 

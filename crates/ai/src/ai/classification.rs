@@ -72,20 +72,20 @@ impl ClassificationInput {
 
     /// Create an attachment-only classification input.
     #[must_use]
-    pub fn attachment(attachment: Attachment) -> Self {
+    pub fn attachment(attachment: impl Into<Attachment>) -> Self {
         Self::Multimodal {
             state: None,
-            attachments: vec![attachment],
+            attachments: vec![attachment.into()],
         }
     }
 
     /// Create a multimodal classification input combining text and attachments.
     #[must_use]
-    pub fn multimodal(text: impl Into<String>, attachments: impl IntoIterator<Item = Attachment>) -> Self {
+    pub fn multimodal(text: impl Into<String>, attachments: impl IntoIterator<Item = impl Into<Attachment>>) -> Self {
         let text = text.into();
         Self::Multimodal {
             state: (!text.is_empty()).then_some(Value::String(text)),
-            attachments: attachments.into_iter().collect(),
+            attachments: attachments.into_iter().map(Into::into).collect(),
         }
     }
 
@@ -234,6 +234,18 @@ impl From<Value> for ClassificationInput {
 impl From<Attachment> for ClassificationInput {
     fn from(attachment: Attachment) -> Self {
         Self::attachment(attachment)
+    }
+}
+
+impl From<crate::http::UploadedFile> for ClassificationInput {
+    fn from(upload: crate::http::UploadedFile) -> Self {
+        Self::attachment(Attachment::from_upload(&upload))
+    }
+}
+
+impl From<&crate::http::UploadedFile> for ClassificationInput {
+    fn from(upload: &crate::http::UploadedFile) -> Self {
+        Self::attachment(Attachment::from_upload(upload))
     }
 }
 
@@ -1015,16 +1027,16 @@ impl PendingClassification {
         self
     }
 
-    /// Attach a media file (such as an image or PDF) to be evaluated alongside the state.
-    pub fn attach(mut self, attachment: Attachment) -> Self {
-        self.input.push_attachment(attachment);
+    /// Attach a media file (such as an image, PDF, or uploaded file) to be evaluated alongside the state.
+    pub fn attach(mut self, attachment: impl Into<Attachment>) -> Self {
+        self.input.push_attachment(attachment.into());
         self
     }
 
     /// Attach multiple media files to be evaluated alongside the state.
-    pub fn attachments(mut self, attachments: impl IntoIterator<Item = Attachment>) -> Self {
+    pub fn attachments(mut self, attachments: impl IntoIterator<Item = impl Into<Attachment>>) -> Self {
         for attachment in attachments {
-            self.input.push_attachment(attachment);
+            self.input.push_attachment(attachment.into());
         }
         self
     }
@@ -1181,14 +1193,14 @@ impl<T> fmt::Debug for PendingSingleClassification<T> {
 }
 
 impl<T> PendingSingleClassification<T> {
-    /// Attach a media file (such as an image or PDF) to be evaluated alongside the state.
-    pub fn attach(mut self, attachment: Attachment) -> Self {
+    /// Attach a media file (such as an image, PDF, or uploaded file) to be evaluated alongside the state.
+    pub fn attach(mut self, attachment: impl Into<Attachment>) -> Self {
         self.inner = self.inner.attach(attachment);
         self
     }
 
     /// Attach multiple media files to be evaluated alongside the state.
-    pub fn attachments(mut self, attachments: impl IntoIterator<Item = Attachment>) -> Self {
+    pub fn attachments(mut self, attachments: impl IntoIterator<Item = impl Into<Attachment>>) -> Self {
         self.inner = self.inner.attachments(attachments);
         self
     }
@@ -1285,14 +1297,14 @@ impl<T> fmt::Debug for PendingTypedClassification<T> {
 }
 
 impl<T> PendingTypedClassification<T> {
-    /// Attach a media file (such as an image or PDF) to be evaluated alongside the state.
-    pub fn attach(mut self, attachment: Attachment) -> Self {
+    /// Attach a media file (such as an image, PDF, or uploaded file) to be evaluated alongside the state.
+    pub fn attach(mut self, attachment: impl Into<Attachment>) -> Self {
         self.inner = self.inner.attach(attachment);
         self
     }
 
     /// Attach multiple media files to be evaluated alongside the state.
-    pub fn attachments(mut self, attachments: impl IntoIterator<Item = Attachment>) -> Self {
+    pub fn attachments(mut self, attachments: impl IntoIterator<Item = impl Into<Attachment>>) -> Self {
         self.inner = self.inner.attachments(attachments);
         self
     }

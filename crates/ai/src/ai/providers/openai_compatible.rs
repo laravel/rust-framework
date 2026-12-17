@@ -7,14 +7,20 @@ use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
-use super::{map_http_error, parse_openai_embeddings_response, require_text_embedding_inputs};
+use super::{
+    image_mime_for_format, map_http_error, parse_openai_audio_response, parse_openai_embeddings_response,
+    parse_openai_image_response, parse_openai_transcription_response, push_form_value, require_text_embedding_inputs,
+};
+use crate::ai::audio::{AudioProviderResponse, AudioRequest, Voice};
 use crate::ai::config::OpenAiCompatible;
 use crate::ai::embeddings::{EmbeddingProviderResponse, EmbeddingRequest};
 use crate::ai::error::ProviderError;
+use crate::ai::image::{ImageProviderResponse, ImageRequest, ImageSize};
 use crate::ai::message::{AttachmentSource, ContentPart, FinishReason, Message, Role, Usage};
-use crate::ai::provider::{EmbeddingProvider, TextProvider};
+use crate::ai::provider::{AudioProvider, EmbeddingProvider, ImageProvider, TextProvider, TranscriptionProvider};
 use crate::ai::step::{ResponseFormat, StepEvent, StepRequest, StepResponse, StepStream};
 use crate::ai::tool::{ToolCall, ToolChoice, ToolDefinition};
+use crate::ai::transcription::{TranscriptionProviderResponse, TranscriptionRequest};
 use crate::http::client;
 use crate::{Error, Result};
 
@@ -198,6 +204,165 @@ impl OpenAiCompatibleProvider {
             req = req.total_timeout(timeout);
         }
         req
+    }
+    fn apply_headers(
+        &self,
+        mut req: client::PendingRequest,
+        headers: &BTreeMap<String, String>,
+    ) -> client::PendingRequest {
+        if let Some(api_key) = self.config.api_key.as_deref().filter(|k| !k.is_empty()) {
+            req = req.token(api_key);
+        }
+        for (name, value) in &self.config.headers {
+            req = req.header(name, value);
+        }
+        for (name, value) in headers {
+            req = req.header(name, value);
+        }
+        req
+    }
+
+    async fn generate_image_inner(&self, request: &ImageRequest) -> Result<ImageProviderResponse> {
+        let base = self.config.base_url.trim_end_matches('/');
+        let output_mime = image_mime_for_format(request.provider_options.get("output_format").and_then(Value::as_str));
+
+        let mut body = Map::new();
+        body.extend(request.provider_options.clone());
+        body.insert("model".into(), json!(request.model));
+        body.insert("prompt".into(), json!(request.prompt));
+        body.entry("response_format").or_insert_with(|| json!("b64_json"));
+        if let Some(size) = &request.size {
+            let mapped = match size {
+                ImageSize::Square => "1024x1024",
+                ImageSize::Portrait => "1024x1536",
+                ImageSize::Landscape => "1536x1024",
+                ImageSize::Custom(s) => s.as_str(),
+            };
+            body.insert("size".into(), json!(mapped));
+        }
+        if let Some(quality) = request.quality {
+            body.insert("quality".into(), json!(quality.as_str()));
+        }
+
+        let response = self
+            .apply_headers(client::post(format!("{base}/images/generations")), &request.headers)
+            .json(Value::Object(body))
+            .total_timeout(request.timeout)
+            .await?;
+
+        if !response.successful() {
+            return Err(map_http_error(&self.name, &response));
+        }
+
+        let payload: Value = response.json().map_err(|error| {
+            Error::from(ProviderError::new(
+                &self.name,
+                Some(response.status().as_u16()),
+                format!("invalid OpenAI-compatible image JSON: {error}"),
+                false,
+            ))
+        })?;
+        parse_openai_image_response(&self.name, &request.model, output_mime, &payload)
+    }
+
+    async fn generate_audio_inner(&self, request: &AudioRequest) -> Result<AudioProviderResponse> {
+        let base = self.config.base_url.trim_end_matches('/');
+        let voice = match &request.voice {
+            Voice::Male => "ash",
+            Voice::Female => "alloy",
+            Voice::Custom(name) => name.as_str(),
+        };
+
+        let mut body = Map::new();
+        body.extend(request.provider_options.clone());
+        body.insert("model".into(), json!(request.model));
+        body.insert("input".into(), json!(request.text));
+        body.insert("voice".into(), json!(voice));
+        let response_format = body
+            .entry("response_format")
+            .or_insert_with(|| json!("mp3"))
+            .as_str()
+            .unwrap_or("mp3")
+            .to_owned();
+        if let Some(instructions) = request.instructions.as_deref().filter(|s| !s.trim().is_empty()) {
+            body.insert("instructions".into(), json!(instructions));
+        }
+
+        let response = self
+            .apply_headers(client::post(format!("{base}/audio/speech")), &request.headers)
+            .json(Value::Object(body))
+            .total_timeout(request.timeout)
+            .await?;
+
+        if !response.successful() {
+            return Err(map_http_error(&self.name, &response));
+        }
+
+        Ok(parse_openai_audio_response(request, &response_format, &response))
+    }
+
+    async fn transcribe_inner(&self, request: &TranscriptionRequest) -> Result<TranscriptionProviderResponse> {
+        let base = self.config.base_url.trim_end_matches('/');
+        let bytes = request.audio.raw_bytes()?;
+        let filename = request.audio.resolved_filename("audio");
+        let part = client::Attachment::from_data(bytes, filename).mime(&request.audio.media_type);
+
+        let mut fields: Vec<(String, String)> = Vec::new();
+        fields.push(("model".to_owned(), request.model.clone()));
+        if let Some(language) = &request.language {
+            fields.push(("language".to_owned(), language.clone()));
+        }
+        if !request.provider_options.contains_key("response_format") {
+            fields.push((
+                "response_format".to_owned(),
+                if request.diarize { "diarized_json" } else { "json" }.to_owned(),
+            ));
+        }
+        for (key, value) in &request.provider_options {
+            push_form_value(&mut fields, key, value);
+        }
+
+        let response = self
+            .apply_headers(client::post(format!("{base}/audio/transcriptions")), &request.headers)
+            .attach("file", part)
+            .form(&fields)
+            .total_timeout(request.timeout)
+            .await?;
+
+        if !response.successful() {
+            return Err(map_http_error(&self.name, &response));
+        }
+
+        let payload: Value = response.json().map_err(|error| {
+            Error::from(ProviderError::new(
+                &self.name,
+                Some(response.status().as_u16()),
+                format!("invalid OpenAI-compatible transcription JSON: {error}"),
+                false,
+            ))
+        })?;
+        Ok(parse_openai_transcription_response(&request.model, &payload))
+    }
+}
+
+impl ImageProvider for OpenAiCompatibleProvider {
+    fn generate_image<'a>(&'a self, request: &'a ImageRequest) -> BoxFuture<'a, Result<ImageProviderResponse>> {
+        Box::pin(self.generate_image_inner(request))
+    }
+}
+
+impl AudioProvider for OpenAiCompatibleProvider {
+    fn generate_audio<'a>(&'a self, request: &'a AudioRequest) -> BoxFuture<'a, Result<AudioProviderResponse>> {
+        Box::pin(self.generate_audio_inner(request))
+    }
+}
+
+impl TranscriptionProvider for OpenAiCompatibleProvider {
+    fn transcribe<'a>(
+        &'a self,
+        request: &'a TranscriptionRequest,
+    ) -> BoxFuture<'a, Result<TranscriptionProviderResponse>> {
+        Box::pin(self.transcribe_inner(request))
     }
 }
 
@@ -584,7 +749,9 @@ fn encode_messages(messages: &[Message]) -> Vec<Value> {
                                         format!("data:{};base64,{data}", attachment.media_type)
                                     }
                                     AttachmentSource::Url { url } => url.clone(),
-                                    AttachmentSource::Path { .. } | AttachmentSource::Storage { .. } => {
+                                    AttachmentSource::Path { .. }
+                                    | AttachmentSource::Storage { .. }
+                                    | AttachmentSource::Upload { .. } => {
                                         unreachable!("attachments are resolved before provider dispatch")
                                     }
                                 };
