@@ -6,6 +6,7 @@
     - [Anthropic](#anthropic)
     - [OpenAI](#openai)
     - [Gemini](#gemini)
+    - [TypeSafe](#typesafe)
     - [Ollama](#ollama)
     - [Default models](#default-models)
     - [Providers and failover](#providers-and-failover)
@@ -46,10 +47,17 @@
     - [Similarity search tool](#similarity-search-tool)
     - [Caching embeddings](#caching-embeddings)
     - [Batching and streaming](#batching-and-streaming)
+- [Classification](#classification)
+    - [Asking multiple questions](#asking-multiple-questions)
+    - [Single-question shorthands](#single-question-shorthands)
+    - [Typed classification structs](#typed-classification-structs)
+    - [Multimodal and structured inputs](#multimodal-and-structured-inputs)
+    - [Classification providers and failover](#classification-providers-and-failover)
 - [Events and tracing](#events-and-tracing)
 - [Testing](#testing)
     - [Testing agents](#testing-agents)
     - [Testing embeddings](#testing-embeddings)
+    - [Testing classification](#testing-classification)
 
 <a name="introduction"></a>
 ## Introduction
@@ -101,11 +109,12 @@ AI support is an optional Cargo feature so applications that do not use it pay z
 laravel-rust = { version = "1", features = ["ai"] }
 ```
 
-Laravel reads provider settings from your `.env` file. Set `AI_PROVIDER` to choose the default text provider (`anthropic`, `openai`, `gemini`, `laravel-cloud`, `ollama`, or a custom name you register in configuration), and `AI_EMBEDDINGS_PROVIDER` to choose the default embeddings provider. When unset, `AI_PROVIDER` defaults to `anthropic` and `AI_EMBEDDINGS_PROVIDER` defaults to `openai`:
+Laravel reads provider settings from your `.env` file. Set `AI_PROVIDER` to choose the default text provider (`anthropic`, `openai`, `gemini`, `laravel-cloud`, `ollama`, or a custom name you register in configuration), `AI_EMBEDDINGS_PROVIDER` to choose the default embeddings provider, and `AI_CLASSIFICATION_PROVIDER` to choose the default classification provider. When unset, `AI_PROVIDER` defaults to `anthropic`, `AI_EMBEDDINGS_PROVIDER` defaults to `openai`, and `AI_CLASSIFICATION_PROVIDER` defaults to `laravel-cloud`:
 
 ```ini
 AI_PROVIDER=anthropic
 AI_EMBEDDINGS_PROVIDER=openai
+AI_CLASSIFICATION_PROVIDER=laravel-cloud
 ```
 
 <a name="laravel-cloud"></a>
@@ -127,7 +136,7 @@ LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY=your-gateway-key
 
 Model IDs use a `provider/model` format, like `anthropic/claude-sonnet-5-5` or `openai/gpt-6.2-sol`. Laravel routes Claude models through the gateway's Anthropic Messages endpoint and other models through stateless Open Responses automatically.
 
-Requests go to `https://gateway.laravel.cloud` by default (`LARAVEL_CLOUD_MODEL_GATEWAY_URL`), and you can override the default and tier models with `LARAVEL_CLOUD_MODEL`, `LARAVEL_CLOUD_CHEAPEST_MODEL`, `LARAVEL_CLOUD_SMARTEST_MODEL`, and `LARAVEL_CLOUD_EMBEDDING_MODEL` (which defaults to `amazon/nova-2-multimodal-embeddings`).
+Requests go to `https://gateway.laravel.cloud` by default (`LARAVEL_CLOUD_MODEL_GATEWAY_URL`), and you can override the default and tier models with `LARAVEL_CLOUD_MODEL`, `LARAVEL_CLOUD_CHEAPEST_MODEL`, `LARAVEL_CLOUD_SMARTEST_MODEL`, `LARAVEL_CLOUD_EMBEDDING_MODEL` (defaults to `amazon/nova-2-multimodal-embeddings`), and `LARAVEL_CLOUD_CLASSIFICATION_MODEL` (defaults to `cloudflare/clef-2`).
 
 <a name="anthropic"></a>
 ### Anthropic
@@ -166,7 +175,20 @@ GEMINI_API_KEY=your-api-key
 GEMINI_MODEL=gemini-4-neon
 ```
 
-Override the tier models with `GEMINI_CHEAPEST_MODEL` and `GEMINI_SMARTEST_MODEL`, override the embeddings model with `GEMINI_EMBEDDING_MODEL` (defaults to `gemini-embedding-2`), or set `GEMINI_URL` to use a custom base URL.
+Override the tier models with `GEMINI_CHEAPEST_MODEL` and `GEMINI_SMARTEST_MODEL`, override the embeddings model with `GEMINI_EMBEDDING_MODEL` (defaults to `gemini-embedding-2`), override the classification model with `GEMINI_CLASSIFICATION_MODEL` (defaults to `gemini-decision-2`), or set `GEMINI_URL` to use a custom base URL.
+
+<a name="typesafe"></a>
+### TypeSafe
+
+To call TypeSafe's Jev classification models directly, set `TYPESAFE_API_KEY` and switch `AI_CLASSIFICATION_PROVIDER` to `typesafe`:
+
+```ini
+AI_CLASSIFICATION_PROVIDER=typesafe
+TYPESAFE_API_KEY=your-api-key
+TYPESAFE_CLASSIFICATION_MODEL=jev-1.14
+```
+
+You may set `TYPESAFE_URL` to target a custom base URL. TypeSafe is a classification provider and does not support text generation or embeddings.
 
 <a name="ollama"></a>
 ### Ollama
@@ -201,6 +223,14 @@ Providers that support [embeddings](#embeddings) also define a default embedding
 | OpenAI | `text-embedding-3-small` |
 | Gemini | `gemini-embedding-2` |
 | Ollama | `nomic-embed-text` |
+
+Providers that support [classification](#classification) define a default decision model:
+
+| Provider | Model |
+| --- | --- |
+| Laravel Cloud | `cloudflare/clef-2` |
+| TypeSafe | `jev-1.14` |
+| Gemini | `gemini-decision-2` |
 
 <a name="providers-and-failover"></a>
 ### Providers and failover
@@ -2176,10 +2206,213 @@ while let Some(chunk) = stream.next().await {
 
 Because `Embedding`, `EmbeddingResponse`, and `EmbeddingsResponse` implement `Serialize` and `Deserialize`, you can also return embeddings directly from durable [workflow](workflows.md) steps so retries never re-bill completed embedding work.
 
+<a name="classification"></a>
+## Classification
+
+When your application needs fast routing, moderation, or triage decisions, generating prose with a chat model adds latency and fragile parsing. Classification models evaluate text, structured JSON, or images against a schema of typed questions in a single forward pass, returning calibrated probabilities and confidence scores with zero output tokens.
+
+Laravel routes classification calls through the `laravel-cloud` provider (`cloudflare/clef-2`) by default, and also supports TypeSafe (`jev-1.14`) and Google Gemini (`gemini-decision-2`).
+
+<a name="asking-multiple-questions"></a>
+### Asking multiple questions
+
+When you want to evaluate several criteria against the same input in one request, call `ai::classify` and chain `.boolean`, `.choice`, and `.score` questions before awaiting it. All questions run together in a single forward pass and come back in a `ClassificationResponse`:
+
+```rust
+use laravel::ai;
+
+let response = ai::classify(&ticket.body)
+    .boolean("is_urgent", "Does this message convey urgency?")
+    .choice("department", "Which team should handle this?", [
+        ("billing", "Payments, invoicing, and refunds"),
+        ("shipping", "Damaged, missing, or delayed deliveries"),
+        ("technical", "Bugs, outages, and API errors"),
+    ])
+    .score("frustration", "How frustrated is the customer?", [
+        "Calm, stating facts",
+        "Frustrated but civil",
+        "Very angry",
+    ])
+    .await?;
+
+if response.boolean("is_urgent")?.is_true_above(0.8) {
+    // Escalate immediately...
+}
+
+let department = response.choice("department")?;
+// department.choice                  -> "shipping"
+// department.probability             -> 0.94
+// department.probability_of("billing") -> Some(0.04)
+
+let frustration = response.score("frustration")?;
+// frustration.score        -> expected value on the 0..=(levels - 1) scale
+// frustration.normalized() -> normalized 0.0..=1.0 score
+// frustration.top_label()  -> Some("Very angry")
+```
+
+Because classification models return calibrated probabilities rather than bare booleans, your application code controls the decision thresholds. Each answer type exposes helpers for writing explicit policies:
+
+- `BooleanAnswer`: `is_true()`, `is_false()`, `is_true_above(threshold)`, `is_false_above(threshold)`, and `is_confident(threshold)`.
+- `ChoiceAnswer<T>`: `choice`, `probability`, `confidence`, `probabilities`, `probability_of(key)`, and `is_confident(threshold)`.
+- `ScoreAnswer`: `score`, `normalized()`, `meets(threshold)`, `meets_normalized(threshold)`, `top_level()`, `top_label()`, `probabilities`, and `legend`.
+
+If your choice options don't need descriptions, pass a slice or array of option keys directly:
+
+```rust
+let response = ai::classify(&draft.body)
+    .choice("format", "What kind of article is this?", [
+        "tutorial",
+        "announcement",
+        "opinion",
+    ])
+    .score("actionability", "How actionable are the steps?", 5usize)
+    .await?;
+```
+
+Passing a count like `5usize` to `.score` creates numbered levels (`"1"` through `"5"`). If you build questions dynamically from a database or configuration, pass any iterator of `(key, Question)` pairs to `.questions(...)` using `BooleanQuestion`, `ChoiceQuestion`, and `ScoreQuestion`.
+
+<a name="single-question-shorthands"></a>
+### Single-question shorthands
+
+When you only need a single decision, such as a spam gate or a one-off category check, use `.yes_no`, `.choose`, `.choose_enum`, or `.rate`. The returned `ClassificationResponse<T>` derefs directly to the single answer:
+
+```rust
+use laravel::ai;
+
+let spam = ai::classify(&comment.body)
+    .yes_no("Is this comment spam?")
+    .await?;
+
+if spam.is_true_above(0.85) {
+    // Hold the comment for moderation...
+}
+
+let team = ai::classify(&ticket.body)
+    .choose("Which team should handle this?", ["billing", "shipping", "technical"])
+    .await?;
+
+let clarity = ai::classify(&draft.body)
+    .rate("How clear are the instructions?", ["Unclear", "Adequate", "Crystal clear"])
+    .await?;
+```
+
+<a name="typed-classification-structs"></a>
+### Typed classification structs
+
+When you classify the same domain object across handlers or jobs, looking up string keys by hand leaves room for typos. Derive `ai::Choice` on an enum and `ai::Classify` on a struct so doc comments become your question instructions and option criteria, and the compiler checks every field and match arm:
+
+```rust
+use laravel::ai::{self, BooleanAnswer, Choice, ChoiceAnswer, Classify, ScoreAnswer};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Choice)]
+pub enum Department {
+    /// Payments, invoicing, and refunds
+    Billing,
+    /// Damaged packages, missing items, or delivery delays
+    Shipping,
+    /// Bugs, outages, and API errors
+    TechnicalSupport,
+    #[choice(rename = "vip")]
+    Enterprise,
+}
+
+#[derive(Debug, Classify)]
+pub struct TicketTriage {
+    /// Does this message convey urgency?
+    pub is_urgent: BooleanAnswer,
+
+    /// Does the customer threaten to cancel their account?
+    #[classify(threshold = 0.8)]
+    pub churn_risk: bool,
+
+    /// Which team should handle this ticket?
+    pub department: ChoiceAnswer<Department>,
+
+    /// How frustrated is the customer?
+    #[classify(levels = ["Calm", "Frustrated", "Very angry"])]
+    pub frustration: ScoreAnswer,
+
+    /// How clear is the customer's report?
+    #[classify(levels = 5, normalized)]
+    pub clarity: f64,
+}
+```
+
+Pass the struct to `ai::classify_as::<TicketTriage>` (or chain `.as_type::<TicketTriage>()` on `ai::classify`). The returned `ClassificationResponse<TicketTriage>` derefs to `TicketTriage` so you can match on the enum and inspect probabilities directly:
+
+```rust
+let triage = ai::classify_as::<TicketTriage>(&ticket.body).await?;
+
+match triage.department.choice {
+    Department::Shipping if triage.is_urgent.is_true_above(0.8) => {
+        // Page the fulfillment team...
+    }
+    Department::Billing if triage.churn_risk => {
+        // Route to retention...
+    }
+    _ => {
+        // Add to the standard queue...
+    }
+}
+```
+
+Enum variant names convert to `snake_case` wire keys (`TechnicalSupport` becomes `"technical_support"`), and `#[choice(rename = "...")]` overrides a variant's wire key. On `#[derive(Classify)]` structs, you can also use bare `Department` fields when you only need the winning variant, `#[classify(key = "...")]` to override a question's wire key, or `#[classify(true_description = "...", false_description = "...")]` to supply explicit boolean criteria.
+
+To ask a single choice question against a `#[derive(Choice)]` enum without defining a wrapper struct, call `.choose_enum::<Department>`:
+
+```rust
+let answer = ai::classify(&ticket.body)
+    .choose_enum::<Department>("Which department should handle this?")
+    .await?;
+```
+
+<a name="multimodal-and-structured-inputs"></a>
+### Multimodal and structured inputs
+
+Classification models can evaluate structured JSON records and media attachments alongside plain text. Pass a `serde_json::Value` to `ai::classify`, or chain `.context(&value)` to attach any `Serialize` struct to a text input, and chain `.attach(...)` to include images or documents:
+
+```rust
+use laravel::ai::{self, Attachment};
+use serde_json::json;
+
+let review = ai::classify(&listing.description)
+    .context(&json!({
+        "price_cents": listing.price_cents,
+        "seller_verified": seller.verified,
+    }))
+    .attach(Attachment::from_storage(&listing.photo_path))
+    .boolean("matches_photo", "Does the photo match the item description?")
+    .boolean("policy_violation", "Does the listing violate marketplace rules?")
+    .await?;
+```
+
+Cloudflare Clef 2 and TypeSafe Jev accept up to 32 image attachments per request. Google Gemini's decision models accept images, audio, video, and PDF attachments.
+
+<a name="classification-providers-and-failover"></a>
+### Classification providers and failover
+
+Override the provider or model on any classification call with `.provider(...)` and `.model(...)`, or pass `ai::failover([...])` to fall back automatically when a provider is rate-limited or unavailable:
+
+```rust
+use laravel::ai;
+use laravel::config::ai::TypeSafe;
+
+let response = ai::classify(&ticket.body)
+    .yes_no("Is this an active outage?")
+    .provider(ai::failover(["laravel-cloud", "gemini"]))
+    .timeout(5.seconds())
+    .await?;
+
+let direct = ai::classify(&ticket.body)
+    .yes_no("Is this an active outage?")
+    .provider(TypeSafe::with_api_key(user.typesafe_key()))
+    .await?;
+```
+
 <a name="events-and-tracing"></a>
 ## Events and tracing
 
-Laravel dispatches typed [events](events.md) in `laravel::ai::events` across every agent run and embedding request so you can log usage, bill tokens, or alert on failovers without adding middleware to every call:
+Laravel dispatches typed [events](events.md) in `laravel::ai::events` across every agent run, embedding request, and classification call so you can log usage, bill tokens, or alert on failovers without adding middleware to every call:
 
 - `AgentPrompted`: dispatched when an agent run finishes, carrying step count, total `Usage`, and `StoppedBy`.
 - `StepCompleted` and `StepFailed`: dispatched after each provider step succeeds or fails.
@@ -2188,8 +2421,9 @@ Laravel dispatches typed [events](events.md) in `laravel::ai::events` across eve
 - `AgentFailedOver`: dispatched when a failover provider switches from one target to the next during text generation.
 - `GeneratingEmbeddings` and `EmbeddingsGenerated`: dispatched before and after embedding generation, carrying input count, dimensions, `Usage`, `cache_hits`, and `cache_misses`.
 - `EmbeddingsFailed`: dispatched when the embedding provider returns an error.
+- `Classifying` and `Classified`: dispatched before and after classification, carrying `provider`, `model`, `question_count`, and `Usage`.
 
-Every run also emits `tracing` spans (`ai.prompt`, `ai.step`, `ai.tool`, and `ai.embed`) tagged with OpenTelemetry semantic attributes (`gen_ai.agent.name`, `gen_ai.system`, `gen_ai.request.model`, `gen_ai.tool.name`, and `gen_ai.embeddings.dimension.count`). To export them, see the [tracing guide](tracing.md).
+Every run also emits `tracing` spans (`ai.prompt`, `ai.step`, `ai.tool`, `ai.embed`, and `laravel.ai.classify`) tagged with OpenTelemetry semantic attributes (`gen_ai.agent.name`, `gen_ai.system`, `gen_ai.request.model`, `gen_ai.tool.name`, and `gen_ai.embeddings.dimension.count`). To export them, check out the [tracing guide](tracing.md).
 
 <a name="testing"></a>
 ## Testing
@@ -2342,3 +2576,41 @@ async fn publishing_an_article_generates_an_embedding(app: Application) {
 ```
 
 You can also assert that no embeddings were generated at all with `fake.assert_nothing_generated()`.
+
+<a name="testing-classification"></a>
+### Testing classification
+
+Call `ai::fake_classification()` to intercept `ai::classify` and `ai::classify_as` calls in your tests. Queue scripted answers with `ClassificationReply`, compute replies dynamically with `.reply_with(...)`, and prevent unscripted calls with `.prevent_stray_classifications()`:
+
+```rust
+use laravel::ai::{self, ClassificationReply};
+use laravel::testing::prelude::*;
+use serde_json::json;
+
+#[laravel::test]
+async fn urgent_tickets_are_escalated(app: Application) {
+    let fake = ai::fake_classification()
+        .reply(
+            ClassificationReply::new()
+                .boolean("is_urgent", 0.94)
+                .choice("department", "shipping", 0.91)
+                .score("frustration", 1.85, [0.05, 0.10, 0.85]),
+        )
+        .prevent_stray_classifications();
+
+    app.post("/tickets")
+        .json(json!({
+            "body": "My order arrived shattered and I need a replacement today.",
+        }))
+        .await
+        .assert_created();
+
+    fake.assert_classified(|req| {
+        req.contains("shattered") && req.has_question("is_urgent")
+    });
+
+    fake.assert_classified_times(1);
+}
+```
+
+For single-question shorthands (`.yes_no`, `.choose`, `.choose_enum`, and `.rate`), use `.yes_no(prob)`, `.choose(key, prob)`, or `.rate(score, probs)` on `ClassificationReply`. Without scripted replies, the fake returns neutral defaults matching each question's type, and you can assert that no classification calls ran with `fake.assert_nothing_classified()`.
