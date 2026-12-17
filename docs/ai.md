@@ -11,11 +11,12 @@
     - [Providers and failover](#providers-and-failover)
     - [Runtime providers and user keys](#runtime-providers-and-user-keys)
     - [Custom providers](#custom-providers)
-- [Prompts and agents](#prompts-and-agents)
-    - [One-off prompts](#one-off-prompts)
+- [Prompts](#prompts)
+    - [Prompt options](#prompt-options)
+    - [Attachments](#attachments)
+- [Agents](#agents)
     - [Defining agents](#defining-agents)
     - [Invoking agents](#invoking-agents)
-    - [Attachments](#attachments)
     - [Prompt caching](#prompt-caching)
 - [Streaming](#streaming)
     - [HTTP streams](#http-streams)
@@ -396,20 +397,15 @@ Laravel invokes the factory lazily on first use, passing the [container](contain
 
 If you are shipping a custom provider in a package, register the driver by calling `app.ai().extend(...)` inside your [service provider's](packages.md#service-providers) `register` method so applications can reference it by name in their `Ai` configuration.
 
-<a name="prompts-and-agents"></a>
-## Prompts and agents
+<a name="prompts"></a>
+## Prompts
 
-<a name="one-off-prompts"></a>
-### One-off prompts
-
-When you need a quick generation without defining a dedicated agent struct, call `ai::prompt` for plain text or `ai::agent` when you want system instructions, tools, or structured output. Both return a `PendingPrompt` that you configure with chained methods and then `.await` or `.stream()`:
+When you need a quick generation without defining a dedicated agent struct, call `ai::prompt` for plain text or `ai::agent` when you want system instructions, tools, or structured output. Both return a `PendingPrompt` that you can `.await` or `.stream()`:
 
 ```rust
 use laravel::ai;
 
 let summary = ai::prompt("Summarize this changelog in two bullets.")
-    .model("claude-sonnet-5-5")
-    .temperature(0.2)
     .await?
     .output;
 ```
@@ -420,11 +416,107 @@ Use `ai::agent` when the call needs system instructions:
 use laravel::ai;
 
 let response = ai::agent("You are a terse technical editor.")
-    .provider("openai")
-    .max_tokens(300)
     .prompt("Tighten this paragraph: ...")
     .await?;
 ```
+
+<a name="prompt-options"></a>
+### Prompt options
+
+Both one-off prompts and named agents return a `PendingPrompt` whose generation settings can be configured before awaiting. You can choose a provider and model ID, adjust sampling with `temperature` or `top_p`, cap output length with `max_tokens`, limit tool-calling loops with `max_steps`, and set a request `timeout`:
+
+```rust
+use laravel::ai;
+use laravel::time::ToSpan;
+
+let response = ai::prompt("Summarize this changelog in two bullets.")
+    .provider("anthropic")
+    .model("claude-sonnet-5-5")
+    .temperature(0.2)
+    .max_tokens(300)
+    .timeout(30.seconds())
+    .await?;
+```
+
+Rather than hard-coding a provider-specific model ID, you can pass a model tier (`Model::Cheapest`, `Model::Balanced`, or `Model::Smartest`) and chain `fallback` providers to try if the primary provider fails:
+
+```rust
+use laravel::ai::{self, Model};
+
+let response = ai::prompt("Classify this support ticket.")
+    .provider("anthropic")
+    .fallback("openai")
+    .model(Model::Cheapest)
+    .await?;
+```
+
+For reasoning-capable models, you can also control how much thinking effort the model spends with `reasoning` (`ReasoningEffort::Low`, `Medium`, or `High`):
+
+```rust
+use laravel::ai::{self, Model, ReasoningEffort};
+
+let response = ai::prompt("Debug why this SQL query produces duplicate rows.")
+    .model(Model::Smartest)
+    .reasoning(ReasoningEffort::High)
+    .await?;
+```
+
+<a name="attachments"></a>
+### Attachments
+
+To send images, PDFs, or other documents alongside a prompt, pass an `ai::Attachment` to `.attach(...)` on any `PendingPrompt`.
+
+Use `Attachment::from_bytes` when you already have the file's contents in memory, or `Attachment::from_url` to pass a remote image or document by URL:
+
+```rust
+use laravel::ai::{self, Attachment};
+
+let response = ai::prompt("Extract the invoice total from this PDF.")
+    .attach(Attachment::from_bytes(pdf_bytes, "application/pdf"))
+    .await?;
+
+let description = ai::prompt("Describe what is shown in this screenshot.")
+    .attach(Attachment::from_url("https://example.com/screen.png", "image/png"))
+    .await?;
+```
+
+To attach a file from your default [storage disk](filesystem.md), a named storage disk, or a local path relative to your application's base path, use `Attachment::from_storage`, `Attachment::from_storage_disk`, or `Attachment::from_path`. Each infers the MIME type and filename from the path and reads the file when the prompt runs:
+
+```rust
+use laravel::ai::{self, Attachment};
+
+let response = ai::prompt("Summarize the line items on this invoice.")
+    .attach(Attachment::from_storage("invoices/2026-04.pdf"))
+    .await?;
+
+let report = Attachment::from_storage_disk("s3", "reports/q1.pdf");
+let terms = Attachment::from_path("resources/terms.pdf");
+```
+
+To attach an [uploaded file](requests.md#files) from a multipart form submission, pass a reference to the `UploadedFile` into `Attachment::from_upload`:
+
+```rust
+use laravel::ai::{self, Attachment};
+
+let receipt = Attachment::from_upload(&input.receipt).await?;
+
+let response = ai::prompt("Extract the merchant name and total from this receipt.")
+    .attach(receipt)
+    .await?;
+```
+
+When you need to customize the display filename or override the inferred MIME type on any attachment, chain `.name(...)` and `.content_type(...)`:
+
+```rust
+let invoice = Attachment::from_storage("exports/42.bin")
+    .name("invoice-42.pdf")
+    .content_type("application/pdf");
+```
+
+<a name="agents"></a>
+## Agents
+
+While one-off prompts are great for quick generations, most AI features outgrow a single prompt call. When you want to package reusable instructions, tools, model configuration, or structured output so they can be shared across route handlers, queued jobs, and tests, define a dedicated agent struct. Think of an agent as a focused assistant (such as a ticket summarizer, billing specialist, or documentation helper) that you configure once and prompt wherever your application needs it.
 
 <a name="defining-agents"></a>
 ### Defining agents
@@ -497,6 +589,19 @@ let response = BillingAgent { account_id: 42 }
     .prompt("Why was my invoice higher this month?")
     .model("claude-opus-5-5")
     .max_steps(5)
+    .await?;
+```
+
+You can also include [attachments](#attachments) when prompting an agent by chaining `.attach(...)`:
+
+```rust
+use laravel::ai::{Agent, Attachment};
+
+use crate::ai::agents::BillingAgent;
+
+let response = BillingAgent { account_id: 42 }
+    .prompt("Review the line items on this invoice.")
+    .attach(Attachment::from_storage("invoices/2026-04.pdf"))
     .await?;
 ```
 
@@ -573,58 +678,6 @@ pub async fn summarize(
 Awaiting `.prompt(...).await` waits for the full generation to finish before sending a single HTTP response; it does not stream. `Response<String>` returns `200 OK` plain text, a `Response<T>` with a structured output type returns `200 OK` JSON, and a response paused for tool approval returns `202 Accepted` JSON containing `pending_approvals`.
 
 To stream tokens to the browser as they arrive, call `.stream()` instead as shown in [HTTP streams](#http-streams).
-
-<a name="attachments"></a>
-### Attachments
-
-To send images, PDFs, or other documents alongside a prompt, pass an `ai::Attachment` to `.attach(...)` on any `PendingPrompt`.
-
-Use `Attachment::from_bytes` when you already have the file's contents in memory, or `Attachment::from_url` to pass a remote image or document by URL:
-
-```rust
-use laravel::ai::{self, Attachment};
-
-let response = ai::prompt("Extract the invoice total from this PDF.")
-    .attach(Attachment::from_bytes(pdf_bytes, "application/pdf"))
-    .await?;
-
-let description = ai::prompt("Describe what is shown in this screenshot.")
-    .attach(Attachment::from_url("https://example.com/screen.png", "image/png"))
-    .await?;
-```
-
-To attach a file from your default [storage disk](filesystem.md), a named storage disk, or a local path relative to your application's base path, use `Attachment::from_storage`, `Attachment::from_storage_disk`, or `Attachment::from_path`. Each infers the MIME type and filename from the path and reads the file when the prompt runs:
-
-```rust
-use laravel::ai::{self, Attachment};
-
-let response = ai::prompt("Summarize the line items on this invoice.")
-    .attach(Attachment::from_storage("invoices/2026-04.pdf"))
-    .await?;
-
-let report = Attachment::from_storage_disk("s3", "reports/q1.pdf");
-let terms = Attachment::from_path("resources/terms.pdf");
-```
-
-To attach an [uploaded file](requests.md#files) from a multipart form submission, pass a reference to the `UploadedFile` into `Attachment::from_upload`:
-
-```rust
-use laravel::ai::{self, Attachment};
-
-let receipt = Attachment::from_upload(&input.receipt).await?;
-
-let response = ai::prompt("Extract the merchant name and total from this receipt.")
-    .attach(receipt)
-    .await?;
-```
-
-When you need to customize the display filename or override the inferred MIME type on any attachment, chain `.name(...)` and `.content_type(...)`:
-
-```rust
-let invoice = Attachment::from_storage("exports/42.bin")
-    .name("invoice-42.pdf")
-    .content_type("application/pdf");
-```
 
 <a name="prompt-caching"></a>
 ### Prompt caching
