@@ -898,13 +898,15 @@ impl Default for LaravelCloud {
             default_model: "anthropic/claude-sonnet-5-5".to_owned(),
             cheapest_model: "anthropic/claude-haiku-5-5".to_owned(),
             smartest_model: "anthropic/claude-fable-5-2".to_owned(),
-            embedding_model: "amazon/nova-2-multimodal-embeddings".to_owned(),
+            embedding_model: Self::NOVA_EMBEDDING_MODEL.to_owned(),
             embedding_dimensions: None,
         }
     }
 }
 
 impl LaravelCloud {
+    pub(crate) const NOVA_EMBEDDING_MODEL: &str = "amazon/nova-2-multimodal-embeddings";
+
     /// Build Laravel Cloud Model Gateway settings with `api_key` (useful for runtime / BYOK overrides).
     #[must_use]
     pub fn with_api_key(api_key: impl Into<String>) -> Self {

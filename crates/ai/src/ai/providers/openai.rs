@@ -79,17 +79,14 @@ impl OpenAiProvider {
         format!("{}/embeddings", self.config.base_url.trim_end_matches('/'))
     }
 
-    pub(crate) async fn generate_embeddings(&self, request: &EmbeddingRequest) -> Result<EmbeddingProviderResponse> {
-        let texts = require_text_embedding_inputs(&self.name, &request.inputs)?;
-        let mut body = Map::new();
+    pub(super) async fn send_embeddings(
+        &self,
+        request: &EmbeddingRequest,
+        mut body: Map<String, Value>,
+    ) -> Result<EmbeddingProviderResponse> {
         body.insert("model".into(), json!(request.model));
-        body.insert("input".into(), json!(texts));
         if let Some(dimensions) = request.dimensions {
             body.insert("dimensions".into(), json!(dimensions));
-        }
-        // Use compact base64 float encoding on native OpenAI unless overridden by provider options...
-        if !self.laravel_cloud_errors {
-            body.insert("encoding_format".into(), json!("base64"));
         }
         body.extend(request.provider_options.clone());
 
@@ -233,7 +230,13 @@ impl OpenAiProvider {
 
 impl EmbeddingProvider for OpenAiProvider {
     fn embed<'a>(&'a self, request: &'a EmbeddingRequest) -> BoxFuture<'a, Result<EmbeddingProviderResponse>> {
-        Box::pin(self.generate_embeddings(request))
+        Box::pin(async move {
+            let texts = require_text_embedding_inputs(&self.name, &request.inputs)?;
+            let mut body = Map::new();
+            body.insert("input".into(), json!(texts));
+            body.insert("encoding_format".into(), json!("base64"));
+            self.send_embeddings(request, body).await
+        })
     }
 
     fn max_batch_size(&self) -> Option<usize> {

@@ -3915,6 +3915,20 @@ async fn laravel_cloud_embeddings_and_anthropic_rejection() {
             let body: Value = serde_json::from_slice(req.body()).unwrap_or(Value::Null);
             req.header("authorization") == Some("Bearer lc-gw-key")
                 && body["model"] == "amazon/nova-2-multimodal-embeddings"
+                && body["input"] == json!(["cloud gateway test"])
+                && body.get("input_type").is_none()
+        });
+
+        ai::embed("wine tours")
+            .provider("laravel-cloud")
+            .model("baai/bge-m3")
+            .for_query()
+            .await
+            .unwrap();
+
+        http_fake.assert_sent(|req| {
+            let body: Value = serde_json::from_slice(req.body()).unwrap();
+            body == json!({"model": "baai/bge-m3", "input": ["wine tours"]})
         });
 
         // Anthropic doesn't offer embeddings...
@@ -3925,6 +3939,146 @@ async fn laravel_cloud_embeddings_and_anthropic_rejection() {
         assert!(err.to_string().contains("doesn't support embeddings"), "err: {err}");
     })
     .await;
+}
+
+#[tokio::test]
+async fn laravel_cloud_embeddings_mix_text_and_media_in_input_order() {
+    use ai::Attachment;
+
+    test_app()
+        .scope(async || {
+            let cloud = || LaravelCloud::with_api_key("lc-gw-key").url("https://gateway.laravel.test");
+            let http_fake = client::fake()
+                .with(
+                    "https://gateway.laravel.test/v1/openai/v1/embeddings",
+                    client::sequence()
+                        .push(client::response().json(json!({
+                            "model": "upstream-id",
+                            "data": [
+                                {"index": 1, "embedding": [0.2]},
+                                {"index": 0, "embedding": [0.1]},
+                                {"index": 3, "embedding": [0.4]},
+                                {"index": 2, "embedding": [0.3]}
+                            ],
+                            "usage": {"prompt_tokens": 5}
+                        })))
+                        .push(client::response().json(json!({
+                            "data": [{"index": 0, "embedding": [0.5]}],
+                            "usage": {"prompt_tokens": 0}
+                        }))),
+                )
+                .prevent_stray_requests();
+
+            let photo = Attachment::from_bytes(b"photo", "image/jpeg");
+            let batch = ai::embeddings(["A vineyard at sunset."])
+                .input(photo.clone())
+                .input(Attachment::from_bytes(b"sound", "audio/wav"))
+                .input(Attachment::from_bytes(b"tour", "video/mp4"))
+                .provider(cloud())
+                .dimensions(1024)
+                .for_document()
+                .await
+                .unwrap();
+
+            assert_eq!(batch.model, "amazon/nova-2-multimodal-embeddings");
+            assert_eq!(batch.usage.input_tokens, 5);
+            assert_eq!(
+                batch.embeddings.iter().map(|v| v[0]).collect::<Vec<_>>(),
+                [0.1, 0.2, 0.3, 0.4]
+            );
+            http_fake.assert_sent(|req| {
+                serde_json::from_slice::<Value>(req.body()).unwrap()
+                    == json!({
+                        "model": "amazon/nova-2-multimodal-embeddings",
+                        "dimensions": 1024,
+                        "input_type": "search_document",
+                        "input": [
+                            "A vineyard at sunset.",
+                            {"content_type": "image/jpeg", "base64": "cGhvdG8="},
+                            {"content_type": "audio/wav", "base64": "c291bmQ="},
+                            {"content_type": "video/mp4", "base64": "dG91cg=="}
+                        ]
+                    })
+            });
+
+            let query = ai::embed(photo).provider(cloud()).for_query().await.unwrap();
+            assert_eq!(query.usage.input_tokens, 0);
+            assert_eq!(query.as_ref(), &[0.5]);
+            http_fake.assert_sent(|req| {
+                let body: Value = serde_json::from_slice(req.body()).unwrap();
+                body["input_type"] == "search_query"
+                    && body["input"] == json!([{"content_type": "image/jpeg", "base64": "cGhvdG8="}])
+            });
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn laravel_cloud_embeddings_reject_unsupported_inputs_before_upload() {
+    use ai::{Attachment, EmbeddingInput};
+
+    test_app()
+        .scope(async || {
+            let http_fake = client::fake().prevent_stray_requests();
+            let cloud = || LaravelCloud::with_api_key("lc-gw-key");
+            let photo = Attachment::from_bytes(b"photo", "image/jpeg");
+
+            for (input, reason) in [
+                (
+                    Attachment::from_url("https://example.com/photo.jpg", "image/jpeg").into(),
+                    "remote",
+                ),
+                (
+                    Attachment::from_bytes(b"report", "application/pdf").into(),
+                    "application/pdf",
+                ),
+                (EmbeddingInput::multimodal("caption", [photo.clone()]), "separate"),
+                (
+                    EmbeddingInput::multimodal("", [photo.clone(), photo.clone()]),
+                    "separate",
+                ),
+            ] {
+                let error = ai::embed(input).provider(cloud()).await.unwrap_err();
+                assert!(error.to_string().contains(reason), "{error}");
+            }
+
+            let error = ai::embed(photo)
+                .provider(cloud())
+                .model("baai/bge-m3")
+                .await
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("amazon/nova-2-multimodal-embeddings"),
+                "{error}"
+            );
+
+            // Each file fits on its own, but their combined base64 size exceeds 10 MiB...
+            let files = [1, 2].map(|byte| Attachment::from_bytes(vec![byte; 4 * 1024 * 1024], "video/mp4"));
+            let error = ai::embeddings(files).provider(cloud()).await.unwrap_err();
+            assert!(error.to_string().contains("10 MiB"), "{error}");
+            http_fake.assert_nothing_sent();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn laravel_cloud_embeddings_split_requests_at_96_inputs() {
+    test_app()
+        .scope(async || {
+            let fake = ai::fake_embeddings();
+            let response = ai::embeddings((0..97).map(|n| n.to_string()))
+                .provider("laravel-cloud")
+                .dimensions(4)
+                .await
+                .unwrap();
+
+            assert_eq!(response.len(), 97);
+            let requests = fake.recorded();
+            assert_eq!(requests.len(), 2);
+            assert_eq!(requests[0].inputs.len(), 96);
+            assert_eq!(requests[1].texts(), ["96"]);
+        })
+        .await;
 }
 
 #[tokio::test]

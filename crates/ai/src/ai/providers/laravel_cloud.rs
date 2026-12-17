@@ -6,11 +6,11 @@
 
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 use super::{AnthropicProvider, OpenAiProvider};
 use crate::ai::config::{Anthropic, LaravelCloud, OpenAi};
-use crate::ai::embeddings::{EmbeddingProviderResponse, EmbeddingRequest};
+use crate::ai::embeddings::{EmbeddingInput, EmbeddingProviderResponse, EmbeddingPurpose, EmbeddingRequest};
 use crate::ai::message::{AttachmentSource, ContentPart, Message, Role};
 use crate::ai::provider::{EmbeddingProvider, TextProvider};
 use crate::ai::step::{ProviderOptions, StepEvent, StepRequest, StepResponse, StepStream};
@@ -59,15 +59,85 @@ impl LaravelCloudProvider {
 
 impl EmbeddingProvider for LaravelCloudProvider {
     fn embed<'a>(&'a self, request: &'a EmbeddingRequest) -> BoxFuture<'a, Result<EmbeddingProviderResponse>> {
-        // Stubbed to `{url}/v1/openai/v1/embeddings` until the Laravel Cloud Model Gateway...
-        // embeddings route and multimodal payload format are finalized...
         Box::pin(async move {
-            let requested_model = request.model.clone();
-            let mut response = self.open_responses.generate_embeddings(request).await?;
-            response.model = requested_model;
+            let body = embedding_body(request)?;
+            let mut response = self.open_responses.send_embeddings(request, body).await?;
+            response.model.clone_from(&request.model);
             Ok(response)
         })
     }
+
+    fn max_batch_size(&self) -> Option<usize> {
+        Some(96)
+    }
+}
+
+fn embedding_body(request: &EmbeddingRequest) -> Result<Map<String, Value>> {
+    let nova = request.model == LaravelCloud::NOVA_EMBEDDING_MODEL;
+    let mut inputs = Vec::with_capacity(request.inputs.len());
+    let mut encoded_bytes = 0;
+
+    for input in &request.inputs {
+        let attachment = match input {
+            EmbeddingInput::Text { text } => {
+                inputs.push(json!(text));
+                continue;
+            }
+            EmbeddingInput::Attachment(attachment) => attachment,
+            EmbeddingInput::Multimodal { .. } => {
+                return Err(Error::msg(
+                    "pass separate inputs to `ai::embeddings` on Laravel Cloud or use `gemini` to combine them into one vector",
+                ));
+            }
+        };
+
+        if !nova {
+            return Err(Error::msg(format!(
+                "use `{}` to embed files on Laravel Cloud",
+                LaravelCloud::NOVA_EMBEDDING_MODEL
+            )));
+        }
+
+        let AttachmentSource::Base64 { data } = &attachment.source else {
+            return Err(Error::msg(
+                "Laravel Cloud can't embed remote URLs; attach the file contents instead",
+            ));
+        };
+
+        if !matches!(
+            attachment.media_type.split_once('/'),
+            Some(("image" | "audio" | "video", _))
+        ) {
+            return Err(Error::msg(format!(
+                "Amazon Nova can't embed `{}` files; attach an image, audio clip, or video",
+                attachment.media_type
+            )));
+        }
+
+        encoded_bytes += data.len();
+        if encoded_bytes > 10 * 1024 * 1024 {
+            return Err(Error::msg(
+                "Laravel Cloud accepts 10 MiB of base64 data per request; use smaller files or reduce the batch size",
+            ));
+        }
+
+        inputs.push(json!({"content_type": attachment.media_type, "base64": data}));
+    }
+
+    let mut body = Map::new();
+    body.insert("input".into(), Value::Array(inputs));
+    if nova {
+        let input_type = match request.purpose {
+            EmbeddingPurpose::Query | EmbeddingPurpose::CodeQuery => "search_query",
+            EmbeddingPurpose::Document => "search_document",
+            EmbeddingPurpose::Classification => "classification",
+            EmbeddingPurpose::Clustering => "clustering",
+            EmbeddingPurpose::Default | EmbeddingPurpose::SemanticSimilarity => return Ok(body),
+        };
+        body.insert("input_type".into(), json!(input_type));
+    }
+
+    Ok(body)
 }
 
 impl TextProvider for LaravelCloudProvider {

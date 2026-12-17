@@ -120,6 +120,7 @@ For local development, you can mint a gateway key from the Cloud dashboard or wi
 
 ```ini
 AI_PROVIDER=laravel-cloud
+AI_EMBEDDINGS_PROVIDER=laravel-cloud
 LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY=your-gateway-key
 ```
 
@@ -1729,7 +1730,7 @@ pub async fn index_snippets() -> laravel::Result<()> {
 }
 ```
 
-When indexing articles for search, call `for_document` on the article and `for_query` on the search term. Laravel formats the text for models such as Gemini that distinguish between documents and queries:
+When indexing articles for search, call `for_document` on the article and `for_query` on the search term. Models such as Gemini and Amazon Nova use this hint to distinguish the content you're indexing from the query you'll use to find it:
 
 ```rust
 use laravel::ai;
@@ -1792,26 +1793,44 @@ use laravel::config::ai::{Ai, OpenAiCompatible};
 <a name="multimodal-embeddings"></a>
 ### Multimodal embeddings
 
-Gemini's default embedding model, `gemini-embedding-2`, lets you search images, audio, PDFs, and video using text. If you indexed documents with the text-only `gemini-embedding-001` model, set `GEMINI_EMBEDDING_MODEL=gemini-embedding-001` until you're ready to reindex them.
+You can search photos, audio, and video using text, even if the files don't have captions. Gemini and Laravel Cloud both support multimodal embeddings. Laravel Cloud uses Amazon Nova 2 (`amazon/nova-2-multimodal-embeddings`) by default. To embed files, your Cloud organization needs access to the multimodal embeddings preview.
 
-To embed a photo, pass an [attachment](#attachments) to `ai::embed`. If you'd like a separate vector for each item in a batch, call `input` for each attachment. To generate one vector for a photo and its caption together, use `EmbeddingInput::multimodal`:
+For example, to find a photo of a vineyard, pass the photo to `ai::embed` as an [attachment](#attachments). Then, compare its embedding to the embedding of your search term:
 
 ```rust
-use laravel::ai::{self, Attachment, EmbeddingInput};
+use laravel::ai::{self, Attachment};
 
-// Embed a single image from your storage disk...
 let photo = ai::embed(Attachment::from_storage("vineyard.jpg"))
-    .provider("gemini")
+    .provider("laravel-cloud")
+    .for_document()
     .await?;
 
-// Mix text and media attachments in one batch...
+let query = ai::embed("Grapevines at sunset")
+    .provider("laravel-cloud")
+    .for_query()
+    .await?;
+
+let similarity = photo.embedding.cosine_similarity(&query);
+```
+
+You may also mix text and files in a batch. Call `input` for each file. Laravel returns a separate vector for each item in the order you supplied it:
+
+```rust
 let batch = ai::embeddings(["A vineyard at sunset."])
     .input(Attachment::from_storage("vineyard.jpg"))
+    .input(Attachment::from_path("resources/interview.wav"))
     .input(Attachment::from_path("resources/tour.mp4"))
-    .provider("gemini")
+    .provider("laravel-cloud")
     .await?;
+```
 
-// Fuse a caption and image into a single joint vector...
+On Laravel Cloud, pass file contents, a local path, or a storage path instead of a remote URL. Keep audio and video clips to 30 seconds or less. If your files exceed 10 MiB in total after Base64 encoding, use [smaller batches](#batching-and-streaming). The gateway reports token usage for text only, even when a batch includes files.
+
+Gemini's `gemini-embedding-2` model also supports PDFs and can combine a photo and its caption into a single vector. To index them together, use `EmbeddingInput::multimodal`:
+
+```rust
+use laravel::ai::EmbeddingInput;
+
 let joint = ai::embed(EmbeddingInput::multimodal(
     "A vineyard at sunset.",
     [Attachment::from_storage("vineyard.jpg")],
@@ -1820,7 +1839,9 @@ let joint = ai::embed(EmbeddingInput::multimodal(
 .await?;
 ```
 
-Attachments created from a local path or storage disk are read when the call runs, and their file bytes are hashed into the cache key when [embedding caching](#caching-embeddings) is enabled.
+Laravel reads local and stored files when the call runs. If you enable [embedding caching](#caching-embeddings), Laravel uses the file contents to build the cache key.
+
+If you indexed documents with the text-only `gemini-embedding-001` model, set `GEMINI_EMBEDDING_MODEL=gemini-embedding-001` until you're ready to reindex them.
 
 <a name="querying-embeddings"></a>
 ### Querying embeddings
@@ -2021,7 +2042,7 @@ use laravel::time::ToSpan;
 <a name="batching-and-streaming"></a>
 ### Batching and streaming
 
-Embedding providers enforce per-request input caps (for example, 100 inputs per batch on Gemini and 2,048 on OpenAI). When indexing large corpora inside a [queued job](queues.md) or console command, chain `.batch(...)` and `.concurrency(...)` so Laravel splits your inputs into chunks, runs requests concurrently, and returns the vectors in your original input order:
+Laravel automatically splits large batches to stay within each provider's limit of 96 inputs per request on Laravel Cloud, 100 on Gemini, or 2,048 on OpenAI. When indexing documents in a [queued job](queues.md) or console command, you may use `batch` to set a smaller limit and `concurrency` to run requests in parallel. Laravel returns the vectors in your original input order:
 
 ```rust
 use laravel::ai;
