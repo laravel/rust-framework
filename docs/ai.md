@@ -59,7 +59,9 @@
     - [Caching embeddings](#caching-embeddings)
     - [Batching and streaming](#batching-and-streaming)
 - [Classification](#classification)
-    - [Choosing from collections](#choosing-from-collections)
+    - [Yes / no decisions](#yes-no-decisions)
+    - [Choosing an option](#choosing-an-option)
+    - [Rating on a scale](#rating-on-a-scale)
     - [Asking multiple questions](#asking-multiple-questions)
     - [Typed classification structs](#typed-classification-structs)
     - [Multimodal and structured inputs](#multimodal-and-structured-inputs)
@@ -2163,15 +2165,15 @@ Vector embeddings turn text, images, audio, and documents into dense numeric arr
 <a name="generating-embeddings"></a>
 ### Generating embeddings
 
-When you need a single vector, call `ai::embed` (or chain `.to_embedding()` on any string, `UploadedFile`, or `Attachment`) and await it. The returned `EmbeddingResponse` holds the `embedding`, `usage`, `provider`, `model`, and `cached` flag, and you can store `response.embedding` directly in a [vector column](#querying-embeddings):
+When you need a single vector, call `ai::embed` and await it. The returned `EmbeddingResponse` holds the `embedding`, `usage`, `provider`, `model`, and `cached` flag, and you can store `response.embedding` directly in a [vector column](#querying-embeddings):
 
 ```rust
+use laravel::ai;
 use laravel::model::create;
-use laravel::prelude::*;
 
 use crate::models::Document;
 
-let response = "Napa Valley has great wine.".to_embedding().await?;
+let response = ai::embed("Napa Valley has great wine.").await?;
 
 let document = create!(Document {
     title: "Napa Valley Guide",
@@ -2181,19 +2183,31 @@ let document = create!(Document {
 .await?;
 ```
 
-<a name="embedding-multiple-inputs"></a>
-#### Embedding multiple inputs
-
-When you are indexing multiple paragraphs or documents at once, pass any iterator of strings to `ai::embeddings` or chain `.to_embeddings()` on a slice, array, or `Vec`. Laravel sends them together and returns an `EmbeddingsResponse` whose `embeddings` field matches your input order:
+When `laravel::prelude::*` is in scope, you can also chain `.to_embedding()` directly on any string, `UploadedFile`, or `Attachment` as a convenient shortcut, with all the same builder methods available:
 
 ```rust
 use laravel::prelude::*;
 
-let response = [
+let response = "Napa Valley has great wine."
+    .to_embedding()
+    .dimensions(1536)
+    .for_document()
+    .cache()
+    .await?;
+```
+
+<a name="embedding-multiple-inputs"></a>
+#### Embedding multiple inputs
+
+When you are indexing multiple paragraphs or documents at once, pass any iterator of strings to `ai::embeddings`. Laravel sends them together and returns an `EmbeddingsResponse` whose `embeddings` field matches your input order:
+
+```rust
+use laravel::ai;
+
+let response = ai::embeddings([
     "Napa Valley has great wine.",
     "Laravel is a Rust web framework.",
-]
-.to_embeddings()
+])
 .dimensions(1536)
 .provider("openai")
 .model("text-embedding-3-small")
@@ -2203,6 +2217,8 @@ for embedding in &response.embeddings {
     // Store each vector alongside its document...
 }
 ```
+
+With `laravel::prelude::*` in scope, you can also call `.to_embeddings()` directly on a slice, array, or `Vec` of strings.
 
 <a name="document-and-query-hints"></a>
 #### Document and query hints
@@ -2579,17 +2595,10 @@ When your application needs fast routing, spam filtering, moderation, or triage 
 
 Laravel routes classification calls through `laravel-cloud` (`cloudflare/clef-2`) by default, and also supports TypeSafe (`jev-1.14`) and Google Gemini (`gemini-decision-2`).
 
-For a single yes/no decision, chain `.decide(...)` onto any string, `UploadedFile`, or `Attachment`. Awaiting returns a `bool` using a `0.5` probability threshold by default, and you may tighten the threshold with `.threshold(...)` or clarify the criteria with `.if_true(...)` and `.if_false(...)`:
+<a name="yes-no-decisions"></a>
+### Yes / no decisions
 
-```rust
-use laravel::prelude::*;
-
-if comment.body.decide("Is this comment spam?").threshold(0.85).await? {
-    // Hold the comment for moderation...
-}
-```
-
-When you want the calibrated probability, confidence, or token usage alongside the decision, call `.answer()` before awaiting, or start from `ai::classify` with `.decide`, `.choose`, or `.rate`. The returned `ClassificationResponse<T>` derefs directly to the answer:
+To ask a yes/no question about text, a file upload, or an attachment, call `ai::classify` with `.decide(...)`. Awaiting returns a `ClassificationResponse<BooleanAnswer>` that derefs directly to `BooleanAnswer`, giving you `probability`, `is_true()`, `is_false()`, `is_true_above(threshold)`, `is_false_above(threshold)`, and `is_confident(threshold)`:
 
 ```rust
 use laravel::ai;
@@ -2601,20 +2610,44 @@ let spam = ai::classify(&comment.body)
 if spam.is_true_above(0.85) {
     // Hold the comment for moderation...
 }
-
-let clarity = ai::classify(&draft.body)
-    .rate("How clear are the instructions?", [
-        "Unclear",
-        "Adequate",
-        "Crystal clear",
-    ])
-    .await?;
 ```
 
-<a name="choosing-from-collections"></a>
-### Choosing from collections
+When `laravel::prelude::*` is in scope, you can also chain `.decide(...)` directly onto any string, `UploadedFile`, or `Attachment`. Awaiting returns a plain `bool` (using a `0.5` threshold by default), and you can tighten the threshold with `.threshold(...)`, clarify criteria with `.if_true(...)` and `.if_false(...)`, or call `.answer()` before awaiting to inspect the full `BooleanAnswer`:
 
-When you want to select one option from an array, slice, or `Vec`, chain `.decide(question, input)` directly onto the collection. Collections of strings, `(key, description)` pairs, and `#[derive(ai::Choice)]` enums can be awaited directly:
+```rust
+use laravel::prelude::*;
+
+if comment.body
+    .decide("Is this comment spam?")
+    .threshold(0.85)
+    .await?
+{
+    // Hold the comment for moderation...
+}
+```
+
+<a name="choosing-an-option"></a>
+### Choosing an option
+
+To classify input into one of several categories, call `.choose(...)` on `ai::classify`. Awaiting returns a `ClassificationResponse<ChoiceAnswer<String>>` that derefs to `ChoiceAnswer<String>`, exposing the winning `choice`, its `probability`, `confidence`, `is_confident(threshold)`, and `probability_of(key)`:
+
+```rust
+use laravel::ai;
+
+let team = ai::classify(&ticket.body)
+    .choose("Which team should handle this?", [
+        "billing",
+        "shipping",
+        "technical",
+    ])
+    .await?;
+
+// team.choice                    -> "shipping"
+// team.probability               -> 0.94
+// team.probability_of("billing") -> Some(0.04)
+```
+
+When `laravel::prelude::*` is in scope, you can also chain `.decide(question, input)` directly onto an array, slice, or `Vec` of strings, `(key, description)` pairs, or `#[derive(ai::Choice)]` enums to get the winning item back directly:
 
 ```rust
 use laravel::prelude::*;
@@ -2651,10 +2684,36 @@ if let Some(team) = team {
 
 Call `.answer()` before awaiting any collection decision to inspect the full `ChoiceAnswer<String>` probability distribution instead.
 
+<a name="rating-on-a-scale"></a>
+### Rating on a scale
+
+To score input along an ordered scale, call `.rate(...)` on `ai::classify` with either labeled levels or a count like `5usize` (which creates numbered levels `"1"` through `"5"`). Awaiting returns a `ClassificationResponse<ScoreAnswer>` that derefs to `ScoreAnswer`. The `score` field is a probability-weighted position along your ordered levels (so it may fall between two levels), `normalized()` scales it into `0.0..=1.0`, and `top_level()` / `top_label()` return the most probable level:
+
+```rust
+use laravel::ai;
+
+let clarity = ai::classify(&draft.body)
+    .rate("How clear are the instructions?", [
+        "Unclear",
+        "Adequate",
+        "Crystal clear",
+    ])
+    .await?;
+
+// clarity.score        -> 1.24 (probability-weighted position across levels 0..=2)
+// clarity.top_level()  -> Some(1)
+// clarity.top_label()  -> Some("Adequate")
+// clarity.normalized() -> 0.62 (score as a fraction of the highest level)
+
+if !clarity.meets_normalized(0.7) {
+    // Flag the draft for editing...
+}
+```
+
 <a name="asking-multiple-questions"></a>
 ### Asking multiple questions
 
-When you want to evaluate several criteria against the same input in one request, chain `.boolean`, `.choice`, and `.score` questions on `ai::classify`. All questions are evaluated together and returned in a `ClassificationResponse`:
+When you want to evaluate several criteria against the same input in one request, chain `.boolean`, `.choice`, and `.score` questions on `ai::classify`. All questions are evaluated together and returned in a `ClassificationResponse`, where `.boolean(key)`, `.choice(key)`, and `.score(key)` return the same `BooleanAnswer`, `ChoiceAnswer<String>`, and `ScoreAnswer` types shown above:
 
 ```rust
 use laravel::ai;
@@ -2678,21 +2737,8 @@ if response.boolean("is_urgent")?.is_true_above(0.8) {
 }
 
 let department = response.choice("department")?;
-// department.choice                    -> "shipping"
-// department.probability               -> 0.94
-// department.probability_of("billing") -> Some(0.04)
-
 let frustration = response.score("frustration")?;
-// frustration.score        -> expected value on the 0..=(levels - 1) scale
-// frustration.normalized() -> normalized 0.0..=1.0 score
-// frustration.top_label()  -> Some("Very angry")
 ```
-
-Because classification models return calibrated probabilities rather than bare booleans, your application controls the exact confidence thresholds. Each answer type exposes helpers for writing explicit policies:
-
-- `BooleanAnswer`: `is_true()`, `is_false()`, `is_true_above(threshold)`, `is_false_above(threshold)`, and `is_confident(threshold)`.
-- `ChoiceAnswer<T>`: `choice`, `probability`, `confidence`, `probabilities`, `probability_of(key)`, and `is_confident(threshold)`.
-- `ScoreAnswer`: `score`, `normalized()`, `meets(threshold)`, `meets_normalized(threshold)`, `top_level()`, `top_label()`, `probabilities`, and `legend`.
 
 If your choice options don't need descriptions, pass option keys directly, and pass a count like `5usize` to `.score` to create numbered levels (`"1"` through `"5"`):
 
@@ -2712,31 +2758,23 @@ If you build questions dynamically from a database or configuration, pass any it
 <a name="typed-classification-structs"></a>
 ### Typed classification structs
 
-When you classify the same domain object across handlers or jobs, looking up string keys by hand leaves room for typos. Derive `ai::Choice` on an enum and `ai::Classify` on a struct so doc comments become your question instructions and option criteria, and the compiler checks every field and match arm:
+When you classify the same domain object across handlers or jobs, looking up string keys by hand leaves room for typos. Derive `ai::Choice` on an enum and `ai::Classify` on a struct so each field's doc comment (or `#[ask("...")]` attribute) becomes its question and the compiler checks every field and match arm:
 
 ```rust
-use laravel::ai::{self, BooleanAnswer, Choice, ChoiceAnswer, Classify, ScoreAnswer};
+use laravel::ai::{Choice, ChoiceAnswer, Classify, ScoreAnswer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Choice)]
 pub enum Department {
-    /// Payments, invoicing, and refunds
     Billing,
-    /// Damaged packages, missing items, or delivery delays
     Shipping,
-    /// Bugs, outages, and API errors
     TechnicalSupport,
-    #[choice(rename = "vip")]
-    Enterprise,
 }
 
 #[derive(Debug, Classify)]
 pub struct TicketTriage {
     /// Does this message convey urgency?
-    pub is_urgent: BooleanAnswer,
-
-    /// Does the customer threaten to cancel their account?
     #[classify(threshold = 0.8)]
-    pub churn_risk: bool,
+    pub is_urgent: bool,
 
     /// Which team should handle this ticket?
     pub department: ChoiceAnswer<Department>,
@@ -2744,10 +2782,6 @@ pub struct TicketTriage {
     /// How frustrated is the customer?
     #[classify(levels = ["Calm", "Frustrated", "Very angry"])]
     pub frustration: ScoreAnswer,
-
-    /// How clear is the customer's report?
-    #[classify(levels = 5, normalized)]
-    pub clarity: f64,
 }
 ```
 
@@ -2757,11 +2791,11 @@ Call `TicketTriage::classify(&ticket.body)` (or `ai::classify_as::<TicketTriage>
 let triage = TicketTriage::classify(&ticket.body).await?;
 
 match triage.department.choice {
-    Department::Shipping if triage.is_urgent.is_true_above(0.8) => {
+    Department::Shipping if triage.is_urgent => {
         // Page the fulfillment team...
     }
-    Department::Billing if triage.churn_risk => {
-        // Route to retention...
+    Department::Billing => {
+        // Route to billing...
     }
     _ => {
         // Add to the standard queue...
@@ -2837,13 +2871,13 @@ Laravel dispatches typed [events](events.md) in `laravel::ai::events` across eve
 - `ToolInvoked` and `ToolFailed`: dispatched after each tool finishes.
 - `ToolApprovalRequested`: dispatched whenever a run pauses awaiting approval.
 - `AgentFailedOver`: dispatched when a failover provider switches from one target to the next during text generation.
-- `GeneratingEmbeddings`, `EmbeddingsGenerated`, and `EmbeddingsFailed`: dispatched around embedding generation, carrying input count, dimensions, `Usage`, `cache_hits`, and `cache_misses`.
-- `Classifying`, `Classified`, and `ClassificationFailed`: dispatched around classification, carrying `provider`, `model`, `question_count`, and `Usage`.
 - `GeneratingImage`, `ImageGenerated`, and `ImageFailed`: dispatched around image generation, carrying `provider`, `model`, `image_count`, and `ImageUsage`.
 - `GeneratingAudio`, `AudioGenerated`, and `AudioFailed`: dispatched around audio generation, carrying `provider`, `model`, `mime_type`, `byte_len`, and `Usage`.
 - `GeneratingTranscription`, `TranscriptionGenerated`, and `TranscriptionFailed`: dispatched around transcription, carrying `provider`, `model`, `segment_count`, and `TranscriptionUsage`.
+- `GeneratingEmbeddings`, `EmbeddingsGenerated`, and `EmbeddingsFailed`: dispatched around embedding generation, carrying input count, dimensions, `Usage`, `cache_hits`, and `cache_misses`.
+- `Classifying`, `Classified`, and `ClassificationFailed`: dispatched around classification, carrying `provider`, `model`, `question_count`, and `Usage`.
 
-Every run also emits `tracing` spans (`ai.prompt`, `ai.step`, `ai.tool`, `ai.embed`, `laravel.ai.classify`, `laravel.ai.image`, `laravel.ai.audio`, and `laravel.ai.transcribe`) tagged with OpenTelemetry semantic attributes (`gen_ai.agent.name`, `gen_ai.system`, `gen_ai.request.model`, `gen_ai.tool.name`, and `gen_ai.embeddings.dimension.count`). To export them, check out the [tracing guide](tracing.md).
+Every run also emits `tracing` spans (`ai.prompt`, `ai.step`, `ai.tool`, `laravel.ai.image`, `laravel.ai.audio`, `laravel.ai.transcribe`, `ai.embed`, and `laravel.ai.classify`) tagged with OpenTelemetry semantic attributes (`gen_ai.agent.name`, `gen_ai.system`, `gen_ai.request.model`, `gen_ai.tool.name`, and `gen_ai.embeddings.dimension.count`). To export them, check out the [tracing guide](tracing.md).
 
 <a name="testing"></a>
 ## Testing
