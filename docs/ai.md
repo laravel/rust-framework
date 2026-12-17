@@ -78,7 +78,9 @@
 <a name="introduction"></a>
 ## Introduction
 
-The `laravel::ai` module gives your application a unified interface for text generation, structured output, tool calling, streaming, multi-step agents, vector embeddings, classification, image generation, speech synthesis, and audio transcription across providers like OpenAI, Anthropic, Google Gemini, ElevenLabs, and xAI. For example, a customer support application can define an agent with instructions and tools, then prompt it anywhere in your application:
+The Laravel Rust AI SDK provides a unified, expressive API for interacting with AI providers such as OpenAI, Anthropic, Google Gemini, ElevenLabs, xAI, and Laravel Cloud. With the AI SDK, you can build multi-step agents with tools and structured output, stream responses to the browser, generate images, synthesize and transcribe audio, create vector embeddings, and classify content using one consistent interface.
+
+For example, a customer support application can define an agent with instructions and tools, then prompt it anywhere in your application:
 
 ```rust
 use laravel::ai;
