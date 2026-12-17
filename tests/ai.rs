@@ -4761,7 +4761,7 @@ async fn classification_wire_formats_events_and_failover() {
     let app = Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_config(move |cfg, _| {
-            cfg.set(ai_config.clone());
+            cfg.set(ai_config);
         })
         .create();
 
@@ -4771,7 +4771,7 @@ async fn classification_wire_formats_events_and_failover() {
             .with(
                 "https://gateway.laravel.cloud/v1/cloudflare/v1/evaluate",
                 client::sequence()
-                    .push(client::response().json(&json!({
+                    .push(client::response().json(json!({
                         "model": "cloudflare/clef-2",
                         "answers": {
                             "positive": { "type": "noul", "noul": 0.9889 },
@@ -4795,12 +4795,12 @@ async fn classification_wire_formats_events_and_failover() {
                     .push(
                         client::response()
                             .status(503)
-                            .json(&json!({ "error": { "message": "overloaded" } })),
+                            .json(json!({ "error": { "message": "overloaded" } })),
                     ),
             )
             .with(
                 "https://api.typesafe.ai/v1/evaluate",
-                client::response().json(&json!({
+                client::response().json(json!({
                     "model": "jev-1.14",
                     "answers": {
                         "safe": { "type": "boolean", "probability": 0.97, "confidence": 0.94 }
@@ -4810,7 +4810,7 @@ async fn classification_wire_formats_events_and_failover() {
             )
             .with(
                 "https://generativelanguage.googleapis.com/v1beta/decisions",
-                client::response().json(&json!({
+                client::response().json(json!({
                     "answers": {
                         "answer": { "type": "noul", "noul": 0.89, "confidence": 0.78 }
                     },
@@ -4905,7 +4905,7 @@ async fn classification_live_laravel_cloud_clef_2() {
             let mut ai_config = laravel::config::ai::Ai::default();
             ai_config.add_provider(
                 "laravel-cloud",
-                laravel::config::ai::LaravelCloud::with_api_key(api_key.clone()),
+                laravel::config::ai::LaravelCloud::with_api_key(api_key),
             );
             cfg.set(ai_config);
         })
@@ -4981,7 +4981,7 @@ async fn image_generation_openai_gemini_xai_failover_events_and_storage() {
                     assert_eq!(body["quality"], "high");
                     assert_eq!(body["background"], "transparent");
                     assert_eq!(req.header("authorization"), Some("Bearer test-openai-key"));
-                    client::response().json(&json!({
+                    client::response().json(json!({
                         "data": [{ "b64_json": PNG_B64, "revised_prompt": "A golden sunrise over alpine peaks" }],
                         "output_format": "png",
                         "usage": {
@@ -4997,7 +4997,7 @@ async fn image_generation_openai_gemini_xai_failover_events_and_storage() {
                 assert_eq!(req.data()["prompt"], "Make the sky purple");
                 assert!(req.files().iter().any(|f| f.name() == "image[]"));
                 assert!(req.files().iter().any(|f| f.name() == "mask"));
-                client::response().json(&json!({
+                client::response().json(json!({
                     "data": [{ "b64_json": PNG_B64 }],
                     "output_format": "png"
                 }))
@@ -5011,7 +5011,7 @@ async fn image_generation_openai_gemini_xai_failover_events_and_storage() {
                     assert_eq!(body["response_format"]["type"], "image");
                     assert_eq!(body["response_format"]["aspect_ratio"], "16:9");
                     assert_eq!(body["response_format"]["image_size"], "2K");
-                    client::response().json(&json!({
+                    client::response().json(json!({
                         "steps": [{
                             "type": "model_output",
                             "content": [{
@@ -5039,7 +5039,7 @@ async fn image_generation_openai_gemini_xai_failover_events_and_storage() {
                     assert_eq!(body["resolution"], "2k");
                     assert_eq!(body["response_format"], "b64_json");
                     assert_eq!(body["n"], 2);
-                    client::response().json(&json!({
+                    client::response().json(json!({
                         "data": [
                             { "b64_json": PNG_B64, "mime_type": "image/png" },
                             { "b64_json": PNG_B64, "mime_type": "image/png" }
@@ -5147,11 +5147,11 @@ async fn image_failover_falls_back_on_rate_limit_and_dispatches_failure_event() 
                 "https://openai.test/v1/images/generations",
                 client::response()
                     .status(429)
-                    .json(&json!({ "error": { "message": "rate limited" } })),
+                    .json(json!({ "error": { "message": "rate limited" } })),
             )
             .with(
                 "https://xai.test/v1/images/generations",
-                client::response().json(&json!({ "data": [{ "b64_json": PNG_B64 }] })),
+                client::response().json(json!({ "data": [{ "b64_json": PNG_B64 }] })),
             )
             .prevent_stray_requests();
         let events_fake = laravel::event::fake();
@@ -5173,13 +5173,13 @@ async fn image_failover_falls_back_on_rate_limit_and_dispatches_failure_event() 
                 "https://openai.test/v1/images/generations",
                 client::response()
                     .status(429)
-                    .json(&json!({ "error": { "message": "rate limited" } })),
+                    .json(json!({ "error": { "message": "rate limited" } })),
             )
             .with(
                 "https://xai.test/v1/images/generations",
                 client::response()
                     .status(503)
-                    .json(&json!({ "error": { "message": "unavailable" } })),
+                    .json(json!({ "error": { "message": "unavailable" } })),
             )
             .prevent_stray_requests();
         assert!(
@@ -5234,7 +5234,7 @@ async fn audio_generation_openai_gemini_eleven_failover_and_storage() {
                 assert_eq!(body["response_format"]["type"], "audio");
                 assert_eq!(body["generation_config"]["speech_config"][0]["voice"], "Puck");
                 assert_eq!(body["input"], "Speak calmly.\n\nHello Gemini.");
-                client::response().json(&json!({
+                client::response().json(json!({
                     "steps": [{
                         "type": "model_output",
                         "content": [{
@@ -5344,7 +5344,7 @@ async fn transcription_openai_gemini_eleven_and_failover() {
                 if data["model"] == "gpt-4o-transcribe-diarize" {
                     assert_eq!(data["response_format"], "diarized_json");
                     assert_eq!(data["chunking_strategy"], "auto");
-                    client::response().json(&json!({
+                    client::response().json(json!({
                         "text": "Hi there. Hello!",
                         "segments": [
                             { "text": "Hi there.", "speaker": "A", "start": 0.0, "end": 1.2 },
@@ -5355,7 +5355,7 @@ async fn transcription_openai_gemini_eleven_and_failover() {
                 } else {
                     assert_eq!(data["model"], "gpt-transcribe");
                     assert_eq!(data["languages[]"], "en");
-                    client::response().json(&json!({
+                    client::response().json(json!({
                         "text": "Hello from OpenAI",
                         "usage": { "type": "duration", "seconds": 3.5 }
                     }))
@@ -5372,7 +5372,7 @@ async fn transcription_openai_gemini_eleven_and_failover() {
                         body["generation_config"]["transcription_config"]["mode"]["diarization_mode"],
                         "speaker"
                     );
-                    client::response().json(&json!({
+                    client::response().json(json!({
                         "steps": [{
                             "type": "model_output",
                             "content": [{
@@ -5389,7 +5389,7 @@ async fn transcription_openai_gemini_eleven_and_failover() {
                     }))
                 } else {
                     assert_eq!(body["response_format"]["mime_type"], "application/json");
-                    client::response().json(&json!({
+                    client::response().json(json!({
                         "steps": [{
                             "type": "model_output",
                             "content": [{
@@ -5406,11 +5406,11 @@ async fn transcription_openai_gemini_eleven_and_failover() {
                 let data = req.data();
                 assert_eq!(data["model_id"], "scribe_v2");
                 if data.get("source_url").is_some() {
-                    client::response().json(&json!({ "text": "From remote URL" }))
+                    client::response().json(json!({ "text": "From remote URL" }))
                 } else {
                     assert_eq!(data["diarize"], "true");
                     assert!(req.has_file("file", "note.wav"));
-                    client::response().json(&json!({
+                    client::response().json(json!({
                         "text": "One two three",
                         "words": [
                             { "type": "word", "text": "One", "speaker_id": "speaker_0", "start": 0.0, "end": 0.3 },
@@ -5622,7 +5622,7 @@ async fn media_live_openai_audio_transcription_and_image() {
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_config(move |cfg, _| {
             let mut ai_config = laravel::config::ai::Ai::default();
-            ai_config.add_provider("openai", laravel::config::ai::OpenAi::with_api_key(api_key.clone()));
+            ai_config.add_provider("openai", laravel::config::ai::OpenAi::with_api_key(api_key));
             cfg.set(ai_config);
         })
         .create();
@@ -5690,7 +5690,7 @@ async fn media_live_gemini_audio_transcription_and_image() {
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_config(move |cfg, _| {
             let mut ai_config = laravel::config::ai::Ai::default();
-            ai_config.add_provider("gemini", laravel::config::ai::Gemini::with_api_key(api_key.clone()));
+            ai_config.add_provider("gemini", laravel::config::ai::Gemini::with_api_key(api_key));
             cfg.set(ai_config);
         })
         .create();
