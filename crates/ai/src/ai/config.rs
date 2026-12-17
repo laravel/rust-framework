@@ -721,7 +721,7 @@ impl Default for OpenAi {
             smartest_model: "gpt-6.3-astra".to_owned(),
             embedding_model: "text-embedding-3-small".to_owned(),
             embedding_dimensions: None,
-            image_model: "gpt-image-2.5-flare".to_owned(),
+            image_model: "gpt-image-2.6-flare".to_owned(),
             audio_model: "gpt-4o-mini-tts".to_owned(),
             transcription_model: "gpt-transcribe".to_owned(),
         }
@@ -937,7 +937,7 @@ impl Default for Gemini {
             embedding_model: "gemini-embedding-2".to_owned(),
             embedding_dimensions: None,
             classification_model: "gemini-decision-2".to_owned(),
-            image_model: "gemini-3.1-flash-image".to_owned(),
+            image_model: "gemini-nano-banana-3".to_owned(),
             audio_model: "gemini-3.8-flash-lite-tts".to_owned(),
             transcription_model: "gemini-3.5-transcribe".to_owned(),
         }

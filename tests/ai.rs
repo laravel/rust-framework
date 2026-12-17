@@ -4975,7 +4975,7 @@ async fn image_generation_openai_gemini_xai_failover_events_and_storage() {
                 "https://openai.test/v1/images/generations",
                 move |req: &client::Request| {
                     let body: Value = serde_json::from_slice(req.body()).unwrap();
-                    assert_eq!(body["model"], "gpt-image-2.5-flare");
+                    assert_eq!(body["model"], "gpt-image-2.6-flare");
                     assert_eq!(body["prompt"], "A sunrise over mountains");
                     assert_eq!(body["size"], "1536x1024");
                     assert_eq!(body["quality"], "high");
@@ -5007,7 +5007,7 @@ async fn image_generation_openai_gemini_xai_failover_events_and_storage() {
                 move |req: &client::Request| {
                     assert_eq!(req.header("x-goog-api-key"), Some("test-gemini-key"));
                     let body: Value = serde_json::from_slice(req.body()).unwrap();
-                    assert_eq!(body["model"], "gemini-3.1-flash-image");
+                    assert_eq!(body["model"], "gemini-nano-banana-3");
                     assert_eq!(body["response_format"]["type"], "image");
                     assert_eq!(body["response_format"]["aspect_ratio"], "16:9");
                     assert_eq!(body["response_format"]["image_size"], "2K");
@@ -5061,7 +5061,7 @@ async fn image_generation_openai_gemini_xai_failover_events_and_storage() {
             .await
             .unwrap();
         assert_eq!(openai_img.provider, "openai");
-        assert_eq!(openai_img.model, "gpt-image-2.5-flare");
+        assert_eq!(openai_img.model, "gpt-image-2.6-flare");
         assert_eq!(openai_img.mime_type(), "image/png");
         assert_eq!(openai_img.usage.image_output_tokens, Some(48));
         assert!(openai_img.bytes().starts_with(b"\x89PNG"));
