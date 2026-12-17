@@ -4572,3 +4572,373 @@ async fn database_text_vector_query_auto_embeds_with_caching_and_deduplication()
     })
     .await;
 }
+
+#[tokio::test]
+async fn classification_tier_a_b_and_fakes() {
+    let app = test_app();
+
+    app.scope(async || {
+        let fake = ai::fake_classification()
+            .reply(
+                ai::ClassificationReply::new()
+                    .boolean("is_urgent", 0.91)
+                    .choice_probabilities("department", "shipping", [("billing", 0.12), ("shipping", 0.88)])
+                    .score("frustration", 1.85, [0.05, 0.10, 0.85]),
+            )
+            .reply(ai::ClassificationReply::new().yes_no(0.95))
+            .reply(ai::ClassificationReply::new().choose("technical", 0.92))
+            .reply(ai::ClassificationReply::new().rate(2.7, [0.0, 0.1, 0.2, 0.7]));
+
+        // Tier A: multi-question dynamic builder
+        let response = ai::classify("My order arrived cracked and I need a replacement today.")
+            .boolean("is_urgent", "Does this message convey urgency?")
+            .choice(
+                "department",
+                "Which team should handle this?",
+                [
+                    ("billing", "Payments, invoicing, refunds"),
+                    ("shipping", "Damaged, missing, or delayed deliveries"),
+                ],
+            )
+            .score(
+                "frustration",
+                "How frustrated is the customer?",
+                ["Low", "Medium", "High"],
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.provider, "laravel-cloud");
+        assert_eq!(response.model, "cloudflare/clef-2");
+        assert!(response.boolean("is_urgent").unwrap().is_true());
+        assert!(response.boolean("is_urgent").unwrap().is_true_above(0.9));
+        assert!(!response.boolean("is_urgent").unwrap().is_true_above(0.95));
+
+        let dept = response.choice("department").unwrap();
+        assert_eq!(dept.choice, "shipping");
+        assert_eq!(dept.probability_of("billing"), Some(0.12));
+
+        let frustration = response.score("frustration").unwrap();
+        assert!((frustration.score - 1.85).abs() < 1e-6);
+        assert!((frustration.normalized() - 0.925).abs() < 1e-6);
+        assert_eq!(frustration.top_level(), Some(2));
+        assert!(response.boolean("department").is_err());
+        assert!(response.boolean("missing").is_err());
+
+        // Tier B: single-question shorthands
+        let spam = ai::classify("Win a FREE prize now!")
+            .yes_no("Is this spam?")
+            .await
+            .unwrap();
+        assert!(spam.is_true_above(0.9));
+
+        let team = ai::classify("App crashes on login")
+            .choose("Which team?", ["billing", "technical", "sales"])
+            .await
+            .unwrap();
+        assert_eq!(team.choice, "technical");
+
+        let quality = ai::classify("Detailed, step-by-step guide")
+            .rate("Rate actionability", 4usize)
+            .await
+            .unwrap();
+        assert!(quality.meets(2.5));
+        assert!(quality.meets_normalized(0.8));
+
+        fake.assert_classified_times(4);
+        fake.assert_classified(|req| req.contains("cracked") && req.has_question("department"));
+
+        // Default neutral answers when no more scripted replies remain
+        let default_reply = ai::classify("Neutral text")
+            .boolean("flag", "Check flag")
+            .await
+            .unwrap();
+        assert!((default_reply.boolean("flag").unwrap().probability - 0.5).abs() < 1e-6);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn classification_tier_c_derive_choice_and_classify() {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, ai::Choice)]
+    enum Department {
+        /// Payments, invoicing, refunds
+        Billing,
+        /// Bugs, outages, integrations
+        TechnicalSupport,
+        #[choice(rename = "vip")]
+        Enterprise,
+    }
+
+    #[derive(Debug, ai::Classify)]
+    struct TicketTriage {
+        /// Does this message convey urgency?
+        is_urgent: ai::BooleanAnswer,
+
+        /// Does the customer threaten to cancel?
+        #[classify(threshold = 0.8)]
+        churn_risk: bool,
+
+        /// Which team should handle this?
+        department: ai::ChoiceAnswer<Department>,
+
+        /// Secondary escalation target
+        #[classify(key = "escalation")]
+        fallback_team: Department,
+
+        /// How frustrated is the customer?
+        #[classify(levels = ["Calm", "Annoyed", "Furious"])]
+        frustration: ai::ScoreAnswer,
+
+        /// How clear is the issue report?
+        #[classify(levels = 5, normalized)]
+        clarity: f64,
+    }
+
+    let app = test_app();
+
+    app.scope(async || {
+        let fake = ai::fake_classification()
+            .reply(
+                ai::ClassificationReply::new()
+                    .boolean("is_urgent", 0.94)
+                    .boolean("churn_risk", 0.72) // below 0.8 threshold -> false
+                    .choice_probabilities(
+                        "department",
+                        "technical_support",
+                        [("billing", 0.05), ("technical_support", 0.90), ("vip", 0.05)],
+                    )
+                    .choice("escalation", "vip", 0.81)
+                    .score("frustration", 1.9, [0.02, 0.06, 0.92])
+                    .score("clarity", 3.0, [0.0, 0.0, 0.1, 0.8, 0.1]),
+            )
+            .reply(ai::ClassificationReply::new().choose("billing", 0.96))
+            .prevent_stray_classifications();
+
+        let triage = ai::classify_as::<TicketTriage>("Production is down!").await.unwrap();
+        assert!(triage.is_urgent.is_true_above(0.9));
+        assert!(!triage.churn_risk);
+        assert_eq!(triage.department.choice, Department::TechnicalSupport);
+        assert_eq!(triage.department.probability_for(&Department::Billing), Some(0.05));
+        assert_eq!(triage.fallback_team, Department::Enterprise);
+        assert_eq!(triage.frustration.top_level(), Some(2));
+        assert!((triage.clarity - 0.75).abs() < 1e-6);
+
+        let single = ai::classify("Refund my invoice")
+            .choose_enum::<Department>("Which department?")
+            .await
+            .unwrap();
+        assert_eq!(single.choice, Department::Billing);
+
+        fake.assert_classified_times(2);
+        let recorded = fake.recorded();
+        let questions = &recorded[0].questions;
+        assert_eq!(questions.len(), 6);
+        assert!(matches!(
+            &questions[2],
+            (k, ai::Question::Choice { options, .. })
+                if k == "department"
+                    && options.len() == 3
+                    && options[0].key == "billing"
+                    && options[0].description.as_deref() == Some("Payments, invoicing, refunds")
+                    && options[1].key == "technical_support"
+                    && options[2].key == "vip"
+        ));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn classification_wire_formats_events_and_failover() {
+    let mut ai_config = laravel::config::ai::Ai::default();
+    ai_config.add_provider(
+        "laravel-cloud",
+        laravel::config::ai::LaravelCloud::with_api_key("lc-test-key"),
+    );
+    ai_config.add_provider("typesafe", laravel::config::ai::TypeSafe::with_api_key("ts-test-key"));
+    ai_config.add_provider("gemini", laravel::config::ai::Gemini::with_api_key("gem-test-key"));
+
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(move |cfg, _| {
+            cfg.set(ai_config.clone());
+        })
+        .create();
+
+    app.scope(async || {
+        let events_fake = laravel::event::fake();
+        let http = client::fake()
+            .with(
+                "https://gateway.laravel.cloud/v1/cloudflare/v1/evaluate",
+                client::sequence()
+                    .push(client::response().json(&json!({
+                        "model": "cloudflare/clef-2",
+                        "answers": {
+                            "positive": { "type": "noul", "noul": 0.9889 },
+                            "department": {
+                                "type": "choice",
+                                "choice": "shipping",
+                                "probabilities": { "billing": 0.4811, "shipping": 0.5189 },
+                                "confidence": 0.0014
+                            },
+                            "satisfaction": {
+                                "type": "score",
+                                "score": 1.9327,
+                                "legend": { "0": "Low", "1": "Medium", "2": "High" },
+                                "probabilities": { "0": 0.0075, "1": 0.0523, "2": 0.9402 },
+                                "confidence": 0.8301
+                            }
+                        },
+                        "usage": { "input_tokens": 290, "output_tokens": 0 }
+                    })))
+                    // Second call triggers failover (503) to Gemini
+                    .push(
+                        client::response()
+                            .status(503)
+                            .json(&json!({ "error": { "message": "overloaded" } })),
+                    ),
+            )
+            .with(
+                "https://api.typesafe.ai/v1/evaluate",
+                client::response().json(&json!({
+                    "model": "jev-1.14",
+                    "answers": {
+                        "safe": { "type": "boolean", "probability": 0.97, "confidence": 0.94 }
+                    },
+                    "usage": { "input_tokens": 64, "output_tokens": 0 }
+                })),
+            )
+            .with(
+                "https://generativelanguage.googleapis.com/v1beta/decisions",
+                client::response().json(&json!({
+                    "answers": {
+                        "answer": { "type": "noul", "noul": 0.89, "confidence": 0.78 }
+                    },
+                    "usage": { "total_input_tokens": 42, "total_output_tokens": 0 }
+                })),
+            )
+            .prevent_stray_requests();
+
+        // 1. Laravel Cloud Clef 2 (default provider)
+        let lc = ai::classify("Great product, arrived a day early.")
+            .boolean("positive", "Is this review positive?")
+            .choice(
+                "department",
+                "Which team?",
+                [("billing", "Payments"), ("shipping", "Delivery")],
+            )
+            .score("satisfaction", "Rate satisfaction", ["Low", "Medium", "High"])
+            .await
+            .unwrap();
+
+        assert_eq!(lc.provider, "laravel-cloud");
+        assert_eq!(lc.model, "cloudflare/clef-2");
+        assert_eq!(lc.usage.input_tokens, 290);
+        assert_eq!(lc.usage.output_tokens, 0);
+        assert!(lc.boolean("positive").unwrap().is_true_above(0.98));
+        assert_eq!(lc.choice("department").unwrap().choice, "shipping");
+        assert_eq!(lc.score("satisfaction").unwrap().top_label(), Some("High"));
+        assert_eq!(lc.score("satisfaction").unwrap().legend, vec!["Low", "Medium", "High"]);
+
+        // 2. TypeSafe Jev with JSON context + image attachment
+        let ts = ai::classify("Check this upload")
+            .context(&json!({ "user_id": 7 }))
+            .attach(ai::Attachment::from_bytes([137, 80, 78, 71], "image/png"))
+            .boolean("safe", "Is this content safe?")
+            .provider("typesafe")
+            .await
+            .unwrap();
+        assert_eq!(ts.provider, "typesafe");
+        assert_eq!(ts.model, "jev-1.14");
+        assert!(ts.boolean("safe").unwrap().is_true_above(0.95));
+
+        // 3. Failover from Laravel Cloud (503) to Gemini Decisions API
+        let gem = ai::classify("Urgent outage!")
+            .yes_no("Is this an outage?")
+            .provider(ai::failover(["laravel-cloud", "gemini"]))
+            .await
+            .unwrap();
+        assert_eq!(gem.provider, "gemini");
+        assert_eq!(gem.model, "gemini-decision-2");
+        assert!(gem.is_true_above(0.85));
+        assert_eq!(gem.usage.input_tokens, 42);
+
+        events_fake.assert_dispatched_times::<ai::events::Classifying>(3);
+        events_fake.assert_dispatched_times::<ai::events::Classified>(3);
+        http.assert_sent_count(4);
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY and live network access"]
+async fn classification_live_laravel_cloud_clef_2() {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, ai::Choice)]
+    enum TicketTeam {
+        /// Payments, invoices, charges, and refunds
+        Billing,
+        /// Damaged packages, missing items, or delivery issues
+        Shipping,
+        /// Software bugs, logins, or API errors
+        Technical,
+    }
+
+    #[derive(Debug, ai::Classify)]
+    struct LiveTriage {
+        /// Does this message describe a damaged or defective item?
+        is_damaged: ai::BooleanAnswer,
+
+        /// Which support team should handle this ticket?
+        team: ai::ChoiceAnswer<TicketTeam>,
+
+        /// Rate the customer's frustration level.
+        #[classify(levels = ["Calm", "Frustrated", "Very angry"])]
+        frustration: ai::ScoreAnswer,
+    }
+
+    let api_key = std::env::var("LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY")
+        .expect("set LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY to run live gateway test");
+
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(move |cfg, _| {
+            let mut ai_config = laravel::config::ai::Ai::default();
+            ai_config.add_provider(
+                "laravel-cloud",
+                laravel::config::ai::LaravelCloud::with_api_key(api_key.clone()),
+            );
+            cfg.set(ai_config);
+        })
+        .create();
+
+    app.scope(async || {
+        // Tier A: dynamic multi-question
+        let dynamic = ai::classify("Great product, arrived a day early and works perfectly!")
+            .boolean("positive", "Is this review positive?")
+            .score("satisfaction", "Rate customer satisfaction", ["Low", "Medium", "High"])
+            .await
+            .unwrap();
+        assert!(dynamic.boolean("positive").unwrap().is_true_above(0.8));
+        assert!(dynamic.score("satisfaction").unwrap().meets_normalized(0.7));
+        assert!(dynamic.usage.input_tokens > 0);
+        assert_eq!(dynamic.usage.output_tokens, 0);
+
+        // Tier B: single-question shorthand
+        let spam = ai::classify("Click here to claim your FREE $1,000,000 wire transfer now!!!")
+            .yes_no("Is this message spam?")
+            .await
+            .unwrap();
+        assert!(spam.is_true_above(0.8));
+
+        // Tier C: strongly-typed derive struct + enum
+        let triage = ai::classify_as::<LiveTriage>(
+            "The ceramic mug I ordered arrived shattered into pieces! This is unacceptable, send a replacement immediately.",
+        )
+        .await
+        .unwrap();
+        assert!(triage.is_damaged.is_true_above(0.8));
+        assert_eq!(triage.team.choice, TicketTeam::Shipping);
+        assert!(triage.frustration.meets_normalized(0.5));
+    })
+    .await;
+}

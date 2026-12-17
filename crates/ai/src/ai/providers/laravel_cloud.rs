@@ -4,19 +4,26 @@
 //! Anthropic's Messages protocol with bearer auth, and routes all other models to
 //! `<url>/v1/openai/v1/responses` using stateless OpenAI Responses.
 
+use std::collections::BTreeMap;
+
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
-use super::{AnthropicProvider, OpenAiProvider};
+use super::{AnthropicProvider, OpenAiProvider, encode_evaluate_body, send_evaluate_request};
+use crate::ai::classification::{ClassificationProviderResponse, ClassificationRequest};
 use crate::ai::config::{Anthropic, LaravelCloud, OpenAi};
 use crate::ai::embeddings::{EmbeddingInput, EmbeddingProviderResponse, EmbeddingPurpose, EmbeddingRequest};
 use crate::ai::message::{AttachmentSource, ContentPart, Message, Role};
-use crate::ai::provider::{EmbeddingProvider, TextProvider};
+use crate::ai::provider::{ClassificationProvider, EmbeddingProvider, TextProvider};
 use crate::ai::step::{ProviderOptions, StepEvent, StepRequest, StepResponse, StepStream};
 use crate::{Error, Result};
 
 pub(crate) struct LaravelCloudProvider {
+    name: String,
+    root_url: String,
+    api_key: Option<String>,
+    headers: BTreeMap<String, String>,
     anthropic: AnthropicProvider,
     open_responses: OpenAiProvider,
 }
@@ -24,6 +31,8 @@ pub(crate) struct LaravelCloudProvider {
 impl LaravelCloudProvider {
     pub(crate) fn new(name: &str, config: LaravelCloud) -> Self {
         let root = gateway_root_url(&config.url);
+        let api_key = config.api_key.clone();
+        let headers = config.headers.clone();
 
         let anthropic_config = Anthropic {
             api_key: config.api_key.clone(),
@@ -51,9 +60,41 @@ impl LaravelCloudProvider {
         let open_responses = OpenAiProvider::for_laravel_cloud(name, openai_config, config.headers);
 
         Self {
+            name: name.to_owned(),
+            root_url: root,
+            api_key,
+            headers,
             anthropic,
             open_responses,
         }
+    }
+
+    fn classification_endpoint(&self, model: &str) -> String {
+        let lower = model.to_ascii_lowercase();
+        if lower.starts_with("typesafe/") || lower.starts_with("jev") {
+            format!("{}/v1/typesafe/v1/evaluate", self.root_url)
+        } else {
+            format!("{}/v1/cloudflare/v1/evaluate", self.root_url)
+        }
+    }
+}
+
+impl ClassificationProvider for LaravelCloudProvider {
+    fn classify<'a>(
+        &'a self,
+        request: &'a ClassificationRequest,
+    ) -> BoxFuture<'a, Result<ClassificationProviderResponse>> {
+        Box::pin(async move {
+            let api_key = self.api_key.as_deref().filter(|k| !k.is_empty()).ok_or_else(|| {
+                Error::msg(format!(
+                    "AI provider `{}` has no `LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY` configured",
+                    self.name
+                ))
+            })?;
+            let endpoint = self.classification_endpoint(&request.model);
+            let body = encode_evaluate_body(&self.name, request)?;
+            send_evaluate_request(&self.name, &endpoint, api_key, &self.headers, request, body).await
+        })
     }
 }
 

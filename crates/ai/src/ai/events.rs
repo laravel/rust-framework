@@ -164,3 +164,31 @@ pub struct EmbeddingsFailed {
     /// Failure description.
     pub error: String,
 }
+
+/// Dispatched before evaluating classification questions.
+#[derive(Debug, Clone)]
+pub struct Classifying {
+    /// Unique identifier for the classification request.
+    pub invocation_id: String,
+    /// Primary provider name resolved for the request.
+    pub provider: String,
+    /// Model ID resolved for the request.
+    pub model: String,
+    /// Number of questions evaluated in the request.
+    pub question_count: usize,
+}
+
+/// Dispatched after classification finishes evaluating.
+#[derive(Debug, Clone)]
+pub struct Classified {
+    /// Unique identifier for the classification request.
+    pub invocation_id: String,
+    /// Provider name that fulfilled the request.
+    pub provider: String,
+    /// Model ID that evaluated the questions.
+    pub model: String,
+    /// Number of questions evaluated.
+    pub question_count: usize,
+    /// Token usage reported by the provider.
+    pub usage: Usage,
+}

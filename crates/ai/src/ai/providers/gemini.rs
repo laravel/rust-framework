@@ -6,7 +6,8 @@ use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
-use super::map_gemini_http_error;
+use super::{encode_questions, map_gemini_http_error, parse_classification_response};
+use crate::ai::classification::{ClassificationInput, ClassificationProviderResponse, ClassificationRequest};
 use crate::ai::config::Gemini;
 use crate::ai::embeddings::{Embedding, EmbeddingInput, EmbeddingProviderResponse, EmbeddingPurpose, EmbeddingRequest};
 use crate::ai::error::ProviderError;
@@ -14,7 +15,7 @@ use crate::ai::message::{
     Attachment, AttachmentSource, Citation, ContentPart, FinishReason, Message, ReasoningEffort, ReplayBlock, Role,
     Usage,
 };
-use crate::ai::provider::{EmbeddingProvider, TextProvider};
+use crate::ai::provider::{ClassificationProvider, EmbeddingProvider, TextProvider};
 use crate::ai::step::{ResponseFormat, StepEvent, StepRequest, StepResponse, StepStream};
 use crate::ai::tool::{ProviderTool, ToolCall, ToolChoice, ToolDefinition};
 use crate::http::client;
@@ -71,6 +72,51 @@ impl GeminiProvider {
         let model_path = model.strip_prefix("models/").unwrap_or(model);
         let action = if batch { "batchEmbedContents" } else { "embedContent" };
         format!("{base}/models/{model_path}:{action}")
+    }
+
+    fn decisions_endpoint(&self) -> String {
+        let base = self.config.base_url.trim_end_matches('/');
+        format!("{base}/decisions")
+    }
+
+    async fn evaluate_classification(&self, request: &ClassificationRequest) -> Result<ClassificationProviderResponse> {
+        let api_key = self.api_key()?;
+        let mut body = request.provider_options.clone();
+        body.insert("model".into(), json!(request.model));
+        body.insert(
+            "input".into(),
+            encode_gemini_decision_input(&self.name, &request.input)?,
+        );
+        body.insert("questions".into(), encode_questions(&request.questions));
+
+        let mut req = client::post(self.decisions_endpoint())
+            .header("x-goog-api-key", api_key)
+            .json(Value::Object(body));
+        for (name, value) in &self.config.headers {
+            req = req.header(name, value);
+        }
+        for (name, value) in &request.headers {
+            req = req.header(name, value);
+        }
+        if let Some(timeout) = request.timeout {
+            req = req.total_timeout(timeout);
+        }
+
+        let response = req.await?;
+        if !response.successful() {
+            return Err(map_gemini_http_error(&self.name, &response));
+        }
+
+        let payload: Value = response.json().map_err(|error| {
+            Error::from(ProviderError::new(
+                &self.name,
+                Some(response.status().as_u16()),
+                format!("invalid Gemini decisions JSON: {error}"),
+                false,
+            ))
+        })?;
+
+        parse_classification_response(&self.name, &request.model, &request.questions, &payload)
     }
 
     async fn generate_embeddings(&self, request: &EmbeddingRequest) -> Result<EmbeddingProviderResponse> {
@@ -328,6 +374,73 @@ impl EmbeddingProvider for GeminiProvider {
 
     fn max_batch_size(&self) -> Option<usize> {
         Some(100)
+    }
+}
+
+impl ClassificationProvider for GeminiProvider {
+    fn classify<'a>(
+        &'a self,
+        request: &'a ClassificationRequest,
+    ) -> BoxFuture<'a, Result<ClassificationProviderResponse>> {
+        Box::pin(self.evaluate_classification(request))
+    }
+}
+
+fn encode_gemini_decision_input(provider: &str, input: &ClassificationInput) -> Result<Value> {
+    match input {
+        ClassificationInput::Text { text } => Ok(json!(text)),
+        ClassificationInput::Json { value } => match value.as_str() {
+            Some(text) => Ok(json!(text)),
+            None => Ok(json!(value.to_string())),
+        },
+        ClassificationInput::Multimodal { state, attachments } => {
+            let mut parts = Vec::new();
+            if let Some(state) = state {
+                let text = match state.as_str() {
+                    Some(s) => s.to_owned(),
+                    None => state.to_string(),
+                };
+                if !text.is_empty() {
+                    parts.push(json!({ "type": "text", "text": text }));
+                }
+            }
+            for attachment in attachments {
+                let kind = if attachment.media_type.starts_with("image/") {
+                    "image"
+                } else if attachment.media_type.starts_with("audio/") {
+                    "audio"
+                } else if attachment.media_type.starts_with("video/") {
+                    "video"
+                } else {
+                    "document"
+                };
+                match &attachment.source {
+                    AttachmentSource::Base64 { data } => {
+                        parts.push(json!({
+                            "type": kind,
+                            "data": data,
+                            "mime_type": attachment.media_type,
+                        }));
+                    }
+                    AttachmentSource::Url { url } => {
+                        parts.push(json!({
+                            "type": kind,
+                            "uri": url,
+                            "mime_type": attachment.media_type,
+                        }));
+                    }
+                    AttachmentSource::Path { .. } | AttachmentSource::Storage { .. } => {
+                        return Err(Error::from(ProviderError::new(
+                            provider,
+                            None,
+                            "classification attachment was not resolved before encoding",
+                            false,
+                        )));
+                    }
+                }
+            }
+            Ok(Value::Array(parts))
+        }
     }
 }
 

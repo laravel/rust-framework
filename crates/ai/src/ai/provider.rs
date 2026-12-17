@@ -8,15 +8,17 @@ use std::sync::{Arc, Mutex, PoisonError};
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 
+use super::classification::{ClassificationProviderResponse, ClassificationRequest};
+use super::classification_fake::ClassificationRecording;
 use super::config::{
     Ai as Settings, Anthropic, CustomProvider, EmbeddingsCache, Failover, Gemini, LaravelCloud, Model, OpenAi,
-    OpenAiCompatible, ProviderConfig,
+    OpenAiCompatible, ProviderConfig, TypeSafe,
 };
 use super::embedding_fake::EmbeddingRecording;
 use super::embeddings::{EmbeddingProviderResponse, EmbeddingRequest};
 use super::error::ProviderError;
 use super::providers::{
-    AnthropicProvider, GeminiProvider, LaravelCloudProvider, OpenAiCompatibleProvider, OpenAiProvider,
+    AnthropicProvider, GeminiProvider, LaravelCloudProvider, OpenAiCompatibleProvider, OpenAiProvider, TypeSafeProvider,
 };
 use super::step::{StepEvent, StepRequest, StepResponse, StepStream};
 use crate::config::DriverSettings;
@@ -129,6 +131,13 @@ pub(crate) trait EmbeddingProvider: Send + Sync {
     }
 }
 
+pub(crate) trait ClassificationProvider: Send + Sync {
+    fn classify<'a>(
+        &'a self,
+        request: &'a ClassificationRequest,
+    ) -> BoxFuture<'a, Result<ClassificationProviderResponse>>;
+}
+
 impl<P: TextProvider> ErasedTextProvider for P {
     fn stream_step<'a>(&'a self, request: &'a StepRequest) -> BoxFuture<'a, Result<StepStream>> {
         Box::pin(TextProvider::stream_step(self, request))
@@ -209,8 +218,10 @@ struct RegistryInner {
     settings: Settings,
     instances: Mutex<HashMap<String, Arc<dyn ErasedTextProvider>>>,
     embedding_instances: Mutex<HashMap<String, Arc<dyn EmbeddingProvider>>>,
+    classification_instances: Mutex<HashMap<String, Arc<dyn ClassificationProvider>>>,
     fakes: crate::testing::fake_stack::FakeStack<super::fake::Recording>,
     embedding_fakes: crate::testing::fake_stack::FakeStack<EmbeddingRecording>,
+    classification_fakes: crate::testing::fake_stack::FakeStack<ClassificationRecording>,
 }
 
 impl fmt::Debug for Registry {
@@ -240,6 +251,12 @@ pub fn registry(drivers: Drivers, settings: &Settings) -> Result<Registry> {
         return Err(Error::msg(format!(
             "default AI embeddings provider `{}` isn't defined in `config::ai::Ai`",
             settings.default_embeddings
+        )));
+    }
+    if !settings.providers.contains_key(&settings.default_classification) {
+        return Err(Error::msg(format!(
+            "default AI classification provider `{}` isn't defined in `config::ai::Ai`",
+            settings.default_classification
         )));
     }
 
@@ -277,6 +294,7 @@ pub fn registry(drivers: Drivers, settings: &Settings) -> Result<Registry> {
             | ProviderConfig::OpenAi(_)
             | ProviderConfig::Gemini(_)
             | ProviderConfig::LaravelCloud(_)
+            | ProviderConfig::TypeSafe(_)
             | ProviderConfig::OpenAiCompatible(_) => {}
         }
     }
@@ -287,8 +305,10 @@ pub fn registry(drivers: Drivers, settings: &Settings) -> Result<Registry> {
             settings: settings.clone(),
             instances: Mutex::new(HashMap::new()),
             embedding_instances: Mutex::new(HashMap::new()),
+            classification_instances: Mutex::new(HashMap::new()),
             fakes: crate::testing::fake_stack::FakeStack::default(),
             embedding_fakes: crate::testing::fake_stack::FakeStack::default(),
+            classification_fakes: crate::testing::fake_stack::FakeStack::default(),
         }),
     })
 }
@@ -480,6 +500,12 @@ impl From<LaravelCloud> for ProviderTarget {
     }
 }
 
+impl From<TypeSafe> for ProviderTarget {
+    fn from(config: TypeSafe) -> Self {
+        Self::from(ProviderConfig::TypeSafe(config))
+    }
+}
+
 impl From<OpenAiCompatible> for ProviderTarget {
     fn from(config: OpenAiCompatible) -> Self {
         Self::from(ProviderConfig::OpenAiCompatible(config))
@@ -528,6 +554,13 @@ pub(crate) struct ResolvedEmbeddingTarget {
     pub(crate) provider: Arc<dyn EmbeddingProvider>,
 }
 
+pub(crate) struct ResolvedClassificationTarget {
+    pub(crate) provider_name: String,
+    pub(crate) model: String,
+    pub(crate) options_key: String,
+    pub(crate) provider: Arc<dyn ClassificationProvider>,
+}
+
 impl Registry {
     pub(crate) fn current() -> Option<Self> {
         Context::current().map(|context| context.part::<Self>().clone())
@@ -544,6 +577,10 @@ impl Registry {
 
     pub(crate) fn embedding_fakes(&self) -> &crate::testing::fake_stack::FakeStack<EmbeddingRecording> {
         &self.inner.embedding_fakes
+    }
+
+    pub(crate) fn classification_fakes(&self) -> &crate::testing::fake_stack::FakeStack<ClassificationRecording> {
+        &self.inner.classification_fakes
     }
 
     pub(crate) fn embeddings_cache(&self) -> &EmbeddingsCache {
@@ -624,6 +661,121 @@ impl Registry {
         let mut guard = self
             .inner
             .embedding_instances
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let entry = guard.entry(name.to_owned()).or_insert_with(|| Arc::clone(&built));
+        Ok(Arc::clone(entry))
+    }
+
+    pub(crate) fn resolve_classification_targets(
+        &self,
+        target: Option<&ProviderTarget>,
+        model: Option<&str>,
+    ) -> Result<Vec<ResolvedClassificationTarget>> {
+        match target.map(|t| &t.0) {
+            None => self.resolve_named_classification(&self.inner.settings.default_classification, model),
+            Some(ProviderTargetKind::Named(name)) => self.resolve_named_classification(name, model),
+            Some(ProviderTargetKind::Config { name, config }) => {
+                if let ProviderConfig::Failover(failover) = config.as_ref() {
+                    return self.resolve_failover_classification(&failover.providers, model);
+                }
+                let name = name.as_deref().unwrap_or_else(|| config.driver());
+                let provider = build_classification_provider(name, config)?;
+                Ok(vec![finish_classification_target(
+                    name.to_owned(),
+                    config,
+                    model,
+                    provider,
+                )?])
+            }
+            Some(ProviderTargetKind::Failover(list)) => {
+                if list.is_empty() {
+                    return Err(Error::msg(
+                        "runtime AI failover list must contain at least one provider",
+                    ));
+                }
+                let mut resolved = Vec::with_capacity(list.len());
+                for (index, item) in list.iter().enumerate() {
+                    let item_model = if index == 0 { model } else { None };
+                    let mut nested = self.resolve_classification_targets(Some(item), item_model)?;
+                    resolved.append(&mut nested);
+                }
+                Ok(resolved)
+            }
+            Some(ProviderTargetKind::Instance { name, .. }) => Err(Error::from(ProviderError::new(
+                name,
+                None,
+                format!("custom text provider `{name}` doesn't support classification"),
+                false,
+            ))),
+        }
+    }
+
+    fn resolve_named_classification(
+        &self,
+        name: &str,
+        model: Option<&str>,
+    ) -> Result<Vec<ResolvedClassificationTarget>> {
+        let config = self
+            .inner
+            .settings
+            .provider(name)
+            .ok_or_else(|| Error::msg(format!("AI provider `{name}` isn't defined in `config::ai::Ai`")))?;
+
+        match config {
+            ProviderConfig::Failover(failover) => self.resolve_failover_classification(&failover.providers, model),
+            _ => {
+                let provider = self.get_or_build_classification(name, config)?;
+                Ok(vec![finish_classification_target(
+                    name.to_owned(),
+                    config,
+                    model,
+                    provider,
+                )?])
+            }
+        }
+    }
+
+    fn resolve_failover_classification(
+        &self,
+        providers: &[String],
+        model: Option<&str>,
+    ) -> Result<Vec<ResolvedClassificationTarget>> {
+        if providers.is_empty() {
+            return Err(Error::msg(
+                "runtime AI failover list must contain at least one provider",
+            ));
+        }
+        let mut resolved = Vec::with_capacity(providers.len());
+        for (index, name) in providers.iter().enumerate() {
+            let item_model = if index == 0 { model } else { None };
+            let mut nested = self.resolve_named_classification(name, item_model)?;
+            resolved.append(&mut nested);
+        }
+        Ok(resolved)
+    }
+
+    fn get_or_build_classification(
+        &self,
+        name: &str,
+        config: &ProviderConfig,
+    ) -> Result<Arc<dyn ClassificationProvider>> {
+        if let Some(existing) = self
+            .inner
+            .classification_instances
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(name)
+            .cloned()
+        {
+            return Ok(existing);
+        }
+
+        let built = build_classification_provider(name, config)?;
+
+        let mut guard = self
+            .inner
+            .classification_instances
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let entry = guard.entry(name.to_owned()).or_insert_with(|| Arc::clone(&built));
@@ -780,6 +932,12 @@ impl Registry {
             ProviderConfig::OpenAiCompatible(settings) => {
                 Ok(Arc::new(OpenAiCompatibleProvider::new(name, settings.clone())))
             }
+            ProviderConfig::TypeSafe(_) => Err(Error::from(ProviderError::new(
+                name,
+                None,
+                format!("AI provider `{name}` is a classification provider and doesn't support text generation"),
+                false,
+            ))),
             ProviderConfig::Custom(custom) => self.build_custom(name, custom).await,
             ProviderConfig::Failover(_) => Err(Error::msg(format!(
                 "`{name}` is a failover list, not a concrete provider"
@@ -821,7 +979,7 @@ fn build_embedding_provider(name: &str, config: &ProviderConfig) -> Result<Arc<d
         ProviderConfig::OpenAiCompatible(settings) => {
             Ok(Arc::new(OpenAiCompatibleProvider::new(name, settings.clone())))
         }
-        ProviderConfig::Anthropic(_) => Err(Error::from(ProviderError::new(
+        ProviderConfig::Anthropic(_) | ProviderConfig::TypeSafe(_) => Err(Error::from(ProviderError::new(
             name,
             None,
             format!(
@@ -838,5 +996,50 @@ fn build_embedding_provider(name: &str, config: &ProviderConfig) -> Result<Arc<d
             false,
         ))),
         ProviderConfig::Failover(_) => Err(embedding_failover_error()),
+    }
+}
+
+fn finish_classification_target(
+    provider_name: String,
+    config: &ProviderConfig,
+    model: Option<&str>,
+    provider: Arc<dyn ClassificationProvider>,
+) -> Result<ResolvedClassificationTarget> {
+    let model = model
+        .filter(|id| !id.is_empty())
+        .or_else(|| config.classification_model())
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| {
+            Error::msg(format!(
+                "AI provider `{provider_name}` has no default classification model configured; set `.classification_model(..)` or pass `.model(..)`"
+            ))
+        })?;
+    Ok(ResolvedClassificationTarget {
+        provider_name,
+        model: model.to_owned(),
+        options_key: config.driver().to_owned(),
+        provider,
+    })
+}
+
+fn build_classification_provider(name: &str, config: &ProviderConfig) -> Result<Arc<dyn ClassificationProvider>> {
+    match config {
+        ProviderConfig::LaravelCloud(settings) => Ok(Arc::new(LaravelCloudProvider::new(name, settings.clone()))),
+        ProviderConfig::TypeSafe(settings) => Ok(Arc::new(TypeSafeProvider::new(name, settings.clone()))),
+        ProviderConfig::Gemini(settings) => Ok(Arc::new(GeminiProvider::new(name, settings.clone()))),
+        ProviderConfig::Anthropic(_)
+        | ProviderConfig::OpenAi(_)
+        | ProviderConfig::OpenAiCompatible(_)
+        | ProviderConfig::Custom(_) => Err(Error::from(ProviderError::new(
+            name,
+            None,
+            format!(
+                "AI provider `{name}` doesn't support classification; configure `AI_CLASSIFICATION_PROVIDER` or select `laravel-cloud`, `typesafe`, or `gemini`"
+            ),
+            false,
+        ))),
+        ProviderConfig::Failover(_) => Err(Error::msg(format!(
+            "`{name}` is a failover list, not a concrete provider"
+        ))),
     }
 }

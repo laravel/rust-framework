@@ -1,12 +1,15 @@
 //! Laravel for Rust's procedural macros for the AI SDK, re-exported by `laravel-rust`:
 //!
 //! - `#[derive(laravel::ai::Schema)]`
+//! - `#[derive(laravel::ai::Choice)]`
+//! - `#[derive(laravel::ai::Classify)]`
 //! - `#[laravel::ai::agent]`
 //! - `#[laravel::ai::tool]`
 //! - `laravel::ai::tools![...]`
 //! - `laravel::ai::tables!()`
 
 mod agent;
+mod classify;
 mod schema;
 mod tool;
 
@@ -20,6 +23,16 @@ use syn::{Expr, Token};
 #[proc_macro_derive(Schema, attributes(validate, serde))]
 pub fn derive_schema(input: TokenStream) -> TokenStream {
     expand(input, schema::expand)
+}
+
+#[proc_macro_derive(Choice, attributes(choice, serde))]
+pub fn derive_choice(input: TokenStream) -> TokenStream {
+    expand(input, classify::expand_choice)
+}
+
+#[proc_macro_derive(Classify, attributes(classify, ask, score))]
+pub fn derive_classify(input: TokenStream) -> TokenStream {
+    expand(input, classify::expand_classify)
 }
 
 #[proc_macro_attribute]

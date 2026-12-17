@@ -4,6 +4,8 @@ pub mod config;
 pub mod events;
 
 mod agent;
+mod classification;
+mod classification_fake;
 mod conversation;
 mod embedding_fake;
 mod embeddings;
@@ -21,11 +23,18 @@ mod tool;
 
 #[cfg(feature = "database")]
 pub use laravel_rust_ai_macros::tables;
-pub use laravel_rust_ai_macros::{Schema, agent, tool, tools};
+pub use laravel_rust_ai_macros::{Choice, Classify, Schema, agent, tool, tools};
 
 pub use agent::{
     Agent, AgentOptions, AnonymousAgent, PendingPrompt, Response, Steering, SteeringHandle, SteeringOutcome, steering,
 };
+pub use classification::{
+    BooleanAnswer, BooleanQuestion, Choice, ChoiceAnswer, ChoiceOption, ChoiceQuestion, ClassificationAnswer,
+    ClassificationAnswers, ClassificationInput, ClassificationResponse, Classify, IntoChoiceOptions, IntoScoreLevels,
+    PendingClassification, PendingSingleClassification, PendingTypedClassification, Question, ScoreAnswer,
+    ScoreQuestion, classify, classify_as,
+};
+pub use classification_fake::{ClassificationFake, ClassificationReply, RecordedClassification, fake_classification};
 pub use config::Model;
 pub use conversation::{ConversationId, ConversationStore, ForUser, MessageStatus, Participant, prune_conversations};
 pub use embedding_fake::{EmbeddingsFake, RecordedEmbedding, fake_embedding, fake_embedding_for, fake_embeddings};

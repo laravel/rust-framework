@@ -125,8 +125,9 @@ impl EmbeddingsCache {
 /// | --- | --- | --- |
 /// | `default` | `AI_PROVIDER` | `"anthropic"` |
 /// | `default_embeddings` | `AI_EMBEDDINGS_PROVIDER` | `"openai"` |
+/// | `default_classification` | `AI_CLASSIFICATION_PROVIDER` | `"laravel-cloud"` |
 /// | `embeddings_cache` | `AI_EMBEDDINGS_CACHE`, `AI_EMBEDDINGS_CACHE_STORE`, `AI_EMBEDDINGS_CACHE_INDIVIDUALLY` | disabled, 30 days, individual |
-/// | `providers` | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY`, `OLLAMA_URL` | `anthropic`, `openai`, `gemini`, `laravel-cloud`, `ollama` |
+/// | `providers` | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY`, `TYPESAFE_API_KEY`, `OLLAMA_URL` | `anthropic`, `openai`, `gemini`, `laravel-cloud`, `typesafe`, `ollama` |
 ///
 /// Read it as `laravel::config().section::<Ai>()`. To add providers or failover lists in code,
 /// write a config file:
@@ -152,6 +153,8 @@ pub struct Ai {
     pub default: String,
     /// The name of the default embeddings provider, read from `AI_EMBEDDINGS_PROVIDER`.
     pub default_embeddings: String,
+    /// The name of the default classification provider, read from `AI_CLASSIFICATION_PROVIDER`.
+    pub default_classification: String,
     /// Global caching settings for embeddings.
     pub embeddings_cache: EmbeddingsCache,
     /// Named providers, keyed by the name passed to `.provider(..)`.
@@ -168,6 +171,7 @@ impl Default for Ai {
             "laravel-cloud".to_owned(),
             ProviderConfig::LaravelCloud(LaravelCloud::default()),
         );
+        providers.insert("typesafe".to_owned(), ProviderConfig::TypeSafe(TypeSafe::default()));
         providers.insert(
             "ollama".to_owned(),
             ProviderConfig::OpenAiCompatible(OpenAiCompatible::ollama()),
@@ -176,6 +180,7 @@ impl Default for Ai {
         Self {
             default: "anthropic".to_owned(),
             default_embeddings: "openai".to_owned(),
+            default_classification: "laravel-cloud".to_owned(),
             embeddings_cache: EmbeddingsCache::default(),
             providers,
         }
@@ -195,6 +200,10 @@ impl Ai {
             .get::<String>("AI_EMBEDDINGS_PROVIDER")
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "openai".to_owned());
+        let default_classification = env
+            .get::<String>("AI_CLASSIFICATION_PROVIDER")
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "laravel-cloud".to_owned());
         let embeddings_cache = EmbeddingsCache::from_env(env);
 
         let mut providers = BTreeMap::new();
@@ -208,6 +217,7 @@ impl Ai {
             "laravel-cloud".to_owned(),
             ProviderConfig::LaravelCloud(LaravelCloud::from_env(env)),
         );
+        providers.insert("typesafe".to_owned(), ProviderConfig::TypeSafe(TypeSafe::from_env(env)));
         providers.insert(
             "ollama".to_owned(),
             ProviderConfig::OpenAiCompatible(OpenAiCompatible::ollama_from_env(env)),
@@ -216,6 +226,7 @@ impl Ai {
         Self {
             default,
             default_embeddings,
+            default_classification,
             embeddings_cache,
             providers,
         }
@@ -252,6 +263,8 @@ pub enum ProviderConfig {
     Gemini(Gemini),
     /// Laravel Cloud Model Gate (routes Claude models via Anthropic Messages and other models via Open Responses).
     LaravelCloud(LaravelCloud),
+    /// TypeSafe Jev classification and decision API.
+    TypeSafe(TypeSafe),
     /// Any OpenAI Chat Completions compatible endpoint (Ollama, Groq, DeepSeek, Mistral, OpenRouter, xAI).
     OpenAiCompatible(OpenAiCompatible),
     /// Tries the named providers in order when a call fails over (rate limit, overload, exhausted credits, connection error).
@@ -271,6 +284,12 @@ impl ProviderConfig {
     #[must_use]
     pub fn laravel_cloud() -> LaravelCloud {
         LaravelCloud::default()
+    }
+
+    /// TypeSafe Jev classification settings with default base URL and model.
+    #[must_use]
+    pub fn typesafe() -> TypeSafe {
+        TypeSafe::default()
     }
 
     /// An OpenAI-compatible Chat Completions endpoint at `base_url`.
@@ -305,6 +324,7 @@ impl ProviderConfig {
             Self::OpenAi(_) => "openai",
             Self::Gemini(_) => "gemini",
             Self::LaravelCloud(_) => "laravel-cloud",
+            Self::TypeSafe(_) => "typesafe",
             Self::OpenAiCompatible(_) => "openai_compatible",
             Self::Failover(_) => "failover",
             Self::Custom(custom) => &custom.driver,
@@ -332,7 +352,7 @@ impl ProviderConfig {
             Self::LaravelCloud(c) => Some(&c.default_model),
             Self::OpenAiCompatible(c) => Some(&c.default_model),
             Self::Custom(c) => c.default_model.as_deref(),
-            Self::Failover(_) => None,
+            Self::TypeSafe(_) | Self::Failover(_) => None,
         }
     }
 
@@ -352,7 +372,7 @@ impl ProviderConfig {
             Self::LaravelCloud(c) => Some(&c.cheapest_model),
             Self::OpenAiCompatible(c) => Some(c.cheapest_model.as_deref().unwrap_or(&c.default_model)),
             Self::Custom(c) => c.cheapest_model.as_deref().or(c.default_model.as_deref()),
-            Self::Failover(_) => None,
+            Self::TypeSafe(_) | Self::Failover(_) => None,
         }
     }
 
@@ -366,7 +386,7 @@ impl ProviderConfig {
             Self::LaravelCloud(c) => Some(&c.smartest_model),
             Self::OpenAiCompatible(c) => Some(c.smartest_model.as_deref().unwrap_or(&c.default_model)),
             Self::Custom(c) => c.smartest_model.as_deref().or(c.default_model.as_deref()),
-            Self::Failover(_) => None,
+            Self::TypeSafe(_) | Self::Failover(_) => None,
         }
     }
 
@@ -378,7 +398,7 @@ impl ProviderConfig {
             Self::Gemini(c) => Some(&c.embedding_model),
             Self::LaravelCloud(c) => Some(&c.embedding_model),
             Self::OpenAiCompatible(c) => c.embedding_model.as_deref(),
-            Self::Anthropic(_) | Self::Failover(_) | Self::Custom(_) => None,
+            Self::Anthropic(_) | Self::TypeSafe(_) | Self::Failover(_) | Self::Custom(_) => None,
         }
     }
 
@@ -390,7 +410,20 @@ impl ProviderConfig {
             Self::Gemini(c) => c.embedding_dimensions,
             Self::LaravelCloud(c) => c.embedding_dimensions,
             Self::OpenAiCompatible(c) => c.embedding_dimensions,
-            Self::Anthropic(_) | Self::Failover(_) | Self::Custom(_) => None,
+            Self::Anthropic(_) | Self::TypeSafe(_) | Self::Failover(_) | Self::Custom(_) => None,
+        }
+    }
+
+    /// The provider's default classification model, if it supports classification.
+    #[must_use]
+    pub fn classification_model(&self) -> Option<&str> {
+        match self {
+            Self::LaravelCloud(c) => Some(&c.classification_model),
+            Self::TypeSafe(c) => Some(&c.classification_model),
+            Self::Gemini(c) => Some(&c.classification_model),
+            Self::Anthropic(_) | Self::OpenAi(_) | Self::OpenAiCompatible(_) | Self::Failover(_) | Self::Custom(_) => {
+                None
+            }
         }
     }
 }
@@ -720,6 +753,8 @@ pub struct Gemini {
     pub embedding_model: String,
     /// Optional default dimensionality for embeddings (`None` uses the model's native dimensions).
     pub embedding_dimensions: Option<u32>,
+    /// Default model used for classification (`GEMINI_CLASSIFICATION_MODEL`).
+    pub classification_model: String,
 }
 
 impl Default for Gemini {
@@ -733,6 +768,7 @@ impl Default for Gemini {
             smartest_model: "gemini-4-carbon".to_owned(),
             embedding_model: "gemini-embedding-2".to_owned(),
             embedding_dimensions: None,
+            classification_model: "gemini-decision-2".to_owned(),
         }
     }
 }
@@ -773,6 +809,10 @@ impl Gemini {
                 .filter(|m| !m.is_empty())
                 .unwrap_or(defaults.embedding_model),
             embedding_dimensions: env.get::<u32>("GEMINI_EMBEDDING_DIMENSIONS"),
+            classification_model: env
+                .get::<String>("GEMINI_CLASSIFICATION_MODEL")
+                .filter(|m| !m.is_empty())
+                .unwrap_or(defaults.classification_model),
         }
     }
 
@@ -831,6 +871,13 @@ impl Gemini {
         self.embedding_dimensions = Some(dimensions);
         self
     }
+
+    /// Set the default classification model ID.
+    #[must_use]
+    pub fn classification_model(mut self, model: impl Into<String>) -> Self {
+        self.classification_model = model.into();
+        self
+    }
 }
 
 impl fmt::Debug for Gemini {
@@ -845,6 +892,7 @@ impl fmt::Debug for Gemini {
             .field("smartest_model", &self.smartest_model)
             .field("embedding_model", &self.embedding_model)
             .field("embedding_dimensions", &self.embedding_dimensions)
+            .field("classification_model", &self.classification_model)
             .finish()
     }
 }
@@ -885,6 +933,8 @@ pub struct LaravelCloud {
     pub embedding_model: String,
     /// Optional default dimensionality for embeddings (`None` uses the model's native dimensions).
     pub embedding_dimensions: Option<u32>,
+    /// Default model used for classification (`LARAVEL_CLOUD_CLASSIFICATION_MODEL`).
+    pub classification_model: String,
 }
 
 impl Default for LaravelCloud {
@@ -900,12 +950,14 @@ impl Default for LaravelCloud {
             smartest_model: "anthropic/claude-fable-5-2".to_owned(),
             embedding_model: Self::NOVA_EMBEDDING_MODEL.to_owned(),
             embedding_dimensions: None,
+            classification_model: Self::CLEF_2_MODEL.to_owned(),
         }
     }
 }
 
 impl LaravelCloud {
     pub(crate) const NOVA_EMBEDDING_MODEL: &str = "amazon/nova-2-multimodal-embeddings";
+    pub(crate) const CLEF_2_MODEL: &str = "cloudflare/clef-2";
 
     /// Build Laravel Cloud Model Gateway settings with `api_key` (useful for runtime / BYOK overrides).
     #[must_use]
@@ -945,6 +997,10 @@ impl LaravelCloud {
                 .filter(|m| !m.is_empty())
                 .unwrap_or(defaults.embedding_model),
             embedding_dimensions: env.get::<u32>("LARAVEL_CLOUD_EMBEDDING_DIMENSIONS"),
+            classification_model: env
+                .get::<String>("LARAVEL_CLOUD_CLASSIFICATION_MODEL")
+                .filter(|m| !m.is_empty())
+                .unwrap_or(defaults.classification_model),
         }
     }
 
@@ -1003,6 +1059,13 @@ impl LaravelCloud {
         self.embedding_dimensions = Some(dimensions);
         self
     }
+
+    /// Set the default classification model ID.
+    #[must_use]
+    pub fn classification_model(mut self, model: impl Into<String>) -> Self {
+        self.classification_model = model.into();
+        self
+    }
 }
 
 impl fmt::Debug for LaravelCloud {
@@ -1019,6 +1082,7 @@ impl fmt::Debug for LaravelCloud {
             .field("smartest_model", &self.smartest_model)
             .field("embedding_model", &self.embedding_model)
             .field("embedding_dimensions", &self.embedding_dimensions)
+            .field("classification_model", &self.classification_model)
             .finish()
     }
 }
@@ -1026,6 +1090,107 @@ impl fmt::Debug for LaravelCloud {
 impl From<LaravelCloud> for ProviderConfig {
     fn from(config: LaravelCloud) -> Self {
         Self::LaravelCloud(config)
+    }
+}
+
+/// Settings for TypeSafe's Jev classification API (`typesafe`).
+///
+/// Reads `TYPESAFE_API_KEY`, `TYPESAFE_URL` (or `TYPESAFE_BASE_URL`), and
+/// `TYPESAFE_CLASSIFICATION_MODEL` (or `TYPESAFE_MODEL`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct TypeSafe {
+    /// API key sent as `Authorization: Bearer <key>`.
+    pub api_key: Option<String>,
+    /// API base URL. Defaults to `https://api.typesafe.ai/v1`.
+    pub base_url: String,
+    /// Extra HTTP headers sent on every request.
+    pub headers: BTreeMap<String, String>,
+    /// Default model used for classification.
+    pub classification_model: String,
+}
+
+impl Default for TypeSafe {
+    fn default() -> Self {
+        Self {
+            api_key: None,
+            base_url: "https://api.typesafe.ai/v1".to_owned(),
+            headers: BTreeMap::new(),
+            classification_model: "jev-1.14".to_owned(),
+        }
+    }
+}
+
+impl TypeSafe {
+    /// Build TypeSafe settings with `api_key` (useful for runtime / BYOK overrides).
+    #[must_use]
+    pub fn with_api_key(api_key: impl Into<String>) -> Self {
+        Self::default().api_key(api_key)
+    }
+
+    /// Read TypeSafe settings from `env`.
+    #[must_use]
+    pub fn from_env(env: &Env) -> Self {
+        let defaults = Self::default();
+        Self {
+            api_key: env.get::<String>("TYPESAFE_API_KEY").filter(|k| !k.is_empty()),
+            base_url: env
+                .get::<String>("TYPESAFE_URL")
+                .or_else(|| env.get::<String>("TYPESAFE_BASE_URL"))
+                .filter(|u| !u.is_empty())
+                .unwrap_or(defaults.base_url),
+            headers: BTreeMap::new(),
+            classification_model: env
+                .get::<String>("TYPESAFE_CLASSIFICATION_MODEL")
+                .or_else(|| env.get::<String>("TYPESAFE_MODEL"))
+                .filter(|m| !m.is_empty())
+                .unwrap_or(defaults.classification_model),
+        }
+    }
+
+    /// Set the API key sent as a bearer token.
+    #[must_use]
+    pub fn api_key(mut self, api_key: impl Into<String>) -> Self {
+        self.api_key = Some(api_key.into());
+        self
+    }
+
+    /// Set the API base URL.
+    #[must_use]
+    pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = base_url.into();
+        self
+    }
+
+    /// Set the default classification model ID.
+    #[must_use]
+    pub fn classification_model(mut self, model: impl Into<String>) -> Self {
+        self.classification_model = model.into();
+        self
+    }
+
+    /// Add an extra HTTP header sent with every request.
+    #[must_use]
+    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.insert(name.into(), value.into());
+        self
+    }
+}
+
+impl fmt::Debug for TypeSafe {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TypeSafe")
+            .field("api_key", &self.api_key.as_ref().map(|_| "[redacted]"))
+            .field("base_url", &self.base_url)
+            .field("headers", &self.headers.keys().collect::<Vec<_>>())
+            .field("classification_model", &self.classification_model)
+            .finish()
+    }
+}
+
+impl From<TypeSafe> for ProviderConfig {
+    fn from(config: TypeSafe) -> Self {
+        Self::TypeSafe(config)
     }
 }
 
