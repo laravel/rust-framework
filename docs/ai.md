@@ -1406,7 +1406,7 @@ let tools = Tools::new()
     .with(tools::code_execution());
 ```
 
-`ai::tools` provides `web_search()`, `web_fetch()`, `code_execution()`, and `file_search(store_ids)`.
+`ai::tools` provides `web_search()`, `web_fetch()`, `code_execution()`, and `file_search(store_ids)`. The Laravel Cloud Model Gateway doesn't run provider tools, so `laravel-cloud` refuses them before sending the request.
 
 <a name="tool-choice-and-repair"></a>
 ### Tool choice and repair
@@ -2839,7 +2839,7 @@ let review = ai::classify(&listing.description)
     .await?;
 ```
 
-Cloudflare Clef 2 and TypeSafe Jev accept up to 32 image attachments per request. Google Gemini's decision models accept images, audio, video, and PDF attachments.
+Cloudflare Clef 2 and TypeSafe Jev accept up to 32 image attachments per request. Clef 2 accepts PNG, JPEG, and WebP images and needs text or structured data alongside them. Google Gemini's decision models accept images, audio, video, and PDF attachments.
 
 <a name="classification-providers-and-failover"></a>
 ### Classification providers and failover

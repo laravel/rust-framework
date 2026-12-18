@@ -4037,6 +4037,94 @@ async fn laravel_cloud_embeddings_reject_unsupported_inputs_before_upload() {
 }
 
 #[tokio::test]
+async fn laravel_cloud_classification_sends_clef_criteria_to_the_clef_route() {
+    test_app()
+        .scope(async || {
+            let http_fake = client::fake()
+                .with(
+                    "https://gateway.laravel.cloud/v1/cloudflare/v1/evaluate",
+                    client::response().json(json!({
+                        "model": "cloudflare/clef-2",
+                        "answers": { "refund": { "type": "noul", "noul": 0.93 } },
+                        "usage": { "input_tokens": 40, "output_tokens": 0 }
+                    })),
+                )
+                .prevent_stray_requests();
+
+            for model in ["cloudflare/clef-2", "jev-1.14"] {
+                ai::classify("I want my money back")
+                    .boolean_with(
+                        "refund",
+                        ai::BooleanQuestion::new("Is this a refund request?")
+                            .true_description("Asks for money back")
+                            .false_description("General inquiry"),
+                    )
+                    .provider(LaravelCloud::with_api_key("lc-gw-key"))
+                    .model(model)
+                    .await
+                    .unwrap();
+            }
+
+            let sent = http_fake.recorded();
+            assert_eq!(sent.len(), 2);
+            for (request, _) in &sent {
+                let body: Value = serde_json::from_slice(request.body()).unwrap();
+                assert_eq!(
+                    body["questions"]["refund"]["criteria"],
+                    json!({ "true": "Asks for money back", "false": "General inquiry" })
+                );
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn laravel_cloud_rejects_unsupported_requests_before_sending() {
+    use ai::Attachment;
+
+    test_app()
+        .scope(async || {
+            let http_fake = client::fake().prevent_stray_requests();
+            let cloud = || LaravelCloud::with_api_key("lc-gw-key");
+            let png = || Attachment::from_bytes(b"png", "image/png");
+
+            let error = ai::classify(png())
+                .boolean("red", "Is it red?")
+                .provider(cloud())
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("needs text"), "{error}");
+
+            for (attachment, reason) in [
+                (Attachment::from_bytes(b"gif", "image/gif"), "image/gif"),
+                (Attachment::from_url("https://example.com/a.png", "image/png"), "remote"),
+            ] {
+                let error = ai::classify("A photo")
+                    .attach(attachment)
+                    .boolean("red", "Is it red?")
+                    .provider(cloud())
+                    .await
+                    .unwrap_err();
+                assert!(error.to_string().contains(reason), "{error}");
+            }
+
+            for model in ["anthropic/claude-haiku-5-5", "openai/gpt-6.2-sol"] {
+                let error = ai::agent("Answer briefly.")
+                    .provider(cloud())
+                    .model(model)
+                    .tools(ai::tools![ai::tools::web_search()])
+                    .prompt("Hi")
+                    .await
+                    .unwrap_err();
+                assert!(error.to_string().contains("provider tools"), "{error}");
+            }
+
+            http_fake.assert_nothing_sent();
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn laravel_cloud_embeddings_split_requests_at_96_inputs() {
     test_app()
         .scope(async || {
