@@ -79,6 +79,19 @@ impl Agent for TriageAgent {
 }
 
 #[tokio::test]
+async fn default_providers_use_laravel_cloud_for_text_embeddings_and_classification() {
+    let default_cfg = Ai::default();
+    assert_eq!(default_cfg.default, "laravel-cloud");
+    assert_eq!(default_cfg.default_embeddings, "laravel-cloud");
+    assert_eq!(default_cfg.default_classification, "laravel-cloud");
+
+    let env_cfg = Ai::from_env(&laravel::config::Env::from_iter([] as [(&str, &str); 0]));
+    assert_eq!(env_cfg.default, "laravel-cloud");
+    assert_eq!(env_cfg.default_embeddings, "laravel-cloud");
+    assert_eq!(env_cfg.default_classification, "laravel-cloud");
+}
+
+#[tokio::test]
 async fn one_off_prompt_and_agent_fake_assertions() {
     let app = test_app();
     app.scope(async || {
@@ -3658,6 +3671,7 @@ async fn openai_embeddings_base64_wire_ordering_headers_and_options() {
             .prevent_stray_requests();
 
         let response = ai::embeddings(["first input", "second input"])
+            .provider("openai")
             .dimensions(3)
             .header("X-Tenant-Id", "tenant-42")
             .provider_option("openai", "user", json!("user-9"))

@@ -127,11 +127,11 @@ AI support is an optional Cargo feature so applications that do not use it pay z
 laravel-rust = { version = "1", features = ["ai"] }
 ```
 
-Laravel reads provider settings from your `.env` file. Set `AI_PROVIDER` to choose the default text provider (`anthropic`, `openai`, `gemini`, `xai`, `laravel-cloud`, `ollama`, or a custom name you register in configuration). You may also choose separate default providers for embeddings (`AI_EMBEDDINGS_PROVIDER`), classification (`AI_CLASSIFICATION_PROVIDER`), image generation (`AI_IMAGES_PROVIDER`), audio generation (`AI_AUDIO_PROVIDER`), and transcription (`AI_TRANSCRIPTION_PROVIDER`):
+Laravel reads provider settings from your `.env` file. Set `AI_PROVIDER` to choose the default text provider (`laravel-cloud`, `anthropic`, `openai`, `gemini`, `xai`, `ollama`, or a custom name you register in configuration). You may also choose separate default providers for embeddings (`AI_EMBEDDINGS_PROVIDER`), classification (`AI_CLASSIFICATION_PROVIDER`), image generation (`AI_IMAGES_PROVIDER`), audio generation (`AI_AUDIO_PROVIDER`), and transcription (`AI_TRANSCRIPTION_PROVIDER`):
 
 ```ini
-AI_PROVIDER=anthropic
-AI_EMBEDDINGS_PROVIDER=openai
+AI_PROVIDER=laravel-cloud
+AI_EMBEDDINGS_PROVIDER=laravel-cloud
 AI_CLASSIFICATION_PROVIDER=laravel-cloud
 AI_IMAGES_PROVIDER=gemini
 AI_AUDIO_PROVIDER=openai
@@ -147,11 +147,9 @@ The [Laravel Cloud Model Gateway](https://laravel.com/cloud/docs/model-gateway) 
 - **Unified balance and spending caps:** Draw from a single credit balance and set per-key monthly spending limits to prevent runaway AI or agent costs.
 - **Automatic environment wiring:** Attaching the Model Gateway resource to an environment on Laravel Cloud injects `LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY` automatically, with usage tracking in the Cloud dashboard.
 
-For local development, you can mint a gateway key from the Cloud dashboard or with the Cloud CLI and add it to `.env`:
+Because `laravel-cloud` is the default provider for text, embeddings, and classification, local development only needs a gateway key. Mint one from the Cloud dashboard or with the Cloud CLI and add it to `.env`:
 
 ```ini
-AI_PROVIDER=laravel-cloud
-AI_EMBEDDINGS_PROVIDER=laravel-cloud
 LARAVEL_CLOUD_MODEL_GATEWAY_API_KEY=your-gateway-key
 ```
 
@@ -162,7 +160,7 @@ Requests go to `https://gateway.laravel.cloud` by default (`LARAVEL_CLOUD_MODEL_
 <a name="anthropic"></a>
 ### Anthropic
 
-To use Anthropic's Messages API, set `ANTHROPIC_API_KEY` in your `.env` file. You can also configure the default model or tier models (`Model::Cheapest` and `Model::Smartest`) through environment variables:
+To use Anthropic's Messages API, set `ANTHROPIC_API_KEY` and switch `AI_PROVIDER` to `anthropic` in your `.env` file. You can also configure the default model or tier models (`Model::Cheapest` and `Model::Smartest`) through environment variables:
 
 ```ini
 AI_PROVIDER=anthropic
@@ -2303,7 +2301,7 @@ use laravel::config::ai::{Ai, OpenAiCompatible};
 ```
 
 > [!NOTE]
-> Anthropic does not offer an embeddings endpoint, so `AI_EMBEDDINGS_PROVIDER` defaults to `openai` even when `AI_PROVIDER` is `anthropic`. Set `AI_EMBEDDINGS_PROVIDER` to `openai`, `gemini`, `laravel-cloud`, `ollama`, or another embedding-capable provider in `.env`.
+> Anthropic does not offer an embeddings endpoint, so `AI_EMBEDDINGS_PROVIDER` defaults to `laravel-cloud` even when `AI_PROVIDER` is `anthropic`. Set `AI_EMBEDDINGS_PROVIDER` to `laravel-cloud`, `openai`, `gemini`, `ollama`, or another embedding-capable provider in `.env`.
 
 <a name="multimodal-embeddings"></a>
 ### Multimodal embeddings
