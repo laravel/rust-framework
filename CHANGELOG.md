@@ -12,6 +12,10 @@ Before reusing a database connection, Laravel now pings it if it has been idle f
 
 Laravel now retries reads and writes once on a new connection if the database connection drops. Remove calls to `retry_on_lost_connection()`. Laravel skips the retry for cursors and queries inside transactions. If the database committed a write before the connection dropped, the retry can apply it twice.
 
+### Fixed
+
+* `#[derive(Section)]` fields combining `separator` with a string `default` now split the default on the separator instead of failing to compile.
+
 ## [v0.4.0](https://github.com/laravel/rust-framework/compare/v0.3.0...v0.4.0) - 2026-12-16
 
 ### Unique jobs
