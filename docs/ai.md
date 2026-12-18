@@ -540,9 +540,6 @@ let response = ai::prompt("Summarize this changelog in two bullets.")
     .await?;
 ```
 
-> [!NOTE]
-> Thinking models such as Gemini 4 count internal reasoning tokens toward `max_tokens`. Leave extra headroom when setting `max_tokens` on thinking models, or omit it so the provider's default budget applies. Sampling parameters (`temperature` and `top_p`) are automatically omitted on models that reject them, such as Claude 5.x, OpenAI `gpt-6*` / `o`-series models, and Anthropic requests with reasoning enabled.
-
 Rather than hard-coding a provider-specific model ID, you can pass a model tier (`Model::Cheapest`, `Model::Balanced`, or `Model::Smartest`) and chain `fallback` providers to try if the primary provider fails:
 
 ```rust
