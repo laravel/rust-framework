@@ -3364,11 +3364,12 @@ async fn validate_works_on_stateless_routes() {
             });
         })
         .create();
-    let password = app.scope(async || hash::make("secret-password").await).await.unwrap();
+    let secret = laravel::str::random(24);
+    let password = app.scope(async || hash::make(&secret).await).await.unwrap();
     users.add("taylor@example.com", Some(password));
 
     app.post("/api/validate")
-        .json(json!({ "email": "taylor@example.com", "password": "secret-password" }))
+        .json(json!({ "email": "taylor@example.com", "password": &secret }))
         .await
         .assert_ok()
         .assert_see("true");
@@ -3380,7 +3381,7 @@ async fn validate_works_on_stateless_routes() {
 
     app.post("/api/guarded-validate")
         .header("authorization", "Bearer taylor@example.com")
-        .json(json!({ "email": "taylor@example.com", "password": "secret-password" }))
+        .json(json!({ "email": "taylor@example.com", "password": &secret }))
         .await
         .assert_ok()
         .assert_see("true");
@@ -3390,7 +3391,7 @@ async fn validate_works_on_stateless_routes() {
         .assert_internal_server_error()
         .assert_see("this route has no request guard and no session");
     app.post("/api/login")
-        .json(json!({ "email": "taylor@example.com", "password": "secret-password" }))
+        .json(json!({ "email": "taylor@example.com", "password": &secret }))
         .await
         .assert_internal_server_error()
         .assert_see("`Auth::attempt` needs a session");
