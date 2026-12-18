@@ -6406,3 +6406,199 @@ async fn media_live_xai_text_and_image() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn anthropic_and_openai_sampling_tool_choice_none_citations_and_cloud_422() {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|config, _| {
+            let mut ai_cfg = Ai::default();
+            ai_cfg.add_provider(
+                "anthropic",
+                Anthropic {
+                    api_key: Some("sk-ant-test".into()),
+                    base_url: "https://api.anthropic.test/v1".into(),
+                    ..Default::default()
+                },
+            );
+            ai_cfg.add_provider(
+                "openai",
+                OpenAi {
+                    api_key: Some("sk-openai-test".into()),
+                    base_url: "https://api.openai.test/v1".into(),
+                    ..Default::default()
+                },
+            );
+            ai_cfg.add_provider(
+                "laravel-cloud",
+                LaravelCloud::default()
+                    .api_key("lc-test")
+                    .url("https://gateway.laravel.test"),
+            );
+            config.set(ai_cfg);
+        })
+        .create();
+
+    app.scope(async || {
+        let anthropic_json = json!({
+            "id": "msg_dedup",
+            "model": "claude-sonnet-5-5",
+            "content": [{
+                "type": "text",
+                "text": "Grounded answer",
+                "citations": [
+                    { "type": "web_search_result_location", "url": "https://laravel.com/docs", "title": "Docs" },
+                    { "type": "web_search_result_location", "url": "https://laravel.com/docs", "title": "Docs" },
+                    { "type": "web_search_result_location", "url": "https://rust-lang.org", "title": "Rust" }
+                ]
+            }],
+            "stop_reason": "end_turn",
+            "usage": { "input_tokens": 10, "output_tokens": 5 }
+        });
+        let anthropic_sse = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_sse\",\"model\":\"claude-sonnet-5-5\",\"usage\":{\"input_tokens\":5}}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"citations_delta\",\"citation\":{\"url\":\"https://laravel.com/docs\",\"title\":\"Docs\"}}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"citations_delta\",\"citation\":{\"url\":\"https://laravel.com/docs\",\"title\":\"Docs\"}}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        );
+        let openai_json = json!({
+            "id": "resp_1",
+            "model": "gpt-6-luna",
+            "status": "completed",
+            "output": [{ "type": "message", "content": [{ "type": "output_text", "text": "ok" }] }],
+            "usage": { "input_tokens": 5, "output_tokens": 2 }
+        });
+
+        let http_fake = client::fake()
+            .with(
+                "https://api.anthropic.test/v1/messages",
+                client::sequence()
+                    .push(client::response().json(&anthropic_json))
+                    .push(client::response().body(anthropic_sse)),
+            )
+            .with(
+                "https://api.openai.test/v1/responses",
+                client::response().json(&openai_json),
+            )
+            .prevent_stray_requests();
+
+        /// Dummy tool for testing `ToolChoice::None`.
+        #[ai::tool]
+        async fn noop_tool() -> Result<String> {
+            Ok("ok".into())
+        }
+
+        // 1. Anthropic: omits temperature/top_p on Claude 5.x, omits tools/tool_choice on ToolChoice::None
+        //    without prior tool history, and deduplicates citations in both sync and streaming modes.
+        let res = ai::prompt("Answer without tools")
+            .provider("anthropic")
+            .model("claude-sonnet-5-5")
+            .temperature(0.2)
+            .top_p(0.9)
+            .tools(ai::tools![noop_tool])
+            .tool_choice(ai::ToolChoice::None)
+            .await
+            .expect("anthropic sync failed");
+        assert_eq!(res.citations.len(), 2);
+        assert_eq!(res.citations[0].url, "https://laravel.com/docs");
+        assert_eq!(res.citations[1].url, "https://rust-lang.org");
+
+        let mut stream = ai::prompt("Stream citations")
+            .provider("anthropic")
+            .model("claude-sonnet-5-5")
+            .stream();
+        let mut streamed_citations = 0;
+        while let Some(ev) = stream.next().await {
+            if matches!(ev.expect("stream event"), ai::Event::Citation(_)) {
+                streamed_citations += 1;
+            }
+        }
+        assert_eq!(streamed_citations, 1);
+
+        // 2. OpenAI: omits temperature/top_p on gpt-6* models.
+        ai::prompt("Hello")
+            .provider("openai")
+            .model("gpt-6-luna")
+            .temperature(0.3)
+            .top_p(0.8)
+            .await
+            .expect("openai sync failed");
+
+        // Verify wire request bodies.
+        let recorded = http_fake.recorded();
+        let ant_body: Value = serde_json::from_slice(recorded[0].0.body()).unwrap();
+        assert!(ant_body.get("temperature").is_none(), "Claude 5.x must omit temperature: {ant_body}");
+        assert!(ant_body.get("top_p").is_none(), "Claude 5.x must omit top_p: {ant_body}");
+        assert!(ant_body.get("tools").is_none(), "ToolChoice::None without tool history must omit tools: {ant_body}");
+        assert!(ant_body.get("tool_choice").is_none(), "ToolChoice::None without tool history must omit tool_choice: {ant_body}");
+
+        let oai_body: Value = serde_json::from_slice(recorded[2].0.body()).unwrap();
+        assert!(oai_body.get("temperature").is_none(), "gpt-6 must omit temperature: {oai_body}");
+        assert!(oai_body.get("top_p").is_none(), "gpt-6 must omit top_p: {oai_body}");
+
+        // 3. Laravel Cloud rejects remote URL attachments with typed 422 UnsupportedAttachment.
+        let err = ai::prompt("Describe")
+            .provider("laravel-cloud")
+            .attach(ai::Attachment::from_url("https://example.com/a.png", "image/png"))
+            .await
+            .expect_err("expected 422 UnsupportedAttachment");
+        assert!(err.is::<ai::UnsupportedAttachment>(), "unexpected error: {err:?}");
+        assert_eq!(err.status(), http::StatusCode::UNPROCESSABLE_ENTITY);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn conversation_helper_starts_or_resumes_in_one_call() {
+    use laravel::config::database::ConnectionConfig;
+
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_config(|config, _| {
+            config.set(Ai::default());
+            config.database.default = "primary".into();
+            let mut conn = ConnectionConfig::new("sqlite::memory:");
+            conn.max_connections = 1;
+            config.database.connections.insert("primary".into(), conn);
+        })
+        .create();
+
+    app.scope(async || {
+        mod ai_tables_migration {
+            laravel::ai::tables!();
+        }
+
+        laravel::db::transaction(async |tx| ai_tables_migration::migrate(tx).await)
+            .await
+            .unwrap();
+
+        let _fake = ai::fake()
+            .reply::<AnonymousAgent>("First")
+            .reply::<AnonymousAgent>("Second");
+
+        let first = ai::prompt("Hi")
+            .conversation(None::<ai::ConversationId>, ("users", 42))
+            .await
+            .expect("first turn");
+        let conv_id = first.conversation_id.clone().expect("conversation id");
+
+        let second = ai::prompt("Again")
+            .conversation(Some(&conv_id), ("users", 42))
+            .await
+            .expect("second turn");
+        assert_eq!(second.conversation_id.as_ref(), Some(&conv_id));
+    })
+    .await;
+}
