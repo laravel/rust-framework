@@ -292,7 +292,7 @@ fn validate_classification_input(request: &ClassificationRequest) -> Result<()> 
         .is_some_and(|state| state.as_str() != Some(""));
     if !has_state {
         return Err(Error::msg(
-            "Cloudflare Clef 2 needs text or structured data to classify; pass it alongside the attachments",
+            "Cloudflare Clef 2 needs text or structured data to classify, not attachments alone",
         ));
     }
 
