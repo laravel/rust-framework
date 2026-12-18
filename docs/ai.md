@@ -535,7 +535,6 @@ use laravel::time::ToSpan;
 let response = ai::prompt("Summarize this changelog in two bullets.")
     .provider("anthropic")
     .model("claude-sonnet-5-5")
-    .temperature(0.2)
     .max_tokens(300)
     .timeout(30.seconds())
     .await?;
@@ -945,6 +944,18 @@ pub async fn chat(user: &User) -> laravel::Result<String> {
     Ok(second.output)
 }
 ```
+
+When an endpoint accepts an optional conversation ID (starting a new conversation when `None` and continuing when `Some`), pass it directly to `.conversation(...)`:
+
+```rust
+let reply = SupportAgent
+    .for_user(&user)
+    .conversation(input.conversation_id)
+    .prompt(&input.message)
+    .await?;
+```
+
+For one-off prompts, `.conversation(input.conversation_id, &user)` does the same in a single call.
 
 Laravel verifies that the stored conversation's `(participant_type, participant_id)` matches the caller before loading any messages. If another user tries to resume someone else's conversation ID, Laravel aborts with `404 Not Found`.
 

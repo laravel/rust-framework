@@ -14,6 +14,7 @@ use super::{AnthropicProvider, OpenAiProvider, encode_evaluate_body, send_evalua
 use crate::ai::classification::{ClassificationProviderResponse, ClassificationRequest};
 use crate::ai::config::{Anthropic, LaravelCloud, OpenAi};
 use crate::ai::embeddings::{EmbeddingInput, EmbeddingProviderResponse, EmbeddingPurpose, EmbeddingRequest};
+use crate::ai::error::UnsupportedAttachment;
 use crate::ai::message::{AttachmentSource, ContentPart, Message, Role};
 use crate::ai::provider::{ClassificationProvider, EmbeddingProvider, TextProvider};
 use crate::ai::step::{ProviderOptions, StepEvent, StepRequest, StepResponse, StepStream};
@@ -88,7 +89,7 @@ impl ClassificationProvider for LaravelCloudProvider {
                     self.name
                 ))
             })?;
-            validate_classification_input(request)?;
+            validate_classification_input(&self.name, request)?;
             let endpoint = self.classification_endpoint();
             let body = encode_evaluate_body(&self.name, request)?;
             send_evaluate_request(&self.name, &endpoint, api_key, &self.headers, request, body).await
@@ -99,7 +100,7 @@ impl ClassificationProvider for LaravelCloudProvider {
 impl EmbeddingProvider for LaravelCloudProvider {
     fn embed<'a>(&'a self, request: &'a EmbeddingRequest) -> BoxFuture<'a, Result<EmbeddingProviderResponse>> {
         Box::pin(async move {
-            let body = embedding_body(request)?;
+            let body = embedding_body(&self.name, request)?;
             let mut response = self.open_responses.send_embeddings(request, body).await?;
             response.model.clone_from(&request.model);
             Ok(response)
@@ -111,7 +112,7 @@ impl EmbeddingProvider for LaravelCloudProvider {
     }
 }
 
-fn embedding_body(request: &EmbeddingRequest) -> Result<Map<String, Value>> {
+fn embedding_body(provider: &str, request: &EmbeddingRequest) -> Result<Map<String, Value>> {
     let nova = request.model == LaravelCloud::NOVA_EMBEDDING_MODEL;
     let mut inputs = Vec::with_capacity(request.inputs.len());
     let mut encoded_bytes = 0;
@@ -138,7 +139,8 @@ fn embedding_body(request: &EmbeddingRequest) -> Result<Map<String, Value>> {
         }
 
         let AttachmentSource::Base64 { data } = &attachment.source else {
-            return Err(Error::msg(
+            return Err(UnsupportedAttachment::unprocessable(
+                provider,
                 "Laravel Cloud can't embed remote URLs; attach the file contents instead",
             ));
         };
@@ -181,7 +183,7 @@ fn embedding_body(request: &EmbeddingRequest) -> Result<Map<String, Value>> {
 
 impl TextProvider for LaravelCloudProvider {
     async fn generate_step(&self, request: &StepRequest) -> Result<StepResponse> {
-        validate_attachments(&request.messages)?;
+        validate_attachments(&self.name, &request.messages)?;
         validate_tools(&request.tools)?;
 
         let requested_model = request.model.clone();
@@ -200,7 +202,7 @@ impl TextProvider for LaravelCloudProvider {
     }
 
     async fn stream_step(&self, request: &StepRequest) -> Result<StepStream> {
-        validate_attachments(&request.messages)?;
+        validate_attachments(&self.name, &request.messages)?;
         validate_tools(&request.tools)?;
 
         let requested_model = request.model.clone();
@@ -258,14 +260,15 @@ fn catalog_anthropic_model(model: &str) -> String {
     model.strip_prefix("anthropic/").unwrap_or(model).to_owned()
 }
 
-fn validate_attachments(messages: &[Message]) -> Result<()> {
+fn validate_attachments(provider: &str, messages: &[Message]) -> Result<()> {
     for message in messages {
         for part in &message.content {
             let ContentPart::Attachment(attachment) = part else {
                 continue;
             };
             if matches!(attachment.source, AttachmentSource::Url { .. }) {
-                return Err(Error::msg(
+                return Err(UnsupportedAttachment::unprocessable(
+                    provider,
                     "The Laravel Cloud AI gateway does not support remote file URLs. Attach the file contents instead.",
                 ));
             }
@@ -285,7 +288,7 @@ fn validate_tools(tools: &[ToolDefinition]) -> Result<()> {
     Ok(())
 }
 
-fn validate_classification_input(request: &ClassificationRequest) -> Result<()> {
+fn validate_classification_input(provider: &str, request: &ClassificationRequest) -> Result<()> {
     let has_state = request
         .input
         .state_value()
@@ -298,7 +301,8 @@ fn validate_classification_input(request: &ClassificationRequest) -> Result<()> 
 
     for attachment in request.input.attachments() {
         if !matches!(attachment.source, AttachmentSource::Base64 { .. }) {
-            return Err(Error::msg(
+            return Err(UnsupportedAttachment::unprocessable(
+                provider,
                 "The Laravel Cloud AI gateway does not support remote file URLs. Attach the file contents instead.",
             ));
         }
