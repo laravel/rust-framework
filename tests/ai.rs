@@ -4588,7 +4588,7 @@ async fn database_text_vector_query_auto_embeds_with_caching_and_deduplication()
         .with_env("DATABASE_URL", &url)
         .with_config(|config, _| {
             let mut ai_cfg = Ai::default();
-            ai_cfg.add_provider("openai", OpenAi::default().embedding_dimensions(8));
+            ai_cfg.add_provider("laravel-cloud", LaravelCloud::default().embedding_dimensions(8));
             config.set(ai_cfg);
         })
         .create();
