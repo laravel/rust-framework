@@ -75,8 +75,12 @@ pub struct Registrar {
     pub(crate) social: crate::auth::social::Drivers,
     #[cfg(feature = "search")]
     pub(crate) search: crate::search::Drivers,
+    #[cfg(feature = "ai")]
+    pub(crate) ai: crate::ai::Drivers,
     pub(crate) routing: Routing,
     pub(crate) middleware: MiddlewareConfig,
+    #[cfg(feature = "reverb")]
+    pub(crate) reverb: crate::reverb::ReverbConfig,
     pub(crate) views: ViewConfig,
     pub(crate) logging: LogLayers,
     pub(crate) errors: Errors,
@@ -112,8 +116,12 @@ impl Registrar {
             social: crate::auth::social::Drivers::default(),
             #[cfg(feature = "search")]
             search: crate::search::Drivers::default(),
+            #[cfg(feature = "ai")]
+            ai: crate::ai::Drivers::default(),
             routing: Routing::default(),
             middleware: MiddlewareConfig::default(),
+            #[cfg(feature = "reverb")]
+            reverb: crate::reverb::ReverbConfig::default(),
             logging: LogLayers::default(),
             errors: Errors::default(),
             head: HeadConfig::default(),
@@ -266,6 +274,12 @@ impl Registrar {
     #[cfg(feature = "search")]
     pub const fn search(&mut self) -> &mut crate::search::Drivers {
         &mut self.search
+    }
+
+    /// Returns the AI provider drivers, to register a custom text generation provider.
+    #[cfg(feature = "ai")]
+    pub const fn ai(&mut self) -> &mut crate::ai::Drivers {
+        &mut self.ai
     }
 
     /// Returns the workflow store drivers, to register a named store that keeps workflow runs. The

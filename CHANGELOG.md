@@ -1,6 +1,32 @@
 # Laravel Rust Changelog
 
-## [Unreleased](https://github.com/laravel/rust-framework/compare/v0.3.0...0.x)
+## [Unreleased](https://github.com/laravel/rust-framework/compare/v0.4.0...0.x)
+
+### Unique job dispatch results
+
+Awaiting `queue::dispatch`, `queue::bulk`, or `queue::chain` now returns `Option<JobId>`, `Vec<Option<JobId>>`, and `Option<ChainDispatched>`, yielding `None` when a unique job is skipped because another dispatch already holds its lock.
+
+### IPv6 rate limits
+
+Laravel now [limits guest requests](docs/rate-limiting.md) by IPv6 `/64` network and login attempts by login and network. IPv4 limits still apply per address. Use `request.ip_network()` for the same behavior in custom limits.
+
+### Lost database connections
+
+Before reusing a database connection, Laravel now pings it if it has been idle for more than one second instead of one minute. Laravel sends no pings while the pool is idle.
+
+Laravel now retries reads and writes once on a new connection if the database connection drops. Remove calls to `retry_on_lost_connection()`. Laravel skips the retry for cursors and queries inside transactions. If the database committed a write before the connection dropped, the retry can apply it twice.
+
+### Changed
+
+* `Auth::validate` now works on routes without a session, such as stateless `/api/*` login endpoints and routes authenticated by a `RequestGuard`, whenever the application registers a session guard for the user type.
+
+### Fixed
+
+* `update!` and `UpdateBuilder` now keep an explicit `updated_at` value even when it equals the value the model already holds, instead of replacing it with the current time.
+* Scoped futures and panic-catching wrappers now keep large futures off the stack in debug builds, preventing stack overflows on 2 MiB worker and test threads when running scheduled tasks, nested `Context::scope` calls, or synchronous queue jobs.
+* `#[derive(Section)]` fields combining `separator` with a string `default` now split the default on the separator instead of failing to compile.
+
+## [v0.4.0](https://github.com/laravel/rust-framework/compare/v0.3.0...v0.4.0) - 2026-12-16
 
 ### Unique jobs
 
@@ -52,13 +78,14 @@ Pass the same condition to `with_count_where` to count matching posts without lo
 * [Social login](docs/social-login.md#dynamic-client-credentials) can use a different OAuth client and callback URL for each login, such as a client stored in your database. Pass it to `social::provider(..).client(..)` before `redirect()` and `user()`. [#1205](https://github.com/laravel/rust-framework/pull/1205)
 * `#[derive(laravel::Enum)]` exposes `VARIANTS` in declaration order. [#439](https://github.com/laravel/rust-framework/pull/439)
 * Packages can [register additional service providers](docs/packages.md#registering-additional-providers) without asking applications to register each one. [#976](https://github.com/laravel/rust-framework/pull/976)
+* [Reverb middleware](docs/websockets.md#middleware) runs in front of the `reverb:start` server. Register it with `with_reverb(|reverb, _| { reverb.middleware(...); })`. It takes the same `#[middleware]` functions as `with_middleware` and runs before the WebSocket upgrade and the HTTP API. [#1163](https://github.com/laravel/rust-framework/pull/1163)
 * [`console.search`](docs/console.md#searching) runs a query each time the user types and returns the value of the result they pick, such as a user's ID. Commands no longer need to load every record into a `choice` menu. Tests answer it with `expects_search`.
 
 ### Changed
 
 * [Transactions](docs/database.md#transactions) on writable SQLite connections now use `BEGIN IMMEDIATE` so competing writers wait before reading data they plan to update. [#1208](https://github.com/laravel/rust-framework/pull/1208)
-* `one_of`, `not_one_of`, `contains`, and `doesnt_contain` now take an array in `#[validate]` attributes, including for a single value. You can pass [enum variants](docs/validation.md#enum-and-id-fields) directly. See the [upgrade guide](docs/upgrade.md#unreleased). [#1201](https://github.com/laravel/rust-framework/pull/1201)
-* `laravel::str::Ulid` now displays and stores lowercase values. Check the [upgrade guide](docs/upgrade.md#unreleased) before querying existing uppercase keys on case-sensitive databases. The guide also covers models that already use the name `load_where`. [#988](https://github.com/laravel/rust-framework/pull/988), [#1111](https://github.com/laravel/rust-framework/pull/1111)
+* `one_of`, `not_one_of`, `contains`, and `doesnt_contain` now take an array in `#[validate]` attributes, including for a single value. You can pass [enum variants](docs/validation.md#enum-and-id-fields) directly. See the [upgrade guide](docs/upgrade.md#v0-4-0). [#1201](https://github.com/laravel/rust-framework/pull/1201)
+* `laravel::str::Ulid` now displays and stores lowercase values. Check the [upgrade guide](docs/upgrade.md#v0-4-0) before querying existing uppercase keys on case-sensitive databases. The guide also covers models that already use the name `load_where`. [#988](https://github.com/laravel/rust-framework/pull/988), [#1111](https://github.com/laravel/rust-framework/pull/1111)
 * `first_or_create` and `update_or_create` now require a lookup condition at compile time. [#1066](https://github.com/laravel/rust-framework/pull/1066)
 * `queue:clear` asks for confirmation in production. Pass `--force` in unattended scripts. [#826](https://github.com/laravel/rust-framework/pull/826)
 * `Decimal::round` rounds halfway values away from zero. [#386](https://github.com/laravel/rust-framework/pull/386)

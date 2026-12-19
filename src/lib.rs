@@ -62,7 +62,7 @@
 //! | `sqs` | The `sqs` and `cloud` queue drivers |
 //! | `ses` | The `ses` mail transport |
 //! | `opentelemetry` | Trace export over OTLP, configured by the `OTEL_*` variables |
-//! | `reverb` | The `reverb:start` command, which runs a Reverb server for local development |
+//! | `reverb` | The `reverb:start` command, which runs a Reverb server for local development, configured in `laravel::reverb` |
 //! | `search` | Full-text search over models, in `laravel::search`. It needs a database driver feature too |
 //!
 //! Enabling `database` without a driver feature is a compile error, so enable a driver feature
@@ -82,6 +82,8 @@ extern crate self as laravel;
 ))]
 compile_error!("enable a database driver feature: `database-sqlite`, `database-postgres` or `database-mysql`");
 
+#[cfg(feature = "ai")]
+pub mod ai;
 pub mod auth;
 pub mod broadcast;
 pub mod cache;
@@ -116,6 +118,8 @@ pub mod queue;
 pub mod rate_limit;
 #[cfg(feature = "redis")]
 pub mod redis;
+#[cfg(feature = "reverb")]
+pub mod reverb;
 pub mod routing;
 pub mod schedule;
 #[cfg(feature = "search")]
