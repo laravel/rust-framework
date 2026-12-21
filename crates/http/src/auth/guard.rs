@@ -1133,14 +1133,12 @@ impl<U: Authenticatable> PendingAttempt<'_, U> {
                 .await;
 
                 let seconds = error.retry_after_seconds();
-                let message = if seconds == 1 {
-                    lang::get!("Too many login attempts. Please try again in 1 second.")
-                } else {
-                    lang::get!(
-                        "Too many login attempts. Please try again in :seconds seconds.",
-                        seconds = seconds
-                    )
-                };
+                let message = lang::choice!(
+                    seconds,
+                    "Too many login attempts. Please try again in :seconds second.",
+                    "Too many login attempts. Please try again in :seconds seconds.",
+                    seconds = seconds,
+                );
 
                 return Err(InvalidInput::new().with(U::LOGIN_FIELD, message).into());
             }

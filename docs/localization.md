@@ -5,10 +5,13 @@
 - [Writing translations](#writing-translations)
 - [Translating text](#translating-text)
     - [Replacing placeholders](#replacing-placeholders)
+    - [Plurals](#plurals)
     - [Translating in templates](#translating-in-templates)
 - [Choosing the language of a request](#choosing-the-language-of-a-request)
 - [Validation messages](#validation-messages)
 - [Queued jobs and emails](#queued-jobs-and-emails)
+    - [Writing in the recipient's language](#recipient-languages)
+    - [Mail subjects](#mail-subjects)
 - [Package translations](#package-translations)
 
 <a name="introduction"></a>
@@ -57,9 +60,9 @@ Name each file after its language, such as `es.json`, `fr.json`, or `pt_BR.json`
 }
 ```
 
-When the current language has no translation for a text, Laravel looks in the language without its region, so `pt_BR` reads `pt.json`, and then in `APP_FALLBACK_LOCALE`. When no file translates the text, Laravel uses the English text as written.
+When the current language has no translation for a text, or an empty one, Laravel looks in the language without its region, so `pt_BR` reads `pt.json`, and then in `APP_FALLBACK_LOCALE`. When no file translates the text, Laravel uses the English text as written.
 
-Laravel loads your translation files when the application starts, so restart the server after editing them. If a file isn't a JSON object of strings, startup fails and prints an error naming the file.
+Laravel loads your translation files when the application starts, so restart the server after editing them. If a file isn't valid, startup fails and prints an error naming the file.
 
 <a name="translating-text"></a>
 ## Translating text
@@ -103,6 +106,42 @@ Translations may reorder placeholders wherever the target language needs them:
 }
 ```
 
+<a name="plurals"></a>
+### Plurals
+
+Text that counts something needs a different wording for one item than for several. Pass the number to `lang::choice!`, followed by the English singular and plural. The number fills in `:count`:
+
+```rust
+let comments = lang::choice!(count, ":count comment", ":count comments"); // "1 comment" or "5 comments"
+```
+
+In your translation files, the plural text is the key, and its value holds each form the language needs:
+
+```json
+{
+    ":count comments": {
+        "=0": "Žádné komentáře",
+        "one": ":count komentář",
+        "few": ":count komentáře",
+        "other": ":count komentářů"
+    }
+}
+```
+
+The forms are named after the [Unicode plural categories](https://www.unicode.org/cldr/charts/latest/supplemental/language_plural_rules.html): `zero`, `one`, `two`, `few`, `many`, and `other`. Czech uses `few` for 2 to 4, for example, while Spanish needs only `one` and `other` for most text. Always include `other`, which Laravel uses for any form you leave out.
+
+To word an exact number differently, add a form such as `=0`. This works in English too, with a `lang/en.json` file:
+
+```json
+{
+    ":count comments": {
+        "=0": "No comments yet",
+        "one": ":count comment",
+        "other": ":count comments"
+    }
+}
+```
+
 <a name="translating-in-templates"></a>
 ### Translating in templates
 
@@ -110,6 +149,12 @@ In a [template](templates.md), translate text with `__`, passing placeholder val
 
 ```html
 <h1>{{ __("Welcome back, :name!", name=user.name) }}</h1>
+```
+
+For [plurals](#plurals), use `trans_choice`:
+
+```html
+<p>{{ trans_choice(count, ":count comment", ":count comments") }}</p>
 ```
 
 Like other values in a template, the translated text is escaped, so a user's name can't add HTML to the page.
@@ -167,17 +212,64 @@ Your own messages from `.message(...)` and from custom rules' `field.reject(...)
 <a name="queued-jobs-and-emails"></a>
 ## Queued jobs and emails
 
-A job runs in the language that was current when it was dispatched. When a request sets Spanish and queues an email, the email's subject and template are translated into Spanish, even though a queue worker builds the email later. This includes the emails Laravel sends, such as [password reset](passwords.md) and [email verification](verification.md) links.
+Emails and notifications are translated into the language of the request that sends them, and a job runs in the language that was current when it was dispatched. This includes the emails Laravel sends, such as [password reset](passwords.md) and [email verification](verification.md) links.
 
-To send an email in a user's own language, set it before you queue the email:
+<a name="recipient-languages"></a>
+### Writing in the recipient's language
+
+If your users choose a language, give it to the `Address` that a user converts into. Mail you send to the user is then in their language, while the request keeps its own:
 
 ```rust
-use laravel::{lang, mail};
+use laravel::mail::Address;
 
-lang::set_locale(&user.locale);
-
-mail::to(&user).queue(OrderShipped { order_id: order.id }).await?;
+impl From<&User> for Address {
+    fn from(user: &User) -> Self {
+        Address::new(&user.email).with_name(&user.name).with_locale(&user.locale)
+    }
+}
 ```
+
+[Notifications](notifications.md) use the language of the address that `mail_address` returns for their emails. For another channel, add `preferred_locale` to the user's implementation of it:
+
+```rust
+use laravel::notification::ReceivesSms;
+use laravel::sms::PhoneNumber;
+
+impl ReceivesSms for User {
+    fn sms_number(&self) -> Option<PhoneNumber> {
+        self.phone.as_deref().map(PhoneNumber::new)
+    }
+
+    fn preferred_locale(&self) -> Option<String> {
+        Some(self.locale.clone())
+    }
+}
+```
+
+When you notify a group, each person gets the message in their own language. One email to several people is in their language only when they all prefer the same one.
+
+To choose the language for one send, call `locale`:
+
+```rust
+mail::to(&user).locale("es").queue(OrderShipped { order_id: order.id }).await?;
+
+notification::to(&user).locale("es").queue(InvoicePaid { invoice }).await?;
+```
+
+Translate a message's text where you build it: in its template, in a mailable's `build` method, or in a notification's methods. Text you translate before you call `queue` or `send` is in the request's language.
+
+<a name="mail-subjects"></a>
+### Mail subjects
+
+The subject in a mailable's `#[mail(subject = "...")]` is translated too. Its key is the subject as you wrote it, with its placeholders in braces:
+
+```json
+{
+    "Order #{order_id} has shipped": "El pedido #{order_id} ha sido enviado"
+}
+```
+
+A mailable may also [build its subject in a method](mail.md#writing-mailables), which runs in the email's language, so you can call `lang::get!` and `lang::choice!` there.
 
 <a name="package-translations"></a>
 ## Package translations

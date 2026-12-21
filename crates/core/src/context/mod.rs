@@ -50,6 +50,8 @@ pub struct Context {
     state: Arc<State>,
     finish: Option<Arc<Finish>>,
     building: Option<BuildScope>,
+    /// The language of the email or notification being built, which wins over the shared values.
+    locale: Option<Arc<Mutex<String>>>,
     #[cfg(feature = "database")]
     transaction: Option<crate::db::callbacks::Scope>,
     #[cfg(feature = "database")]
@@ -476,6 +478,14 @@ impl Context {
         }
     }
 
+    /// The values that every clone of this context shares.
+    fn shared_values(&self) -> Arc<Values> {
+        match self.state.cold.get() {
+            Some(cold) => Arc::clone(&cold.values.lock().unwrap_or_else(PoisonError::into_inner)),
+            None => Arc::clone(&EMPTY_VALUES),
+        }
+    }
+
     fn finish_slot(&self) -> &Finish {
         self.finish.as_deref().unwrap_or(&self.state.finish)
     }
@@ -605,6 +615,19 @@ pub trait Internals: Sized {
     /// Closes the finish queue and drops any unrun callbacks, such as on shutdown cut-off.
     fn close_finish(&self);
 
+    /// This context in the language `locale`, for work such as building one user's email. It shares
+    /// everything else with the original, whose language doesn't change. Without a `locale`, it
+    /// keeps this context's language.
+    #[must_use]
+    fn with_locale(self, locale: Option<String>) -> Self;
+
+    /// The language chosen with [`with_locale`](Self::with_locale) or `lang::set_locale`, if any.
+    fn locale(&self) -> Option<String>;
+
+    /// Changes the language, but only for the work that [`with_locale`](Self::with_locale) covers
+    /// when it's called inside some.
+    fn set_locale(&self, locale: String);
+
     /// A new context for the same application, in this context's database transaction, so a job
     /// run now with `dispatch_sync` sees its caller's rows.
     #[must_use]
@@ -710,7 +733,7 @@ pub trait Internals: Sized {
     fn local<T: Default + Send + Sync + 'static>(&self) -> Arc<T>;
 
     /// The values the context carries, which `laravel::context::add` and its siblings change, and
-    /// the language that `lang::set_locale` chose.
+    /// the language that [`locale`](Self::locale) returns.
     fn values(&self) -> Arc<Values>;
 
     /// Replaces the values the context carries, as a queued job does with the values of its dispatcher.
@@ -732,6 +755,7 @@ impl Internals for Context {
             }),
             finish: None,
             building: None,
+            locale: None,
             #[cfg(feature = "database")]
             transaction: None,
             #[cfg(feature = "database")]
@@ -749,6 +773,7 @@ impl Internals for Context {
             }),
             finish: None,
             building: None,
+            locale: None,
             #[cfg(feature = "database")]
             transaction: None,
             #[cfg(feature = "database")]
@@ -778,6 +803,27 @@ impl Internals for Context {
 
     fn close_finish(&self) {
         self.finish_slot().close();
+    }
+
+    fn with_locale(mut self, locale: Option<String>) -> Self {
+        if let Some(locale) = locale {
+            self.locale = Some(Arc::new(Mutex::new(locale)));
+        }
+        self
+    }
+
+    fn locale(&self) -> Option<String> {
+        match &self.locale {
+            Some(locale) => Some(locale.lock().unwrap_or_else(PoisonError::into_inner).clone()),
+            None => self.shared_values().locale.clone(),
+        }
+    }
+
+    fn set_locale(&self, locale: String) {
+        match &self.locale {
+            Some(scoped) => *scoped.lock().unwrap_or_else(PoisonError::into_inner) = locale,
+            None => self.change_values(|values| values.locale = Some(locale)),
+        }
     }
 
     fn fresh(&self) -> Self {
@@ -907,10 +953,12 @@ impl Internals for Context {
     }
 
     fn values(&self) -> Arc<Values> {
-        match self.state.cold.get() {
-            Some(cold) => Arc::clone(&cold.values.lock().unwrap_or_else(PoisonError::into_inner)),
-            None => Arc::clone(&EMPTY_VALUES),
+        let mut values = self.shared_values();
+        if self.locale.is_some() {
+            Arc::make_mut(&mut values).locale = self.locale();
         }
+
+        values
     }
 
     fn restore_values(&self, values: Arc<Values>) {

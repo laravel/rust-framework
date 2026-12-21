@@ -178,12 +178,11 @@ impl fmt::Display for InvalidInput {
         f.write_str(first)?;
         match messages.count() {
             0 => Ok(()),
-            1 => write!(f, " {}", lang::translate("(and 1 more error)")),
-            more => {
-                let remaining = lang::translate("(and :count more errors)");
-
-                write!(f, " {}", lang::replace(&remaining, &[("count", more.to_string())]))
-            }
+            more => write!(
+                f,
+                " {}",
+                lang::choose(more, "(and :count more error)", "(and :count more errors)", &[])
+            ),
         }
     }
 }

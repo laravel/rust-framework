@@ -2,7 +2,8 @@
 //!
 //! Each language has a JSON file in the `lang` directory, such as `lang/es.json`, that maps
 //! English text to its translation. [`get!`] translates text into the current language, which
-//! `APP_LOCALE` sets and [`set_locale`] changes for one request, command, or job.
+//! `APP_LOCALE` sets and [`set_locale`] changes for one request, command, or job. [`choice!`]
+//! translates a text whose wording depends on a number.
 //!
 //! ```no_run
 //! use laravel::lang;
@@ -15,4 +16,4 @@
 //! See [Localization](https://github.com/laravel/rust-framework/blob/0.x/docs/localization.md).
 
 pub(crate) use laravel_core::lang::*;
-pub use laravel_core::lang::{get, locale, set_locale};
+pub use laravel_core::lang::{choice, get, locale, set_locale};

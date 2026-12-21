@@ -1446,7 +1446,7 @@ pub enum StartupError {
     /// Bcrypt's rounds are out of the range it accepts.
     #[error("the application's password hashing is invalid: {0}")]
     Hashing(String),
-    /// A translation file in `lang` can't be read or isn't a JSON object of strings.
+    /// A translation file in `lang` can't be read or holds an invalid translation.
     #[error("the application's translations are invalid: {0}")]
     Translations(String),
     /// Environment variables are set to values that are invalid for their settings.

@@ -1,10 +1,16 @@
 //! `laravel::lang`, which the `laravel-rust` package documents.
 
+mod plural;
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::Display;
 use std::io::ErrorKind;
 use std::path::Path;
 
+use serde_json::Value;
+
+use self::plural::Line;
 use crate::context::{Context, Internals};
 use crate::embed::{Embedded, EmbeddedInternals};
 use crate::str::Str;
@@ -48,7 +54,70 @@ pub use crate::__lang_get as get;
 #[track_caller]
 #[must_use]
 pub fn __get(text: &str, replacements: &[(&str, String)]) -> String {
-    replace(&find(&Context::expect("lang::get!"), text), replacements)
+    let context = Context::expect("lang::get!");
+
+    replace(find(&context, text).map_or(text, |(_, line)| line.text()), replacements)
+}
+
+/// Translates the singular or plural form of a text, whichever `count` needs in the current
+/// language, filling in `:count` and its other placeholders.
+///
+/// The first text is the English singular, and the second is the English plural, which is also the
+/// key of the translation. The count may be any number.
+///
+/// ```no_run
+/// use laravel::lang;
+///
+/// let (count, name) = (3, "Taylor");
+///
+/// let comments = lang::choice!(count, ":count comment", ":count comments");
+/// let left = lang::choice!(count, ":name left :count comment", ":name left :count comments", name = name);
+/// ```
+///
+/// A language's JSON file gives the forms that the language needs, named after the
+/// [plural categories](https://cldr.unicode.org/index/cldr-spec/plural-rules) `zero`, `one`,
+/// `two`, `few`, `many`, and `other`. A form such as `=0` is for that number alone and wins over
+/// the categories. `other` is required, and stands in for a missing form:
+///
+/// ```json
+/// {
+///     ":count comments": {
+///         "=0": "Žádné komentáře",
+///         "one": ":count komentář",
+///         "few": ":count komentáře",
+///         "other": ":count komentářů"
+///     }
+/// }
+/// ```
+///
+/// To format the number, pass your own `count`, such as `count = "1,204"`.
+///
+/// # Panics
+///
+/// Panics outside the application.
+#[macro_export]
+#[doc(hidden)]
+macro_rules! __lang_choice {
+    ($count:expr, $singular:expr, $plural:expr $(, $name:ident = $value:expr)* $(,)?) => {
+        $crate::lang::__choice(
+            &$count,
+            $singular,
+            $plural,
+            &[$((::std::stringify!($name), ::std::string::ToString::to_string(&$value))),*],
+        )
+    };
+}
+
+#[doc(inline)]
+pub use crate::__lang_choice as choice;
+
+#[doc(hidden)]
+#[track_caller]
+#[must_use]
+pub fn __choice(count: impl Display, singular: &str, plural: &str, replacements: &[(&str, String)]) -> String {
+    let _ = Context::expect("lang::choice!");
+
+    choose(count, singular, plural, replacements)
 }
 
 /// Returns the current language, such as `en`: the one [`set_locale`] chose, or `APP_LOCALE`.
@@ -60,24 +129,22 @@ pub fn __get(text: &str, replacements: &[(&str, String)]) -> String {
 #[must_use]
 pub fn locale() -> String {
     let context = Context::expect("lang::locale");
-    let chosen = context.values().locale.clone();
 
-    chosen.unwrap_or_else(|| context.config().app.locale.clone())
+    context.locale().unwrap_or_else(|| context.config().app.locale.clone())
 }
 
 /// Sets the language of the current request, command, or job, such as `es` or `pt_BR`.
 ///
 /// Jobs and workflows started afterwards run in this language too, so their emails and
-/// notifications are translated like the request that started them.
+/// notifications are translated like the request that started them. Inside an email or notification
+/// that has a language of its own, only that message's language changes.
 ///
 /// # Panics
 ///
 /// Panics outside the application.
 #[track_caller]
 pub fn set_locale(locale: impl Into<String>) {
-    let locale = locale.into();
-
-    Context::expect("lang::set_locale").change_values(|values| values.locale = Some(locale));
+    Context::expect("lang::set_locale").set_locale(locale.into());
 }
 
 /// The application language that best matches `preferred`, a list of language tags such as
@@ -87,7 +154,11 @@ pub fn set_locale(locale: impl Into<String>) {
 pub fn negotiate(context: &Context, preferred: &[String]) -> String {
     let default = &context.config().app.locale;
     let translations = context.part::<Translations>();
-    let locales = || std::iter::once(default).chain(translations.locales.values().map(|locale| &locale.name));
+    let locales = || {
+        let translated = translations.locales.values().filter(|locale| locale.application);
+
+        std::iter::once(default).chain(translated.map(|locale| &locale.name))
+    };
 
     preferred
         .iter()
@@ -96,9 +167,13 @@ pub fn negotiate(context: &Context, preferred: &[String]) -> String {
                 return Some(default);
             }
 
-            locales()
-                .find(|locale| normalize(locale) == normalize(tag))
-                .or_else(|| locales().find(|locale| normalize(language(locale)) == normalize(language(tag))))
+            let tag = normalize(tag);
+
+            broader(&tag).find_map(|tag| {
+                locales()
+                    .find(|locale| normalize(locale) == tag)
+                    .or_else(|| locales().find(|locale| broader(&normalize(locale)).any(|locale| locale == tag)))
+            })
         })
         .unwrap_or(default)
         .clone()
@@ -109,31 +184,55 @@ pub fn negotiate(context: &Context, preferred: &[String]) -> String {
 #[doc(hidden)]
 #[must_use]
 pub fn translate(text: &str) -> Cow<'_, str> {
-    Context::with_current(|context| find(context, text)).unwrap_or(Cow::Borrowed(text))
+    Context::with_current(|context| find(context, text).map(|(_, line)| line.text().to_owned()))
+        .flatten()
+        .map_or(Cow::Borrowed(text), Cow::Owned)
 }
 
-/// Looks for a translation in the current locale, its language without the region (`pt` for
-/// `pt_BR`), and then the same for the fallback locale.
-fn find<'a>(context: &Context, text: &'a str) -> Cow<'a, str> {
+/// Translates `plural` into the form for `count`, filling in its placeholders. Without a
+/// translation, or outside the application, the text is `singular` or `plural` as written.
+#[doc(hidden)]
+#[must_use]
+pub fn choose(count: impl Display, singular: &str, plural: &str, replacements: &[(&str, String)]) -> String {
+    let count = count.to_string();
+    let translated = Context::with_current(|context| {
+        find(context, plural).map(|(locale, line)| line.for_count(&count, &locale.name).to_owned())
+    })
+    .flatten();
+    let text = translated
+        .as_deref()
+        .unwrap_or(if count == "1" { singular } else { plural });
+
+    // The caller's replacements come first, so `count = ...` can format the number...
+    let mut replacements = replacements.to_vec();
+    replacements.push(("count", count));
+
+    replace(text, &replacements)
+}
+
+/// Looks for a translation in the current locale, the [broader](broader) locales it belongs to, and
+/// then the same for the fallback locale. Returns it with the locale it's from, whose plural rules
+/// it follows.
+fn find<'a>(context: &'a Context, text: &str) -> Option<(&'a Locale, &'a Line)> {
     let translations = context.part::<Translations>();
     if translations.locales.is_empty() {
-        return Cow::Borrowed(text);
+        return None;
     }
 
     let app = &context.config().app;
-    let values = context.values();
-    let locale = values.locale.as_deref().unwrap_or(&app.locale);
-    let fallback = &app.fallback_locale;
+    let locale = context.locale();
+    let locale = locale.as_deref().unwrap_or(&app.locale);
 
-    [locale, language(locale), fallback, language(fallback)]
-        .into_iter()
+    broader(locale)
+        .chain(broader(&app.fallback_locale))
         .find_map(|locale| translations.find(locale, text))
-        .map_or(Cow::Borrowed(text), |translated| Cow::Owned(translated.to_owned()))
 }
 
-/// The locale without its region, such as `pt` for `pt_BR`.
-fn language(locale: &str) -> &str {
-    locale.split(['_', '-']).next().unwrap_or(locale)
+/// The locale, and then without each of its last parts: `zh_Hant_TW`, `zh_Hant`, and `zh`.
+fn broader(locale: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(locale), |locale| {
+        locale.rfind(['_', '-']).map(|end| &locale[..end])
+    })
 }
 
 /// The spelling that locales are compared by, so `pt-br` matches `pt_BR`.
@@ -194,12 +293,14 @@ pub struct Translations {
     locales: BTreeMap<String, Locale>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Locale {
     /// The locale as its file spells it, such as `pt_BR`.
     name: String,
+    /// Whether the application has a file for the locale, rather than only its packages.
+    application: bool,
     /// The locale's translations, by their English text.
-    lines: HashMap<String, String>,
+    lines: HashMap<String, Line>,
 }
 
 impl Translations {
@@ -208,7 +309,7 @@ impl Translations {
     ///
     /// # Errors
     ///
-    /// Returns an error naming a file that can't be read or isn't a JSON object of strings.
+    /// Returns an error naming a file that can't be read or holds an invalid translation.
     pub fn load(directory: &Path, packages: &[Embedded], debug: bool) -> Result<Self, String> {
         let mut translations = Self::default();
 
@@ -217,7 +318,7 @@ impl Translations {
                 if let Some(locale) = locale_of(file)
                     && let Some(json) = package.read(file, debug)
                 {
-                    translations.add(locale, &json, &package.path(file))?;
+                    translations.add(locale, false, &json, &package.path(file))?;
                 }
             }
         }
@@ -235,35 +336,36 @@ impl Translations {
             if let Some(locale) = entry.file_name().to_str().and_then(locale_of) {
                 let path = entry.path();
                 let json = std::fs::read(&path).map_err(|error| unreadable(&path, error))?;
-                translations.add(locale, &json, &path)?;
+                translations.add(locale, true, &json, &path)?;
             }
         }
 
         Ok(translations)
     }
 
-    fn add(&mut self, locale: &str, json: &[u8], path: &Path) -> Result<(), String> {
-        let lines: HashMap<String, String> = serde_json::from_slice(json)
-            .map_err(|error| format!("`{}` isn't a JSON object of strings: {error}", path.display()))?;
-
-        self.locales
-            .entry(normalize(locale))
-            .or_insert_with(|| Locale {
-                name: locale.to_owned(),
-                lines: HashMap::new(),
+    fn add(&mut self, locale: &str, application: bool, json: &[u8], path: &Path) -> Result<(), String> {
+        let entries: HashMap<String, Value> = serde_json::from_slice(json)
+            .map_err(|error| format!("`{}` isn't a JSON object: {error}", path.display()))?;
+        let lines = entries
+            .into_iter()
+            .filter_map(|(text, value)| match Line::parse(value) {
+                Ok(line) => line.map(|line| Ok((text, line))),
+                Err(problem) => Some(Err(format!("`{}` translates `{text}` with {problem}", path.display()))),
             })
-            .lines
-            .extend(lines);
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let entry = self.locales.entry(normalize(locale)).or_default();
+        locale.clone_into(&mut entry.name);
+        entry.application |= application;
+        entry.lines.extend(lines);
 
         Ok(())
     }
 
-    fn find(&self, locale: &str, text: &str) -> Option<&str> {
-        self.locales
-            .get(&normalize(locale))?
-            .lines
-            .get(text)
-            .map(String::as_str)
+    fn find(&self, locale: &str, text: &str) -> Option<(&Locale, &Line)> {
+        let locale = self.locales.get(&normalize(locale))?;
+
+        Some((locale, locale.lines.get(text)?))
     }
 }
 
